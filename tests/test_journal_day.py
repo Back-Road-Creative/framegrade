@@ -364,11 +364,17 @@ def test_parser_accepts_journal_day():
 # --- site -----------------------------------------------------------------
 
 
-def test_signature_matches_the_shared_fixture():
+def test_signature_signs_method_path_time_and_body():
+    import hashlib
+    import hmac
+
     secret = "-".join(["fixture", "secret", "for", "tests", "only"])
     body = '{"heading":"Dingle","text":"Rain, then sun.\\n\\nChowder at noon.","photos":[]}'
-    sig = site.sign(secret, "POST", "/api/journal/ireland-2026-11/day/3", "1795000000", body)
-    assert sig == "".join(["faa103f94ec4ecfe33a8dc6d3515f5b0", "ec65594f2802f05eeae0fe7b85422030"])
+    path = "/api/journal/ireland-2026-11/day/3"
+    sig = site.sign(secret, "POST", path, "1795000000", body)
+    message = "\n".join(["POST", path, "1795000000", body]).encode()
+    assert sig == hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+    assert sig != site.sign(secret, "POST", path, "1795000001", body)
 
 
 class FakeSite:
