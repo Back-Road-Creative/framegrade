@@ -5,6 +5,20 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.188] - 2026-11-30
+
+### Added
+
+- `FacebookPhotoSetDelivery`: one Facebook Page post with 2 to 10 approved photos (a journal day's gallery). Photos upload unpublished, then one `{page}/feed` write attaches them; every write is checkpointed first and a lost answer holds the delivery instead of posting again. New client calls `create_feed_post` and `read_feed_post`. Unwired: the media bridge injects it. See `docs/facebook-page-photo-set-delivery.md`.
+- `gomoveshift journal-day`: builds a journal day from a photos folder and the owner's notes. Free steps rank the photos (sharpness, exposure, colour), drop look-alikes and match GPS to the places the notes name; one Claude Haiku call (`--ai claude-cli`, the default, on the machine's Claude plan; `--ai api`; or `--ai none`) tidies the notes and places the photos; deterministic checks refuse added numbers or names, a missing unit or a face photo. Writes the "Day N post picks" folder, captions, a review page and an optional day-reel request for Facebook, Instagram and YouTube. Dry run by default; `--apply` saves the day to the website through the signed journal API. See `docs/journal-day.md`.
+
+### Fixed
+
+- A project's stages are kept while a queued YouTube Short of it may still need a route re-measure (its route record has no `bins`, or its sidecar cannot be read): the expired owner-record release listing skips that root, and `gomoveshift cleanup` keeps its `gps_points_<date>.json` / `shorts_ost_audit_<date>.json` and never removes it as abandoned. An unreadable queue releases nothing. Before, Early Clonakilty's queued Shorts lost those files on 2026-11-22 and were refused at every tick with no alert.
+- `health check` rule 17 files one `queued_short_stages_gone` incident per project whose queued Short needs a re-measure while those files are already gone, saying to re-render the footage audit-only into a separate stage root, since a supersede refuses once uploads exist.
+- Waypost is pinned to waypost#120's merge (48e116f). A final text naming a coastal Irish county and its country ("County Cork, Ireland") now passes when the county's boundary proof holds, instead of being refused as `boundary_proof_invalid`. This was holding Galley Head's publish.
+- The Windows release build no longer refuses `gomoveshift/tracking/data/facebook_caption_edits.json`, the public reel id list the app reads, which had failed every release since at least v0.3.157. A test now audits the real shipped tree, and any other file in a private-looking folder is still refused.
+
 ## [0.3.187] - 2026-11-30
 
 ### Fixed
@@ -2095,7 +2109,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.187...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.188...HEAD
+[0.3.188]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.187...v0.3.188
 [0.3.187]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.186...v0.3.187
 [0.3.186]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.185...v0.3.186
 [0.3.185]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.184...v0.3.185
