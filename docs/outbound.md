@@ -2,7 +2,7 @@
 
 Every host `gomoveshift/**/*.py` names, and what it is for. See `docs/pipeline/84-network-allowlist-credential-stores.md` for the operative allowlist contract; this file is the generated inventory that keeps it honest.
 
-> **Generated.** This file is rebuilt by `tools/build_outbound_hosts.py` from every host literal it finds in `gomoveshift/**/*.py` (a test, `tests/test_outbound_hosts.py`, fails if this file and the generator disagree). Do not hand-edit it -- add the host to `INVENTORY` in the generator with a reason and re-run it. This is a superset of the enforced upload allowlists in `publishing/*_adapter.py` and `route_story/sources.py`: it also catalogs GET-only and display-text-only hosts that appear in source but never carry media/data out.
+> **Generated.** This file is rebuilt by `tools/build_outbound_hosts.py` from every host literal it finds in `gomoveshift/**/*.py` (a test, `tests/test_outbound_hosts.py`, fails if this file and the generator disagree). Do not hand-edit it -- add the host to `INVENTORY` in `gomoveshift/egress_inventory.py` with a reason and re-run it. This is a superset of the enforced upload allowlists in `publishing/*_adapter.py` and `route_story/sources.py`: it also catalogs GET-only and display-text-only hosts that appear in source but never carry media/data out.
 
 | Host | Purpose | Feature | Direction | Mode |
 |---|---|---|---|---|
@@ -36,6 +36,7 @@ Every host `gomoveshift/**/*.py` names, and what it is for. See `docs/pipeline/8
 | `upload.us.tiktokapis.com` | TikTok Direct Post video upload target | TikTok publishing | media/data out | opt-in |
 | `www.facebook.com` | Web origin used to build a clickable permalink from Graph's relative `permalink_url` (not fetched) | Meta (Facebook/Instagram) Reels publishing | GET-only | opt-in |
 | `www.googleapis.com` | YouTube Data API (upload, metadata, playlists) and Drive API calls | YouTube upload / metrics | media/data out | default |
+| `www.instagram.com` | Expected origin of an Instagram post's permalink, checked on read-back (not fetched) | Instagram photo and carousel publishing | GET-only | opt-in |
 | `www.tiktok.com` | Web origin used to build a human-facing TikTok permalink (not fetched) | TikTok publishing status | GET-only | opt-in |
 | `www.topografix.com` | GPX 1.1 XML namespace URI parsed/emitted in GPX files (not fetched) | GPS track parsing | GET-only | default |
 | `www2.census.gov` | Pinned 2026 TIGER county/state ZIPs, SHA-256 verified before caching | Retained-route boundary proof | GET-only | default |

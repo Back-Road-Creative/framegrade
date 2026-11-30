@@ -49,12 +49,18 @@ _MEDIA_NOT_READY = (9007, 2207027)
 #: ``LEASE_SEC``; a container still processing at the bound is retried later.
 CONTAINER_READY_POLL_S = 10
 CONTAINER_READY_TIMEOUT_S = 300
-#: A failed byte upload leaves its container with no bytes: it can never
-#: publish, and sits IN_PROGRESS until it expires 24 h later. So a failed
-#: upload starts over on a fresh container, this many tries in all, waiting
-#: ``UPLOAD_RETRY_BACKOFF_S`` times the try number between them. 2026-11-14:
-#: 15 of 19 rows since 10-31 failed one rupload POST and went permanent.
+#: A failed byte upload leaves a container that reads IN_PROGRESS exactly like
+#: one never sent any bytes, until it expires 24 h later; it is abandoned and
+#: never published. So a failed upload starts over on a fresh container, this
+#: many tries in all, waiting ``UPLOAD_RETRY_BACKOFF_S`` times the try number
+#: between them. 2026-11-14: 15 of 19 rows since 10-31 failed one rupload POST
+#: and went permanent.
 UPLOAD_ATTEMPTS = 3
+#: rupload's answer when Meta's own processing after the last byte runs past
+#: its ~33 s limit (2026-11-30: passes came back at ~22 s, failures at ~33 s,
+#: for the same file minutes apart, 13.7-92 MB alike). Not caused by the file,
+#: so a pass whose every try hits it is retried on a later pass.
+_RUPLOAD_PROCESSING_TIMEOUT = "type=ProcessingFailedError "
 UPLOAD_RETRY_BACKOFF_S = 30
 #: rupload's ``debug_info.message`` is response data: one line, this long at most.
 _RUPLOAD_MESSAGE_MAX = 300
@@ -95,6 +101,13 @@ class InstagramPermanentError(InstagramPublishError):  # message names the recov
 class InstagramUploadError(InstagramPermanentError):
     """The byte upload to ``rupload.facebook.com`` failed. Permanent for the
     container it targeted; the shorts adapter retries on a fresh one."""
+
+
+class InstagramUploadTimeoutError(InstagramRetryableError):
+    """Every try this pass hit rupload ``ProcessingFailedError``: Meta's own
+    processing timed out, not a fault in the file. Counted against
+    ``max_attempts`` like any retry; the row was let go of its abandoned
+    container first, so the next pass uploads to fresh ones."""
 
 
 class UnsafeUploadHostError(InstagramPermanentError):  # upload URL failed the host allowlist
@@ -174,8 +187,8 @@ def _raise_for_rupload_error(status_code: int, body: dict) -> None:
     raise InstagramUploadError(
         f"[rupload http={status_code} type={kind} "
         f"retriable={'-' if retriable is None else retriable}] "
-        f"video upload failed: {message[:_RUPLOAD_MESSAGE_MAX]} — this container "
-        "has no bytes and can never publish; a fresh container is the only retry"
+        f"video upload failed: {message[:_RUPLOAD_MESSAGE_MAX]} — this container is "
+        "abandoned and never published; a fresh container is the retry"
     )
 
 
@@ -555,11 +568,16 @@ class InstagramShortsAdapter:
     ) -> str:
         """Lease, create a container, persist it, upload; returns its id.
         A failed upload starts over on a fresh container, ``UPLOAD_ATTEMPTS``
-        tries in all; the last failure is raised. A container that never got
-        its bytes cannot publish, so starting over never risks a duplicate.
+        tries in all; the last failure is raised naming the earlier ones, which
+        the row's error_detail otherwise never saw (delivery 373, 2026-11-27).
+        Only ``media_publish`` posts, and it is never called on a container
+        whose upload failed, so starting over never risks a duplicate. When
+        every try failed with Meta's processing timeout the row drops its last
+        container and the pass ends retryable (``InstagramUploadTimeoutError``).
         The in-spec file is made, and gated, before the first container; every
         try uploads those same bytes."""
         video_bytes = self._in_spec_bytes(delivery_id, video_bytes)
+        earlier: list[str] = []
         for attempt in range(1, UPLOAD_ATTEMPTS + 1):
             self._take_lease(conn, delivery_id)
             transition(conn, delivery_id, from_status, STATUS_SUBMITTING)
@@ -577,9 +595,27 @@ class InstagramShortsAdapter:
             from_status = STATUS_UPLOADED
             try:
                 self._reels.upload_video(handle.upload_url, video_bytes)
-            except InstagramUploadError:
+            except InstagramUploadError as exc:
                 if attempt == UPLOAD_ATTEMPTS:
-                    raise
+                    tries = "; ".join(f"{i}) {e}" for i, e in enumerate(earlier, 1))
+                    summary = (
+                        f"{exc} [try {attempt} of {attempt}; earlier tries: {tries or 'none'}]"
+                    )
+                    if all(_RUPLOAD_PROCESSING_TIMEOUT in e for e in [*earlier, str(exc)]):
+                        if not transition(
+                            conn, delivery_id, STATUS_UPLOADED, STATUS_QUEUED,
+                            platform_upload_id=None,
+                        ):  # fmt: skip
+                            raise InstagramRetryableError(
+                                f"delivery {delivery_id} changed while dropping container "
+                                f"{handle.container_id}; the next pass reconciles it: {summary}"
+                            ) from exc
+                        raise InstagramUploadTimeoutError(
+                            f"{summary} — Meta's processing timed out on every try; "
+                            "retried on a later pass"
+                        ) from exc
+                    raise InstagramUploadError(summary) from exc
+                earlier.append(str(exc)[:_RUPLOAD_MESSAGE_MAX])
                 self._sleep(UPLOAD_RETRY_BACKOFF_S * attempt)
                 continue
             return handle.container_id

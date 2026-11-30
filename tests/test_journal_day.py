@@ -1,0 +1,640 @@
+"""``gomoveshift journal-day`` (gomoveshift/journal_day/): photo measures, place
+matching, the AI step with fake clients, the checks, the build and the signed site client."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from fractions import Fraction
+from pathlib import Path
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+from PIL import Image
+
+from gomoveshift.journal_day import ai, build, checks, places, site
+from gomoveshift.journal_day import photos as ph
+
+KILCROHANE = (51.5786, -9.7044)
+
+
+def _scene(seed: int, size=(640, 480)) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    img = np.full((size[1], size[0], 3), 120, np.uint8)
+    for _ in range(40):
+        colour = tuple(int(c) for c in rng.integers(30, 230, 3))
+        x, y = int(rng.integers(0, size[0])), int(rng.integers(0, size[1]))
+        cv2.rectangle(
+            img,
+            (x, y),
+            (x + int(rng.integers(20, 160)), y + int(rng.integers(20, 160))),
+            colour,
+            -1,
+        )
+    return img
+
+
+def _dms(value: float):
+    value = abs(value)
+    d = int(value)
+    m = int((value - d) * 60)
+    s = (value - d - m / 60) * 3600
+    return (Fraction(d), Fraction(m), Fraction(s).limit_denominator(1000))
+
+
+def _save(path: Path, rgb: np.ndarray, taken: datetime | None = None, gps=None) -> Path:
+    im = Image.fromarray(rgb)
+    exif = Image.Exif()
+    if taken:
+        exif[306] = taken.strftime("%Y:%m:%d %H:%M:%S")
+    if gps:
+        exif.get_ifd(0x8825).update(
+            {
+                1: "N" if gps[0] >= 0 else "S",
+                2: _dms(gps[0]),
+                3: "E" if gps[1] >= 0 else "W",
+                4: _dms(gps[1]),
+            }
+        )
+    im.save(path, "JPEG", quality=95, exif=exif)
+    return path
+
+
+@pytest.fixture
+def day(tmp_path):
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    t0 = datetime(2025, 9, 20, 10, 0)
+    for i in range(5):
+        _save(
+            folder / f"IMG_{i}.jpg",
+            _scene(i),
+            t0 + timedelta(minutes=10 * i),
+            KILCROHANE if i == 0 else None,
+        )
+    # A softer copy of IMG_1 shot 20 s later: a look-alike that must lose.
+    _save(
+        folder / "IMG_1b.jpg",
+        cv2.GaussianBlur(_scene(1), (9, 9), 0),
+        t0 + timedelta(minutes=10, seconds=20),
+    )
+    gaz = tmp_path / "IE.txt"
+    gaz.write_text(
+        "1\tKilcrohane\tKilcrohane\tCill Chrócháin\t51.5786\t-9.7044\n"
+        "2\tBantry\tBantry\t\t51.6801\t-9.4526\n",
+        encoding="utf-8",
+    )
+    return SimpleNamespace(folder=folder, gaz=gaz, t0=t0)
+
+
+NOTES = """# Day 12: Kilcrohane
+
+We walked 2 km from Kilcrohane along the shore. The water was calm.
+
+Later the wind came up and we went back for tea."""
+
+
+# --- photos -----------------------------------------------------------------
+
+
+def test_sharp_beats_soft_and_dark_exposes_badly(tmp_path):
+    sharp = ph.measure(_save(tmp_path / "a.jpg", _scene(3)))
+    soft = ph.measure(_save(tmp_path / "b.jpg", cv2.GaussianBlur(_scene(3), (15, 15), 0)))
+    dark = ph.measure(_save(tmp_path / "c.jpg", (_scene(3) * 0.08).astype(np.uint8)))
+    assert sharp.score > soft.score
+    assert dark.exposure < sharp.exposure
+
+
+def test_exif_time_and_gps_round_trip(tmp_path):
+    taken = datetime(2025, 9, 20, 14, 5, 0)
+    taken_back, gps = ph.read_exif(_save(tmp_path / "g.jpg", _scene(1), taken, KILCROHANE))
+    assert taken_back == taken
+    assert gps == pytest.approx(KILCROHANE, abs=1e-3)
+    assert ph.read_exif(_save(tmp_path / "n.jpg", _scene(1))) == (None, None)
+
+
+def test_look_alike_keeps_the_better_shot(day):
+    measured = [ph.measure(p) for p in ph.list_photos(day.folder)]
+    ph.mark_duplicates(measured)
+    by = {p.id: p for p in measured}
+    assert by["IMG_1b.jpg"].duplicate_of == "IMG_1.jpg"
+    assert by["IMG_1.jpg"].duplicate_of is None
+    assert sum(1 for p in measured if p.duplicate_of) == 1
+
+
+def test_export_drops_exif(tmp_path):
+    src = _save(tmp_path / "g.jpg", _scene(1), datetime(2025, 9, 20), KILCROHANE)
+    ph.export_jpeg(src, tmp_path / "out.jpg", 300)
+    out = Image.open(tmp_path / "out.jpg")
+    assert max(out.size) == 300
+    assert not out.getexif().get_ifd(0x8825)
+
+
+# --- places -----------------------------------------------------------------
+
+
+def test_photo_takes_only_a_place_the_notes_name(day):
+    note_places = places.places_in_notes(day.gaz, NOTES)
+    assert [p.name for p in note_places] == ["Kilcrohane"]
+    near = ph.Photo(path=Path("a.jpg"), gps=(51.58, -9.70))
+    bantry = ph.Photo(path=Path("b.jpg"), gps=(51.6801, -9.4526))  # Bantry: not in the notes
+    places.assign([near, bantry], note_places)
+    assert near.place == "Kilcrohane" and bantry.place is None
+
+
+# --- checks -----------------------------------------------------------------
+
+
+def _draft(**kw):
+    base = dict(
+        heading="Day 12: Kilcrohane",
+        paragraphs=[
+            {"text": "We walked 2 km (about 1.2 miles) from Kilcrohane.", "photos": ["IMG_0.jpg"]}
+        ],
+        place_line="Kilcrohane, Sheep's Head",
+        social_text="We walked from Kilcrohane.",
+        county="Cork",
+        area="Sheep's Head",
+    )
+    base.update(kw)
+    return ai.Draft(**base)
+
+
+def _cands():
+    return [ph.Photo(path=Path(f"IMG_{i}.jpg"), width=4, height=3) for i in range(3)]
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("We walked 2 km.", "We walked 2 km (about 1.2 miles)."),
+        (
+            "The cliff is 470 m high and it was 9°C.",
+            "The cliff is 470 m (about 1,540 feet) high and it was 9°C (about 48°F).",
+        ),
+        ("We walked 2 km (1.2 miles).", "We walked 2 km (1.2 miles)."),
+        ("It was about 8 to 9°C.", "It was about 8 to 9°C (about 46 to 48°F)."),
+    ],
+)
+def test_add_units_fills_the_missing_unit(text, expected):
+    assert checks.add_units(text) == expected
+    assert checks.unit_problems(checks.add_units(text)) == []
+    assert checks.added_numbers(checks.add_units(text), text) == []
+
+
+def test_clean_draft_passes():
+    errors, _ = checks.check(_draft(), _cands(), NOTES, places="Kilcrohane")
+    assert errors == []
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("We walked 2 km from Kilcrohane.", "needs both units"),
+        ("We walked 5 km (about 3.1 miles) from Kilcrohane.", "numbers not in the notes: 5"),
+        ("The pier at Kilcrohane was built in 1890.", "numbers not in the notes: 1890"),
+        ("We met Father Murphy at Kilcrohane.", "names not in the notes or facts: Father, Murphy"),
+        ("A stunning walk from Kilcrohane.", "brochure words: stunning"),
+    ],
+)
+def test_checks_refuse_what_he_did_not_write(text, expected):
+    errors, _ = checks.check(
+        _draft(paragraphs=[{"text": text, "photos": ["IMG_0.jpg"]}]), _cands(), NOTES
+    )
+    assert any(expected in e for e in errors), errors
+
+
+def test_checks_refuse_bad_labels_repeats_and_faces():
+    draft = _draft(
+        paragraphs=[
+            {"text": "We walked from Kilcrohane.", "photos": ["IMG_0.jpg", "IMG_0.jpg", "?P9"]}
+        ],
+        faces=["IMG_0.jpg"],
+    )
+    errors, _ = checks.check(draft, _cands(), NOTES)
+    joined = " | ".join(errors)
+    assert (
+        "don't exist: ?P9" in joined
+        and "used twice: IMG_0.jpg" in joined
+        and "face placed" in joined
+    )
+
+
+def test_name_from_the_facts_file_is_allowed():
+    draft = _draft(
+        paragraphs=[{"text": "We walked to Srón Bhroin from Kilcrohane.", "photos": ["IMG_0.jpg"]}]
+    )
+    assert checks.check(draft, _cands(), NOTES)[0]
+    assert checks.check(draft, _cands(), NOTES, facts="Brandon Point = Srón Bhroin")[0] == []
+
+
+# --- AI backends --------------------------------------------------------------
+
+
+def _model_json():
+    return {
+        "heading": "Day 12: Kilcrohane",
+        "paragraphs": [
+            {
+                "text": "We walked 2 km (about 1.2 miles) from Kilcrohane along the shore.",
+                "photos": ["P1", "p2"],
+            },
+            {"text": "Later the wind came up and we went back for tea.", "photos": ["P3"]},
+        ],
+        "place_line": "Kilcrohane, Sheep's Head",
+        "social_text": "We walked from Kilcrohane along the shore.",
+        "county": "Cork",
+        "area": "Sheep's Head",
+        "faces": ["P4"],
+    }
+
+
+def test_api_backend_sends_one_request_and_maps_labels(day):
+    calls = []
+
+    class FakeMessages:
+        def create(self, **kw):
+            calls.append(kw)
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[SimpleNamespace(type="text", text=json.dumps(_model_json()))],
+                usage=SimpleNamespace(input_tokens=8000, output_tokens=1000),
+            )
+
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    draft = ai.via_api(
+        NOTES, cands, client=SimpleNamespace(messages=FakeMessages()), model="test-haiku"
+    )
+    assert len(calls) == 1 and calls[0]["model"] == "test-haiku"
+    assert calls[0]["output_config"]["format"]["type"] == "json_schema"
+    assert sum(1 for c in calls[0]["messages"][0]["content"] if c["type"] == "image") == 4
+    assert draft.paragraphs[0]["photos"] == [cands[0].id, cands[1].id]
+    assert draft.faces == [cands[3].id]
+    assert draft.usage["usd"] == pytest.approx(0.0013)
+
+
+def test_api_backend_stops_on_refusal(day):
+    fake = SimpleNamespace(
+        messages=SimpleNamespace(create=lambda **kw: SimpleNamespace(stop_reason="refusal"))
+    )
+    with pytest.raises(RuntimeError, match="declined"):
+        ai.via_api(NOTES, [ph.measure(ph.list_photos(day.folder)[0])], client=fake, model="m")
+
+
+def test_api_backend_needs_a_model_id_from_the_environment(day, monkeypatch):
+    monkeypatch.delenv(ai.MODEL_ENV, raising=False)
+    with pytest.raises(RuntimeError, match=ai.MODEL_ENV):
+        ai.via_api(NOTES, [], client=object())
+
+
+def test_cli_backend_reads_the_result_envelope(day):
+    seen = {}
+
+    def runner(cmd, **kw):
+        seen["cmd"] = cmd
+        out = {"result": "Here it is:\n" + json.dumps(_model_json()), "total_cost_usd": 0.004}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr="")
+
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    draft = ai.via_cli(NOTES, cands, run=runner)
+    assert seen["cmd"][:2] == ["claude", "-p"] and "haiku" in seen["cmd"]
+    assert draft.backend == "claude-cli" and draft.usage["usd"] == 0.004
+    assert draft.paragraphs[1]["photos"] == [cands[2].id]
+
+
+# --- build -----------------------------------------------------------------
+
+
+def test_dry_run_without_ai_writes_a_ready_day(day, tmp_path):
+    out = tmp_path / "out"
+    result = build.run(
+        day.folder,
+        NOTES,
+        12,
+        out,
+        "ireland-2026-11",
+        gazetteer=day.gaz,
+        hints={"place": "Kilcrohane, Sheep's Head", "county": "Cork", "area": "Sheep's Head"},
+        reel_video_id="1AbCdEfGhIjK",
+    )
+    assert result.errors == [], result.errors
+    picks = out / "Day 12 post picks"
+    post = (picks / "post.txt").read_text()
+    assert post.startswith("# Day 12: Kilcrohane\n")
+    n = len(list(picks.glob("*.jpg")))
+    assert n == 5 and all(f"[photo {i}]" in post for i in range(1, n + 1))  # look-alike dropped
+    assert post.index("[photo 1]") < post.index("We walked")
+    caps = json.loads((out / "captions.json").read_text())
+    fb, ig = caps["facebook"]["caption"], caps["instagram"]["caption"]
+    assert fb.startswith("Kilcrohane, Sheep's Head") and fb.endswith(
+        "#Ireland #CountyCork #SheepsHead"
+    )
+    assert "Full story at the link in our bio." in ig and ig.endswith("#SheepsHead")
+    assert caps["facebook"]["first_comment"].endswith("/journeys/ireland-2026-11/#day-12")
+    reel = json.loads((out / "day-reel-request.json").read_text())
+    assert (
+        reel["platforms"] == ["facebook", "instagram", "youtube"]
+        and reel["recording_date"] == "2025-09-20"
+    )
+    record = json.loads((out / "run.json").read_text())
+    assert next(p for p in record["photos"] if p["id"] == "IMG_0.jpg")["place"] == "Kilcrohane"
+    assert (out / "review.html").exists()
+
+
+def test_a_failed_check_writes_nothing_to_publish(day, tmp_path):
+    def runner(cmd, **kw):
+        data = _model_json()
+        data["paragraphs"][0]["text"] = (
+            "We walked 2 km (about 1.2 miles); the pier dates from 1890."
+        )
+        return SimpleNamespace(
+            returncode=0, stdout=json.dumps({"result": json.dumps(data)}), stderr=""
+        )
+
+    out = tmp_path / "out"
+    result = build.run(
+        day.folder, NOTES, 12, out, "ireland-2026-11", backend="claude-cli", runner=runner
+    )
+    assert any("1890" in e for e in result.errors)
+    assert not (out / "Day 12 post picks").exists() and not (out / "captions.json").exists()
+    assert "Blocked" in (out / "review.html").read_text()
+
+
+def test_parser_accepts_journal_day():
+    from gomoveshift.cli.parser import _build_parser  # loads the whole CLI
+
+    args = _build_parser().parse_args(["journal-day", "p", "--notes", "n.txt", "--day", "12"])
+    assert (args.command, args.day, args.ai, args.apply) == ("journal-day", 12, "claude-cli", False)
+
+
+# --- site -----------------------------------------------------------------
+
+
+def test_signature_signs_method_path_time_and_body():
+    import hashlib
+    import hmac
+
+    secret = "-".join(["fixture", "secret", "for", "tests", "only"])
+    body = '{"heading":"Dingle","text":"Rain, then sun.\\n\\nChowder at noon.","photos":[]}'
+    path = "/api/journal/ireland-2026-11/day/3"
+    sig = site.sign(secret, "POST", path, "1795000000", body)
+    message = "\n".join(["POST", path, "1795000000", body]).encode()
+    assert sig == hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+    assert sig != site.sign(secret, "POST", path, "1795000001", body)
+
+
+class FakeSite:
+    def __init__(self, days=None):
+        self.days, self.calls, self.keys = dict(days or {}), [], 0
+
+    def request(self, method, url, data=None, headers=None, timeout=None):
+        path = url.split("gomoveshift.com", 1)[1]
+        body = (data or b"").decode()
+        assert headers["X-Journal-Sig"] == site.sign(
+            "k", method, path, headers["X-Journal-Ts"], body
+        )
+        self.calls.append((method, path))
+        if method == "GET":
+            payload = {"days": self.days}
+        elif path.endswith("/photo"):
+            self.keys += 1
+            payload = {"key": f"{self.keys:016x}"}
+        else:
+            entry = json.loads(body)
+            self.days[path.rsplit("/", 1)[1]] = entry
+            payload = {"ok": True}
+        return SimpleNamespace(status_code=200, text=json.dumps(payload), json=lambda: payload)
+
+
+def _picks(tmp_path):
+    picks = tmp_path / "Day 12 post picks"
+    picks.mkdir()
+    for i in (1, 2):
+        _save(picks / f"{i:02d}.jpg", _scene(i))
+    (picks / "post.txt").write_text(
+        "# Day 12: Kilcrohane\n\n[photo 1]\nWe walked.\n[photo 2]\nTea.\n"
+    )
+    return picks
+
+
+def test_publish_uploads_saves_and_reads_back(tmp_path):
+    fake = FakeSite()
+    client = site.JournalClient(
+        "https://gomoveshift.com", "k", session=fake, clock=lambda: 1795000000
+    )
+    done = site.publish(client, "ireland-2026-11", 12, _picks(tmp_path))
+    assert done == {"heading": "Day 12: Kilcrohane", "photos": 2, "replaced": False}
+    assert fake.days["12"]["text"].startswith("[photo 1]")
+    assert [m for m, _ in fake.calls] == ["GET", "POST", "POST", "POST", "GET"]
+
+
+def test_publish_refuses_an_existing_day_without_replace(tmp_path):
+    fake = FakeSite({"12": {"heading": "Day 12", "text": "", "photos": []}})
+    client = site.JournalClient("https://gomoveshift.com", "k", session=fake)
+    with pytest.raises(site.JournalError, match="already on the site"):
+        site.publish(client, "ireland-2026-11", 12, _picks(tmp_path))
+    assert [m for m, _ in fake.calls] == ["GET"]
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://gomoveshift.com",
+        "https://gomoveshift.com/journal",
+        "https://gomoveshift.com?x=1",
+        "https:// gomoveshift.com",
+        "https://[gomoveshift.com",
+        "gomoveshift.com",
+    ],
+)
+def test_client_refuses_an_origin_that_is_not_bare_https(origin):
+    with pytest.raises(site.JournalError, match="https"):
+        site.JournalClient(origin, "k", session=object())
+
+
+def test_client_needs_https_and_a_secret():
+    site.JournalClient("https://gomoveshift.com/", "k", session=object())
+    with pytest.raises(site.JournalError):
+        site.JournalClient("http://gomoveshift.com", "k", session=object())
+    with pytest.raises(site.JournalError, match="GMS_JOURNAL_SECRET"):
+        site.JournalClient("https://gomoveshift.com", "", session=object())
+
+
+# --- used-media ledger --------------------------------------------------------
+
+
+def test_ledger_matches_a_posted_copy_of_the_original(tmp_path):
+    from gomoveshift.journal_day import used_media as um
+
+    original = _save(tmp_path / "orig.jpg", _scene(7, size=(1600, 1200)))
+    posted = tmp_path / "01.jpg"
+    ph.export_jpeg(original, posted, 800)  # smaller, no EXIF, like a post pick
+    other = ph.measure(_save(tmp_path / "other.jpg", _scene(8)))
+    with um.UsedMedia(tmp_path / "used.sqlite") as led:
+        # 01.jpg hashes the same as orig.jpg, so it is one row, not two.
+        assert led.record_folder(tmp_path, "journal:t/day-1")[0] == 2
+        led.forget("journal:t/day-1")
+        led.record(ph.measure(posted).phash, "journal:t/day-1", str(posted))
+        assert led.record(ph.measure(posted).phash, "journal:t/day-1", "again") is False
+        assert led.match(ph.measure(original).phash).use == "journal:t/day-1"
+        assert led.match(other.phash) is None
+        assert led.match(ph.measure(original).phash, ignore_use="journal:t/day-1") is None
+
+
+def _second_shot(path: Path, scene: np.ndarray, taken: datetime) -> Path:
+    """The same scene reframed a little: 8 bits from the original, so not a
+    near-identical copy (5 bits) but within the second-shot rule (16 bits)."""
+    return _save(path, np.ascontiguousarray(scene[:, 80:]), taken)
+
+
+def test_ledger_counts_a_second_shot_of_a_used_scene_as_used(tmp_path):
+    from gomoveshift.journal_day import used_media as um
+
+    t0 = datetime(2026, 11, 20, 12, 0)
+    scene = _scene(1, size=(1600, 1200))
+    first = ph.measure(_save(tmp_path / "a.jpg", scene, t0))
+    with um.UsedMedia(tmp_path / "used.sqlite") as led:
+        led.record(first.phash, "journal:t/day-5", "a.jpg", first.taken)
+        soon = ph.measure(_second_shot(tmp_path / "b.jpg", scene, t0 + timedelta(seconds=20)))
+        bits = ph.hamming(first.phash, soon.phash)
+        assert um.MATCH_BITS < bits <= um.BURST_BITS  # bytes and hash both differ
+        assert led.match(soon.phash, soon.taken).use == "journal:t/day-5"
+        assert led.match(soon.phash, t0 + timedelta(minutes=10)) is None  # not the same moment
+        assert led.match(soon.phash) is None  # no time, no second-shot rule
+        assert led.uses()[0].taken == t0
+
+
+def test_backfill_from_a_posted_folder_takes_times_from_the_originals(tmp_path):
+    from gomoveshift.cli.handlers.journal_day import cmd_used_media
+    from gomoveshift.journal_day import used_media as um
+
+    t0 = datetime(2026, 11, 20, 12, 0)
+    scene = _scene(1, size=(1600, 1200))
+    originals, posted = tmp_path / "camera", tmp_path / "Day 5 post picks"
+    originals.mkdir()
+    posted.mkdir()
+    _save(originals / "IMG_1.jpg", scene, t0)
+    _save(originals / "IMG_2.jpg", _scene(2, size=(1600, 1200)), t0 + timedelta(hours=1))
+    ph.export_jpeg(originals / "IMG_1.jpg", posted / "01.jpg", 800)  # no EXIF
+    _save(posted / "02.jpg", _scene(9))  # no original: kept, but without a time
+    led = tmp_path / "used.sqlite"
+    args = SimpleNamespace(
+        action="add", folder=posted, use="journal:t/day-5", ledger=led, originals=originals
+    )
+    assert cmd_used_media(args) == 0
+    with um.UsedMedia(led) as ledger:
+        times = {Path(u.source).name: u.taken for u in ledger.uses()}
+        assert times == {"01.jpg": t0, "02.jpg": None}
+        soon = ph.measure(_second_shot(tmp_path / "b.jpg", scene, t0 + timedelta(seconds=30)))
+        assert ledger.match(soon.phash, soon.taken).use == "journal:t/day-5"
+
+
+def test_a_version_1_ledger_is_upgraded_in_place(tmp_path):
+    import sqlite3
+
+    from gomoveshift.journal_day import used_media as um
+
+    db = tmp_path / "used.sqlite"
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE used_media (phash TEXT NOT NULL, use TEXT NOT NULL, "
+        "source TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY (phash, use))"
+    )
+    con.execute("INSERT INTO used_media VALUES ('00000000000000ff', 'journal:t/day-1', 'x', 't')")
+    con.execute("PRAGMA user_version = 1")
+    con.commit()
+    con.close()
+    with um.UsedMedia(db) as led:
+        assert [(u.phash, u.taken) for u in led.uses()] == [(0xFF, None)]
+        assert led.db.execute("PRAGMA user_version").fetchone()[0] == um.SCHEMA_VERSION
+
+
+def test_ledger_refuses_a_newer_schema(tmp_path):
+    import sqlite3
+
+    from gomoveshift.journal_day import used_media as um
+
+    db = tmp_path / "used.sqlite"
+    sqlite3.connect(db).execute("PRAGMA user_version = 99")
+    with pytest.raises(RuntimeError, match="newer"):
+        um.UsedMedia(db)
+
+
+def test_a_used_photo_is_left_out_and_the_new_picks_are_recorded(day, tmp_path):
+    from gomoveshift.journal_day import used_media as um
+
+    with um.UsedMedia(tmp_path / "used.sqlite") as led:
+        used = ph.measure(day.folder / "IMG_2.jpg")
+        led.record(used.phash, "journal:ireland-2026-11/day-3", "IMG_2.jpg")
+        out = tmp_path / "out"
+        result = build.run(
+            day.folder,
+            NOTES,
+            12,
+            out,
+            "ireland-2026-11",
+            backend="none",
+            gazetteer=day.gaz,
+            hints={"place": "Kilcrohane, Sheep's Head", "county": "Cork", "area": "Sheep's Head"},
+            used=led,
+        )
+        assert not result.errors, result.errors
+        record = json.loads((out / "run.json").read_text())
+        img2 = next(p for p in record["photos"] if p["id"] == "IMG_2.jpg")
+        assert img2["used_in"] == "journal:ireland-2026-11/day-3" and img2["number"] is None
+        assert "already used: journal:ireland-2026-11/day-3" in (out / "review.html").read_text()
+        picked = [p for p in record["photos"] if p["number"]]
+        uses = {u.use for u in led.uses()}
+        assert picked and uses == {
+            "journal:ireland-2026-11/day-3",
+            "journal:ireland-2026-11/day-12",
+        }
+        # Rebuilding the same day does not exclude its own earlier picks.
+        again = build.run(
+            day.folder,
+            NOTES,
+            12,
+            tmp_path / "out2",
+            "ireland-2026-11",
+            backend="none",
+            gazetteer=day.gaz,
+            hints={"place": "Kilcrohane, Sheep's Head", "county": "Cork", "area": "Sheep's Head"},
+            used=led,
+        )
+        again_numbers = [
+            p["id"]
+            for p in json.loads((tmp_path / "out2" / "run.json").read_text())["photos"]
+            if p["number"]
+        ]
+        assert sorted(again_numbers) == sorted(p["id"] for p in picked)
+
+
+def test_used_media_cli_add_check_forget(day, tmp_path, capsys):
+    from gomoveshift.cli.handlers.journal_day import cmd_used_media
+
+    led = tmp_path / "used.sqlite"
+
+    def run(action, folder=None, use=""):
+        return cmd_used_media(SimpleNamespace(action=action, folder=folder, use=use, ledger=led))
+
+    assert run("add", day.folder) == 2  # --use is required
+    assert run("add", day.folder, "recap:ireland-2026-11/southwest") == 0
+    capsys.readouterr()
+    assert run("check", day.folder) == 0
+    assert "0 unused, 6 already used" in capsys.readouterr().out
+    assert run("forget", use="recap:ireland-2026-11/southwest") == 0
+    run("check", day.folder)
+    assert "6 unused, 0 already used" in capsys.readouterr().out
+
+
+def test_parser_accepts_used_media_and_ledger_flags():
+    from gomoveshift.cli.parser import _build_parser
+
+    args = _build_parser().parse_args(["used-media", "add", "d", "--use", "journal:t/day-1"])
+    assert (args.command, args.action, args.use) == ("used-media", "add", "journal:t/day-1")
+    args = _build_parser().parse_args(
+        ["journal-day", "p", "--notes", "n", "--day", "1", "--no-used-ledger"]
+    )
+    assert args.no_used_ledger and args.used_ledger is None

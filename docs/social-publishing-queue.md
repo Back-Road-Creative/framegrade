@@ -1008,7 +1008,9 @@ The GPU lock is tried once, never waited on: while a render holds it the request
 (`shared GPU lock busy`) and stays pending for the next hour, so `dispatch-queue` in the same
 tick is never delayed behind it (note 191).
 
-**Every day reel is also a YouTube Short**, whether or not `platforms` lists `"youtube"`: the
+**Every day reel goes to Facebook, Instagram and YouTube**, whatever `platforms` lists: a
+request naming fewer platforms is not narrowed (owner rule, 2026-11-30). It is a YouTube Short
+whether or not `platforms` lists `"youtube"`: the
 render is saved as `short_01.mp4` (the YouTube filename guard) and queued for YouTube beside the
 other platforms, unless it is landscape or longer than 180 s (the outcome line says
 `YouTube skipped: ...`). The Short's title is the caption's first line without hashtags (at most
@@ -1026,6 +1028,21 @@ closed once the reel is queued. `youtube_description` refuses a missing link. A 
 row for the same clip with a different plan) is recorded as `refused` for that request and never
 stops the requests after it. It has no clip GPS votes, so no final-text
 review applies; the drain's one-Short-per-hour rule may move it to the next free hour.
+
+**Every day reel shows the site and links its journal day, on every route.** `_default_renderer`
+burns `gomoveshift.com` (`ffmpeg_filters.WEBSITE_TEXT`) over the blurred render for the whole
+reel (`burn_site_text`): small (3.2% of the frame's short side), semi-transparent white with a
+dark edge, at the bottom right but 18% of the width in from the right edge, clear of the
+like/comment/share column Instagram Reels and YouTube Shorts draw there, and above the bottom
+220/1920 band they keep for the caption and progress bar (route-story's `SHORT_BOTTOM_SAFE_PX`).
+It is a second encode (CRF 18, audio copied, metadata stripped again), because redactcam's
+`apply_blur` takes no extra filter; the receipt's evidence records `site_text`. A direct enqueue
+that renders through `_default_renderer` gets it too. The journal day link is the reel's first
+comment on YouTube and Facebook (`JOURNAL_COMMENT_PLATFORMS`; links in Instagram comments are not
+clickable, so it gets none): the route passes `build_asset_sidecar(..., first_comment=...)`,
+which writes `first_comment_by_platform` on the record, `enqueue_from_plan` and
+`backfill_first_comment_text` use it in place of the full-drive link, and the existing comment
+drains post it once the reel is live. Nothing is commented by hand.
 
 **Drive access is a one-time read-only sign-in**: `day-reels authorize --folder-id <id>` runs
 `rclone authorize` with the `drive.readonly` scope through the pipeline's **own** Google OAuth

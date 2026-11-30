@@ -275,3 +275,11 @@ def test_a_missing_ledger_is_unavailable_not_an_empty_schedule(env, monkeypatch)
     section = snapshot._section(NOW, snapshot.RUNWAY_SOURCE, lambda: snapshot._runway(None))
     assert section["unavailable"] == f"FileNotFoundError: no file {env / 'absent.json'}"
     assert "queue_ends" not in section
+
+
+def test_machine_lists_jobs_sharing_the_gpu(env):
+    (env / "gpu.lock").write_text(json.dumps({"owner": "gomoveshift", "pid": 7, "acquired": NOW}))
+    (env / "gpu.lock.share-0").write_text(json.dumps({"owner": "gomoveshift", "pid": 9}))
+    (env / "gpu.lock.share-1").write_text("{}")
+    gpu = snapshot.build_snapshot(_config(env), now=NOW)["machine"]["gpu"]
+    assert gpu["pid"] == 7 and [s["pid"] for s in gpu["sharing"]] == [9]

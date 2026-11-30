@@ -1,6 +1,6 @@
 [project]
 name = "gomoveshift-video"
-version = "0.3.181"
+version = "0.3.192"
 description = "A media engine that grades video and photos, checks each finished file and builds route films from GPS tracks"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -82,13 +82,13 @@ dependencies = [
     "deface>=1.5.0",
     # Waypost (distribution name seo-manager) and gps-journey — former workspace
     # siblings, now public repos and the source of truth for that code. Pinned to
-    # a COMMIT (waypost main at #115's merge 12b57c5: title exploration and evidence on top of
+    # a COMMIT (waypost main at #120's merge 48e116f: an Irish county proof also backs its country, on top of
     # caption ranking; gps-journey
     # v0.2.0's tag commit): a tag can be moved, a SHA cannot, and a bare name either resolves to whatever copy
     # happens to be installed or 404s on PyPI. ci/siblings.txt pins the same
     # commits. Like the four libraries below, requirements.lock carries no entry
     # for them (an unnamed `git+` line is rejected by `uv pip install --constraint`).
-    "seo-manager @ git+https://github.com/Back-Road-Creative/waypost@7a6f21fe859684589fa076c83c95ddf0246b8ac5",
+    "seo-manager @ git+https://github.com/Back-Road-Creative/waypost@48e116f2c4ed9f73ee36a89aa19ef269489367e6",
     "gps-journey @ git+https://github.com/Back-Road-Creative/gps-journey@10f9f96ae2fdffdd7372fcb117a1c80ae72c1d35",
     # Extracted libraries — code that used to live in this tree and now ships as
     # standalone repos: sun-track (solar elevation + golden hour, GPX position at
@@ -117,7 +117,7 @@ dependencies = [
     # redactcam ≥0.2 ships onnxruntime only through its ``[cpu]``/``[gpu]``
     # extras, so the ``[gpu]`` extra keeps this project and redactcam asking for
     # the same onnxruntime wheel.
-    "redactcam[gpu] @ git+https://github.com/Back-Road-Creative/redactcam@143b3be11a8e564ac1ae4bd6dfd3090d8d2de464",
+    "redactcam[gpu] @ git+https://github.com/Back-Road-Creative/redactcam@0bcac0e960f16a6a60d95db4793d4690af72225d",
     # Windows has no IANA time-zone database; zoneinfo reads it from tzdata.
     "tzdata>=2024.1; sys_platform == \"win32\"",
 ]

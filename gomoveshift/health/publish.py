@@ -63,10 +63,10 @@ _BARE = ("--skip-upload", "--no-youtube-upload", "--youtube-upload", "--fresh", 
 
 
 def find_recipe(stages_root: Path, project: str) -> Optional[Path]:
-    """``<stages root>/<project>/<project>/_stages/resume.json`` (the layout ``health backlog``
-    stages), else any recipe one level under the project's stage root."""
-    root = Path(stages_root) / project
-    found = sorted(root.glob("*/_stages/resume.json")) + sorted(root.glob("_stages/resume.json"))
+    """The newest ``resume.json`` for ``project`` under the stages root or a root a run staged
+    in instead (``resume.drive_recipes``): a re-run staged inside WSL wins over the older copy
+    the stages root still holds."""
+    found = resume.drive_recipes(stages_root, project)
     return found[0] if found else None
 
 
@@ -142,7 +142,8 @@ def run_publish(
     recipe_path = find_recipe(stages_root, project)
     recipe = resume.read_recipe(recipe_path) if recipe_path else None
     if recipe is None:
-        return _refuse(res, f"no readable resume.json under {Path(stages_root) / project}")
+        where = ", ".join(str(r / project) for r in resume.recipe_roots(stages_root))
+        return _refuse(res, f"no readable resume.json under {where}")
     if clash := conflict_fn(jobs_dir, recipe_path, recipe):
         return _refuse(res, clash)
     # Phase D slices the recipe's --day-gpx too: a gone one takes the backlog row's, else refuses.

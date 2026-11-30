@@ -582,7 +582,7 @@ class FailedRelaunch:
 
     def _resumable(self, project: str) -> bool:
         """A readable recipe under the project's stages: ``health heal`` resumes it, not us."""
-        found = self.stages_root.glob(f"{project}/**/_stages/resume.json")
+        found = resume.drive_recipes(self.stages_root, project)
         return any(resume.read_recipe(p) is not None for p in found)
 
     def due(self, project: str) -> Optional[str]:
@@ -748,7 +748,7 @@ def _hold_recipes(stages_root: Path, project: str, reason: str, dry_run: bool) -
     """``no-auto-resume`` beside each of a given-up drive's unheld resume recipes, so ``health
     heal`` never re-resumes it on a later mirror SHA; the stage dirs held (dry run: would be)."""
     held = []
-    for recipe in sorted(Path(stages_root).glob(f"{project}/**/_stages/resume.json")):
+    for recipe in resume.drive_recipes(stages_root, project):
         if not is_held(recipe):
             if not dry_run:
                 (recipe.parent / HOLD_NAME).write_text(reason + "\n", encoding="utf-8")
@@ -836,7 +836,7 @@ def _version_retry(
     it may not (same version, no flag, no recipe, an unreadable installed version)."""
     if installed_version is None or code_root is None:
         return None
-    recipes = sorted(Path(stages_root).glob(f"{project}/**/_stages/resume.json"))
+    recipes = resume.drive_recipes(stages_root, project)
     recipe = resume.read_recipe(recipes[0]) if recipes else None
     if recipe is None or "--ost-system-review" not in recipe["argv"]:
         return None
@@ -957,7 +957,7 @@ def _resume_confirmed(res, project, stages_root, output_root, code_root, jobs_di
     row's, and a gone input with no replacement refuses (``heal.refresh_recipe``), as heal's own
     resume does."""
     lead = why or f"{project}: OST audit confirmed"
-    recipes = sorted(Path(stages_root).glob(f"{project}/**/_stages/resume.json"))
+    recipes = resume.drive_recipes(stages_root, project)
     if any(is_held(r) for r in recipes):
         return {**res, "reason": f"{lead}, but an operator hold ({HOLD_NAME}) keeps it where it is"}  # fmt: skip
     recipe = resume.read_recipe(recipes[0]) if recipes else None
@@ -1040,6 +1040,54 @@ def config_render_gate(config) -> Callable[[Path, Any], Optional[str]]:
     return gate
 
 
+#: The field ``health backlog`` appends to a ``mask_index_mismatch`` row (``mask_frame_gate``) when
+#: it re-renders that drive for it: one entry per renderer version, so a renderer that still
+#: miscounts is never asked again (#662).
+MASK_RERENDER_FIELD = "rerender_requested"
+
+
+def _mask_rerender_due(incidents_dir, region, rows, drives, renderer) -> Optional[Dict[str, Any]]:
+    """The first listed, unpublished ``failed`` or ``auditing`` drive of ``region`` with an open
+    ``mask_frame_count_mismatch`` day this renderer version has not been asked to re-render, else
+    None. ``mask_frame_count_unknown`` never qualifies (it fails closed, nothing to re-render
+    against), and neither does any day while the renderer version cannot be read."""
+    from ..publishing import mask_frame_gate as gate  # the gate imports health.store
+
+    if not renderer:
+        return None
+    listed = {r.project for r in rows if r.region == region}
+    cands = sorted(
+        d.project for d in drives
+        if d.region == region and d.status in ("failed", "auditing") and d.project in listed
+        and not _uploaded(d.output_dir)
+    )  # fmt: skip
+    if not cands:
+        return None
+    found, _bad = load_all(Path(incidents_dir))
+    for proj in cands:
+        due = [
+            r for r in found
+            if r.get("kind") == gate.KIND and r.get("drive") == proj and not r.get("resolved_at")
+            and r.get("reason") == gate.REASON_MISMATCH
+            and renderer not in {a.get("renderer_version") for a in r.get(MASK_RERENDER_FIELD) or []}
+        ]  # fmt: skip
+        if due:
+            days = sorted(str(r.get("day")) for r in due)
+            why = (f"{gate.REASON_MISMATCH} on {', '.join(days)}: re-render on renderer "
+                   f"{renderer} so the blur mask matches its source")  # fmt: skip
+            return {"project": proj, "days": days, "reason": why, "renderer": renderer, "rows": due}
+    return None
+
+
+def _record_mask_rerender(incidents_dir, due: Dict[str, Any], now: datetime) -> None:
+    at = utc_iso(now.timestamp())
+    for row in due["rows"]:
+        row.setdefault(MASK_RERENDER_FIELD, []).append(
+            {"renderer_version": due["renderer"], "at": at, "reason": due["reason"]}
+        )
+        write_row(Path(incidents_dir), row)
+
+
 def run_backlog(
     *,
     region: str,
@@ -1073,24 +1121,63 @@ def run_backlog(
     incidents_dir: Optional[Path] = None,
     stage_owners: Optional[Sequence[owners_mod.Owner]] = None,
     release_list: Optional[Path] = None,
+    queue_db: Optional[Path] = None,
     replace_scheduled: bool = False,
     live_status: Optional[replace_scheduled_mod.LiveStatus] = None,
     replace_store: Optional[Callable[[], Any]] = None,
+    ledger_live_projects: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
+    """``ledger_live_projects``: the ``known_projects`` whose content-ledger entries hold a video
+    id. An operator's ``--supersede`` relaunch of a row (``res["relaunch"]``) is not refused by its
+    own ledger entries when none of them is live (the automatic failed-row relaunch still is); ``None`` (not said) keeps every ledger project refusing."""
     res: Dict[str, Any] = {"region": region, "action": "noop", "skipped": []}
     if not dry_run and not lease_acquire():
         return {**res, "reason": f"lease {LEASE_NAME} is held by another launch"}
     try:
-        out = _run(res, region, rows, drives, free_slots, known_projects, stages_root,
-                    output_root, sources_root, code_root, jobs_dir, mirror_sha, now, dry_run,
-                    preflight, render_gate, launcher, register, retire, disk,
-                    installed_version, latest_version, supersede, publish, horizon_h,
-                    failed_relaunch,
-                    {"live": live_status, "now": now, "plan": None} if replace_scheduled else None,
-                    replace_store, pinned_version)  # fmt: skip
+
+        def tick(sup, dry, auto=False):
+            return _run(copy.deepcopy(res), region, rows, drives, free_slots, known_projects, stages_root,
+                        output_root, sources_root, code_root, jobs_dir, mirror_sha, now, dry,
+                        preflight, render_gate, launcher, register, retire, disk,
+                        installed_version, latest_version, sup, publish, horizon_h,
+                        failed_relaunch,
+                        {"live": live_status, "now": now, "plan": None} if replace_scheduled else None,
+                        replace_store, pinned_version, ledger_live_projects, auto_supersede=auto)  # fmt: skip
+
+        mask = None
+        if supersede is None and incidents_dir is not None and publish is not None:
+            # #662: a day whose blur mask miscounts its source is re-rendered by the tick itself,
+            # through the supersede path, once per drive-day per renderer version. A dry pass
+            # decides first, so a re-render the supersede refuses leaves the tick as it was.
+            python = Path(retry_policy.service_python(Path(code_root) / SERVICE_DIR))
+            mask = _mask_rerender_due(
+                incidents_dir, region, rows, drives, installed_version(python)
+            )
+        out = None
+        if mask is not None:
+            info = {
+                "project": mask["project"],
+                "days": mask["days"],
+                "renderer_version": mask["renderer"],
+            }
+            sup = (mask["project"], mask["reason"])
+            probe = tick(sup, True, auto=True)
+            if probe.get("action") == "would_launch" and probe.get("project") == mask["project"]:
+                out = probe if dry_run else tick(sup, False, auto=True)
+                launched = out.get("action") == "launched" and out.get("project") == mask["project"]
+                if launched and not dry_run:
+                    _record_mask_rerender(incidents_dir, mask, now)
+                if out.get("action") not in ("launched", "would_launch"):
+                    info["refused"], out = str(out.get("reason")), None
+            else:
+                info["refused"] = str(probe.get("reason"))
+        if out is None:
+            out = tick(supersede, dry_run)
+        if mask is not None:
+            out["mask_rerender"] = info
         if stage_owners is not None:
             out["stage_roots"] = _stage_roots(
-                stages_root, rows, drives, stage_owners, release_list, now, dry_run
+                stages_root, rows, drives, stage_owners, release_list, now, dry_run, queue_db
             )
         if incidents_dir is not None:
             _storage_incident(Path(incidents_dir), region, out, now, dry_run)
@@ -1100,18 +1187,31 @@ def run_backlog(
             lease_release()
 
 
-def _stage_roots(stages_root, rows, drives, owners, release_list, now, dry_run) -> Dict[str, Any]:
+def _stage_roots(
+    stages_root, rows, drives, owners, release_list, now, dry_run, queue_db=None
+) -> Dict[str, Any]:
     """Owner-record upkeep for stage roots no manifest row owns: the expired records' roots are
     appended to the host-cleanup release list (a dry run only names them), and every root with
-    neither a row, a store drive nor an owner record is reported."""
+    neither a row, a store drive nor an owner record is reported. With ``queue_db``, a root that
+    ``owners_mod.remeasure_holds`` holds is never listed (``held``); an unreadable queue lists
+    none."""
     today = now.astimezone(timezone.utc).date()
     known = {r.project for r in rows} | {d.project for d in drives}
     due = [o for o in owners_mod.expired(owners, today) if (Path(stages_root) / o.name).is_dir()]
+    held: List[str] = []
+    if queue_db is not None and due:
+        try:
+            holds = owners_mod.remeasure_holds(Path(queue_db))
+        except Exception as exc:  # noqa: BLE001 -- cannot tell what the queue needs: keep all
+            holds = {o.name: [f"social queue unreadable: {type(exc).__name__}: {exc}"] for o in due}
+        held = [o.name for o in due if o.name in holds]
+        due = [o for o in due if o.name not in holds]
     listed = [o.name for o in due]
     if release_list is not None and not dry_run:
         listed = owners_mod.list_for_release(Path(release_list), due, today)
     return {
         "listed": listed,
+        "held": held,
         "unowned": owners_mod.unowned_roots(Path(stages_root), known, owners),
     }
 
@@ -1144,7 +1244,7 @@ def _run(res, region, rows, drives, free_slots, known, stages_root, output_root,
          code_root, jobs_dir, mirror_sha, now, dry_run, preflight, render_gate,
          launcher, register, retire, disk, installed_version, latest_version, supersede, publish,
          horizon_h, failed_relaunch=None, replace=None, replace_store=None,
-         pinned_version=default_pinned_version):  # fmt: skip
+         pinned_version=default_pinned_version, ledger_live=None, auto_supersede=False):  # fmt: skip
     published = [d.project for d in drives if d.region == region and _uploaded(d.output_dir)]
     if published:
         res["published"] = published
@@ -1190,7 +1290,7 @@ def _run(res, region, rows, drives, free_slots, known, stages_root, output_root,
                 continue
             refused = {"project": proj, "reason": done["reason"]}
             res.setdefault("publish_refusals", []).append(refused)
-    relaunch, auto = None, False
+    relaunch, auto = None, auto_supersede  # an automatic supersede launches only its own row
     if target_refused is not None:
         # superseding a ``failed`` row whose publish retry is refused (2026-11-27, Kerry-to-Cork's
         # mask gate asked for a re-render the store row refused): its run is set aside and the
@@ -1329,6 +1429,13 @@ def _run(res, region, rows, drives, free_slots, known, stages_root, output_root,
             reopen = True  # needs a replace plan: checked once the plan is known
             cand_status = {k: v for k, v in status.items() if k != cand.project}
             cand_known = known - {cand.project, cand.project.strip().lower()}
+        elif own and cand.project == relaunch and not auto and ledger_live is not None:
+            # an operator's relaunch re-renders the row's own run: its own ledger entries with no video id
+            # (a failed publish's Shorts placeholders, Kerry-to-Cork 2026-11-27) are rewritten by
+            # the new run, never duplicated; one that holds a video id is live and still refuses
+            names = {cand.project, cand.project.strip().lower()}
+            if not names & set(ledger_live):
+                cand_known = known - names
         why = _skip_reason(cand, cand_status, cand_known, mine_staged, stages_root, own_ok=own)
         if why is None:
             # the drive's own pre-ingest refusal, asked before anything is moved, launched or
@@ -1467,7 +1574,7 @@ def _run(res, region, rows, drives, free_slots, known, stages_root, output_root,
             output_dir=str(out_dir), mirror_sha=mirror_sha, lf_mode=row.lf_mode,
             ingest_mode=row.ingest_mode,
         )  # fmt: skip
-    if auto:
+    if auto and not auto_supersede:  # the mask re-render is recorded on its own incident
         failed_relaunch.record_launch(row.project, res["relaunch"])
     return {**res, "action": "launched", "reason": f"{row.project} for {res['slot']}"}
 
@@ -1544,8 +1651,10 @@ def default_preflight(source_dir, output_dir, *, staging_dir, ingest_mode, pytho
 
 
 def load_inputs(config: Any, region: str, ledger_path: Optional[Path], now: datetime):
-    """``(region, rows, drives, free_slots, known_projects, register)`` from the live stores:
-    the manifest, ``schedule.sqlite3``, ``build_schedule_report`` and the content ledger."""
+    """``(region, rows, drives, free_slots, known_projects, register, ledger_live_projects)``
+    from the live stores: the manifest, ``schedule.sqlite3``, ``build_schedule_report`` and the
+    content ledger (``ledger_live_projects``: the known projects with an entry holding a video
+    id)."""
     from seo_manager.core.profile import canon_region
     from seo_manager.scheduling import backlog
     from seo_manager.scheduling.store import ScheduleStore
@@ -1565,8 +1674,9 @@ def load_inputs(config: Any, region: str, ledger_path: Optional[Path], now: date
     report = build_schedule_report(ledger, config, after=now)
     slots = report_slots(report, region)
     known = {(e.project_name or "").strip().lower() for e in ledger.entries} - {""}
+    live = {(e.project_name or "").strip().lower() for e in ledger.entries if e.video_id} - {""}
     rows = backlog.load(drive_backlog_path())
-    return region, rows, drives, slots, known, register
+    return region, rows, drives, slots, known, register, live
 
 
 def render_horizon_h(config: Any) -> int:

@@ -5,6 +5,112 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.192] - 2026-11-30
+
+### Changed
+
+- The used-media ledger now also counts a second shot of an already-posted scene as used (within 16 pHash bits and 60 s of capture time, the day's own look-alike rule); `used-media add --originals` gives posted copies their camera time for backfills.
+
+## [0.3.191] - 2026-11-30
+
+### Changed
+
+- The outbound-host inventory now ships in the package as `gomoveshift.egress_inventory`, so the staging service reads the same table framegrade checks instead of a hand-kept copy that fell behind and failed the 0.3.189 repin.
+- A job that finds another render holding the GPU lock now runs beside it instead of waiting for
+  the whole card: it takes a share slot (`gpu.lock.share-N`, `GMS_GPU_SHARE_SLOTS`, default 1)
+  when nvidia-smi reports at least `GMS_GPU_SHARE_MIN_FREE_MIB` (default 3072) MiB free. The
+  render keeps its lock and gets the whole card back when the sharer finishes. A foreign holder
+  (local inference) is never shared, and with no slot or too little VRAM the job queues as
+  before. `status` lists the sharers under `machine.gpu.sharing`.
+
+### Fixed
+
+- Instagram: when every upload try in a pass fails with Meta's `ProcessingFailedError` (Meta's own processing timing out at ~33 s, not a fault in the file), the delivery is retried on a later pass on fresh containers instead of failing for good. The row lets go of its abandoned container first, so the next pass never resumes one stuck `IN_PROGRESS`. The upload error no longer claims the container "has no bytes".
+
+## [0.3.190] - 2026-11-30
+
+### Added
+
+- Used-photo ledger: `gomoveshift journal-day` now leaves out any photo already used in another post and records the day's picks, matched by pHash so a posted 2048 px copy still matches its camera original. `gomoveshift used-media add|check|forget|list` backfills posted folders, checks a folder before a recap, and drops a use that never went out.
+
+## [0.3.189] - 2026-11-30
+
+### Fixed
+
+- The hourly backlog now publishes, heals and holds a drive from its newest `resume.json` under the stages root or the cache home. Before, a re-run staged inside WSL with `GMS_INTERMEDIATE_DIR` because C: was short was invisible to it, and the publish retry refused the old `/mnt/c` copy as stale (issue 697). A refusal now names every root it searched.
+- The cleanliness check's maintenance test now compares a PR against its merge base, so a PR that is only behind a `tools/` or `ci/` change on main no longer waits on an enforcement approval it never asked for.
+- A run that uploads nothing to YouTube (for example an audit-only re-measure with `--skip-upload --no-youtube-upload`) is no longer stopped in Phase B/C or Phase D because its long-form title exactly matches the same drive's own live video. No duplicate can reach the channel, so the title is kept. A run that does upload, an unknown owner, or another drive's video is handled as before.
+
+## [0.3.188] - 2026-11-30
+
+### Added
+
+- `FacebookPhotoSetDelivery`: one Facebook Page post with 2 to 10 approved photos (a journal day's gallery). Photos upload unpublished, then one `{page}/feed` write attaches them; every write is checkpointed first and a lost answer holds the delivery instead of posting again. New client calls `create_feed_post` and `read_feed_post`. Unwired: the media bridge injects it. See `docs/facebook-page-photo-set-delivery.md`.
+- `gomoveshift journal-day`: builds a journal day from a photos folder and the owner's notes. Free steps rank the photos (sharpness, exposure, colour), drop look-alikes and match GPS to the places the notes name; one Claude Haiku call (`--ai claude-cli`, the default, on the machine's Claude plan; `--ai api`; or `--ai none`) tidies the notes and places the photos; deterministic checks refuse added numbers or names, a missing unit or a face photo. Writes the "Day N post picks" folder, captions, a review page and an optional day-reel request for Facebook, Instagram and YouTube. Dry run by default; `--apply` saves the day to the website through the signed journal API. See `docs/journal-day.md`.
+
+### Fixed
+
+- A project's stages are kept while a queued YouTube Short of it may still need a route re-measure (its route record has no `bins`, or its sidecar cannot be read): the expired owner-record release listing skips that root, and `gomoveshift cleanup` keeps its `gps_points_<date>.json` / `shorts_ost_audit_<date>.json` and never removes it as abandoned. An unreadable queue releases nothing. Before, Early Clonakilty's queued Shorts lost those files on 2026-11-22 and were refused at every tick with no alert.
+- `health check` rule 17 files one `queued_short_stages_gone` incident per project whose queued Short needs a re-measure while those files are already gone, saying to re-render the footage audit-only into a separate stage root, since a supersede refuses once uploads exist.
+- Waypost is pinned to waypost#120's merge (48e116f). A final text naming a coastal Irish county and its country ("County Cork, Ireland") now passes when the county's boundary proof holds, instead of being refused as `boundary_proof_invalid`. This was holding Galley Head's publish.
+- The Windows release build no longer refuses `gomoveshift/tracking/data/facebook_caption_edits.json`, the public reel id list the app reads, which had failed every release since at least v0.3.157. A test now audits the real shipped tree, and any other file in a private-looking folder is still refused.
+
+## [0.3.187] - 2026-11-30
+
+### Fixed
+
+- A Facebook or Instagram reel upload that keeps making progress is no longer cut off with "The write operation timed out". The whole video went out in one write that had to finish within the 10 s connect bound, so a reel on a slower uplink failed with the error deliveries 384 (2026-11-22) and 374 (2026-11-27) recorded. The bytes now go out in 16 KB blocks, and each block gets the full bound.
+- An Instagram upload that fails on every fresh container now records every try's error, not only the last one.
+- `health backlog --supersede` relaunching a drive's own `failed` or `auditing` row is no longer refused "in the content ledger" when the drive's ledger entries hold no video id (Shorts placeholders a failed publish left behind). An entry with a video id still refuses, every other ledger row is still skipped, and the automatic failed-row relaunch still never takes a ledger row.
+- A resumed Phase D whose long-form title exactly matches another drive's live video now gets the recording date in its title, as a fresh run does, instead of refusing every retry. The resumed run reloads the long-form recording dates with text keys, and the lookup by the long-form's number found none.
+
+## [0.3.186] - 2026-11-27
+
+### Fixed
+
+- `--fresh` no longer deletes the prior run's plan, checkpoint and OST confirmations before pre-flight has accepted the run. A run that pre-flight refuses (for example for staging disk space) now leaves them in place; a run that passes still clears them before any phase reads them.
+
+## [0.3.185] - 2026-11-27
+
+### Fixed
+
+- A drive resumed after a boundary-proof fix kept the route record its first run
+  built, so Galley Head (2025-09-20) kept a record with no County Cork proof and its
+  part 1 upload was refused nine times (`region_gaps`, `place_dropped`). Phase B+C's
+  code version is now 5, so a resume rebuilds the route record and the coastal
+  county proof from 0.3.182 applies. A test now refuses a boundary-proof version
+  change that doesn't also bump the phase B+C version.
+
+## [0.3.184] - 2026-11-27
+
+### Added
+
+- Every day reel shows `gomoveshift.com` small at the bottom right for the whole reel, clear of the Instagram and YouTube button column. It is burned in by the day reel renderer, so the Drive requests and any direct enqueue both get it. The Day 12 reels went out without it.
+- Every day reel gets its journal day link as the first comment on YouTube and Facebook. The route writes it on the sidecar record (`first_comment_by_platform`), and the queue's existing comment step posts it. Instagram gets no comment, because links there are not clickable. Before, a day reel had no full drive to link, so it got no first comment at all.
+
+### Fixed
+
+- The privacy blur no longer blurs signs, logos and lettering that the plate
+  model boxes at plate shape and size (a SPAR logo on a fuel sign, a yield sign).
+  A plate now blurs only once its center sits inside a vehicle box, from the
+  vehicle model at `blur_plate_vehicle_conf` (0.6) or a tracked vehicle. Set it
+  to 0 to blur every plate box as before. redactcam is pinned to the commit
+  that adds `plate_vehicle_conf`. Renders and cached masks made before this keep
+  the old blur until they are re-rendered.
+
+## [0.3.183] - 2026-11-27
+
+### Fixed
+
+- The Instagram rendition is capped at 1080x1920 and 30 fps, a master over that frame is transcoded whatever its bitrate, and a cached rendition over it is rebuilt. A 2160x3840 60 fps day reel kept its frame in the rendition (tagged H.264 level 4.1, over Meta's 1920 px width), and on 2026-11-26 and 2026-11-27 both of its Instagram posts failed: a container stuck `IN_PROGRESS`, then `ProcessingFailedError`.
+- `health backlog` now re-renders a drive whose blur mask was built on another frame count than its source (`mask_frame_count_mismatch`), once per drive-day per renderer version, recorded as `rerender_requested` on the gate's incident row. A count that cannot be read (`mask_frame_count_unknown`) is still never re-rendered, and a re-render the supersede refuses leaves the tick as it was. Before, a mismatched day stood refused every tick until a person superseded it (Kerry-to-Cork, 2026-11-27, #662).
+
+## [0.3.182] - 2026-11-27
+
+### Fixed
+
+- An Irish county's boundary proof measures the route's reach against every other county on the Tailte map instead of the county's own edge, which ends at the shore, so a coastal drive such as Galley Head is no longer refused as a "possible boundary crossing" into the sea. Counties on the Northern Ireland border keep the full-boundary test, because the map has no Northern Ireland polygon. A refused proof's reason is now kept in the route record's `boundary_notes`. Waypost (`seo-manager`) is pinned to 7a6f21f (waypost#119) for proof version `tiger2026-tailte2026-bounded-v3`.
+
 ## [0.3.181] - 2026-11-27
 
 ### Fixed
@@ -2039,7 +2145,18 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.181...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.192...HEAD
+[0.3.192]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.191...v0.3.192
+[0.3.191]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.190...v0.3.191
+[0.3.190]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.189...v0.3.190
+[0.3.189]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.188...v0.3.189
+[0.3.188]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.187...v0.3.188
+[0.3.187]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.186...v0.3.187
+[0.3.186]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.185...v0.3.186
+[0.3.185]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.184...v0.3.185
+[0.3.184]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.183...v0.3.184
+[0.3.183]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.182...v0.3.183
+[0.3.182]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.181...v0.3.182
 [0.3.181]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.180...v0.3.181
 [0.3.180]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.179...v0.3.180
 [0.3.179]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.178...v0.3.179

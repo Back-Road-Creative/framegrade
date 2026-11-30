@@ -189,6 +189,15 @@ def test_instagram_retryable_error_stays_retryable(conn):
         handler(_row(conn, "instagram"))
 
 
+def test_instagram_upload_timeout_stays_retryable(conn):
+    from gomoveshift.publishing.instagram_adapter import InstagramUploadTimeoutError
+
+    adapter = _FakeAdapter(to_raise=InstagramUploadTimeoutError("ProcessingFailedError x3"))
+    handler = make_instagram_handler(adapter, conn, lambda p, i: _record(), _loader())
+    with pytest.raises(InstagramUploadTimeoutError):
+        handler(_row(conn, "instagram"))
+
+
 def test_instagram_publishing_limit_error_stays_retryable(conn):
     adapter = _FakeAdapter(to_raise=InstagramPublishingLimitError("100/100 used"))
     handler = make_instagram_handler(adapter, conn, lambda p, i: _record(), _loader())

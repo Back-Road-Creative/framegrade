@@ -140,3 +140,121 @@ def test_drive_orchestrator_run_takes_the_gpu_lock(tmp_path, monkeypatch):
     # A GPU lock that cannot be taken must roll the run locks back, or every
     # later run on this project dir refuses against a lock nobody holds.
     assert not list(tmp_path.rglob("*.lock")), "run locks leaked on the failure path"
+
+
+def _held_by(path, owner):
+    """Hold ``path`` from a second open file, as another process would."""
+    import fcntl
+
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.write(fd, json.dumps({"owner": owner, "pid": 4242}).encode())
+    return fd
+
+
+def _drop(fd):
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)
+
+
+@pytest.fixture
+def vram(monkeypatch):
+    """Free VRAM (MiB) the share check reads; ``None`` = nvidia-smi failed."""
+    from gomoveshift.pipeline import orchestrator_lock as ol
+
+    box = {"free": 6000}
+    monkeypatch.setattr(ol, "_vram_free_mib", lambda: box["free"])
+    monkeypatch.delenv("GMS_GPU_SHARE_SLOTS", raising=False)
+    monkeypatch.delenv("GMS_GPU_SHARE_MIN_FREE_MIB", raising=False)
+    return box
+
+
+def test_a_job_shares_the_gpu_with_a_render_instead_of_waiting(tmp_path, vram):
+    path = tmp_path / "gpu.lock"
+    render = _held_by(path, GPU_LOCK_OWNER)
+    try:
+        fd, held = acquire_gpu_lock(wait_s=0, path=path)
+        assert held == tmp_path / "gpu.lock.share-0"
+        holder = json.loads(held.read_text())
+        assert (holder["owner"], holder["pid"], holder["shares"]) == (
+            GPU_LOCK_OWNER, os.getpid(), "gpu.lock"
+        )  # fmt: skip
+        assert json.loads(path.read_text())["pid"] == 4242, "the render's lock is untouched"
+        release_gpu_lock(fd, held)
+        assert json.loads(held.read_text()) == {}
+    finally:
+        _drop(render)
+
+
+@pytest.mark.parametrize("free", [1000, None])
+def test_no_share_without_enough_free_vram(tmp_path, vram, free):
+    vram["free"] = free
+    path = tmp_path / "gpu.lock"
+    render = _held_by(path, GPU_LOCK_OWNER)
+    try:
+        with pytest.raises(GpuLockBusyError):
+            acquire_gpu_lock(wait_s=0, path=path)
+    finally:
+        _drop(render)
+
+
+def test_never_shares_with_a_foreign_holder(tmp_path, vram):
+    path = tmp_path / "gpu.lock"
+    other = _held_by(path, "other-process")
+    try:
+        with pytest.raises(GpuLockBusyError, match="other-process"):
+            acquire_gpu_lock(wait_s=0, path=path)
+    finally:
+        _drop(other)
+
+
+def test_share_slots_cap_how_many_jobs_join_a_render(tmp_path, vram, monkeypatch):
+    path = tmp_path / "gpu.lock"
+    render = _held_by(path, GPU_LOCK_OWNER)
+    sharer = _held_by(tmp_path / "gpu.lock.share-0", GPU_LOCK_OWNER)
+    try:
+        with pytest.raises(GpuLockBusyError):
+            acquire_gpu_lock(wait_s=0, path=path)
+        monkeypatch.setenv("GMS_GPU_SHARE_SLOTS", "2")
+        fd, held = acquire_gpu_lock(wait_s=0, path=path)
+        assert held == tmp_path / "gpu.lock.share-1"
+        release_gpu_lock(fd, held)
+    finally:
+        _drop(sharer)
+        _drop(render)
+
+
+def test_zero_share_slots_keeps_the_whole_gpu_lock(tmp_path, vram, monkeypatch):
+    monkeypatch.setenv("GMS_GPU_SHARE_SLOTS", "0")
+    path = tmp_path / "gpu.lock"
+    render = _held_by(path, GPU_LOCK_OWNER)
+    try:
+        with pytest.raises(GpuLockBusyError):
+            acquire_gpu_lock(wait_s=0, path=path)
+    finally:
+        _drop(render)
+
+
+def test_a_free_gpu_is_taken_whole_not_shared(tmp_path, vram):
+    path = tmp_path / "gpu.lock"
+    fd, held = acquire_gpu_lock(wait_s=0, path=path)
+    assert held == path
+    release_gpu_lock(fd, held)
+
+
+def test_vram_free_reads_nvidia_smi_and_fails_closed(monkeypatch):
+    from types import SimpleNamespace
+
+    from gomoveshift.pipeline import orchestrator_lock as ol
+
+    monkeypatch.setattr(ol.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        returncode=0, stdout="4938\n"))  # fmt: skip
+    assert ol._vram_free_mib() == 4938
+
+    def boom(*a, **k):
+        raise FileNotFoundError("nvidia-smi")
+
+    monkeypatch.setattr(ol.subprocess, "run", boom)
+    assert ol._vram_free_mib() is None

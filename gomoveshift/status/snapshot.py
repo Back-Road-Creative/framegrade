@@ -276,12 +276,21 @@ def _gpu() -> Dict[str, Any]:
             raise ValueError("holder is not an object")
     except (OSError, ValueError) as exc:
         return {"source": str(path), "unavailable": f"{type(exc).__name__}: {exc}"}
+    sharing = []
+    for slot in sorted(path.parent.glob(f"{path.name}.share-*")):
+        try:
+            sharer = json.loads(slot.read_text(encoding="utf-8") or "{}")
+        except (OSError, ValueError):
+            continue
+        if isinstance(sharer, dict) and sharer.get("owner"):
+            sharing.append({k: sharer.get(k) for k in ("owner", "pid", "acquired")})
     return {
         "source": str(path),
         "held": bool(holder.get("owner")),
         "owner": holder.get("owner"),
         "pid": holder.get("pid"),
         "acquired": holder.get("acquired"),
+        "sharing": sharing,
     }
 
 

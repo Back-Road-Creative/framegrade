@@ -1552,3 +1552,12 @@ def _drive_started_by_backlog(monkeypatch):
 def isolate_health_incidents_dir(tmp_path, monkeypatch):
     """``drain_queue`` writes a held-past-slot incident; never into the real incidents dir."""
     monkeypatch.setenv("GMS_HEALTH_INCIDENTS_DIR", str(tmp_path / "health-incidents"))
+
+
+@pytest.fixture(autouse=True)
+def no_gpu_sharing(monkeypatch):
+    """A job joining a render's GPU reads the real card's free VRAM through nvidia-smi, so a
+    host with a free GPU would turn every "a render holds the lock" test into a share. Off for
+    every test (the whole-GPU lock alone, the behaviour those tests pin); ``test_gpu_lock.py``'s
+    ``vram`` fixture turns it back on with a fake VRAM reading."""
+    monkeypatch.setenv("GMS_GPU_SHARE_SLOTS", "0")
