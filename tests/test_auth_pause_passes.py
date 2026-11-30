@@ -321,6 +321,9 @@ _NO_PLATFORM_CALL = {
     "publishing/anti_spam_gate.py:recent_text_entries": "local plan sidecars",
     "publishing/anti_spam_gate.py:queued_youtube_records": "local plan sidecars",
     "publishing/dispatch.py:drain_queue": "every handler is wrapped in _pause_on_auth",
+    "publishing/instagram_photo_delivery.py:_check_urls": (
+        "reads the public photo URLs with no token; every Instagram call is outside it"
+    ),
     "publishing/plan_bracket_sync.py:sync_bracket_short_text": "the local text generator",
     "publishing/queue_repair.py:repair_queued_shorts": "local plans and the geocoder",
     "publishing/queue_short_text.py:_generate": "the local text generator",
