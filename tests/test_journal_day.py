@@ -483,6 +483,74 @@ def test_ledger_matches_a_posted_copy_of_the_original(tmp_path):
         assert led.match(ph.measure(original).phash, ignore_use="journal:t/day-1") is None
 
 
+def _second_shot(path: Path, scene: np.ndarray, taken: datetime) -> Path:
+    """The same scene reframed a little: 8 bits from the original, so not a
+    near-identical copy (5 bits) but within the second-shot rule (16 bits)."""
+    return _save(path, np.ascontiguousarray(scene[:, 80:]), taken)
+
+
+def test_ledger_counts_a_second_shot_of_a_used_scene_as_used(tmp_path):
+    from gomoveshift.journal_day import used_media as um
+
+    t0 = datetime(2026, 11, 20, 12, 0)
+    scene = _scene(1, size=(1600, 1200))
+    first = ph.measure(_save(tmp_path / "a.jpg", scene, t0))
+    with um.UsedMedia(tmp_path / "used.sqlite") as led:
+        led.record(first.phash, "journal:t/day-5", "a.jpg", first.taken)
+        soon = ph.measure(_second_shot(tmp_path / "b.jpg", scene, t0 + timedelta(seconds=20)))
+        bits = ph.hamming(first.phash, soon.phash)
+        assert um.MATCH_BITS < bits <= um.BURST_BITS  # bytes and hash both differ
+        assert led.match(soon.phash, soon.taken).use == "journal:t/day-5"
+        assert led.match(soon.phash, t0 + timedelta(minutes=10)) is None  # not the same moment
+        assert led.match(soon.phash) is None  # no time, no second-shot rule
+        assert led.uses()[0].taken == t0
+
+
+def test_backfill_from_a_posted_folder_takes_times_from_the_originals(tmp_path):
+    from gomoveshift.cli.handlers.journal_day import cmd_used_media
+    from gomoveshift.journal_day import used_media as um
+
+    t0 = datetime(2026, 11, 20, 12, 0)
+    scene = _scene(1, size=(1600, 1200))
+    originals, posted = tmp_path / "camera", tmp_path / "Day 5 post picks"
+    originals.mkdir()
+    posted.mkdir()
+    _save(originals / "IMG_1.jpg", scene, t0)
+    _save(originals / "IMG_2.jpg", _scene(2, size=(1600, 1200)), t0 + timedelta(hours=1))
+    ph.export_jpeg(originals / "IMG_1.jpg", posted / "01.jpg", 800)  # no EXIF
+    _save(posted / "02.jpg", _scene(9))  # no original: kept, but without a time
+    led = tmp_path / "used.sqlite"
+    args = SimpleNamespace(
+        action="add", folder=posted, use="journal:t/day-5", ledger=led, originals=originals
+    )
+    assert cmd_used_media(args) == 0
+    with um.UsedMedia(led) as ledger:
+        times = {Path(u.source).name: u.taken for u in ledger.uses()}
+        assert times == {"01.jpg": t0, "02.jpg": None}
+        soon = ph.measure(_second_shot(tmp_path / "b.jpg", scene, t0 + timedelta(seconds=30)))
+        assert ledger.match(soon.phash, soon.taken).use == "journal:t/day-5"
+
+
+def test_a_version_1_ledger_is_upgraded_in_place(tmp_path):
+    import sqlite3
+
+    from gomoveshift.journal_day import used_media as um
+
+    db = tmp_path / "used.sqlite"
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE used_media (phash TEXT NOT NULL, use TEXT NOT NULL, "
+        "source TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY (phash, use))"
+    )
+    con.execute("INSERT INTO used_media VALUES ('00000000000000ff', 'journal:t/day-1', 'x', 't')")
+    con.execute("PRAGMA user_version = 1")
+    con.commit()
+    con.close()
+    with um.UsedMedia(db) as led:
+        assert [(u.phash, u.taken) for u in led.uses()] == [(0xFF, None)]
+        assert led.db.execute("PRAGMA user_version").fetchone()[0] == um.SCHEMA_VERSION
+
+
 def test_ledger_refuses_a_newer_schema(tmp_path):
     import sqlite3
 

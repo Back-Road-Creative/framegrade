@@ -220,7 +220,7 @@ def run(
             ph.export_jpeg(by_id[pid].path, target, PUBLISH_DIM)
             _crop_4_3(target, insta / target.name)
             if used is not None:
-                used.record(by_id[pid].phash, use, str(by_id[pid].path))
+                used.record(by_id[pid].phash, use, str(by_id[pid].path), by_id[pid].taken)
         (picks / "post.txt").write_text(post_text(draft, numbering), encoding="utf-8")
         (out / "captions.json").write_text(
             json.dumps(caps, indent=2, ensure_ascii=False), encoding="utf-8"

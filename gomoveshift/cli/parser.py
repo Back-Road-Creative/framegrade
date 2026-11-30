@@ -1716,6 +1716,13 @@ def _add_used_media_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--ledger", type=Path, default=None, help="Ledger file (default as journal-day)."
     )
+    p.add_argument(
+        "--originals",
+        type=Path,
+        default=None,
+        help="add: the day's camera folder, so posted copies (no EXIF) keep their "
+        "capture time and later picks also skip second shots of the same scene.",
+    )
 
 
 def _add_dispatch_queue_parser(subparsers: argparse._SubParsersAction) -> None:
