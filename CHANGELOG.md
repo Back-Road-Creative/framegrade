@@ -16,6 +16,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The enforcement maintenance approval is asked once per change. Marking a PR ready, editing its title or reopening it no longer asks again when a reviewer already approved that exact head; a new push still asks.
 - No route can queue a reel to fewer than Facebook, Instagram and YouTube: building any reel's bundle (day-reels, `enqueue-asset`) refuses a vertical or square video of 180 s or less whose platforms leave one out, and a day reel YouTube would not take as a Short is refused instead of being queued without YouTube.
 
 ### Fixed
@@ -23,6 +24,7 @@ All notable changes to this project are recorded here. The format follows
 - A YouTube or Drive upload chunk that runs past its timeout is now stopped before the upload retries. Before, the timed-out chunk was left sending in the background, and the retry sent the same chunk again beside it on the same connection. If the chunk cannot be stopped, the upload fails instead of retrying beside it.
 - YouTube and Drive uploads now send 8 MB chunks, down from 256 MB. The 60 s socket timeout bounds a chunk's whole send, so a 256 MB chunk needed about 36 Mbit/s of uplink or it timed out on every retry. An 8 MB chunk needs about 1.1 Mbit/s.
 - The backlog's publish gate wrote its blur-mask rows under the code checkout (the staging mirror), not the tick's `--data-root`, so the backlog never saw them and never re-rendered Kerry-to-Cork or Old Head to Courtmacsherry. `health publish` and the backlog republish now write them into the tick's own incidents dir, where the re-render reads them.
+- 200-megapixel phone photos open again. Pillow's default size guard refused them, so journal-day photo picks and the used-photo ledger skipped those originals. The package now allows up to 210 MP without a warning; anything past 420 MP is still refused.
 - A passed audit whose checkpoint went stale under new code (Old Head to Courtmacsherry after 0.3.185) was refused by `health publish` on every hourly tick with "re-audit it (health heal)", but heal only re-audits drives that have a `drive_failed` row and this one had none, so nothing ever re-audited it. The refusal now files that row itself (`drive_failed:<drive>:recipe`), and the next hourly heal re-audits the drive.
 
 ## [0.3.193] - 2026-11-30
