@@ -8,6 +8,7 @@ See ``docs/facebook-page-photo-client.md`` for the approval/integration boundary
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass
 from typing import Any, Mapping, TypeGuard
@@ -111,6 +112,61 @@ class PhotoCommentAuthBlockedError(PhotoCommentUnknownError):
 
     queue_state = "auth_blocked"  # what ``queue.is_auth_blocked`` reads
 
+
+@dataclass(frozen=True, slots=True)
+class FeedPostReceipt:
+    """Creation response for one multi-photo Page post: not publication proof."""
+
+    post_id: str
+    page_id: str
+    photo_ids: tuple[str, ...]
+    requested_version: str
+    response_version: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class FeedPostStatus:
+    """One read of the post: its id, owner and publication flag."""
+
+    post_id: str
+    page_id: str
+    is_published: bool
+
+
+class FeedPostUnknownError(Exception):
+    """The multi-photo post write was attempted with no trustworthy receipt.
+
+    Like ``PhotoUploadUnknownError`` this never authorizes another POST and
+    carries nothing from the response, request, token or message.
+    """
+
+    def __init__(self, page_id: str):
+        super().__init__("Facebook multi-photo post unconfirmed; hold the recorded attempt")
+        self.page_id = page_id
+        self.post_id = None
+
+
+class FeedPostAuthBlockedError(FeedPostUnknownError):
+    """The post write was refused for the Page token itself; still unconfirmed."""
+
+    queue_state = "auth_blocked"  # what ``queue.is_auth_blocked`` reads
+
+
+class FeedPostReadbackUnknownError(Exception):
+    """The post's status is unconfirmed; keep its id and repeat only reads."""
+
+    def __init__(self, page_id: str, post_id: str):
+        super().__init__("Facebook multi-photo post status unconfirmed; retain its id")
+        self.page_id = page_id
+        self.post_id = post_id
+
+
+class FeedPostReadbackAuthBlockedError(FeedPostReadbackUnknownError):
+    queue_state = "auth_blocked"  # what ``queue.is_auth_blocked`` reads
+
+
+#: Photos one multi-photo post may carry (Facebook shows the first ones in a grid).
+FEED_POST_MAX_PHOTOS = 10
 
 #: Comment text bound for the approved first comment.
 COMMENT_LIMIT = 1000
@@ -343,3 +399,63 @@ class FacebookPagePhotoClient:
         raise (PhotoCommentAuthBlockedError if refused else PhotoCommentUnknownError)(
             self._page_id, story_id
         )
+
+    def create_feed_post(self, message: str, photo_ids: list[str]) -> FeedPostReceipt:
+        """Publish ONE Page post whose photos are already-uploaded unpublished photos.
+
+        The photos come from ``upload_photo(..., published=False)``; this is the
+        only public write of a multi-photo post. Validation errors precede network
+        access; every error after dispatch raises ``FeedPostUnknownError`` and must
+        never be followed by another POST for the same approved set.
+        """
+        if not isinstance(message, str) or len(message) > 4000:
+            raise ValueError("message must be text of at most 4000 characters")
+        ids = list(photo_ids) if isinstance(photo_ids, (list, tuple)) else None
+        if (
+            not ids
+            or not 2 <= len(ids) <= FEED_POST_MAX_PHOTOS
+            or len(set(ids)) != len(ids)
+            or not all(_matches(i, _ID) for i in ids)
+        ):
+            raise ValueError("2-10 distinct numeric unpublished photo IDs are required")
+        data = {"message": message, "published": "true"}
+        for index, photo_id in enumerate(ids):
+            data[f"attached_media[{index}]"] = json.dumps({"media_fbid": photo_id})
+        try:
+            body, version = self._request("POST", f"{self._page_id}/feed", data=data)
+            post_id = body.get("id")
+            if not isinstance(post_id, str) or not re.fullmatch(
+                rf"{self._page_id}_[0-9]+", post_id
+            ):
+                raise _UnconfirmedError
+            return FeedPostReceipt(post_id, self._page_id, tuple(ids), self._version, version)
+        except _TokenAuthBlockedError:
+            refused = True
+        except Exception:  # noqa: BLE001 -- a write without a receipt must stay unknown
+            refused = False
+        raise (FeedPostAuthBlockedError if refused else FeedPostUnknownError)(self._page_id)
+
+    def read_feed_post(self, receipt: FeedPostReceipt) -> FeedPostStatus:
+        """Read the exact post back: same id, this Page as owner, and its flag."""
+        if receipt.page_id != self._page_id or not re.fullmatch(
+            rf"{self._page_id}_[0-9]+", receipt.post_id or ""
+        ):
+            raise ValueError("Post receipt must identify this Page's post")
+        try:
+            post, _ = self._request(
+                "GET", receipt.post_id, params={"fields": "id,is_published,from"}
+            )
+            published, source = post.get("is_published"), post.get("from")
+            if (
+                post.get("id") != receipt.post_id
+                or type(published) is not bool
+                or not isinstance(source, dict)
+                or source.get("id") != self._page_id
+            ):
+                raise _UnconfirmedError
+            return FeedPostStatus(receipt.post_id, self._page_id, published)
+        except _TokenAuthBlockedError:
+            raise FeedPostReadbackAuthBlockedError(self._page_id, receipt.post_id) from None
+        except Exception:  # noqa: BLE001 -- readback cannot authorize repeating a write
+            pass
+        raise FeedPostReadbackUnknownError(self._page_id, receipt.post_id)
