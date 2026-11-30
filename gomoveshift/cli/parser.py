@@ -1754,6 +1754,16 @@ def _add_journal_secret_parser(subparsers: argparse._SubParsersAction) -> None:
     )
 
 
+def _add_reel_audio_parser(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser(
+        "reel-audio",
+        help="Score each clip's sound (wind rumble, distortion, uneven levels, dropouts) "
+        "for a reel pick, best first; reads only",
+    )
+    p.add_argument("videos", nargs="+", type=Path, help="Clips or reels to measure.")
+    p.add_argument("--json", action="store_true", help="Print the scores as JSON.")
+
+
 def _add_dispatch_queue_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "dispatch-queue",
@@ -4117,7 +4127,7 @@ command groups (run `gomoveshift <command> --help` for any of them):
   review and console server, console, doctor, health, status, library-hygiene
   analyze a video    analyze, process, scan, review-set
   route story        route-story-prepare, route-story-proof, route-story-verify, route-story-film
-  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, journal-secret, used-media, dispatch-queue, queue, publishing-status,
+  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, journal-secret, used-media, reel-audio, dispatch-queue, queue, publishing-status,
                      publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
   catalog            catalog-inventory, catalog-classify, catalog-fetch
@@ -4196,6 +4206,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_journal_day_parser(subparsers)
     _add_journal_secret_parser(subparsers)
     _add_used_media_parser(subparsers)
+    _add_reel_audio_parser(subparsers)
     _add_dispatch_queue_parser(subparsers)
     _add_queue_parser(subparsers)
     _add_review_set_parser(subparsers)

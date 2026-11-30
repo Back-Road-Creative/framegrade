@@ -1049,8 +1049,12 @@ reel (`burn_site_text`): small (3.2% of the frame's short side), semi-transparen
 dark edge, at the bottom right but 18% of the width in from the right edge, clear of the
 like/comment/share column Instagram Reels and YouTube Shorts draw there, and above the bottom
 220/1920 band they keep for the caption and progress bar (route-story's `SHORT_BOTTOM_SAFE_PX`).
-It is a second encode (CRF 18, audio copied, metadata stripped again), because redactcam's
-`apply_blur` takes no extra filter; the receipt's evidence records `site_text`. A direct enqueue
+It is a second encode (CRF 18, metadata stripped again), because redactcam's
+`apply_blur` takes no extra filter; the receipt's evidence records `site_text`. The same
+encode checks and fixes the sound (note 193): a 100 Hz rumble cut and one linear gain toward
+-14 LUFS, held under -1.5 dBTP. What it cannot fix without changing the mix (uneven levels,
+sound that cuts out, clipping) is named on the outcome line and kept in the evidence's
+`audio`; it never holds the reel. A direct enqueue
 that renders through `_default_renderer` gets it too. The journal day link is the reel's first
 comment on YouTube and Facebook (`JOURNAL_COMMENT_PLATFORMS`; links in Instagram comments are not
 clickable, so it gets none): the route passes `build_asset_sidecar(..., first_comment=...)`,

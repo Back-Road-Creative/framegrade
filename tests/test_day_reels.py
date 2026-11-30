@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from gomoveshift.pipeline import reel_audio
 from gomoveshift.publishing import day_reels
 from gomoveshift.publishing.dispatch import PRIVACY_REQUIRED_CLASSES
 from gomoveshift.publishing.queue import open_queue_db
@@ -797,6 +798,12 @@ def test_every_day_reel_gets_its_journal_day_as_the_first_comment(tmp_path):
     assert got == {"facebook": DAY_10, "instagram": None, "youtube": DAY_10}
 
 
+_AUDIO_PLAN = reel_audio.AudioPlan(
+    reel_audio.AudioReport(has_audio=True, integrated_lufs=-20.0),
+    "highpass=f=100:p=2,volume=6.00dB",
+)
+
+
 def test_default_renderer_burns_the_site_over_the_privacy_render(tmp_path, monkeypatch):
     from gomoveshift.pipeline.photos import night_private_video
 
@@ -812,15 +819,30 @@ def test_default_renderer_burns_the_site_over_the_privacy_render(tmp_path, monke
         Path(cmd[-1]).write_bytes(b"blurred + site")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
+    checked = []
+
+    def plan(path):
+        checked.append(Path(path))
+        return _AUDIO_PLAN
+
     monkeypatch.setattr(night_private_video, "_render_private_video", private)
+    monkeypatch.setattr(reel_audio, "plan_reel_audio", plan)
     monkeypatch.setattr(subprocess, "run", run)
     output = tmp_path / "short_01.mp4"
     evidence = day_reels._default_renderer(tmp_path / "in.mp4", output, tmp_path / "m.mkv")
 
     assert output.read_bytes() == b"blurred + site"
-    assert evidence == {"masked_frames": 4, "site_text": "gomoveshift.com", "title_card": ""}
+    assert evidence == {
+        "masked_frames": 4,
+        "site_text": "gomoveshift.com",
+        "title_card": "",
+        "audio": _AUDIO_PLAN.evidence(),
+    }
     (cmd,) = cmds
     assert cmd[cmd.index("-i") + 1] == str(rendered[0]), "the site goes over the blurred video"
+    assert checked == [rendered[0]], "the sound is checked on the blurred video"
+    assert cmd[cmd.index("-af") + 1] == _AUDIO_PLAN.audio_filter, "and fixed in the same encode"
+    assert cmd[cmd.index("-c:a") + 1] == "aac"
     assert "gomoveshift.com" in cmd[cmd.index("-vf") + 1]
     assert cmd[cmd.index("-map_metadata") + 1] == "-1"
     assert not rendered[0].exists(), "the intermediate render is removed"
@@ -834,6 +856,7 @@ def test_a_failed_site_burn_raises_and_leaves_no_output(tmp_path, monkeypatch):
         "_render_private_video",
         lambda s, o, m: Path(o).write_bytes(b"x") and {},
     )
+    monkeypatch.setattr(reel_audio, "plan_reel_audio", lambda path: _AUDIO_PLAN)
     monkeypatch.setattr(
         subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "boom")
     )
@@ -1040,3 +1063,41 @@ def test_a_local_request_without_its_reel_is_held_not_refused(tmp_path):
     outcomes, _ = _run(tmp_path, day_reels.LocalInbox(inbox))
     assert [o.state for o in outcomes] == ["held"]
     assert "not in" in outcomes[0].reason
+
+
+# --- sound -------------------------------------------------------------------
+
+
+def _sound_renderer(audio):
+    def render(source, output, mask, title=""):
+        output.write_bytes(b"blurred reel")
+        return {"masked_frames": 12, "audio": audio}
+
+    return render
+
+
+def test_sound_the_render_could_not_fix_is_named_on_the_outcome(tmp_path):
+    audio = {"checked": True, "problems": ["wind_rumble", "sound_cuts_out"]}
+    audio["unfixed"] = ["sound_cuts_out"]
+    drive = FakeDrive({"day10.json": _request()})
+    outcomes, _ = _run(tmp_path, drive, renderer=_sound_renderer(audio))
+
+    assert [o.state for o in outcomes] == ["enqueued"], "sound never holds a reel"
+    assert "sound has stretches with no sound at all" in outcomes[0].reason
+    receipt = next((tmp_path / "state").rglob("day_reel_receipt.json"))
+    assert json.loads(receipt.read_text())["evidence"]["audio"] == audio
+
+
+def test_clean_or_fixed_sound_adds_nothing_to_the_outcome(tmp_path):
+    audio = {"checked": True, "problems": ["wind_rumble"], "unfixed": []}
+    drive = FakeDrive({"day10.json": _request()})
+    outcomes, _ = _run(tmp_path, drive, renderer=_sound_renderer(audio))
+
+    assert "sound" not in outcomes[0].reason
+
+
+def test_an_unchecked_sound_says_so_on_the_outcome():
+    note = day_reels.audio_note({"audio": {"checked": False, "error": "ffprobe failed"}})
+    assert note == "sound not checked: ffprobe failed"
+    assert day_reels.audio_note({}) == ""
+    assert day_reels.audio_note({"audio": {"checked": True, "unfixed": ["made_up"]}}) == ""
