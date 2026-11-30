@@ -357,9 +357,7 @@ def test_a_failed_check_writes_nothing_to_publish(day, tmp_path):
 def test_parser_accepts_journal_day():
     from gomoveshift.cli.parser import _build_parser  # loads the whole CLI
 
-    args = _build_parser().parse_args(
-        ["journal-day", "p", "--notes", "n.txt", "--day", "12", "--ai", "claude-cli"]
-    )
+    args = _build_parser().parse_args(["journal-day", "p", "--notes", "n.txt", "--day", "12"])
     assert (args.command, args.day, args.ai, args.apply) == ("journal-day", 12, "claude-cli", False)
 
 

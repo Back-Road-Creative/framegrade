@@ -19,9 +19,9 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt --day 12 \
 | Tidy notes, place photos | One model call (below), at most 16 candidate photos | one call or none |
 | Checks | Refuse added numbers, names or brochure words; both units; photo labels; faces the model saw; caption layout | free |
 
-`--ai` picks the one call:
+`--ai` picks the one call (default `claude-cli`):
 
-- `none` (default): no model. The notes go in as written, the missing unit is
+- `none`: no model. The notes go in as written, the missing unit is
   added after each measurement (`2 km` becomes `2 km (about 1.2 miles)`), and the
   best photos are spread through the paragraphs in time order. Use `--place`,
   `--county` and `--area` for the captions.
@@ -57,12 +57,23 @@ and a failed check writes nothing for publishing.
 
 ## Publishing
 
-Without `--apply` nothing is published. With `--apply` the day is saved to the
-website through the journal API, signed as the phone app signs it
-(`GMS_JOURNAL_SECRET` in the environment, the same secret as the Approval App's
-`JOURNAL_SECRET`). It reads the day first and refuses to overwrite one already
-there unless `--replace` is given, then reads it back after saving.
+Without `--apply` nothing is published. The usual route from there:
 
-The Facebook and Instagram photo post is not sent from here: there is no live
-Meta photo-post path yet. Post it from `captions.json` and the `instagram/`
-folder, with the day link as the Facebook first comment.
+1. Put the `Day N post picks` folder in Drive.
+2. In the phone journal, **Load from Drive**, read it, **Save**.
+3. That first save of a day with photos also files **Waypost journal day**: the
+   media bridge drafts a Facebook post with the day's first photo, the heading
+   and text as the caption and the day link as the first comment, and it waits
+   for the phone approval (`svc-media-bridge`, "A saved journal day starts its
+   own post").
+
+`--apply` instead saves the day straight to the website through the journal
+API, signed as the phone app signs it (`GMS_JOURNAL_SECRET`, the same secret as
+the Approval App's `JOURNAL_SECRET`). It reads the day first, refuses to
+overwrite one already there unless `--replace` is given, and reads it back after
+saving. **It starts no Facebook post**: only the phone journal's save files one.
+
+What no route posts yet: an Instagram photo post, and a carousel on either
+platform. The Waypost post is one photo on Facebook; its caption can be replaced
+with `captions.json`'s Facebook caption through `Waypost description`. Post
+Instagram from `captions.json` and the `instagram/` folder by hand.

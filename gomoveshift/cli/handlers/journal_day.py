@@ -1,9 +1,12 @@
 """``gomoveshift journal-day <photos> --notes <file> --day N``: build one journal day.
 
 Dry run by default: writes the picks folder, captions and review page under
-``--out`` and publishes nothing. ``--apply`` then saves the day to the website
-through the signed journal API (needs ``GMS_JOURNAL_SECRET``). Meta photo posts
-are not sent from here. See ``docs/journal-day.md``.
+``--out`` and publishes nothing. The usual next step is the phone journal's
+"Load from Drive" and Save, because that save also starts the day's Facebook
+post (Waypost: first photo, day link as first comment, phone approval).
+``--apply`` saves the day straight to the website through the signed journal API
+(needs ``GMS_JOURNAL_SECRET``) and starts no Facebook post. See
+``docs/journal-day.md``.
 """
 
 from __future__ import annotations
@@ -51,7 +54,11 @@ def cmd_journal_day(args, config=None) -> int:
     if result.draft and result.draft.usage:
         print(f"ai: {result.draft.backend} {result.draft.usage}")
     if not args.apply:
-        print("dry run: nothing published (add --apply to save the day to the website)")
+        print(
+            "dry run: nothing published. Next: put the picks folder in Drive, then "
+            "Load from Drive and Save in the phone journal; that save also starts "
+            "the Facebook post for your approval."
+        )
         return 0
     client = site.JournalClient(args.origin, os.environ.get("GMS_JOURNAL_SECRET", ""))
     try:
@@ -62,5 +69,8 @@ def cmd_journal_day(args, config=None) -> int:
     print(
         f"website: day {args.day} saved ({done['photos']} photos): {build.journal_url(args.trip, args.day)}"
     )
-    print("next: the Meta photo post with captions.json (Facebook first comment = the day link)")
+    print(
+        "note: saving this way starts no Facebook post (only the phone journal's save "
+        "does); post from captions.json and the instagram/ folder by hand"
+    )
     return 0
