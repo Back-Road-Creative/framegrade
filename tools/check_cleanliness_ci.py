@@ -107,7 +107,9 @@ def _approved_run(run, head, current_run):
         or run.get("head_sha") != head
     ):
         return False
-    jobs = run.get("jobs") if isinstance(run.get("jobs"), list) else []
+    jobs = run.get("jobs")
+    if not isinstance(jobs, list):
+        jobs = []
     job_passed = any(
         isinstance(job, dict)
         and job.get("name") == APPROVAL_JOB
@@ -115,7 +117,9 @@ def _approved_run(run, head, current_run):
         and job.get("head_sha") == head
         for job in jobs
     )
-    reviews = run.get("approvals") if isinstance(run.get("approvals"), list) else []
+    reviews = run.get("approvals")
+    if not isinstance(reviews, list):
+        reviews = []
     reviewed = any(
         isinstance(review, dict)
         and review.get("state") == "approved"

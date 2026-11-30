@@ -239,7 +239,7 @@ class CleanlinessCITests(unittest.TestCase):
 
     def test_only_a_reviewed_approval_of_the_same_head_counts(self):
         other = "1" * 40
-        no_review = []
+        no_review: list[dict] = []
         rejected = [
             {"state": "rejected", "environments": [{"name": "product-cleanliness-maintenance"}]}
         ]
