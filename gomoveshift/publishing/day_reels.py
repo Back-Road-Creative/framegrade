@@ -637,6 +637,11 @@ def title_card_text(request: "DayReelRequest", link: str) -> str:
     return f"Day {match[1]}" if match else ""
 
 
+# The reel's sound when the render re-encodes it (reel_audio fix): AAC at the
+# rate the platforms keep for short-form uploads.
+REEL_AUDIO_BITRATE = "192k"
+
+
 def title_card_filter(title: str) -> str:
     """Drawbox/drawtext filters that show the tricolour and ``title`` for
     :data:`TITLE_CARD_SECONDS`, centred in the upper third, clear of both
@@ -670,12 +675,20 @@ def site_text_filter(title: str = "") -> str:
     return f"{title_card_filter(title)},{site}" if title else site
 
 
-def burn_site_text(source: Path, output: Path, title: str = "") -> Path:
+def burn_site_text(
+    source: Path, output: Path, title: str = "", audio_filter: Optional[str] = None
+) -> Path:
     """Re-encode ``source`` with the site (and the title card, given a
-    ``title``) burned in, audio copied and all metadata stripped again. Raises
-    ``RuntimeError`` when ffmpeg fails, with nothing left at ``output``."""
+    ``title``) burned in and all metadata stripped again. The sound is copied,
+    or re-encoded through ``audio_filter`` (``reel_audio.fix_filter``) when one
+    is given. Raises ``RuntimeError`` when ffmpeg fails, with nothing left at
+    ``output``."""
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(source)]
-    cmd += ["-vf", site_text_filter(title), "-map", "0:v:0", "-map", "0:a?", "-c:a", "copy"]
+    cmd += ["-vf", site_text_filter(title), "-map", "0:v:0", "-map", "0:a?"]
+    if audio_filter:
+        cmd += ["-af", audio_filter, "-c:a", "aac", "-b:a", REEL_AUDIO_BITRATE, "-ar", "48000"]
+    else:
+        cmd += ["-c:a", "copy"]
     cmd += ["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p"]
     cmd += ["-map_metadata", "-1", "-movflags", "+faststart", str(output)]
     proc = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603 - fixed argv
@@ -688,17 +701,35 @@ def burn_site_text(source: Path, output: Path, title: str = "") -> Path:
 def _default_renderer(source: Path, output: Path, mask: Path, title: str = "") -> dict:
     """The privacy render, then the site (and the title card) burned over it, so
     every route that renders a day reel -- the Drive requests and any direct
-    enqueue -- gets them."""
+    enqueue -- gets them. The same encode checks and fixes the sound
+    (``reel_audio.plan_reel_audio``): rumble cut and one linear gain toward
+    -14 LUFS; what it found is the evidence's ``audio``."""
     from ..pipeline.photos.night_private_video import _render_private_video
+    from ..pipeline.reel_audio import plan_reel_audio
 
     output = Path(output)
     blurred = output.with_name(f"{output.stem}.private{output.suffix}")
     try:
         evidence = _render_private_video(source, blurred, mask)
-        burn_site_text(blurred, output, title)
+        audio = plan_reel_audio(blurred)
+        burn_site_text(blurred, output, title, audio.audio_filter)
     finally:
         blurred.unlink(missing_ok=True)
-    return {**evidence, "site_text": SITE_TEXT, "title_card": title}
+    return {**evidence, "site_text": SITE_TEXT, "title_card": title, "audio": audio.evidence()}
+
+
+def audio_note(evidence: dict) -> str:
+    """The outcome line's word on the reel's sound: what the render could not
+    fix, or that it could not check. Empty when the sound is clean or fixed."""
+    from ..pipeline.reel_audio import PROBLEM_TEXT, describe
+
+    audio = evidence.get("audio") if isinstance(evidence, dict) else None
+    if not isinstance(audio, dict):
+        return ""
+    if not audio.get("checked"):
+        return f"sound not checked: {audio.get('error') or 'unknown error'}"
+    unfixed = [p for p in audio.get("unfixed") or [] if p in PROBLEM_TEXT]
+    return f"sound {describe(unfixed)}" if unfixed else ""
 
 
 def _default_location_check(path: Path) -> bool:
@@ -978,7 +1009,9 @@ def _process_one(
     platforms, refusal = _short_platforms(request, fingerprint_media(output))
     if refusal:
         return _refuse(ledger, request, refusal)
-    note = ""
+    note = audio_note(evidence)
+    if note:
+        logger.warning("day reel %s: %s", request.name, note)
     doc = build_asset_sidecar(
         output,
         title=youtube_title(request.caption, request.recording_date),

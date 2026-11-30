@@ -37,6 +37,7 @@ from .handlers.pub_status import cmd_publishing_status
 from .handlers.publish_journal import cmd_publish_journal
 from .handlers.queue_recover import cmd_queue
 from .handlers.reconcile_playlists import cmd_reconcile_playlists
+from .handlers.reel_audio import cmd_reel_audio
 from .handlers.review_set import cmd_review_set
 from .handlers.route_story_film import cmd_route_story_film
 from .handlers.route_story_prepare import cmd_route_story_prepare
@@ -79,6 +80,7 @@ __all__ = [
     "cmd_day_reels",
     "cmd_journal_day",
     "cmd_journal_secret",
+    "cmd_reel_audio",
     "cmd_used_media",
     "cmd_enqueue_asset",
     "cmd_enqueue_plan",
@@ -133,6 +135,7 @@ _COMMAND_MAP = {
     "journal-day": cmd_journal_day,
     "journal-secret": cmd_journal_secret,
     "used-media": cmd_used_media,
+    "reel-audio": cmd_reel_audio,
     "publishing-status": cmd_publishing_status,
     "catalog-classify": cmd_catalog_classify,
     "catalog-inventory": cmd_catalog_inventory,
