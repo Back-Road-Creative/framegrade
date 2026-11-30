@@ -45,6 +45,10 @@ PLATFORMS = ("facebook", "instagram", "youtube")
 #: lists it (owner, 2026-11-25): only a reel YouTube would not treat as a Short
 #: (landscape, or longer than ``MAX_SHORT_SECONDS``) stays off it.
 YOUTUBE = "youtube"
+#: Every day reel goes to Facebook AND Instagram, whatever the request lists
+#: (owner, 2026-11-30: "every reel goes out to Facebook, Instagram, and
+#: YouTube"); a request that names fewer cannot narrow it.
+FEED_PLATFORMS = ("facebook", "instagram")
 #: YouTube Shorts: vertical or square, up to three minutes.
 MAX_SHORT_SECONDS = 180.0
 #: ``videos.insert`` limits: title 100 characters, tags 500 in total.
@@ -317,9 +321,10 @@ def journal_first_comment(platforms, journal_url: str) -> dict:
 
 
 def _short_platforms(request: DayReelRequest, media) -> Tuple[Tuple[str, ...], str]:
-    """The request's platforms plus YouTube, unless the render is not a Short.
+    """Facebook, Instagram and YouTube for every reel, whatever the request
+    lists; YouTube only drops out when the render is not a Short.
     Returns ``(platforms, note)``; ``note`` says why YouTube was left out."""
-    base = tuple(p for p in request.platforms if p != YOUTUBE)
+    base = FEED_PLATFORMS
     if media.width > media.height:
         return base, "YouTube skipped: landscape is not a Short"
     if float(media.duration_seconds) > MAX_SHORT_SECONDS:

@@ -1008,7 +1008,9 @@ The GPU lock is tried once, never waited on: while a render holds it the request
 (`shared GPU lock busy`) and stays pending for the next hour, so `dispatch-queue` in the same
 tick is never delayed behind it (note 191).
 
-**Every day reel is also a YouTube Short**, whether or not `platforms` lists `"youtube"`: the
+**Every day reel goes to Facebook, Instagram and YouTube**, whatever `platforms` lists: a
+request naming fewer platforms is not narrowed (owner rule, 2026-11-30). It is a YouTube Short
+whether or not `platforms` lists `"youtube"`: the
 render is saved as `short_01.mp4` (the YouTube filename guard) and queued for YouTube beside the
 other platforms, unless it is landscape or longer than 180 s (the outcome line says
 `YouTube skipped: ...`). The Short's title is the caption's first line without hashtags (at most

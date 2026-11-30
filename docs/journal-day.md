@@ -75,7 +75,9 @@ the Approval App's `JOURNAL_SECRET`). It reads the day first, refuses to
 overwrite one already there unless `--replace` is given, and reads it back after
 saving. **It starts no Facebook post**: only the phone journal's save files one.
 
+Every day's photo post goes to both the Facebook Page and Instagram (owner rule,
+2026-11-30), and every day reel to Facebook, Instagram and YouTube Shorts.
 What no route posts yet: an Instagram photo post, and a carousel on either
-platform. The Waypost post is one photo on Facebook; its caption can be replaced
+platform, so those two are posted by hand in Business Suite with both accounts ticked. The Waypost post is one photo on Facebook; its caption can be replaced
 with `captions.json`'s Facebook caption through `Waypost description`. Post
 Instagram from `captions.json` and the `instagram/` folder by hand.
