@@ -5,6 +5,15 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.187] - 2026-11-30
+
+### Fixed
+
+- A Facebook or Instagram reel upload that keeps making progress is no longer cut off with "The write operation timed out". The whole video went out in one write that had to finish within the 10 s connect bound, so a reel on a slower uplink failed with the error deliveries 384 (2026-11-22) and 374 (2026-11-27) recorded. The bytes now go out in 16 KB blocks, and each block gets the full bound.
+- An Instagram upload that fails on every fresh container now records every try's error, not only the last one.
+- `health backlog --supersede` relaunching a drive's own `failed` or `auditing` row is no longer refused "in the content ledger" when the drive's ledger entries hold no video id (Shorts placeholders a failed publish left behind). An entry with a video id still refuses, every other ledger row is still skipped, and the automatic failed-row relaunch still never takes a ledger row.
+- A resumed Phase D whose long-form title exactly matches another drive's live video now gets the recording date in its title, as a fresh run does, instead of refusing every retry. The resumed run reloads the long-form recording dates with text keys, and the lookup by the long-form's number found none.
+
 ## [0.3.186] - 2026-11-27
 
 ### Fixed
@@ -2086,7 +2095,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.186...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.187...HEAD
+[0.3.187]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.186...v0.3.187
 [0.3.186]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.185...v0.3.186
 [0.3.185]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.184...v0.3.185
 [0.3.184]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.183...v0.3.184
