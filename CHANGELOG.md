@@ -5,6 +5,20 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.196] - 2026-11-30
+
+### Added
+
+- Day reels have their sound checked and fixed: the render cuts wind rumble under 100 Hz
+  and brings the reel to -14 LUFS with one gain, and names what it can't fix (uneven
+  levels, sound that cuts out, clipping) on the outcome line. `gomoveshift reel-audio`
+  scores clips' sound for a reel pick, best first.
+
+### Fixed
+
+- `docs/journal-day.md` names the right Apps Script project for the journal key's
+  readable copy: **Approval App** (the live Trip journal), not Media Bridge Approval.
+
 ## [0.3.195] - 2026-11-30
 
 ### Fixed
@@ -2180,7 +2194,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.195...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.196...HEAD
+[0.3.196]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.195...v0.3.196
 [0.3.195]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.194...v0.3.195
 [0.3.194]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.193...v0.3.194
 [0.3.193]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.192...v0.3.193
