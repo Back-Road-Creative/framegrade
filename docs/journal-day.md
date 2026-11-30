@@ -27,8 +27,9 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt --day 12 \
   `--county` and `--area` for the captions.
 - `claude-cli`: one `claude -p --model haiku` call on the machine's own Claude
   plan, with the photos as one labelled contact sheet. No API account.
-- `api`: one Claude Haiku 5.5 call through the Anthropic SDK
-  (`pip install anthropic`, `ANTHROPIC_API_KEY`). About 5k input and 1k output
+- `api`: one Claude Haiku call through the Anthropic SDK
+  (`pip install anthropic`, `ANTHROPIC_API_KEY`, and the model id in
+  `GMS_JOURNAL_MODEL`; no id is pinned in code). About 5k input and 1k output
   tokens a day, under a cent; `run.json` records the exact usage and cost.
 
 The model is told the owner's rules: his words, first person, plain; nothing

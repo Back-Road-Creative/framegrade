@@ -2,8 +2,9 @@
 
 One request per day. Backends:
 
-- ``api``: Claude Haiku 5.5 through the Anthropic SDK (``pip install anthropic``;
-  credentials from ``ANTHROPIC_API_KEY`` or an ``ant auth login`` profile). Billed
+- ``api``: a Haiku model through the Anthropic SDK (``pip install anthropic``;
+  credentials from ``ANTHROPIC_API_KEY`` or an ``ant auth login`` profile; the
+  model id from ``GMS_JOURNAL_MODEL``, so no id is pinned in code). Billed
   per token on the API account: a day of ~14 small photos and a page of notes is
   about 8k input and 2k output tokens.
 - ``claude-cli``: the same prompt through ``claude -p --model haiku`` on the PC,
@@ -21,6 +22,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -30,7 +32,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-MODEL = "claude-haiku-5-5"
+MODEL_ENV = "GMS_JOURNAL_MODEL"  # API model id for the api backend; never pinned here
 PRICE_IN, PRICE_OUT = 0.10, 0.50  # USD per million tokens (prompts under 100K)
 THUMB_DIM = 512
 MAX_PHOTOS = 10
@@ -165,7 +167,13 @@ def _draft_from(data: dict, candidates, backend: str, usage: dict) -> Draft:
     )
 
 
-def via_api(notes, candidates, facts="", hints=None, client=None) -> Draft:
+def via_api(notes, candidates, facts="", hints=None, client=None, model=None) -> Draft:
+    model = model or os.environ.get(MODEL_ENV, "").strip()
+    if not model:
+        raise RuntimeError(
+            f"the api backend needs {MODEL_ENV} set to a Haiku model id; "
+            "or use --ai claude-cli, which needs no API account"
+        )
     if client is None:
         try:
             import anthropic
@@ -188,7 +196,7 @@ def via_api(notes, candidates, facts="", hints=None, client=None) -> Draft:
             }
         )
     response = client.messages.create(
-        model=MODEL,
+        model=model,
         max_tokens=8000,
         system=SYSTEM,
         messages=[{"role": "user", "content": content}],

@@ -264,8 +264,10 @@ def test_api_backend_sends_one_request_and_maps_labels(day):
             )
 
     cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
-    draft = ai.via_api(NOTES, cands, client=SimpleNamespace(messages=FakeMessages()))
-    assert len(calls) == 1 and calls[0]["model"] == "claude-haiku-5-5"
+    draft = ai.via_api(
+        NOTES, cands, client=SimpleNamespace(messages=FakeMessages()), model="test-haiku"
+    )
+    assert len(calls) == 1 and calls[0]["model"] == "test-haiku"
     assert calls[0]["output_config"]["format"]["type"] == "json_schema"
     assert sum(1 for c in calls[0]["messages"][0]["content"] if c["type"] == "image") == 4
     assert draft.paragraphs[0]["photos"] == [cands[0].id, cands[1].id]
@@ -278,7 +280,13 @@ def test_api_backend_stops_on_refusal(day):
         messages=SimpleNamespace(create=lambda **kw: SimpleNamespace(stop_reason="refusal"))
     )
     with pytest.raises(RuntimeError, match="declined"):
-        ai.via_api(NOTES, [ph.measure(ph.list_photos(day.folder)[0])], client=fake)
+        ai.via_api(NOTES, [ph.measure(ph.list_photos(day.folder)[0])], client=fake, model="m")
+
+
+def test_api_backend_needs_a_model_id_from_the_environment(day, monkeypatch):
+    monkeypatch.delenv(ai.MODEL_ENV, raising=False)
+    with pytest.raises(RuntimeError, match=ai.MODEL_ENV):
+        ai.via_api(NOTES, [], client=object())
 
 
 def test_cli_backend_reads_the_result_envelope(day):
