@@ -22,7 +22,7 @@ from ..location_evidence import refuse_unsupported_title
 from ..owner_lines import OWNER_LINES_FILE, load_owner_lines, with_owner_paragraph
 from ..region_resolver import derive_region, is_us_region
 from ..route_profile import RouteProfile, build_lf_profile
-from ..title_builder import ensure_unique_titles
+from ..title_builder import ensure_unique_titles, youtube_upload_off
 
 # Use the phase_d logger name so existing log-capture tests + grep-trails
 # stay valid across the module split (tests assert on
@@ -327,6 +327,7 @@ def _build_metadata_per_lf(
                 else None
             ),
             lf_dates=state.per_lf_recording_date,
+            youtube_upload_off=youtube_upload_off(state),
         )
         per_lf_titles_override.update(
             {int(k): v for k, v in per_lf_ost_text_state.items() if int(k) in _split_idx}

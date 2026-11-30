@@ -1912,6 +1912,28 @@ def _cross_drive_dated(title, lf_dates, lf_idx, drive_project, video_id, video_p
     return f"{title} ({day.strftime('%b')} {day.day}, {day.year})"
 
 
+def youtube_upload_off(state) -> bool:
+    """True when this run uploads nothing to YouTube: Phase D's own gate
+    (``skip_youtube_upload or not youtube_upload``), with legacy ``skip_upload``
+    counted as skipping YouTube as the orchestrator does."""
+    return bool(
+        getattr(state, "skip_upload", False)
+        or getattr(state, "skip_youtube_upload", False)
+        or not getattr(state, "youtube_upload", False)
+    )
+
+
+def _own_live_video(drive_project, video_id, video_projects) -> bool:
+    """True when the ledger books live ``video_id`` to this same drive project."""
+    if not (drive_project and video_id):
+        return False
+    if video_projects is None:
+        from .longform_metadata import ledger_video_projects
+
+        video_projects = ledger_video_projects()
+    return (video_projects.get(video_id) or "").strip() == drive_project
+
+
 def ensure_unique_titles(
     lf_titles: dict[int, str],
     published_titles: set[str] | None = None,
@@ -1919,6 +1941,7 @@ def ensure_unique_titles(
     drive_project: str | None = None,
     lf_dates: dict[int, str] | None = None,
     video_projects: dict[str, str] | None = None,
+    youtube_upload_off: bool = False,
 ) -> dict[int, str]:
     """Post-process: append ``(Part N)`` to any duplicate titles.
 
@@ -1961,6 +1984,11 @@ def ensure_unique_titles(
     `` (Sep 19, 2025)`` instead of refusing. It still refuses for the same
     project (a genuine re-upload), an unknown project (``drive_project`` or the
     video's), no measured date, or a dated title that also collides.
+
+    ``youtube_upload_off`` (the run uploads nothing to YouTube, e.g. an
+    audit-only re-measure) keeps the title unchanged when the live video is
+    this same drive's own: no duplicate can reach the channel. Every other
+    case above still refuses, and a later run that uploads is checked again.
 
     Titles that are already unique (in-batch and vs the channel) are
     returned unchanged.
@@ -2034,6 +2062,13 @@ def ensure_unique_titles(
                 if dated is not None and _final(dated) not in published | used:
                     used.add(_final(dated))
                     result[lf_idx] = dated
+                    continue
+                if youtube_upload_off and _own_live_video(drive_project, video_id, video_projects):
+                    # The live video IS this drive's own long-form and this run uploads
+                    # nothing to YouTube (an audit-only re-measure), so no duplicate can
+                    # reach the channel; a run that does upload still refuses here.
+                    used.add(_final(candidate))
+                    result[lf_idx] = candidate
                     continue
                 where = "" if video_id else f" (not in the local {LIVE_CATALOG_SNAPSHOT})"
                 raise PhaseBCExitContractError(
