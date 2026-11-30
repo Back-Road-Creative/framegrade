@@ -1622,6 +1622,76 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
     )
 
 
+def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser(
+        "journal-day",
+        help="Build a journal day from a photos folder and notes: ranked picks, "
+        "tidied text, captions, review page (dry-run by default)",
+    )
+    p.add_argument("photos", type=Path, help="Folder with the day's photos.")
+    p.add_argument(
+        "--notes", type=Path, required=True, help="The owner's notes for the day (text file)."
+    )
+    p.add_argument("--day", type=int, required=True, help="Day number in the trip journal.")
+    p.add_argument("--trip", default="ireland-2026-11", help="Trip slug on the site.")
+    p.add_argument(
+        "--out", type=Path, default=None, help="Output folder (default: beside the photos)."
+    )
+    p.add_argument(
+        "--ai",
+        choices=("none", "claude-cli", "api"),
+        default="none",
+        help="none: no model, zero tokens. claude-cli: one 'claude -p --model haiku' call on "
+        "this machine's Claude plan. api: one Claude Haiku API call (needs ANTHROPIC_API_KEY; billed).",
+    )
+    p.add_argument(
+        "--facts",
+        type=Path,
+        default=None,
+        help="Settled facts file the model may use for spellings.",
+    )
+    p.add_argument(
+        "--gazetteer",
+        type=Path,
+        default=None,
+        help="GeoNames country file (e.g. IE.txt) for GPS place matching.",
+    )
+    p.add_argument(
+        "--heading", default=None, help="Heading when the notes have no '# ' first line."
+    )
+    p.add_argument("--place", default=None, help="Place line for captions (used with --ai none).")
+    p.add_argument(
+        "--county", default=None, help="County for the hashtag, e.g. Cork (used with --ai none)."
+    )
+    p.add_argument(
+        "--area",
+        default=None,
+        help="Area for the hashtag, e.g. Sheep's Head (used with --ai none).",
+    )
+    p.add_argument(
+        "--candidates", type=int, default=16, help="How many photos the AI step sees (default 16)."
+    )
+    p.add_argument(
+        "--reel-video-id",
+        default=None,
+        help="Drive file id of the day's reel: also write a day-reel request.",
+    )
+    p.add_argument(
+        "--recording-date",
+        default=None,
+        help="Reel recording date YYYY-MM-DD (default: first photo's date).",
+    )
+    p.add_argument(
+        "--apply",
+        action="store_true",
+        help="Save the day to the website. Without this, publishes nothing.",
+    )
+    p.add_argument(
+        "--replace", action="store_true", help="With --apply: overwrite a day already on the site."
+    )
+    p.add_argument("--origin", default="https://gomoveshift.com", help="Journal API origin.")
+
+
 def _add_dispatch_queue_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "dispatch-queue",
@@ -3985,7 +4055,7 @@ command groups (run `gomoveshift <command> --help` for any of them):
   review and console server, console, doctor, health, status, library-hygiene
   analyze a video    analyze, process, scan, review-set
   route story        route-story-prepare, route-story-proof, route-story-verify, route-story-film
-  publishing queue   enqueue-plan, enqueue-asset, day-reels, dispatch-queue, queue, publishing-status,
+  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, dispatch-queue, queue, publishing-status,
                      publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
   catalog            catalog-inventory, catalog-classify, catalog-fetch
@@ -4061,6 +4131,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_enqueue_plan_parser(subparsers)
     _add_enqueue_asset_parser(subparsers)
     _add_day_reels_parser(subparsers)
+    _add_journal_day_parser(subparsers)
     _add_dispatch_queue_parser(subparsers)
     _add_queue_parser(subparsers)
     _add_review_set_parser(subparsers)
