@@ -23,7 +23,7 @@ from gomoveshift.pipeline.drive_phases import youtube_uploader as youtube_upload
 from gomoveshift.publishing.youtube_adapter import build_short_final_text_review
 
 ROOT = Path(__file__).resolve().parent.parent
-PIN = "7a6f21fe859684589fa076c83c95ddf0246b8ac5"  # pragma: allowlist secret
+PIN = "48e116f2c4ed9f73ee36a89aa19ef269489367e6"  # pragma: allowlist secret
 VID = "aB3_dE-fG1h"
 TITLE = "County Kerry drive"
 
