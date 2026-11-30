@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.192] - 2026-11-30
+
+### Changed
+
+- The used-media ledger now also counts a second shot of an already-posted scene as used (within 16 pHash bits and 60 s of capture time, the day's own look-alike rule); `used-media add --originals` gives posted copies their camera time for backfills.
+
 ## [0.3.191] - 2026-11-30
 
 ### Changed
@@ -2139,7 +2145,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.191...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.192...HEAD
+[0.3.192]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.191...v0.3.192
 [0.3.191]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.190...v0.3.191
 [0.3.190]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.189...v0.3.190
 [0.3.189]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.188...v0.3.189
