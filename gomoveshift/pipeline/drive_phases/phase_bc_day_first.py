@@ -96,6 +96,7 @@ from ..state_invariants import (
 from ..stop_mask import build_stop_mask, mask_summary, stop_mask_kwargs
 from ..title_kit import TitleKit, require_title_kit
 from ..trail_opening import attach_trail_opening
+from ..upload_intent import youtube_upload_off
 from .trail_film import attach_trail_film, make_span_location, retry_trail_skip
 
 # Re-export the moved helpers for backward compatibility — multiple
@@ -521,6 +522,7 @@ class PhaseBCDayFirst:
                 published_title_ids=_channel_title_ids,
                 drive_project=_drive_project(state),
                 lf_dates=_build_per_lf_recording_date_map(lf_plans_by_date),
+                youtube_upload_off=youtube_upload_off(state),
             )
         _preseed_recording_date = _build_per_lf_recording_date_map(lf_plans_by_date)
         if _preseed_recording_date:
@@ -1177,6 +1179,7 @@ class PhaseBCDayFirst:
             published_title_ids=_channel_title_ids,
             drive_project=_drive_project(state),
             lf_dates=per_lf_recording_date,
+            youtube_upload_off=youtube_upload_off(state),
         )
         state.per_lf_titles = per_lf_titles
 
