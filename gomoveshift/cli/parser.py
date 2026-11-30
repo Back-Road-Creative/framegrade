@@ -4081,7 +4081,7 @@ command groups (run `gomoveshift <command> --help` for any of them):
   review and console server, console, doctor, health, status, library-hygiene
   analyze a video    analyze, process, scan, review-set
   route story        route-story-prepare, route-story-proof, route-story-verify, route-story-film
-  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, dispatch-queue, queue, publishing-status,
+  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, used-media, dispatch-queue, queue, publishing-status,
                      publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
   catalog            catalog-inventory, catalog-classify, catalog-fetch
