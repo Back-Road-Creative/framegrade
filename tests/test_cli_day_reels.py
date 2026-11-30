@@ -31,7 +31,7 @@ def test_run_without_a_sign_in_is_a_quiet_skip(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("GMS_DAY_REELS_DRIVE_ENC", str(tmp_path / "missing.json.enc"))
     args = SimpleNamespace(action="run", apply=True, folder_id=None)
     assert handler.cmd_day_reels(args, _config(tmp_path)) == 0
-    assert "DAY_REELS skipped" in capsys.readouterr().out
+    assert "DAY_REELS Drive skipped" in capsys.readouterr().out
 
 
 def test_authorize_asks_read_only_scope_and_stores_the_token_encrypted(
@@ -147,7 +147,8 @@ def test_run_hands_the_stored_client_to_the_drive_reader(tmp_path, monkeypatch):
     seen = {}
 
     def fake_process(drive, **kwargs):
-        seen["env"] = drive._env()
+        if hasattr(drive, "_env"):
+            seen["env"] = drive._env()
         return []
 
     monkeypatch.setattr(handler, "process_requests", fake_process)

@@ -26,7 +26,7 @@ from .handlers.enqueue_asset import cmd_enqueue_asset
 from .handlers.enqueue_plan import cmd_enqueue_plan
 from .handlers.health import cmd_health
 from .handlers.ingest import cmd_batch, cmd_ingest
-from .handlers.journal_day import cmd_journal_day, cmd_used_media
+from .handlers.journal_day import cmd_journal_day, cmd_journal_secret, cmd_used_media
 from .handlers.library_hygiene import cmd_library_hygiene
 from .handlers.metrics import cmd_metrics
 from .handlers.photos import cmd_photos
@@ -78,6 +78,7 @@ __all__ = [
     "cmd_review_set",
     "cmd_day_reels",
     "cmd_journal_day",
+    "cmd_journal_secret",
     "cmd_used_media",
     "cmd_enqueue_asset",
     "cmd_enqueue_plan",
@@ -130,6 +131,7 @@ _COMMAND_MAP = {
     "enqueue-asset": cmd_enqueue_asset,
     "day-reels": cmd_day_reels,
     "journal-day": cmd_journal_day,
+    "journal-secret": cmd_journal_secret,
     "used-media": cmd_used_media,
     "publishing-status": cmd_publishing_status,
     "catalog-classify": cmd_catalog_classify,
