@@ -430,7 +430,24 @@ def test_publish_refuses_an_existing_day_without_replace(tmp_path):
     assert [m for m, _ in fake.calls] == ["GET"]
 
 
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://gomoveshift.com",
+        "https://gomoveshift.com/journal",
+        "https://gomoveshift.com?x=1",
+        "https:// gomoveshift.com",
+        "https://[gomoveshift.com",
+        "gomoveshift.com",
+    ],
+)
+def test_client_refuses_an_origin_that_is_not_bare_https(origin):
+    with pytest.raises(site.JournalError, match="https"):
+        site.JournalClient(origin, "k", session=object())
+
+
 def test_client_needs_https_and_a_secret():
+    site.JournalClient("https://gomoveshift.com/", "k", session=object())
     with pytest.raises(site.JournalError):
         site.JournalClient("http://gomoveshift.com", "k", session=object())
     with pytest.raises(site.JournalError, match="GMS_JOURNAL_SECRET"):

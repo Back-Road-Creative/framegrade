@@ -16,6 +16,7 @@ import json
 import re
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from PIL import Image
 
@@ -53,7 +54,16 @@ def photo_b64(path: Path) -> str:
 
 class JournalClient:
     def __init__(self, origin: str, secret: str, session=None, clock=time.time):
-        if not re.match(r"^https://[^\s/]+$", origin.rstrip("/")):
+        try:
+            parts = urlsplit(origin.rstrip("/"))
+        except ValueError:
+            parts = urlsplit("")
+        if not (
+            parts.scheme == "https"
+            and parts.hostname
+            and not (parts.path or parts.query or parts.fragment)
+            and not any(c.isspace() for c in origin)
+        ):
             raise JournalError("the journal origin must be an https:// address with no path")
         if not secret:
             raise JournalError("GMS_JOURNAL_SECRET is not set")
