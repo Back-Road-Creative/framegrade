@@ -22,6 +22,8 @@
 - {name: GMS_EXPORT_DIR, default: "<data home>/output", description: "CSV export target for photos."}
 - {name: GMS_GPU_LOCK_PATH, default: "<cache home>/gpu.lock", description: "Shared GPU lock vs. local LLM inference; empty disables the lock."}
 - {name: GMS_GPU_LOCK_WAIT_S, default: "120", description: "Wait for a live GPU-lock holder before failing."}
+- {name: GMS_GPU_SHARE_SLOTS, default: "1", description: "How many more pipeline jobs may run beside the render holding the GPU lock, each in its own gpu.lock.share-N slot; 0 keeps the whole-GPU lock alone. A foreign holder is never shared."}
+- {name: GMS_GPU_SHARE_MIN_FREE_MIB, default: "3072", description: "Free VRAM (nvidia-smi) a job needs before it joins a running render; under it, or when nvidia-smi cannot say, the job queues."}
 - {name: GMS_BASE_TAGS, default: null, description: "Code constant (longform_metadata.py), not an env var."}
 - {name: GMS_OVERPASS_CACHE_DIR, default: "<cache home>/overpass", description: "Overpass response cache; empty means never cache."}
 - {name: GMS_SITE_PATH, default: null, description: "Hugo site checkout root for journal auto-publish."}
