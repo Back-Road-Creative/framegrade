@@ -69,6 +69,13 @@ SITE_PACKAGES = "Lib\\site-packages"
 APP_PATH = "..\\app"
 
 _PRIVATE_DIRS = {"data", ".data", "out", "dist", ".git", ".runtime", ".state", ".aws", ".ssh"}
+
+#: Tracked files inside a folder named like a private one that the package itself
+#: reads at run time, each reviewed as holding nothing private. Stage-relative.
+#: ``facebook_caption_edits.json`` is public reel ids read by
+#: ``gomoveshift.tracking.facebook_history``. Anything else in such a folder is
+#: still refused.
+PACKAGE_DATA = frozenset({"app/gomoveshift/tracking/data/facebook_caption_edits.json"})
 _CREDENTIAL_NAME = re.compile(
     r"(?:credentials?|secrets?|tokens?|client_secret[^/]*|service_account[^/]*"
     r"|[^/]*_token|[^/]*_credentials?)\.(?:json|ya?ml|toml|ini)",
@@ -264,6 +271,8 @@ def _problem(rel: str) -> str | None:
         if name.endswith(".so"):
             return "a Linux binary (not a Windows build)"
         return "credential file" if _CREDENTIAL_NAME.fullmatch(name) else None
+    if rel in PACKAGE_DATA:
+        return None
     if set(parts[:-1]) & _PRIVATE_DIRS:
         return "private data folder"
     if _CREDENTIAL_NAME.fullmatch(name) or _KEY_FILE.search(name) or name.endswith(".pem"):
