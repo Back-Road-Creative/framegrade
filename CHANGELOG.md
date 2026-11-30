@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.193] - 2026-11-30
+
+### Changed
+
+- Every day reel is queued for Facebook, Instagram and YouTube, whatever its request lists; a request naming fewer platforms no longer narrows it (YouTube still drops out only for a render that is not a Short).
+
 ## [0.3.192] - 2026-11-30
 
 ### Changed
@@ -2145,7 +2151,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.192...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.193...HEAD
+[0.3.193]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.192...v0.3.193
 [0.3.192]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.191...v0.3.192
 [0.3.191]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.190...v0.3.191
 [0.3.190]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.189...v0.3.190
