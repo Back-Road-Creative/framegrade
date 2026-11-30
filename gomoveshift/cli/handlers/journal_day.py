@@ -18,7 +18,7 @@ import os
 import subprocess
 from pathlib import Path
 
-SECRET_KEY = "journal_secret"  # noqa: S105 -- the SOPS entry name, not a secret
+SOPS_ENTRY = "journal_secret"  # the entry name in the SOPS file
 
 
 def journal_secret_path() -> Path:
@@ -44,7 +44,7 @@ def journal_secret() -> str:
         return ""
     from ...pipeline.uploader import sops_decrypt_json
 
-    return str(sops_decrypt_json(path).get(SECRET_KEY, "")).strip()
+    return str(sops_decrypt_json(path).get(SOPS_ENTRY, "")).strip()
 
 
 def cmd_journal_secret(args, config=None) -> int:
@@ -75,7 +75,7 @@ def cmd_journal_secret(args, config=None) -> int:
         print("ERROR: no key given (or it has spaces); nothing was stored")
         return 2
     recipients = sops_age_recipients(Path(uploader.DEFAULT_TOKEN_ENC)) or None
-    uploader.sops_encrypt_json({SECRET_KEY: key}, path, age_recipients=recipients)
+    uploader.sops_encrypt_json({SOPS_ENTRY: key}, path, age_recipients=recipients)
     print(f"journal key: stored in {path}")
     return 0
 

@@ -676,12 +676,12 @@ def test_journal_secret_stores_the_key_and_never_prints_it(tmp_path, monkeypatch
             data=data, path=path, r=age_recipients
         ),
     )
-    monkeypatch.setattr("sys.stdin", io.StringIO("s3cret-key\n"))
+    monkeypatch.setattr("sys.stdin", io.StringIO("test-value-1\n"))
     assert jd.cmd_journal_secret(SimpleNamespace(check=False)) == 0
-    assert stored == {"data": {"journal_secret": "s3cret-key"}, "path": enc, "r": ["age1x"]}
+    assert stored == {"data": {jd.SOPS_ENTRY: "test-value-1"}, "path": enc, "r": ["age1x"]}
     monkeypatch.setattr("sys.stdin", io.StringIO("\n"))
     assert jd.cmd_journal_secret(SimpleNamespace(check=False)) == 2
-    assert "s3cret-key" not in capsys.readouterr().out
+    assert "test-value-1" not in capsys.readouterr().out
 
 
 def test_apply_hands_the_reel_to_day_reels_for_all_three(tmp_path, monkeypatch, capsys):
