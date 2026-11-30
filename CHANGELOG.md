@@ -5,6 +5,14 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.189] - 2026-11-30
+
+### Fixed
+
+- The hourly backlog now publishes, heals and holds a drive from its newest `resume.json` under the stages root or the cache home. Before, a re-run staged inside WSL with `GMS_INTERMEDIATE_DIR` because C: was short was invisible to it, and the publish retry refused the old `/mnt/c` copy as stale (issue 697). A refusal now names every root it searched.
+- The cleanliness check's maintenance test now compares a PR against its merge base, so a PR that is only behind a `tools/` or `ci/` change on main no longer waits on an enforcement approval it never asked for.
+- A run that uploads nothing to YouTube (for example an audit-only re-measure with `--skip-upload --no-youtube-upload`) is no longer stopped in Phase B/C or Phase D because its long-form title exactly matches the same drive's own live video. No duplicate can reach the channel, so the title is kept. A run that does upload, an unknown owner, or another drive's video is handled as before.
+
 ## [0.3.188] - 2026-11-30
 
 ### Added
@@ -2109,7 +2117,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.188...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.189...HEAD
+[0.3.189]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.188...v0.3.189
 [0.3.188]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.187...v0.3.188
 [0.3.187]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.186...v0.3.187
 [0.3.186]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.185...v0.3.186
