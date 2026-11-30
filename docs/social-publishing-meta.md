@@ -45,13 +45,28 @@ with the bounded one-line message. A transfer that breaks off (a `requests`
 write or read timeout, a reset) is the same failure, tagged
 `[rupload transport=<exception>]`; before, it surfaced raw, skipped this retry
 and left the Day 10 reel's bare container `IN_PROGRESS` while the row spent
-its attempts (2026-11-26). A container that never got its bytes can
-never publish (it sits `IN_PROGRESS` until it expires), so
-`InstagramShortsAdapter` creates a new container, persists it and uploads
-again, `UPLOAD_ATTEMPTS` = 3 tries in all, sleeping
-`UPLOAD_RETRY_BACKOFF_S` = 30 times the try number between them. Only the
-last failure reaches the queue, as `failed_permanent`. Any other error
-(container create, status, publish) is not retried here.
+its attempts (2026-11-26). A container whose upload failed reads
+`IN_PROGRESS` exactly like one that was never sent any bytes, until it
+expires, so it is abandoned (never published; only `media_publish` posts,
+so this risks no duplicate) and `InstagramShortsAdapter` creates a new
+container, persists it and uploads again, `UPLOAD_ATTEMPTS` = 3 tries in
+all, sleeping `UPLOAD_RETRY_BACKOFF_S` = 30 times the try number between
+them. Any other error (container create, status, publish) is not retried
+here.
+
+**Meta's processing timeout is retried on a later pass, never permanent.**
+`rupload` processes the file before it answers. On 2026-11-30 the same file
+came back OK at ~22 s or `ProcessingFailedError` at ~33 s minutes apart,
+at 13.7-92 MB alike; a 23 MB re-encode failed 5 of 6 and a chunked upload
+failed the same way, about 7 of 25 tries passing that day. Codec, token,
+Graph version, audio and size were ruled out, so nothing in the file causes
+it. When all 3 tries of a pass fail with `ProcessingFailedError`, the row
+drops its last container (`platform_upload_id` cleared, status back to
+`queued`, so the next pass never resumes a container stuck `IN_PROGRESS`)
+and `InstagramUploadTimeoutError` (an `InstagramRetryableError`) goes to the
+queue: counted against `max_attempts` (8) on the ordinary backoff, every
+pass on fresh containers. Any other `rupload` failure on the last try is
+still `failed_permanent`.
 
 **Publish only once the container is `FINISHED`.** Meta processes the
 upload after `rupload` returns, and `media_publish` on a container still
