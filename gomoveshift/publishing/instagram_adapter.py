@@ -61,6 +61,13 @@ UPLOAD_ATTEMPTS = 3
 #: for the same file minutes apart, 13.7-92 MB alike). Not caused by the file,
 #: so a pass whose every try hits it is retried on a later pass.
 _RUPLOAD_PROCESSING_TIMEOUT = "type=ProcessingFailedError "
+#: After that timeout Meta keeps processing: in the 2026-11-30 probe (reel 404's
+#: 78 MB file, unpublished containers) the same container read FINISHED within
+#: seconds, with or without a second POST into it. So the container is kept and
+#: its status polled this long; still processing, the same bytes go to the same
+#: container once more and it is polled this long again. Only then does the try
+#: start over on a fresh container. Nothing is published until FINISHED.
+PFE_RESCUE_WAIT_S = 60
 UPLOAD_RETRY_BACKOFF_S = 30
 #: rupload's ``debug_info.message`` is response data: one line, this long at most.
 _RUPLOAD_MESSAGE_MAX = 300
@@ -563,6 +570,31 @@ class InstagramShortsAdapter:
                 raise InstagramPermanentError(str(exc)) from exc
         return self._in_spec[delivery_id]
 
+    def _finished_after_timeout(self, handle: ContainerHandle, video_bytes: bytes) -> bool:
+        """After rupload's ProcessingFailedError, whether the SAME container
+        went on to finish (``PFE_RESCUE_WAIT_S``). Polls; still processing, it
+        POSTs the same bytes into that container once (a refusal such as "not
+        in the status to upload a video" just means Meta is still at it) and
+        polls again. ``ERROR``/``EXPIRED`` or still processing returns False and
+        the caller starts over on a fresh container. Nothing is published here."""
+        for repost in (False, True):
+            if repost:
+                try:
+                    self._reels.upload_video(handle.upload_url, video_bytes)
+                except InstagramUploadError:
+                    pass
+            deadline = self._monotonic() + PFE_RESCUE_WAIT_S
+            while True:
+                code = self._reels.check_container_status(handle.container_id).get("status_code")
+                if code in ("FINISHED", "PUBLISHED"):
+                    return True
+                if code in ("ERROR", "EXPIRED") or self._monotonic() >= deadline:
+                    break
+                self._sleep(CONTAINER_READY_POLL_S)
+            if code in ("ERROR", "EXPIRED"):
+                return False
+        return False
+
     def _create_and_upload(
         self, conn, delivery_id: int, from_status: str, payload, video_bytes: bytes
     ) -> str:
@@ -571,7 +603,10 @@ class InstagramShortsAdapter:
         tries in all; the last failure is raised naming the earlier ones, which
         the row's error_detail otherwise never saw (delivery 373, 2026-11-27).
         Only ``media_publish`` posts, and it is never called on a container
-        whose upload failed, so starting over never risks a duplicate. When
+        that has not read FINISHED, so starting over never risks a duplicate.
+        A try that hits Meta's processing timeout first gives that container
+        the chance to finish (``_finished_after_timeout``) and keeps it if it
+        does. When
         every try failed with Meta's processing timeout the row drops its last
         container and the pass ends retryable (``InstagramUploadTimeoutError``).
         The in-spec file is made, and gated, before the first container; every
@@ -596,6 +631,10 @@ class InstagramShortsAdapter:
             try:
                 self._reels.upload_video(handle.upload_url, video_bytes)
             except InstagramUploadError as exc:
+                if _RUPLOAD_PROCESSING_TIMEOUT in str(exc) and self._finished_after_timeout(
+                    handle, video_bytes
+                ):
+                    return handle.container_id
                 if attempt == UPLOAD_ATTEMPTS:
                     tries = "; ".join(f"{i}) {e}" for i, e in enumerate(earlier, 1))
                     summary = (
