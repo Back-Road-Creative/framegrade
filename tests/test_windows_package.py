@@ -134,6 +134,24 @@ class TestAudit:
             (stage / rel).write_text("x")
         br.audit(stage)
 
+    def test_every_tracked_file_the_app_ships_passes_the_audit(self):
+        # The release refused facebook_caption_edits.json on every tag for weeks:
+        # audit the real shipped tree, not only synthetic stages.
+        refused = {rel: br._problem(f"app/{rel}") for rel in br.tracked(ROOT, *br.SHIP)}
+        assert {rel: why for rel, why in refused.items() if why} == {}
+
+    def test_package_data_allowlist_names_only_tracked_files(self):
+        shipped = {f"app/{rel}" for rel in br.tracked(ROOT, *br.SHIP)}
+        assert br.PACKAGE_DATA <= shipped
+
+    def test_package_data_allowlist_does_not_open_its_folder(self, tmp_path):
+        stage = tmp_path / "stage"
+        for rel in (*br.PACKAGE_DATA, "app/gomoveshift/tracking/data/other.json"):
+            (stage / rel).parent.mkdir(parents=True, exist_ok=True)
+            (stage / rel).write_text("x")
+        with pytest.raises(SystemExit, match="other.json is private data folder"):
+            br.audit(stage)
+
     def test_third_party_certificate_bundle_is_not_a_secret(self, tmp_path):
         stage = tmp_path / "stage"
         cert = stage / "python" / "Lib" / "site-packages" / "certifi" / "cacert.pem"
