@@ -5,6 +5,53 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.186] - 2026-11-27
+
+### Fixed
+
+- `--fresh` no longer deletes the prior run's plan, checkpoint and OST confirmations before pre-flight has accepted the run. A run that pre-flight refuses (for example for staging disk space) now leaves them in place; a run that passes still clears them before any phase reads them.
+
+## [0.3.185] - 2026-11-27
+
+### Fixed
+
+- A drive resumed after a boundary-proof fix kept the route record its first run
+  built, so Galley Head (2025-09-20) kept a record with no County Cork proof and its
+  part 1 upload was refused nine times (`region_gaps`, `place_dropped`). Phase B+C's
+  code version is now 5, so a resume rebuilds the route record and the coastal
+  county proof from 0.3.182 applies. A test now refuses a boundary-proof version
+  change that doesn't also bump the phase B+C version.
+
+## [0.3.184] - 2026-11-27
+
+### Added
+
+- Every day reel shows `gomoveshift.com` small at the bottom right for the whole reel, clear of the Instagram and YouTube button column. It is burned in by the day reel renderer, so the Drive requests and any direct enqueue both get it. The Day 12 reels went out without it.
+- Every day reel gets its journal day link as the first comment on YouTube and Facebook. The route writes it on the sidecar record (`first_comment_by_platform`), and the queue's existing comment step posts it. Instagram gets no comment, because links there are not clickable. Before, a day reel had no full drive to link, so it got no first comment at all.
+
+### Fixed
+
+- The privacy blur no longer blurs signs, logos and lettering that the plate
+  model boxes at plate shape and size (a SPAR logo on a fuel sign, a yield sign).
+  A plate now blurs only once its center sits inside a vehicle box, from the
+  vehicle model at `blur_plate_vehicle_conf` (0.6) or a tracked vehicle. Set it
+  to 0 to blur every plate box as before. redactcam is pinned to the commit
+  that adds `plate_vehicle_conf`. Renders and cached masks made before this keep
+  the old blur until they are re-rendered.
+
+## [0.3.183] - 2026-11-27
+
+### Fixed
+
+- The Instagram rendition is capped at 1080x1920 and 30 fps, a master over that frame is transcoded whatever its bitrate, and a cached rendition over it is rebuilt. A 2160x3840 60 fps day reel kept its frame in the rendition (tagged H.264 level 4.1, over Meta's 1920 px width), and on 2026-11-26 and 2026-11-27 both of its Instagram posts failed: a container stuck `IN_PROGRESS`, then `ProcessingFailedError`.
+- `health backlog` now re-renders a drive whose blur mask was built on another frame count than its source (`mask_frame_count_mismatch`), once per drive-day per renderer version, recorded as `rerender_requested` on the gate's incident row. A count that cannot be read (`mask_frame_count_unknown`) is still never re-rendered, and a re-render the supersede refuses leaves the tick as it was. Before, a mismatched day stood refused every tick until a person superseded it (Kerry-to-Cork, 2026-11-27, #662).
+
+## [0.3.182] - 2026-11-27
+
+### Fixed
+
+- An Irish county's boundary proof measures the route's reach against every other county on the Tailte map instead of the county's own edge, which ends at the shore, so a coastal drive such as Galley Head is no longer refused as a "possible boundary crossing" into the sea. Counties on the Northern Ireland border keep the full-boundary test, because the map has no Northern Ireland polygon. A refused proof's reason is now kept in the route record's `boundary_notes`. Waypost (`seo-manager`) is pinned to 7a6f21f (waypost#119) for proof version `tiger2026-tailte2026-bounded-v3`.
+
 ## [0.3.181] - 2026-11-27
 
 ### Fixed
@@ -2039,7 +2086,12 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.181...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.186...HEAD
+[0.3.186]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.185...v0.3.186
+[0.3.185]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.184...v0.3.185
+[0.3.184]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.183...v0.3.184
+[0.3.183]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.182...v0.3.183
+[0.3.182]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.181...v0.3.182
 [0.3.181]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.180...v0.3.181
 [0.3.180]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.179...v0.3.180
 [0.3.179]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.178...v0.3.179
