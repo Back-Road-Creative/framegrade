@@ -77,3 +77,50 @@ def test_no_module_redeclares_the_day_dir_pattern():
     for module in (drive_orchestrator, drive_state_model, phase_bc_day_first):
         for attr in ("_DAY_DIR_RE", "_DAY_DIR_DATE_RE"):
             assert not hasattr(module, attr), f"{module.__name__}.{attr} is a stale copy"
+
+
+def _finished_day(stages, date):
+    day = stages / f"day_{date}"
+    (day / "regular_lfs").mkdir(parents=True)
+    (day / "shorts").mkdir(parents=True)
+    (day / "regular_lfs" / "lf_01.mp4").write_bytes(b"x")
+    (day / "shorts" / "short_01.mp4").write_bytes(b"x")
+
+
+def test_recovery_marker_credits_the_days_staged_source_bytes(tmp_path):
+    """2026-11-30 Galley Head: the only day was finished on disk, but its recovery
+    marker carried no byte count, so the resume preflight demanded 362 GB of
+    staging for 120.7 GB of source and refused to start. The marker now records
+    the day's source bytes from its staged ``episode_NN_<date>.mp4`` files
+    (symlinks to the footage are followed), so the gate credits the day."""
+    from gomoveshift.pipeline.orchestrator_preflight import _completed_source_bytes
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.mp4").write_bytes(b"a" * 300)
+    (src / "b.mp4").write_bytes(b"b" * 200)
+    (src / "other.mp4").write_bytes(b"o" * 999)
+    stages = tmp_path / "stages"
+    _finished_day(stages, "2025-09-20")
+    (stages / "episode_01_2025-09-20.mp4").symlink_to(src / "a.mp4")
+    (stages / "episode_02_2025-09-20.mp4").symlink_to(src / "b.mp4")
+    # Another day's episode is not this day's work.
+    (stages / "episode_03_2025-09-21.mp4").symlink_to(src / "other.mp4")
+
+    state = {"per_day_completed": {}}
+    drive_orchestrator.auto_populate_per_day_completed(state, stages, fresh=False)
+
+    marker = state["per_day_completed"]["2025-09-20"]
+    assert marker["master_path"] is None
+    assert marker["source_bytes"] == 500
+    assert _completed_source_bytes(state) == 500.0
+
+
+def test_recovery_marker_without_staged_episodes_credits_nothing(tmp_path):
+    stages = tmp_path / "stages"
+    _finished_day(stages, "2025-09-20")
+    # A dangling link (footage moved) is not counted either.
+    (stages / "episode_01_2025-09-20.mp4").symlink_to(tmp_path / "gone.mp4")
+    state = {"per_day_completed": {}}
+    drive_orchestrator.auto_populate_per_day_completed(state, stages, fresh=False)
+    assert state["per_day_completed"]["2025-09-20"] == {"master_path": None}
