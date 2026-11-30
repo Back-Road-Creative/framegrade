@@ -148,6 +148,8 @@ class CleanlinessCITests(unittest.TestCase):
             with self.subTest(changed=changed, inspection=inspection, approval=approval):
                 env = dict(
                     os.environ,
+                    ALREADY_APPROVED="",
+                    APPROVED_RUN="",
                     MAINTENANCE_CHANGED=changed,
                     INSPECTION_RESULT=inspection,
                     APPROVAL_RESULT=approval,
@@ -179,6 +181,148 @@ class CleanlinessCITests(unittest.TestCase):
                 text=True,
             )
             self.assertNotEqual(result.returncode, 0)
+
+    def prior(self, runs, head=None, run_id="900"):
+        path = self.root.parent / f"{self.root.name}-runs.json"
+        path.write_text(json.dumps(runs))
+        self.addCleanup(path.unlink, missing_ok=True)
+        return subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(HELPER),
+                "prior-approval",
+                "--runs",
+                str(path),
+                "--head-sha",
+                head or self.base,
+                "--run-id",
+                run_id,
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+    def approved_run(self, run_id=800, **changes):
+        run = {
+            "id": run_id,
+            "event": "pull_request_target",
+            "path": ".github/workflows/public-tree-required.yml",
+            "head_sha": self.base,
+            "jobs": [
+                {
+                    "name": "Inspect candidate as data",
+                    "conclusion": "success",
+                    "head_sha": self.base,
+                },
+                {
+                    "name": "Approve enforcement maintenance",
+                    "conclusion": "success",
+                    "head_sha": self.base,
+                },
+            ],
+            "approvals": [
+                {"state": "approved", "environments": [{"name": "product-cleanliness-maintenance"}]}
+            ],
+        }
+        run.update(changes)
+        return run
+
+    def test_an_approved_head_is_not_asked_for_again(self):
+        # Marking #677 ready re-ran the workflow on the same head and it waited
+        # on a second approval (2026-11-30).
+        result = self.prior([self.approved_run()])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout), {"already_approved": "true", "approved_run": "800"}
+        )
+
+    def test_only_a_reviewed_approval_of_the_same_head_counts(self):
+        other = "1" * 40
+        no_review = []
+        rejected = [
+            {"state": "rejected", "environments": [{"name": "product-cleanliness-maintenance"}]}
+        ]
+        wrong_env = [{"state": "approved", "environments": [{"name": "production"}]}]
+        waiting_job = [
+            {"name": "Approve enforcement maintenance", "conclusion": None, "head_sha": self.base}
+        ]
+        for label, run in (
+            ("new push", self.approved_run(head_sha=other)),
+            ("pr-defined workflow", self.approved_run(event="pull_request")),
+            ("other workflow", self.approved_run(path=".github/workflows/ci.yml")),
+            ("no review", self.approved_run(approvals=no_review)),
+            ("rejected", self.approved_run(approvals=rejected)),
+            ("other environment", self.approved_run(approvals=wrong_env)),
+            ("job not passed", self.approved_run(jobs=waiting_job)),
+            ("this run", self.approved_run(run_id=900)),
+            ("bad id", self.approved_run(run_id="12; rm")),
+            ("not a run", "800"),
+        ):
+            with self.subTest(case=label):
+                result = self.prior([run])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["already_approved"], "false")
+
+    def test_unreadable_run_history_asks_again(self):
+        path = self.root.parent / f"{self.root.name}-broken.json"
+        path.write_text("{not json")
+        self.addCleanup(path.unlink)
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(HELPER),
+                "prior-approval",
+                "--runs",
+                str(path),
+                "--head-sha",
+                self.base,
+                "--run-id",
+                "900",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["already_approved"], "false")
+        self.assertNotEqual(self.prior([], head="HEAD").returncode, 0)
+
+    def test_aggregate_takes_a_skipped_approval_only_with_an_earlier_one(self):
+        for already, run, expected in (
+            ("true", "800", 0),
+            ("", "800", 1),
+            ("false", "800", 1),
+            ("true", "", 1),
+            ("true", "x", 1),
+        ):
+            with self.subTest(already=already, run=run):
+                env = dict(
+                    os.environ,
+                    MAINTENANCE_CHANGED="true",
+                    INSPECTION_RESULT="success",
+                    APPROVAL_RESULT="skipped",
+                    ALREADY_APPROVED=already,
+                    APPROVED_RUN=run,
+                    EXPECTED_SHA=self.base,
+                    INSPECTED_SHA=self.base,
+                )
+                result = subprocess.run(
+                    [sys.executable, "-I", str(HELPER), "aggregate"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_workflow_skips_the_approval_job_only_after_an_earlier_approval(self):
+        workflow = (
+            Path(__file__).resolve().parents[2] / ".github/workflows/public-tree-required.yml"
+        ).read_text()
+        self.assertIn("needs.inspect.outputs.already_approved != 'true'", workflow)
+        self.assertIn("prior-approval", workflow)
+        self.assertIn("ALREADY_APPROVED: ${{ needs.inspect.outputs.already_approved }}", workflow)
+        self.assertIn("actions: read", workflow)
 
 
 if __name__ == "__main__":
