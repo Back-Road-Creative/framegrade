@@ -10,6 +10,7 @@ Every host `gomoveshift/**/*.py` names, and what it is for. See `docs/pipeline/8
 | `console.cloud.google.com` | Setup hint text printed to the operator (not fetched by this service) | Drive/YouTube credential setup instructions | GET-only | default |
 | `copernicus-dem-30m.s3.amazonaws.com` | Copernicus GLO-30 DEM fallback bucket | Route Story offline map bundle | GET-only | default |
 | `data-osi.opendata.arcgis.com` | Tailte Eireann 2026 statutory county GeoJSON download, SHA-256 verified before caching | Retained-route boundary proof (Ireland) | GET-only | default |
+| `download.geonames.org` | Where the operator downloads the GeoNames country dump by hand (not fetched by this service; journal-day reads the file from disk) | journal-day offline place matching | GET-only | default |
 | `drive.google.com` | Drive share-link parsing and thumbnail/CSV link building | Shorts/thumbnail hosting behind the Metricool CSV | GET-only | default |
 | `elevation.nationalmap.gov` | USGS 3DEP elevation for the trip bounding box | Route Story offline map bundle | GET-only | default |
 | `gibs.earthdata.nasa.gov` | NASA GIBS imagery fallback | Route Story offline map bundle | GET-only | default |
