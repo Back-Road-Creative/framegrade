@@ -1,0 +1,3 @@
+### Added
+
+- `gomoveshift journal-day`: builds a journal day from a photos folder and the owner's notes. Free steps rank the photos (sharpness, exposure, colour), drop look-alikes and match GPS to the places the notes name; one Claude Haiku call (`--ai claude-cli`, the default, on the machine's Claude plan; `--ai api`; or `--ai none`) tidies the notes and places the photos; deterministic checks refuse added numbers or names, a missing unit or a face photo. Writes the "Day N post picks" folder, captions, a review page and an optional day-reel request for Facebook, Instagram and YouTube. Dry run by default; `--apply` saves the day to the website through the signed journal API. See `docs/journal-day.md`.
