@@ -370,7 +370,14 @@ def test_every_reel_also_goes_to_youtube_as_a_short(tmp_path):
 def test_youtube_listed_in_the_request_is_queued_once(tmp_path):
     drive = FakeDrive({"day10.json": _request(platforms=["instagram", "youtube"])})
     _run(tmp_path, drive)
-    assert [r[0] for r in _rows(tmp_path)] == ["instagram", "youtube"]
+    assert [r[0] for r in _rows(tmp_path)] == ["facebook", "instagram", "youtube"]
+
+
+@pytest.mark.parametrize("listed", [["facebook"], ["instagram"], ["youtube"]])
+def test_a_request_naming_fewer_platforms_still_reaches_all_three(tmp_path, listed):
+    drive = FakeDrive({"day10.json": _request(platforms=listed)})
+    _run(tmp_path, drive)
+    assert [r[0] for r in _rows(tmp_path)] == ["facebook", "instagram", "youtube"]
 
 
 @pytest.mark.parametrize(
