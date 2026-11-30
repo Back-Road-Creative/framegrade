@@ -306,14 +306,85 @@ def _gpu_lock_wait_s() -> float:
         return DEFAULT_GPU_LOCK_WAIT_S
 
 
-def _write_gpu_holder(fd: int, *, owner: str) -> None:
-    payload = json.dumps(
-        {
-            "owner": owner,
-            "pid": os.getpid(),
-            "acquired": datetime.now(tz=timezone.utc).isoformat(),
-        }
-    )
+#: How many more of this pipeline's jobs may run on the card beside the render holding
+#: ``gpu.lock`` (``GMS_GPU_SHARE_SLOTS``; ``0`` = the whole-GPU lock alone, as before).
+#: Measured 2026-11-30 on the RTX 4070 Laptop (driver 596.36, compute mode Default): four
+#: hevc_nvenc encodes ran at once beside a live drive render, all clean.
+DEFAULT_GPU_SHARE_SLOTS = 1
+#: Free VRAM (MiB) a job needs before it joins a render (``GMS_GPU_SHARE_MIN_FREE_MIB``).
+#: A drive render sat at ~3.2 GiB of the card's 8 GiB; an nvenc OOM partway through a day
+#: master is the failure the lock exists to prevent, so the margin is wide.
+DEFAULT_GPU_SHARE_MIN_FREE_MIB = 3072
+#: How often a job queued behind a render re-tries a share slot (the VRAM read runs nvidia-smi).
+GPU_SHARE_RECHECK_S = 30.0
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def _vram_free_mib() -> Optional[int]:
+    """Free VRAM on GPU 0 in MiB, or ``None`` when nvidia-smi cannot say (then nobody shares)."""
+    try:
+        res = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        if res.returncode != 0:
+            return None
+        return int(res.stdout.split()[0])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+def _try_gpu_share(lock_path: Path) -> tuple[Optional[int], Optional[Path]]:
+    """Join the render holding ``lock_path`` through a free share slot when VRAM allows.
+
+    Each slot is its own file beside the lock (``gpu.lock.share-N``), held exclusively for the
+    job's life, so a slot frees itself when its holder dies. The render's own lock is never
+    touched: it keeps running and gets the whole card back when the sharer releases. Returns
+    ``(None, None)`` when no slot is free or free VRAM is under the budget."""
+    for i in range(max(0, _env_int("GMS_GPU_SHARE_SLOTS", DEFAULT_GPU_SHARE_SLOTS))):
+        slot = lock_path.with_name(f"{lock_path.name}.share-{i}")
+        fd = os.open(slot, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            lock_exclusive(fd, blocking=False)
+        except BlockingIOError:
+            os.close(fd)
+            continue
+        free = _vram_free_mib()
+        need = _env_int("GMS_GPU_SHARE_MIN_FREE_MIB", DEFAULT_GPU_SHARE_MIN_FREE_MIB)
+        if free is None or free < need:
+            logger.info(
+                "Not sharing the GPU: %s MiB VRAM free, %d MiB needed.",
+                "unknown" if free is None else free,
+                need,
+            )
+            unlock(fd)
+            os.close(fd)
+            return None, None
+        _write_gpu_holder(fd, owner=GPU_LOCK_OWNER, shares=lock_path.name)
+        logger.info("Sharing the GPU with the render on %s (slot %d, %d MiB free).",
+                    lock_path, i, free)  # fmt: skip
+        return fd, slot
+    return None, None
+
+
+def _write_gpu_holder(fd: int, *, owner: str, shares: Optional[str] = None) -> None:
+    holder = {
+        "owner": owner,
+        "pid": os.getpid(),
+        "acquired": datetime.now(tz=timezone.utc).isoformat(),
+    }
+    if shares:
+        holder["shares"] = shares
+    payload = json.dumps(holder)
     os.ftruncate(fd, 0)
     os.lseek(fd, 0, os.SEEK_SET)
     os.write(fd, payload.encode("utf-8"))
@@ -354,6 +425,7 @@ def acquire_gpu_lock(
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
     deadline = time.monotonic() + wait_s
     next_note = time.monotonic() + GPU_QUEUE_LOG_S
+    next_share = 0.0
     announced = False
     try:
         while True:
@@ -373,6 +445,14 @@ def acquire_gpu_lock(
                     )
                     announced = True
                 ours = holder.get("owner") == GPU_LOCK_OWNER
+                if ours and time.monotonic() >= next_share:
+                    # Another render holds the card: run beside it rather than wait for
+                    # all of it. Never beside a foreign holder (local inference).
+                    next_share = time.monotonic() + GPU_SHARE_RECHECK_S
+                    share_fd, share_path = _try_gpu_share(lock_path)
+                    if share_fd is not None:
+                        os.close(fd)
+                        return share_fd, share_path
                 if queue_behind_renders and ours:
                     deadline = time.monotonic() + wait_s  # a render ahead: queue, never time out
                     if time.monotonic() >= next_note:

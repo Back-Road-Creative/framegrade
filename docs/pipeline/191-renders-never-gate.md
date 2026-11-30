@@ -27,6 +27,17 @@ NVENC encodes. A render takes the lock with `queue_behind_renders=True`: while a
 bounds a foreign holder (local inference). The queued run already holds its run locks, so nothing
 else starts on its dirs, and its pre-flight and disk checks run once it has the card.
 
+**A job shares the card rather than wait for all of it.** While another render holds the lock, a
+job (a drive, a day reel, a host-worker request) takes a share slot beside it
+(`gpu.lock.share-N`, `GMS_GPU_SHARE_SLOTS`, default 1) when nvidia-smi reports at least
+`GMS_GPU_SHARE_MIN_FREE_MIB` (default 3072) MiB free, and runs at once. The render's own lock is
+never touched: it keeps going and has the whole card again when the sharer releases its slot (a
+slot frees itself if its holder dies). No free slot, too little VRAM, or no nvidia-smi reading:
+the job queues as above and re-tries a slot every 30 s (`GPU_SHARE_RECHECK_S`). A foreign holder
+is never shared. Measured 2026-11-30 on the RTX 4070 Laptop (driver 596.36, compute mode
+Default): four hevc_nvenc encodes ran at once beside a live drive render, and a share-slot job ran
+a 1080p hevc_nvenc encode beside the Clonakilty render without disturbing it.
+
 **The lock covers GPU work only.** A full run drops it as Phase D starts (no encode is left once
 `phase_bc_day_first` is complete; `state_invariants` skips its NVENC probe for the same reason),
 so uploads never hold the next render back. A `--phase D` run (the `gms-publish-<project>` job)
