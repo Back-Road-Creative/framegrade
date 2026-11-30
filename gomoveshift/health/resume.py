@@ -11,7 +11,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +25,47 @@ _LINE_RE = re.compile(re.escape(LINE_PREFIX) + r"(\S.*?)\s*$")
 #: Environment a resume must keep: the staging override decides where the saved state lives, so a
 #: resume without it stages somewhere empty. Only these keys are recorded or replayed.
 RECIPE_ENV_KEYS = ("GMS_INTERMEDIATE_DIR",)
+
+
+#: A stage dir under this top-level folder was set aside by a supersede: never a live recipe.
+SUPERSEDED_DIR = "_superseded"
+
+
+def recipe_roots(stages_root: Path, extra_roots: Optional[Sequence[Path]] = None) -> List[Path]:
+    """Where a drive's recipe may live: the health stages root, then the cache home and
+    ``GMS_INTERMEDIATE_DIR`` base a run staged off the stages root uses (``GMS_INTERMEDIATE_DIR=
+    <cache home>/<project>`` when C: is short). Each root once, in that order."""
+    if extra_roots is None:
+        from ..paths import gms_cache_home, gms_intermediate_base
+
+        extra_roots = (gms_cache_home(), gms_intermediate_base())
+    roots: List[Path] = []
+    for root in (Path(stages_root), *(Path(r) for r in extra_roots)):
+        if root not in roots:
+            roots.append(root)
+    return roots
+
+
+def drive_recipes(
+    stages_root: Path, project: str, extra_roots: Optional[Sequence[Path]] = None
+) -> List[Path]:
+    """Every ``resume.json`` for ``project`` under every :func:`recipe_roots` root
+    (``<root>/<project>/**/_stages``), never one under ``_superseded``, newest first: the run an
+    operator staged last is the one to publish, heal or hold, wherever it was staged."""
+    found: List[Path] = []
+    for root in recipe_roots(stages_root, extra_roots):
+        for path in sorted(root.glob(f"{project}/**/_stages/{RECIPE_NAME}")):
+            if SUPERSEDED_DIR in path.relative_to(root).parts or path in found:
+                continue
+            found.append(path)
+
+    def _mtime(p: Path) -> float:
+        try:
+            return p.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    return sorted(found, key=_mtime, reverse=True)
 
 
 def recipe_line(path: Path) -> str:

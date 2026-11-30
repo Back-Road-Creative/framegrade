@@ -582,7 +582,7 @@ class FailedRelaunch:
 
     def _resumable(self, project: str) -> bool:
         """A readable recipe under the project's stages: ``health heal`` resumes it, not us."""
-        found = self.stages_root.glob(f"{project}/**/_stages/resume.json")
+        found = resume.drive_recipes(self.stages_root, project)
         return any(resume.read_recipe(p) is not None for p in found)
 
     def due(self, project: str) -> Optional[str]:
@@ -748,7 +748,7 @@ def _hold_recipes(stages_root: Path, project: str, reason: str, dry_run: bool) -
     """``no-auto-resume`` beside each of a given-up drive's unheld resume recipes, so ``health
     heal`` never re-resumes it on a later mirror SHA; the stage dirs held (dry run: would be)."""
     held = []
-    for recipe in sorted(Path(stages_root).glob(f"{project}/**/_stages/resume.json")):
+    for recipe in resume.drive_recipes(stages_root, project):
         if not is_held(recipe):
             if not dry_run:
                 (recipe.parent / HOLD_NAME).write_text(reason + "\n", encoding="utf-8")
@@ -836,7 +836,7 @@ def _version_retry(
     it may not (same version, no flag, no recipe, an unreadable installed version)."""
     if installed_version is None or code_root is None:
         return None
-    recipes = sorted(Path(stages_root).glob(f"{project}/**/_stages/resume.json"))
+    recipes = resume.drive_recipes(stages_root, project)
     recipe = resume.read_recipe(recipes[0]) if recipes else None
     if recipe is None or "--ost-system-review" not in recipe["argv"]:
         return None
@@ -957,7 +957,7 @@ def _resume_confirmed(res, project, stages_root, output_root, code_root, jobs_di
     row's, and a gone input with no replacement refuses (``heal.refresh_recipe``), as heal's own
     resume does."""
     lead = why or f"{project}: OST audit confirmed"
-    recipes = sorted(Path(stages_root).glob(f"{project}/**/_stages/resume.json"))
+    recipes = resume.drive_recipes(stages_root, project)
     if any(is_held(r) for r in recipes):
         return {**res, "reason": f"{lead}, but an operator hold ({HOLD_NAME}) keeps it where it is"}  # fmt: skip
     recipe = resume.read_recipe(recipes[0]) if recipes else None
