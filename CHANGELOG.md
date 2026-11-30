@@ -5,6 +5,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.195] - 2026-11-30
+
+### Fixed
+
+- An Instagram reel whose upload got rupload's `ProcessingFailedError` (Meta's ~33 s processing limit) had its container thrown away, though Meta usually finishes that same container seconds later; reel 404 failed six passes running this way. The adapter now keeps the container, checks its status for up to a minute, sends the same bytes into it once more if it is still processing, and publishes it once it reads FINISHED. Only if it never finishes does the try start over on a fresh container, as before.
+- A resumed drive whose finished days were recovered from disk got no disk credit for them, so the staging check demanded space for the whole trip again (Galley Head: 362 GB for 120.7 GB of footage, with the only day already done) and refused to start. The recovery marker now records the bytes of the day's staged episodes, and the check subtracts them like any other finished day.
+
 ## [0.3.194] - 2026-11-30
 
 ### Added
@@ -2173,7 +2180,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.194...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.195...HEAD
+[0.3.195]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.194...v0.3.195
 [0.3.194]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.193...v0.3.194
 [0.3.193]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.192...v0.3.193
 [0.3.192]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.191...v0.3.192
