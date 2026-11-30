@@ -17,15 +17,27 @@ from pathlib import Path
 from ...paths import gms_data_home
 from ...publishing.day_reels import (
     DriveReadError,
+    LocalInbox,
     Outcome,
     RcloneDrive,
     parse_authorize_output,
     process_requests,
 )
 
-__all__ = ["ClientUnavailableError", "Outcome", "cmd_day_reels", "credentials_path"]
+__all__ = [
+    "ClientUnavailableError",
+    "Outcome",
+    "cmd_day_reels",
+    "credentials_path",
+    "local_inbox_dir",
+]
 
 _FOLDER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{9,127}")
+
+
+def local_inbox_dir() -> Path:
+    """Where ``journal-day --apply --reel-video`` leaves a reel for this command."""
+    return gms_data_home() / "day_reels" / "inbox"
 
 
 def credentials_path() -> Path:
@@ -129,35 +141,52 @@ def cmd_day_reels(args, config) -> int:
     if args.action == "authorize":
         return _authorize(args)
 
+    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    state_dir = gms_data_home() / "day_reels"
+    storage = Path(config.seo.storage_path)
+    outcomes, rc = [], 0
+
+    def run(source) -> None:
+        outcomes.extend(
+            process_requests(
+                source,
+                state_dir=state_dir,
+                storage_path=storage,
+                apply=bool(args.apply),
+                now_utc=now,
+            )
+        )
+
+    # Reels left on this machine first: they need no Drive sign-in.
+    try:
+        run(LocalInbox(local_inbox_dir()))
+    except DriveReadError as exc:
+        print(f"DAY_REELS local inbox failed: {exc}")
+        rc = 1
+
     path = credentials_path()
     if not path.exists():
         print(
-            f"DAY_REELS skipped: no Drive sign-in at {path} (run: gomoveshift day-reels authorize)"
+            f"DAY_REELS Drive skipped: no Drive sign-in at {path} "
+            "(run: gomoveshift day-reels authorize)"
         )
-        return 0
-    creds = _decrypt(path)
-    drive = RcloneDrive(
-        folder_id=creds["folder_id"],
-        token=creds["rclone_token"],
-        client_id=creds.get("client_id", ""),
-        client_secret=creds.get("client_secret", ""),
-    )
-    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-    try:
-        outcomes = process_requests(
-            drive,
-            state_dir=gms_data_home() / "day_reels",
-            storage_path=Path(config.seo.storage_path),
-            apply=bool(args.apply),
-            now_utc=now,
+    else:
+        creds = _decrypt(path)
+        drive = RcloneDrive(
+            folder_id=creds["folder_id"],
+            token=creds["rclone_token"],
+            client_id=creds.get("client_id", ""),
+            client_secret=creds.get("client_secret", ""),
         )
-    except DriveReadError as exc:
-        print(f"DAY_REELS failed: {exc}")
-        return 1
-    if not outcomes:
+        try:
+            run(drive)
+        except DriveReadError as exc:
+            print(f"DAY_REELS failed: {exc}")
+            rc = 1
+    if not outcomes and rc == 0:
         print("DAY_REELS no requests")
     for outcome in outcomes:
         ids = ",".join(str(i) for i in outcome.delivery_ids)
         suffix = f" ids={ids}" if ids else ""
         print(f"DAY_REEL {outcome.state} {outcome.name}: {outcome.reason}{suffix}")
-    return 0
+    return rc

@@ -1677,6 +1677,18 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Drive file id of the day's reel: also write a day-reel request.",
     )
     p.add_argument(
+        "--reel-video",
+        type=Path,
+        default=None,
+        help="The day's reel on this machine: with --apply, hand it to day-reels, "
+        "which posts it to Facebook, Instagram and YouTube with the day link.",
+    )
+    p.add_argument(
+        "--reel-title",
+        default=None,
+        help="The reel's opening title card (default 'Day N'); '' for none.",
+    )
+    p.add_argument(
         "--recording-date",
         default=None,
         help="Reel recording date YYYY-MM-DD (default: first photo's date).",
@@ -1722,6 +1734,23 @@ def _add_used_media_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="add: the day's camera folder, so posted copies (no EXIF) keep their "
         "capture time and later picks also skip second shots of the same scene.",
+    )
+
+
+def _add_journal_secret_parser(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser(
+        "journal-secret",
+        help="Store the journal API signing key once (SOPS-encrypted) for journal-day --apply",
+    )
+    p.add_argument(
+        "--check", action="store_true", help="Only say whether the key is stored; never print it."
+    )
+    p.add_argument(
+        "--from-file",
+        type=Path,
+        default=None,
+        help="Read the key from this text file (e.g. one saved under C:\\Users\\Public) "
+        "instead of the terminal, then delete the file.",
     )
 
 
@@ -4088,7 +4117,7 @@ command groups (run `gomoveshift <command> --help` for any of them):
   review and console server, console, doctor, health, status, library-hygiene
   analyze a video    analyze, process, scan, review-set
   route story        route-story-prepare, route-story-proof, route-story-verify, route-story-film
-  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, used-media, dispatch-queue, queue, publishing-status,
+  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, journal-secret, used-media, dispatch-queue, queue, publishing-status,
                      publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
   catalog            catalog-inventory, catalog-classify, catalog-fetch
@@ -4165,6 +4194,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_enqueue_asset_parser(subparsers)
     _add_day_reels_parser(subparsers)
     _add_journal_day_parser(subparsers)
+    _add_journal_secret_parser(subparsers)
     _add_used_media_parser(subparsers)
     _add_dispatch_queue_parser(subparsers)
     _add_queue_parser(subparsers)

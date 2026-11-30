@@ -70,14 +70,36 @@ Without `--apply` nothing is published. The usual route from there:
    own post").
 
 `--apply` instead saves the day straight to the website through the journal
-API, signed as the phone app signs it (`GMS_JOURNAL_SECRET`, the same secret as
-the Approval App's `JOURNAL_SECRET`). It reads the day first, refuses to
-overwrite one already there unless `--replace` is given, and reads it back after
-saving. **It starts no Facebook post**: only the phone journal's save files one.
+API, signed as the phone app signs it. The signing key is the Approval App's
+`JOURNAL_SECRET`: `GMS_JOURNAL_SECRET` if set, else the `journal_secret` entry
+of the SOPS file `journal_secret.json.enc` beside the Drive token
+(`GMS_JOURNAL_SECRET_ENC` overrides the path). Store it once with
+`gomoveshift journal-secret` (asks without echo, encrypts for the Drive token's
+age keys, never prints it); `journal-secret --check` says whether it is there.
+The key's readable copy is the Apps Script project **Media Bridge Approval** →
+Project Settings → Script Properties → `JOURNAL_SECRET` (the Cloudflare Pages secret
+of the same name cannot be read back). From another Windows account, save that value
+in Notepad as `C:\Users\Public\journal-key.txt` and run
+`gomoveshift journal-secret --from-file /mnt/c/Users/Public/journal-key.txt`: it
+stores the key and deletes the file.
+It reads the day first, refuses to overwrite one already there unless
+`--replace` is given, and reads it back after saving.
 
-Every day's photo post goes to both the Facebook Page and Instagram (owner rule,
-2026-11-30), and every day reel to Facebook, Instagram and YouTube Shorts.
-What no route posts yet: an Instagram photo post, and a carousel on either
-platform, so those two are posted by hand in Business Suite with both accounts ticked. The Waypost post is one photo on Facebook; its caption can be replaced
-with `captions.json`'s Facebook caption through `Waypost description`. Post
-Instagram from `captions.json` and the `instagram/` folder by hand.
+One command then does the rest, with nothing posted by hand:
+
+1. **Photo post, Facebook and Instagram.** The media bridge watches the site
+   (`journal-trips.json` and each trip's days) and starts the same posts for a
+   day saved by `--apply` as for a day saved on the phone: a Facebook draft with
+   the day link as the first comment, and an Instagram draft whose caption ends
+   `Full story at the link in our bio.`. Every journal day gets both, always
+   (owner rule, 2026-11-30); each waits for its phone approval.
+2. **Reel, Facebook, Instagram and YouTube Shorts.** With
+   `--reel-video <file>`, `--apply` leaves the reel in the day-reels local inbox
+   (`$GMS_DATA_HOME/day_reels/inbox`). The next hourly `day-reels --apply` blurs
+   faces and plates, burns the site name and a 3 s `Day N` title card with the
+   Irish flag (`--reel-title "Day 15 Recap"` changes the words), and queues it
+   for all three with the day link as the Facebook and YouTube first comment. No
+   route can queue a reel to fewer than the three.
+3. **Clips used once.** The reel's frames (one every 2 s) go into the
+   used-photo ledger as `reel:<trip>/day-N`; a later reel made mostly of the same
+   clips is refused.

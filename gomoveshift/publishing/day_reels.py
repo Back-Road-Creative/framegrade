@@ -42,8 +42,9 @@ logger = logging.getLogger(__name__)
 REQUEST_SCHEMA = "gms.day_reel_request/v1"
 PLATFORMS = ("facebook", "instagram", "youtube")
 #: Every day reel also goes to YouTube as a Short, whether or not the request
-#: lists it (owner, 2026-11-25): only a reel YouTube would not treat as a Short
-#: (landscape, or longer than ``MAX_SHORT_SECONDS``) stays off it.
+#: lists it (owner, 2026-11-25). A reel YouTube would not treat as a Short
+#: (landscape, or longer than ``MAX_SHORT_SECONDS``) is refused, not queued
+#: without YouTube (owner, 2026-11-30).
 YOUTUBE = "youtube"
 #: Every day reel goes to Facebook AND Instagram, whatever the request lists
 #: (owner, 2026-11-30: "every reel goes out to Facebook, Instagram, and
@@ -60,7 +61,16 @@ RENDER_NAME = "short_01.mp4"
 #: Instagram's caption limit; Facebook's is far larger.
 MAX_CAPTION_CHARS = 2200
 REMOTE = "gmsdayreels"
-_FIELDS = {"schema", "video_file_id", "caption", "recording_date", "platforms", "at", "journal_url"}
+_FIELDS = {
+    "schema",
+    "video_file_id",
+    "caption",
+    "recording_date",
+    "platforms",
+    "at",
+    "journal_url",
+    "title_card",
+}
 _JOURNAL_URL = re.compile(r"https://(?:www\.)?gomoveshift\.com/[^\s<>\"]{0,300}")
 _HASHTAG = re.compile(r"#(\w+)")
 _DRIVE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{9,127}")
@@ -92,6 +102,8 @@ class DayReelRequest:
     platforms: Tuple[str, ...]
     at: Optional[str]
     journal_url: Optional[str] = None
+    #: The opening title card's words; None for the default ("Day N"), "" for none.
+    title_card: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -163,6 +175,20 @@ def parse_request(name: str, text: str) -> DayReelRequest:
     ):
         raise ValueError(f"{name}: journal_url must be an https://gomoveshift.com/ page")
 
+    title_card = doc.get("title_card")
+    if title_card is False:
+        title_card = ""
+    elif title_card is not None and (
+        not isinstance(title_card, str)
+        or not title_card.strip()
+        or len(title_card) > MAX_TITLE_CARD_CHARS
+        or "\n" in title_card
+    ):
+        raise ValueError(
+            f"{name}: title_card must be one line of at most {MAX_TITLE_CARD_CHARS} "
+            "characters, or false for none"
+        )
+
     return DayReelRequest(
         name=name,
         video_file_id=video_file_id,
@@ -171,6 +197,7 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         platforms=tuple(platforms),
         at=at,
         journal_url=journal_url,
+        title_card=title_card.strip() if title_card else title_card,
     )
 
 
@@ -322,14 +349,17 @@ def journal_first_comment(platforms, journal_url: str) -> dict:
 
 def _short_platforms(request: DayReelRequest, media) -> Tuple[Tuple[str, ...], str]:
     """Facebook, Instagram and YouTube for every reel, whatever the request
-    lists; YouTube only drops out when the render is not a Short.
-    Returns ``(platforms, note)``; ``note`` says why YouTube was left out."""
-    base = FEED_PLATFORMS
+    lists. Returns ``(platforms, refusal)``: a render YouTube would not take
+    as a Short (landscape, or over ``MAX_SHORT_SECONDS``) is refused whole,
+    never queued to fewer than the three (owner, 2026-11-30)."""
     if media.width > media.height:
-        return base, "YouTube skipped: landscape is not a Short"
+        return (), "not queued: a landscape reel can't go to YouTube Shorts; render it vertical"
     if float(media.duration_seconds) > MAX_SHORT_SECONDS:
-        return base, f"YouTube skipped: over {int(MAX_SHORT_SECONDS)}s is not a Short"
-    return base + (YOUTUBE,), ""
+        return (), (
+            f"not queued: a reel over {int(MAX_SHORT_SECONDS)}s can't go to YouTube Shorts; "
+            "cut it shorter"
+        )
+    return FEED_PLATFORMS + (YOUTUBE,), ""
 
 
 def parse_authorize_output(stdout: str) -> str:
@@ -448,6 +478,95 @@ class RcloneDrive:
         return files[0]
 
 
+#: Local requests: ``<inbox>/<id>.json`` with its reel beside it as ``<id>.mp4``
+#: (or ``.mov``/``.m4v``). ``journal-day --apply --reel-video`` drops them; the
+#: same hourly ``day-reels --apply`` handles them as it handles Drive's, so a
+#: reel rendered on this machine needs no upload and no hand scheduling.
+LOCAL_PREFIX = "local:"
+_LOCAL_VIDEO_SUFFIXES = (".mp4", ".mov", ".m4v")
+
+
+class LocalInbox:
+    """The request folder on this machine, read like :class:`RcloneDrive`."""
+
+    def __init__(self, folder: Path) -> None:
+        self._folder = Path(folder)
+
+    def list_requests(self) -> list:
+        if not self._folder.is_dir():
+            return []
+        return sorted(
+            LOCAL_PREFIX + path.name
+            for path in self._folder.iterdir()
+            if path.is_file() and path.suffix == ".json" and not path.name.startswith(".")
+        )
+
+    def _path(self, name: str) -> Path:
+        bare = name[len(LOCAL_PREFIX) :] if name.startswith(LOCAL_PREFIX) else name
+        if "/" in bare or "\\" in bare or bare.startswith("."):
+            raise DriveReadError(f"request name {name!r} is not a top-level file")
+        return self._folder / bare
+
+    def read_request(self, name: str) -> str:
+        try:
+            return self._path(name).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise DriveReadError(f"local request {name} unreadable: {exc}") from None
+
+    def download(self, file_id: str, dest_dir: Path) -> Path:
+        if not _DRIVE_ID.fullmatch(file_id):
+            raise DriveReadError(f"local reel id {file_id!r} is malformed")
+        for suffix in _LOCAL_VIDEO_SUFFIXES:
+            source = self._folder / f"{file_id}{suffix}"
+            if source.is_file():
+                dest_dir = Path(dest_dir)
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                target = dest_dir / source.name
+                shutil.copyfile(source, target)
+                return target
+        raise DriveReadError(f"local reel {file_id} is not in {self._folder}")
+
+
+def drop_local_request(
+    inbox: Path,
+    video: Path,
+    *,
+    reel_id: str,
+    caption: str,
+    recording_date: str,
+    journal_url: str,
+    title_card: Optional[str] = None,
+) -> Path:
+    """Put a reel and its request in the local inbox for the next ``day-reels``
+    run. The request goes to every platform (Facebook, Instagram, YouTube). The
+    video is copied first and the request written last, atomically, so a run
+    never sees a request without its whole reel. Returns the request's path.
+    Raises ``ValueError`` for a request ``parse_request`` would refuse."""
+    video = Path(video)
+    if video.suffix.lower() not in _LOCAL_VIDEO_SUFFIXES or not video.is_file():
+        raise ValueError(f"{video}: not a reel video file (.mp4, .mov or .m4v)")
+    doc = {
+        "schema": REQUEST_SCHEMA,
+        "video_file_id": reel_id,
+        "caption": caption,
+        "recording_date": recording_date,
+        "platforms": list(PLATFORMS),
+        "journal_url": journal_url,
+    }
+    if title_card is not None:
+        doc["title_card"] = title_card or False
+    name = f"{reel_id}.json"
+    parse_request(name, json.dumps(doc))  # refuse here, not an hour from now
+    inbox = Path(inbox)
+    inbox.mkdir(parents=True, exist_ok=True)
+    request = inbox / name
+    if request.exists():
+        raise ValueError(f"{request} already exists: that reel was already handed over")
+    shutil.copyfile(video, inbox / f"{reel_id}{video.suffix.lower()}")
+    _write_json(request, doc)
+    return request
+
+
 def _text(raw) -> str:
     """``TimeoutExpired.stderr`` is bytes even under ``text=True``; None when nothing was read."""
     if isinstance(raw, bytes):
@@ -498,23 +617,65 @@ _SITE_BOTTOM_MARGIN = 220 / 1920
 _SITE_FONT_SIZE = 0.032
 
 
-def site_text_filter() -> str:
+#: The opening title card: an Irish tricolour over the day's title, for the
+#: first seconds of every day reel unless its request says ``"title_card": false``.
+TITLE_CARD_SECONDS = 3.0
+MAX_TITLE_CARD_CHARS = 40
+_TRICOLOUR = ("0x169B62", "white", "0xFF883E")  # green, white, orange
+_FLAG_BAND_W = 0.08  # each band, as a fraction of the frame width (flag 2:1)
+_FLAG_TOP = 0.26  # flag's top edge, as a fraction of the frame height
+_TITLE_FONT_SIZE = 0.085
+_DAY_ANCHOR = re.compile(r"#day-([1-9][0-9]{0,2})$")
+
+
+def title_card_text(request: "DayReelRequest", link: str) -> str:
+    """The title card's words: the request's own, none when it says false, else
+    ``Day N`` from the journal day link's ``#day-N``."""
+    if request.title_card is not None:
+        return request.title_card
+    match = _DAY_ANCHOR.search(link or "")
+    return f"Day {match[1]}" if match else ""
+
+
+def title_card_filter(title: str) -> str:
+    """Drawbox/drawtext filters that show the tricolour and ``title`` for
+    :data:`TITLE_CARD_SECONDS`, centred in the upper third, clear of both
+    platforms' top bars."""
+    on = f"enable='lt(t,{TITLE_CARD_SECONDS:g})'"
+    left = f"(iw-iw*{3 * _FLAG_BAND_W:g})/2"
+    parts = [
+        f"drawbox=x='{left}+iw*{i * _FLAG_BAND_W:g}':y='ih*{_FLAG_TOP:g}'"
+        f":w='iw*{_FLAG_BAND_W:g}':h='iw*{2 * _FLAG_BAND_W:g}':color={colour}:t=fill:{on}"
+        for i, colour in enumerate(_TRICOLOUR)
+    ]
+    parts.append(
+        f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(title)}'"
+        f":fontsize='min(w,h)*{_TITLE_FONT_SIZE}':fontcolor=white"
+        ":borderw=4:bordercolor=black@0.7:shadowcolor=black@0.5:shadowx=3:shadowy=3"
+        f":x='(w-text_w)/2':y='h*{_FLAG_TOP:g}+w*{2 * _FLAG_BAND_W:g}+h*0.025':{on}"
+    )
+    return ",".join(parts)
+
+
+def site_text_filter(title: str = "") -> str:
     """The drawtext filter that burns :data:`SITE_TEXT` for the whole reel:
-    semi-transparent white with a dark edge, so it reads on sky and on grass."""
-    return (
+    semi-transparent white with a dark edge, so it reads on sky and on grass.
+    With a ``title``, the opening title card (:func:`title_card_filter`) first."""
+    site = (
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(SITE_TEXT)}'"
         f":fontsize='min(w,h)*{_SITE_FONT_SIZE}':fontcolor=white@0.85"
         ":borderw=2:bordercolor=black@0.6:shadowcolor=black@0.5:shadowx=2:shadowy=2"
         f":x='w-text_w-w*{_SITE_RIGHT_MARGIN}':y='h-text_h-h*{_SITE_BOTTOM_MARGIN:.4f}'"
     )
+    return f"{title_card_filter(title)},{site}" if title else site
 
 
-def burn_site_text(source: Path, output: Path) -> Path:
-    """Re-encode ``source`` with the site burned in, audio copied and all
-    metadata stripped again. Raises ``RuntimeError`` when ffmpeg fails, with
-    nothing left at ``output``."""
+def burn_site_text(source: Path, output: Path, title: str = "") -> Path:
+    """Re-encode ``source`` with the site (and the title card, given a
+    ``title``) burned in, audio copied and all metadata stripped again. Raises
+    ``RuntimeError`` when ffmpeg fails, with nothing left at ``output``."""
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(source)]
-    cmd += ["-vf", site_text_filter(), "-map", "0:v:0", "-map", "0:a?", "-c:a", "copy"]
+    cmd += ["-vf", site_text_filter(title), "-map", "0:v:0", "-map", "0:a?", "-c:a", "copy"]
     cmd += ["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p"]
     cmd += ["-map_metadata", "-1", "-movflags", "+faststart", str(output)]
     proc = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603 - fixed argv
@@ -524,19 +685,20 @@ def burn_site_text(source: Path, output: Path) -> Path:
     return Path(output)
 
 
-def _default_renderer(source: Path, output: Path, mask: Path) -> dict:
-    """The privacy render, then the site burned over it, so every route that
-    renders a day reel -- the Drive requests and any direct enqueue -- gets both."""
+def _default_renderer(source: Path, output: Path, mask: Path, title: str = "") -> dict:
+    """The privacy render, then the site (and the title card) burned over it, so
+    every route that renders a day reel -- the Drive requests and any direct
+    enqueue -- gets them."""
     from ..pipeline.photos.night_private_video import _render_private_video
 
     output = Path(output)
     blurred = output.with_name(f"{output.stem}.private{output.suffix}")
     try:
         evidence = _render_private_video(source, blurred, mask)
-        burn_site_text(blurred, output)
+        burn_site_text(blurred, output, title)
     finally:
         blurred.unlink(missing_ok=True)
-    return {**evidence, "site_text": SITE_TEXT}
+    return {**evidence, "site_text": SITE_TEXT, "title_card": title}
 
 
 def _default_location_check(path: Path) -> bool:
@@ -801,7 +963,7 @@ def _process_one(
         except DriveReadError as exc:
             return Outcome(request.name, "held", str(exc))
         try:
-            evidence = renderer(source, output, mask)
+            evidence = renderer(source, output, mask, title=title_card_text(request, link))
         except Exception as exc:  # any failed privacy pass refuses; nothing is queued
             return _refuse(ledger, request, f"privacy render failed: {exc}")
     finally:
@@ -813,7 +975,10 @@ def _process_one(
     if not location_check(output):
         return _refuse(ledger, request, "location metadata is still present in the render")
 
-    platforms, note = _short_platforms(request, fingerprint_media(output))
+    platforms, refusal = _short_platforms(request, fingerprint_media(output))
+    if refusal:
+        return _refuse(ledger, request, refusal)
+    note = ""
     doc = build_asset_sidecar(
         output,
         title=youtube_title(request.caption, request.recording_date),

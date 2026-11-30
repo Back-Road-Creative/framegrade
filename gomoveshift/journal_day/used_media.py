@@ -182,6 +182,61 @@ class UsedMedia:
         return best[1] if best else None
 
 
+REEL_PREFIX = "reel:"
+REEL_FRAME_EVERY_S = 2.0
+REEL_REUSE_SHARE = 0.5  # half the sampled frames already in another reel = a reused reel
+
+
+def video_frame_hashes(video: Path, every_s: float = REEL_FRAME_EVERY_S, run=None) -> list[int]:
+    """pHash of one frame every ``every_s`` seconds of ``video`` (ffmpeg), so a
+    reel is remembered the way photos are and its clips can't go out again."""
+    import subprocess
+    import tempfile
+
+    import cv2
+
+    run = run or subprocess.run
+    with tempfile.TemporaryDirectory() as tmp:
+        run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-i",
+                str(video),
+                "-vf",
+                f"fps=1/{every_s}",
+                str(Path(tmp) / "f%05d.png"),
+            ],
+            check=True,
+        )
+        hashes = []
+        for frame in sorted(Path(tmp).glob("f*.png")):
+            gray = cv2.imread(str(frame), cv2.IMREAD_GRAYSCALE)
+            if gray is not None:
+                hashes.append(ph.phash(gray))
+        return hashes
+
+
+def reused_reel(ledger: UsedMedia, hashes: list[int], current_use: str) -> str:
+    """The earlier reel whose clips make up at least :data:`REEL_REUSE_SHARE`
+    of these frames, or "". Only other ``reel:`` uses count: a reel frame that
+    looks like the day's journal photo is expected."""
+    if not hashes:
+        return ""
+    reels = [u for u in ledger.uses() if u.use.startswith(REEL_PREFIX) and u.use != current_use]
+    counts: dict[str, int] = {}
+    for h in hashes:
+        hits = {u.use for u in reels if ph.hamming(h, u.phash) <= MATCH_BITS}
+        for use in hits:
+            counts[use] = counts.get(use, 0) + 1
+    if not counts:
+        return ""
+    use, n = max(counts.items(), key=lambda kv: kv[1])
+    return use if n / len(hashes) >= REEL_REUSE_SHARE else ""
+
+
 def mark_used(photos: list, ledger: UsedMedia, current_use: str = "") -> int:
     """Set ``used_in`` on each photo the ledger already holds; returns how many."""
     n = 0
