@@ -5,6 +5,22 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.191] - 2026-11-30
+
+### Changed
+
+- The outbound-host inventory now ships in the package as `gomoveshift.egress_inventory`, so the staging service reads the same table framegrade checks instead of a hand-kept copy that fell behind and failed the 0.3.189 repin.
+- A job that finds another render holding the GPU lock now runs beside it instead of waiting for
+  the whole card: it takes a share slot (`gpu.lock.share-N`, `GMS_GPU_SHARE_SLOTS`, default 1)
+  when nvidia-smi reports at least `GMS_GPU_SHARE_MIN_FREE_MIB` (default 3072) MiB free. The
+  render keeps its lock and gets the whole card back when the sharer finishes. A foreign holder
+  (local inference) is never shared, and with no slot or too little VRAM the job queues as
+  before. `status` lists the sharers under `machine.gpu.sharing`.
+
+### Fixed
+
+- Instagram: when every upload try in a pass fails with Meta's `ProcessingFailedError` (Meta's own processing timing out at ~33 s, not a fault in the file), the delivery is retried on a later pass on fresh containers instead of failing for good. The row lets go of its abandoned container first, so the next pass never resumes one stuck `IN_PROGRESS`. The upload error no longer claims the container "has no bytes".
+
 ## [0.3.190] - 2026-11-30
 
 ### Added
@@ -2123,7 +2139,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.190...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.191...HEAD
+[0.3.191]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.190...v0.3.191
 [0.3.190]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.189...v0.3.190
 [0.3.189]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.188...v0.3.189
 [0.3.188]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.187...v0.3.188
