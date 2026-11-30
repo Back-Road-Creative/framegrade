@@ -147,13 +147,6 @@ INVENTORY: dict[str, tuple[str, str, str, str]] = {
         "GET-only",
         "default",
     ),
-    "download.geonames.org": (
-        "Where the operator downloads the GeoNames country dump by hand (not fetched by"
-        " this service; journal-day reads the file from disk)",
-        "journal-day offline place matching",
-        "GET-only",
-        "default",
-    ),
     "drive.google.com": (
         "Drive share-link parsing and thumbnail/CSV link building",
         "Shorts/thumbnail hosting behind the Metricool CSV",

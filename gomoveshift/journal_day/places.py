@@ -1,7 +1,7 @@
 """Offline place matching: photo GPS to the places named in the notes.
 
-The gazetteer is a GeoNames country dump (tab-separated, e.g. ``IE.txt`` from
-``https://download.geonames.org/export/dump/IE.zip``, CC BY 4.0), read from disk.
+The gazetteer is a GeoNames country dump (tab-separated, e.g. ``IE.txt`` from the
+``IE.zip`` file in the GeoNames export dump, CC BY 4.0), read from disk.
 Nothing here touches the network. A place counts as "named in the notes" when
 its name, ascii name or an alternate name of 4+ letters appears in the notes as
 whole words. Each photo with GPS takes the nearest such place within
