@@ -24,6 +24,7 @@ from gomoveshift.publishing.instagram_adapter import (
     InstagramRetryableError,
     InstagramShortsAdapter,
     InstagramUploadError,
+    InstagramUploadTimeoutError,
     UnsafeUploadHostError,
     _raise_for_graph_error,
 )
@@ -823,6 +824,9 @@ def test_a_rupload_error_names_its_debug_info_not_unknown_graph_error():
     assert "unknown Graph API error" not in message
     assert FAKE_TOKEN not in message
     assert isinstance(exc_info.value, InstagramPermanentError)
+    # A container whose upload failed was seen FINISHED later (2026-11-30):
+    # the message says it is abandoned, not that it holds no bytes.
+    assert "has no bytes" not in message and "abandoned" in message
 
 
 def test_a_rupload_error_with_no_debug_info_still_records_the_http_status():
@@ -894,13 +898,56 @@ def test_a_failed_upload_starts_over_on_a_fresh_container_and_publishes(queue_co
 
 
 def test_an_upload_failing_every_attempt_is_permanent_and_bounded(queue_conn):
-    reels = _FlakyUploadReels(99, "FINISHED")
+    class _Refused(_FlakyUploadReels):
+        def upload_video(self, upload_url, video_bytes):
+            self.uploads.append(upload_url)
+            raise InstagramUploadError("[rupload http=400 type=InvalidFile retriable=False] bad")
+
+    reels = _Refused(99, "FINISHED")
     publish, row, _ = _run(queue_conn, reels)
-    with pytest.raises(InstagramUploadError, match="ProcessingFailedError"):
+    with pytest.raises(InstagramUploadError, match="InvalidFile"):
         publish()
     assert len(reels.created) == UPLOAD_ATTEMPTS
     assert reels.checked == [] and reels.published == []
     assert row()["platform_upload_id"] == f"c-{UPLOAD_ATTEMPTS}"
+
+
+# 2026-11-30, rows 373/402: rupload answers ProcessingFailedError when Meta's own
+# processing after the last byte runs past ~33 s. The same file passed at ~22 s
+# and failed at ~33 s minutes apart, at 13.7-92 MB alike, and a 23 MB re-encode
+# failed 5 of 6. Nothing in the file causes it, so a pass whose every try hits it
+# is retried on a later pass, never failed for good.
+def test_a_processing_timeout_on_every_try_is_retried_on_a_later_pass(queue_conn):
+    reels = _FlakyUploadReels(UPLOAD_ATTEMPTS, "FINISHED")
+    publish, row, _ = _run(queue_conn, reels)
+    with pytest.raises(InstagramUploadTimeoutError) as exc_info:
+        publish()
+    assert isinstance(exc_info.value, InstagramRetryableError)
+    assert not isinstance(exc_info.value, InstagramPermanentError)
+    assert f"try {UPLOAD_ATTEMPTS} of {UPLOAD_ATTEMPTS}" in str(exc_info.value)
+    # The row is let go of its byte-less container: the next pass must not
+    # resume a container that reads IN_PROGRESS until it expires.
+    assert row()["status"] == "queued" and row()["platform_upload_id"] is None
+    assert reels.checked == [] and reels.published == []
+
+    assert publish().media_id == "m-1"
+    assert len(reels.created) == UPLOAD_ATTEMPTS + 1
+    assert reels.checked == [f"c-{UPLOAD_ATTEMPTS + 1}"]
+    assert reels.published == [f"c-{UPLOAD_ATTEMPTS + 1}"]
+    assert row()["status"] == "published"
+
+
+def test_a_pass_with_any_other_upload_failure_stays_permanent(queue_conn):
+    class _Mixed(_FlakyUploadReels):
+        def upload_video(self, upload_url, video_bytes):
+            self.uploads.append(upload_url)
+            kind = "ProcessingFailedError" if len(self.uploads) < UPLOAD_ATTEMPTS else "InvalidFile"
+            raise InstagramUploadError(f"[rupload http=400 type={kind} retriable=False] x")
+
+    publish, row, _ = _run(queue_conn, _Mixed(99, "FINISHED"))
+    with pytest.raises(InstagramUploadError) as exc_info:
+        publish()
+    assert not isinstance(exc_info.value, InstagramRetryableError)
 
 
 def test_the_last_upload_failure_names_every_earlier_try(queue_conn):
