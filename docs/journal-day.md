@@ -76,6 +76,12 @@ of the SOPS file `journal_secret.json.enc` beside the Drive token
 (`GMS_JOURNAL_SECRET_ENC` overrides the path). Store it once with
 `gomoveshift journal-secret` (asks without echo, encrypts for the Drive token's
 age keys, never prints it); `journal-secret --check` says whether it is there.
+The key's readable copy is the Apps Script project **Media Bridge Approval** →
+Project Settings → Script Properties → `JOURNAL_SECRET` (the Cloudflare Pages secret
+of the same name cannot be read back). From another Windows account, save that value
+in Notepad as `C:\Users\Public\journal-key.txt` and run
+`gomoveshift journal-secret --from-file /mnt/c/Users/Public/journal-key.txt`: it
+stores the key and deletes the file.
 It reads the day first, refuses to overwrite one already there unless
 `--replace` is given, and reads it back after saving.
 

@@ -6,5 +6,5 @@
 
 - Day reels open with a 3 s title card, `Day N` beside the Irish flag, on by default; a request's `title_card` (or `journal-day --reel-title`) changes the words, `false` turns it off.
 - `journal-day --apply --reel-video <file>` hands a reel made on this machine to day-reels through a local inbox, so it posts to Facebook, Instagram and YouTube with the day link as the first comment, with no hand scheduling.
-- `journal-secret` stores the journal API signing key once in SOPS; `journal-day --apply` reads it from there when `GMS_JOURNAL_SECRET` is unset.
+- `journal-secret` stores the journal API signing key once in SOPS (from the terminal or `--from-file`, which deletes the file after); `journal-day --apply` reads it from there when `GMS_JOURNAL_SECRET` is unset.
 - The used-photo ledger remembers each handed-over reel's frames, and a reel made mostly of clips already posted is refused.

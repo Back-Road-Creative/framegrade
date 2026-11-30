@@ -1745,6 +1745,13 @@ def _add_journal_secret_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--check", action="store_true", help="Only say whether the key is stored; never print it."
     )
+    p.add_argument(
+        "--from-file",
+        type=Path,
+        default=None,
+        help="Read the key from this text file (e.g. one saved under C:\\Users\\Public) "
+        "instead of the terminal, then delete the file.",
+    )
 
 
 def _add_dispatch_queue_parser(subparsers: argparse._SubParsersAction) -> None:

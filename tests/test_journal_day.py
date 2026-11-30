@@ -681,7 +681,12 @@ def test_journal_secret_stores_the_key_and_never_prints_it(tmp_path, monkeypatch
     assert stored == {"data": {jd.SOPS_ENTRY: "test-value-1"}, "path": enc, "r": ["age1x"]}
     monkeypatch.setattr("sys.stdin", io.StringIO("\n"))
     assert jd.cmd_journal_secret(SimpleNamespace(check=False)) == 2
-    assert "test-value-1" not in capsys.readouterr().out
+    saved = tmp_path / "journal-key.txt"
+    saved.write_text("\ufefftest-value-2\r\n", encoding="utf-8")  # Notepad's BOM and CRLF
+    assert jd.cmd_journal_secret(SimpleNamespace(check=False, from_file=saved)) == 0
+    assert stored["data"] == {jd.SOPS_ENTRY: "test-value-2"} and not saved.exists()
+    out = capsys.readouterr().out
+    assert "test-value-1" not in out and "test-value-2" not in out
 
 
 def test_apply_hands_the_reel_to_day_reels_for_all_three(tmp_path, monkeypatch, capsys):
@@ -721,6 +726,7 @@ def test_parser_accepts_journal_secret_and_reel_video(tmp_path):
 
     p = _build_parser()
     assert p.parse_args(["journal-secret", "--check"]).check is True
+    assert p.parse_args(["journal-secret", "--from-file", "k.txt"]).from_file == Path("k.txt")
     a = p.parse_args(
         [
             "journal-day",
