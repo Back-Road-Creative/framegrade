@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # read earlier runs' approval of the same candidate
 
 concurrency:
   group: trusted-product-cleanliness-${{ github.event.pull_request.number }}
@@ -19,6 +20,8 @@ jobs:
     outputs:
       maintenance_changed: ${{ steps.paths.outputs.maintenance_changed }}
       inspected_sha: ${{ steps.paths.outputs.inspected_sha }}
+      already_approved: ${{ steps.prior.outputs.already_approved }}
+      approved_run: ${{ steps.prior.outputs.approved_run }}
     steps:
       - name: Check out trusted event revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,11 +54,39 @@ jobs:
         run: >-
           python3 -I "$GITHUB_WORKSPACE/trusted/tools/check_public_tree.py"
           --root "$GITHUB_WORKSPACE/candidate" --check-clean
+      # Marking ready, a title edit or a reopen re-runs this on the same head;
+      # a reviewer who already approved that exact head is not asked again.
+      - name: Find an earlier approval of this exact candidate
+        id: prior
+        if: ${{ steps.paths.outputs.maintenance_changed == 'true' }}
+        working-directory: trusted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -u
+          out="$RUNNER_TEMP/prior-runs.jsonl"
+          : > "$out"
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/public-tree-required.yml/runs?head_sha=$CANDIDATE_SHA&event=pull_request_target&status=completed&per_page=50" \
+            --jq '.workflow_runs[].id' 2>/dev/null) || ids=""
+          for id in $ids; do
+            [ "$id" = "$GITHUB_RUN_ID" ] && continue
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq '{id,event,path,head_sha}') || continue
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=all&per_page=100" \
+              --jq '[.jobs[] | {name, conclusion, head_sha}]') || continue
+            reviews=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/approvals" \
+              --jq '[.[] | {state, environments: [.environments[] | {name}]}]') || continue
+            jq -cn --argjson r "$run" --argjson j "$jobs" --argjson a "$reviews" \
+              '$r + {jobs: $j, approvals: $a}' >> "$out" || continue
+          done
+          jq -s . "$out" > "$RUNNER_TEMP/prior-runs.json" || echo '[]' > "$RUNNER_TEMP/prior-runs.json"
+          python3 -I "$GITHUB_WORKSPACE/trusted/tools/check_cleanliness_ci.py" prior-approval \
+            --runs "$RUNNER_TEMP/prior-runs.json" --head-sha "$CANDIDATE_SHA" --run-id "$GITHUB_RUN_ID"
 
   maintenance-approval:
     name: Approve enforcement maintenance
     needs: inspect
-    if: ${{ needs.inspect.result == 'success' && needs.inspect.outputs.maintenance_changed == 'true' }}
+    if: ${{ needs.inspect.result == 'success' && needs.inspect.outputs.maintenance_changed == 'true' && needs.inspect.outputs.already_approved != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     # Pre-create this exact environment with required reviewers; never use PR input.
@@ -85,4 +116,6 @@ jobs:
           MAINTENANCE_CHANGED: ${{ needs.inspect.outputs.maintenance_changed }}
           INSPECTION_RESULT: ${{ needs.inspect.result }}
           APPROVAL_RESULT: ${{ needs.maintenance-approval.result }}
+          ALREADY_APPROVED: ${{ needs.inspect.outputs.already_approved }}
+          APPROVED_RUN: ${{ needs.inspect.outputs.approved_run }}
         run: python3 -I "$GITHUB_WORKSPACE/trusted/tools/check_cleanliness_ci.py" aggregate
