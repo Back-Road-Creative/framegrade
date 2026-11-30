@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
@@ -182,7 +183,7 @@ def _begin_child(conn, delivery_id, index, sha, now) -> bool:
                 "(delivery_id,item_index,media_sha256,started_at) VALUES (?,?,?,?)",
                 (delivery_id, index, sha, now),
             )
-    except Exception:  # noqa: BLE001 -- an existing row means it already started
+    except sqlite3.IntegrityError:  # an existing row means it already started
         return False
     return True
 
