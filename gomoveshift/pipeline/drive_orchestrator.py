@@ -206,6 +206,24 @@ from .orchestrator_lock import (  # noqa: E402, F401  (re-export)
 )
 
 
+def _staged_episode_bytes(stages_dir: Path, date: str) -> int:
+    """Bytes of the day's staged ``episode_NN_<date>.mp4`` files (links followed).
+
+    A recovery marker carries this as ``source_bytes`` so the resume-aware disk
+    preflight credits a day already finished on disk (2026-11-30 Galley Head:
+    the only day was done, yet the gate demanded 362 GB for 120.7 GB of source).
+    A dangling link or missing episode adds 0, so the gate stays conservative.
+    """
+    total = 0
+    for ep in stages_dir.glob(f"episode_[0-9]*_{date}.mp4"):
+        try:
+            if ep.is_file():
+                total += ep.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
 def auto_populate_per_day_completed(state: dict, stages_dir: Path, *, fresh: bool) -> None:
     """Walk ``stages_dir`` for ``day_<YYYY-MM-DD>/`` dirs with finals on
     disk and add a recovery marker to ``state["per_day_completed"]``
@@ -262,7 +280,11 @@ def auto_populate_per_day_completed(state: dict, stages_dir: Path, *, fresh: boo
             "per_day_completed entry — adding recovery marker",
             date,
         )
-        per_day[date] = {"master_path": None}
+        marker: dict = {"master_path": None}
+        staged = _staged_episode_bytes(stages_dir, date)
+        if staged:
+            marker["source_bytes"] = staged
+        per_day[date] = marker
 
     if isinstance(state, dict):
         state["per_day_completed"] = per_day

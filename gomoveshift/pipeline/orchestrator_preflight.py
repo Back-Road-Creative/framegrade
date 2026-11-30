@@ -108,10 +108,11 @@ def _completed_source_bytes(state) -> float:
 
     Reads ``state.per_day_completed`` (dataclass attr or dict key). Each
     record carries ``source_bytes`` once ``build_master_record`` ran for
-    that day; an older record or an ``auto_populate_per_day_completed``
-    recovery marker (reconstructed from disk, no byte count) simply omits it
-    and contributes 0 — so the resume-aware preflight subtraction degrades to
-    the conservative full estimate rather than over-subtracting.
+    that day, and an ``auto_populate_per_day_completed`` recovery marker
+    carries the bytes of the day's staged episodes. An older record, or a marker
+    whose episodes are gone, omits it and contributes 0 — so the resume-aware
+    preflight subtraction degrades to the conservative full estimate rather
+    than over-subtracting.
     """
     per_day = getattr(state, "per_day_completed", None)
     if per_day is None and isinstance(state, dict):
