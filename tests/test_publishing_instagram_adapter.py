@@ -14,6 +14,7 @@ from gomoveshift.publishing.instagram_adapter import (
     CONTAINER_READY_POLL_S,
     CONTAINER_READY_TIMEOUT_S,
     LEASE_SEC,
+    PFE_RESCUE_WAIT_S,
     UPLOAD_ATTEMPTS,
     UPLOAD_RETRY_BACKOFF_S,
     ContainerHandle,
@@ -875,14 +876,21 @@ class _FlakyUploadReels(_FakeReels):
 
     def create_container(self, payload):
         self.created.append(payload)
-        return ContainerHandle(f"c-{len(self.created)}", "https://rupload.facebook.com/x", _T0)
+        n = len(self.created)
+        return ContainerHandle(f"c-{n}", f"https://rupload.facebook.com/x/{n}", _T0)
 
     def upload_video(self, upload_url, video_bytes):
         self.uploads.append(upload_url)
-        if len(self.uploads) <= self.failures:
+        if int(upload_url.rsplit("/", 1)[1]) <= self.failures:
             raise InstagramUploadError(
                 "[rupload http=400 type=ProcessingFailedError retriable=False] boom"
             )
+
+    def check_container_status(self, container_id):
+        if int(container_id.split("-")[1]) <= self.failures:
+            self.checked.append(container_id)
+            return {"status_code": "IN_PROGRESS", "media_id": container_id, "permalink": None}
+        return super().check_container_status(container_id)
 
 
 def test_a_failed_upload_starts_over_on_a_fresh_container_and_publishes(queue_conn):
@@ -890,11 +898,11 @@ def test_a_failed_upload_starts_over_on_a_fresh_container_and_publishes(queue_co
     publish, row, clock = _run(queue_conn, reels)
     assert publish().media_id == "m-1"
     assert len(reels.created) == 2
-    # The container that never got its bytes is never checked or published.
-    assert reels.checked == ["c-2"] and reels.published == ["c-2"]
+    # The failed container is only status-checked (it never finished), never published.
+    assert set(reels.checked) == {"c-1", "c-2"} and reels.published == ["c-2"]
     assert row()["status"] == "published"
     assert row()["platform_upload_id"] == "c-2"
-    assert clock.sleeps[0] == UPLOAD_RETRY_BACKOFF_S
+    assert UPLOAD_RETRY_BACKOFF_S in clock.sleeps
 
 
 def test_an_upload_failing_every_attempt_is_permanent_and_bounded(queue_conn):
@@ -928,13 +936,105 @@ def test_a_processing_timeout_on_every_try_is_retried_on_a_later_pass(queue_conn
     # The row is let go of its byte-less container: the next pass must not
     # resume a container that reads IN_PROGRESS until it expires.
     assert row()["status"] == "queued" and row()["platform_upload_id"] is None
-    assert reels.checked == [] and reels.published == []
+    assert reels.published == []
+    failed = {f"c-{n}" for n in range(1, UPLOAD_ATTEMPTS + 1)}
+    assert set(reels.checked) == failed  # each kept a while, none finished
 
     assert publish().media_id == "m-1"
     assert len(reels.created) == UPLOAD_ATTEMPTS + 1
-    assert reels.checked == [f"c-{UPLOAD_ATTEMPTS + 1}"]
+    assert set(reels.checked) == failed | {f"c-{UPLOAD_ATTEMPTS + 1}"}
     assert reels.published == [f"c-{UPLOAD_ATTEMPTS + 1}"]
     assert row()["status"] == "published"
+
+
+class _ProcessingTimeoutReels(_FakeReels):
+    """rupload answers ProcessingFailedError on the first POST; ``reposts`` are
+    the answers to each later POST into the same container: "ok", or "refused"
+    ("The ig container is not in the status to upload a video")."""
+
+    def __init__(self, reposts, *statuses):
+        super().__init__(*statuses)
+        self.reposts, self.uploads = list(reposts), []
+
+    def create_container(self, payload):
+        self.created.append(payload)
+        n = len(self.created)
+        return ContainerHandle(f"c-{n}", f"https://rupload.facebook.com/x/{n}", _T0)
+
+    def upload_video(self, upload_url, video_bytes):
+        self.uploads.append(upload_url)
+        if len(self.uploads) == 1:
+            raise InstagramUploadError(
+                "[rupload http=400 type=ProcessingFailedError retriable=False] "
+                "video upload failed: Request processing failed"
+            )
+        if (self.reposts.pop(0) if self.reposts else "ok") == "refused":
+            raise InstagramUploadError(
+                "[rupload http=400 type=ProcessingFailedError retriable=False] video upload "
+                'failed: {"success":false,"error":{"message":"The ig container is not in the '
+                'status to upload a video"}}'
+            )
+
+
+# 2026-11-30 probe, reel 404's 78 MB file into fresh unpublished containers: after a
+# ProcessingFailedError the same container read FINISHED within seconds, with or
+# without a second POST (one second POST answered 200, one was refused as "not in
+# the status to upload a video"). Meta had kept processing; the row threw away a
+# container that would have published, 6 passes running.
+def test_a_container_that_finishes_after_a_processing_timeout_is_kept_and_published(
+    queue_conn,
+):
+    reels = _ProcessingTimeoutReels([], "IN_PROGRESS", "FINISHED")
+    publish, row, _ = _run(queue_conn, reels)
+    assert publish().media_id == "m-1"
+    assert len(reels.created) == 1 and len(reels.uploads) == 1
+    assert reels.published == ["c-1"]
+    assert row()["status"] == "published" and row()["platform_upload_id"] == "c-1"
+
+
+def test_a_container_still_processing_gets_one_more_post_and_is_published(queue_conn):
+    statuses = ["IN_PROGRESS"] * (PFE_RESCUE_WAIT_S // 10 + 2) + ["FINISHED"]
+    reels = _ProcessingTimeoutReels(["ok"], *statuses)
+    publish, row, _ = _run(queue_conn, reels)
+    assert publish().media_id == "m-1"
+    assert len(reels.created) == 1
+    assert reels.uploads == ["https://rupload.facebook.com/x/1"] * 2  # same container
+    assert reels.published == ["c-1"]
+
+
+def test_a_refused_second_post_still_publishes_once_the_container_finishes(queue_conn):
+    statuses = ["IN_PROGRESS"] * (PFE_RESCUE_WAIT_S // 10 + 2) + ["FINISHED"]
+    reels = _ProcessingTimeoutReels(["refused"], *statuses)
+    publish, row, _ = _run(queue_conn, reels)
+    assert publish().media_id == "m-1"
+    assert len(reels.created) == 1 and reels.published == ["c-1"]
+
+
+def test_a_container_in_error_after_a_processing_timeout_starts_over(queue_conn):
+    class _ErrorThenFresh(_ProcessingTimeoutReels):
+        def check_container_status(self, container_id):
+            if container_id == "c-1":
+                self.checked.append(container_id)
+                return {"status_code": "ERROR", "media_id": container_id, "status": "Error"}
+            return super().check_container_status(container_id)
+
+    reels = _ErrorThenFresh([], "FINISHED")
+    publish, row, _ = _run(queue_conn, reels)
+    assert publish().media_id == "m-1"
+    assert len(reels.created) == 2 and reels.published == ["c-2"]
+
+
+def test_an_invalid_file_is_never_kept_or_status_checked(queue_conn):
+    class _Invalid(_ProcessingTimeoutReels):
+        def upload_video(self, upload_url, video_bytes):
+            self.uploads.append(upload_url)
+            raise InstagramUploadError("[rupload http=400 type=InvalidFile retriable=False] x")
+
+    reels = _Invalid([], "FINISHED")
+    publish, _, _ = _run(queue_conn, reels)
+    with pytest.raises(InstagramUploadError, match="InvalidFile"):
+        publish()
+    assert reels.checked == [] and len(reels.uploads) == UPLOAD_ATTEMPTS
 
 
 def test_a_pass_with_any_other_upload_failure_stays_permanent(queue_conn):
