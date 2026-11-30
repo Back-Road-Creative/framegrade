@@ -9,6 +9,7 @@ here, naming the file:line, instead of shipping undocumented egress silently.
 """
 
 from tools.build_outbound_hosts import (
+    CODE_DIR,
     INVENTORY,
     render_doc,
     scan_hosts,
@@ -26,7 +27,7 @@ def test_every_host_named_in_code_is_in_the_inventory():
     missing = undocumented(hosts)
     assert not missing, (
         "hosts found in gomoveshift/**/*.py but missing from "
-        "tools/build_outbound_hosts.py's INVENTORY:\n"
+        "INVENTORY in gomoveshift/egress_inventory.py:\n"
         + "\n".join(f"  {s.path}:{s.lineno}: {s.host!r}" for s in missing)
     )
 
@@ -53,3 +54,14 @@ def test_docs_outbound_matches_generator():
 def test_loopback_hosts_never_appear():
     hosts = {s.host for s in scan_hosts()}
     assert not hosts & {"127.0.0.1", "localhost", "::1"}
+
+
+def test_inventory_ships_in_the_package():
+    """The staging service pins framegrade and scans the installed package for
+    hosts. It reads this same table from the package, so the table must live
+    there and not only in tools/, or a second hand-kept copy drifts and the
+    staging repin fails on a host framegrade already catalogued."""
+    from gomoveshift import egress_inventory
+
+    assert egress_inventory.INVENTORY is INVENTORY
+    assert egress_inventory.__file__.startswith(str(CODE_DIR))
