@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.190] - 2026-11-30
+
+### Added
+
+- Used-photo ledger: `gomoveshift journal-day` now leaves out any photo already used in another post and records the day's picks, matched by pHash so a posted 2048 px copy still matches its camera original. `gomoveshift used-media add|check|forget|list` backfills posted folders, checks a folder before a recap, and drops a use that never went out.
+
 ## [0.3.189] - 2026-11-30
 
 ### Fixed
@@ -2117,7 +2123,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.189...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.190...HEAD
+[0.3.190]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.189...v0.3.190
 [0.3.189]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.188...v0.3.189
 [0.3.188]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.187...v0.3.188
 [0.3.187]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.186...v0.3.187
