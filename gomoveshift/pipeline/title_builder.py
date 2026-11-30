@@ -1912,17 +1912,6 @@ def _cross_drive_dated(title, lf_dates, lf_idx, drive_project, video_id, video_p
     return f"{title} ({day.strftime('%b')} {day.day}, {day.year})"
 
 
-def youtube_upload_off(state) -> bool:
-    """True when this run uploads nothing to YouTube: Phase D's own gate
-    (``skip_youtube_upload or not youtube_upload``), with legacy ``skip_upload``
-    counted as skipping YouTube as the orchestrator does."""
-    return bool(
-        getattr(state, "skip_upload", False)
-        or getattr(state, "skip_youtube_upload", False)
-        or not getattr(state, "youtube_upload", False)
-    )
-
-
 def _own_live_video(drive_project, video_id, video_projects) -> bool:
     """True when the ledger books live ``video_id`` to this same drive project."""
     if not (drive_project and video_id):

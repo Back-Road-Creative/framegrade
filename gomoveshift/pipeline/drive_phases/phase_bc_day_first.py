@@ -94,9 +94,9 @@ from ..state_invariants import (
     assert_phase_bc_per_lf_complete,
 )
 from ..stop_mask import build_stop_mask, mask_summary, stop_mask_kwargs
-from ..title_builder import youtube_upload_off
 from ..title_kit import TitleKit, require_title_kit
 from ..trail_opening import attach_trail_opening
+from ..upload_intent import youtube_upload_off
 from .trail_film import attach_trail_film, make_span_location, retry_trail_skip
 
 # Re-export the moved helpers for backward compatibility — multiple

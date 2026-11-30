@@ -101,7 +101,7 @@ def test_other_drive_clash_is_still_dated_with_upload_off():
 def test_youtube_upload_off_matches_the_phase_d_gate(flags, off):
     from types import SimpleNamespace
 
-    from gomoveshift.pipeline.title_builder import youtube_upload_off
+    from gomoveshift.pipeline.upload_intent import youtube_upload_off
 
     base = {"youtube_upload": False, "skip_upload": False, "skip_youtube_upload": False}
     assert youtube_upload_off(SimpleNamespace(**{**base, **flags})) is off
