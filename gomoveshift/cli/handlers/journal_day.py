@@ -104,9 +104,11 @@ def cmd_used_media(args, config=None) -> int:
         return 2
     with um.UsedMedia(args.ledger) as ledger:
         if args.action == "add":
-            added, bad = ledger.record_folder(args.folder, args.use)
-            for b in bad:
-                print(f"warning: skipped {b}")
+            added, notes = ledger.record_folder(
+                args.folder, args.use, getattr(args, "originals", None)
+            )
+            for note in notes:
+                print(f"warning: {note}")
             print(f"recorded {added} photo(s) as {args.use} in {ledger.path}")
             return 0
         if args.action == "forget":
@@ -118,7 +120,8 @@ def cmd_used_media(args, config=None) -> int:
             return 0
         used = unused = 0
         for path in ph.list_photos(args.folder):
-            hit = ledger.match(ph.measure(path).phash)
+            photo = ph.measure(path)
+            hit = ledger.match(photo.phash, photo.taken)
             if hit:
                 used += 1
                 print(f"used\t{path.name}\t{hit.use}")
