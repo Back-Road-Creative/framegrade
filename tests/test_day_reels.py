@@ -63,11 +63,13 @@ class FakeDrive:
 
 
 def _renderer(calls):
-    def render(source, output, mask):
+    def render(source, output, mask, title=""):
         calls.append((Path(source), Path(output), Path(mask)))
+        render.titles.append(title)
         output.write_bytes(b"blurred reel")
         return {"masked_frames": 12, "face_detections": 3, "plate_detections": 1}
 
+    render.titles = []
     return render
 
 
@@ -206,7 +208,7 @@ def test_unverified_model_holds_without_download_or_render(tmp_path):
 
 
 def test_failed_privacy_render_is_refused_and_never_queued(tmp_path):
-    def failing(source, output, mask):
+    def failing(source, output, mask, title=""):
         raise ValueError("vehicle cabin coverage could not be verified")
 
     drive = FakeDrive({"day10.json": _request()})
@@ -384,13 +386,15 @@ def test_a_request_naming_fewer_platforms_still_reaches_all_three(tmp_path, list
     "probe, needle",
     [({"width": 1920, "height": 1080}, "landscape"), ({"duration": "181.0"}, "180s")],
 )
-def test_a_reel_that_is_not_a_short_stays_off_youtube(tmp_path, _fake_ffprobe, probe, needle):
+def test_a_reel_that_is_not_a_short_is_refused_not_queued_without_youtube(
+    tmp_path, _fake_ffprobe, probe, needle
+):
     _fake_ffprobe.update(probe)
     drive = FakeDrive({"day10.json": _request()})
     outcomes, _ = _run(tmp_path, drive)
-    assert [o.state for o in outcomes] == ["enqueued"]
-    assert needle in outcomes[0].reason
-    assert [r[0] for r in _rows(tmp_path)] == ["facebook", "instagram"]
+    assert [o.state for o in outcomes] == ["refused"]
+    assert needle in outcomes[0].reason and "YouTube" in outcomes[0].reason
+    assert _rows(tmp_path) == []
 
 
 def test_youtube_title_is_the_first_line_without_hashtags():
@@ -793,12 +797,6 @@ def test_every_day_reel_gets_its_journal_day_as_the_first_comment(tmp_path):
     assert got == {"facebook": DAY_10, "instagram": None, "youtube": DAY_10}
 
 
-def test_a_reel_kept_off_youtube_comments_on_facebook_only(tmp_path, _fake_ffprobe):
-    _fake_ffprobe.update(width=1920, height=1080)
-    _run(tmp_path, FakeDrive({"day10.json": _request()}))
-    assert _record(tmp_path)["first_comment_by_platform"] == {"facebook": DAY_10}
-
-
 def test_default_renderer_burns_the_site_over_the_privacy_render(tmp_path, monkeypatch):
     from gomoveshift.pipeline.photos import night_private_video
 
@@ -820,7 +818,7 @@ def test_default_renderer_burns_the_site_over_the_privacy_render(tmp_path, monke
     evidence = day_reels._default_renderer(tmp_path / "in.mp4", output, tmp_path / "m.mkv")
 
     assert output.read_bytes() == b"blurred + site"
-    assert evidence == {"masked_frames": 4, "site_text": "gomoveshift.com"}
+    assert evidence == {"masked_frames": 4, "site_text": "gomoveshift.com", "title_card": ""}
     (cmd,) = cmds
     assert cmd[cmd.index("-i") + 1] == str(rendered[0]), "the site goes over the blurred video"
     assert "gomoveshift.com" in cmd[cmd.index("-vf") + 1]
@@ -897,3 +895,148 @@ def test_site_text_is_small_bottom_right_and_clear_of_the_button_column(
     assert xs.min() > 0.4 and xs.max() < 0.85, "right half, left of the button column"
     assert ys.min() > 0.8 and ys.max() < 0.9, "bottom, above the caption and progress bar"
     assert ys.max() - ys.min() < 0.03, "small: one short line"
+
+
+# --- the opening title card ---------------------------------------------------
+
+
+def _titled(tmp_path, **over):
+    calls = []
+    renderer = _renderer(calls)
+    _run(tmp_path, FakeDrive({"day10.json": _request(**over)}), renderer=renderer)
+    return renderer.titles
+
+
+def test_every_day_reel_opens_with_its_day_title_card_by_default(tmp_path):
+    assert _titled(tmp_path) == ["Day 10"]
+
+
+def test_a_request_can_name_its_title_card_or_turn_it_off(tmp_path):
+    assert _titled(tmp_path / "a", title_card="Day 15 Recap") == ["Day 15 Recap"]
+    assert _titled(tmp_path / "b", title_card=False) == [""]
+
+
+@pytest.mark.parametrize("bad", ["", "  ", "x" * 41, "two\nlines", 3, True])
+def test_a_bad_title_card_is_refused(bad):
+    with pytest.raises(ValueError, match="title_card"):
+        day_reels.parse_request("r.json", _request(title_card=bad))
+
+
+def test_title_card_filter_draws_the_tricolour_and_the_title_for_three_seconds():
+    vf = day_reels.site_text_filter("Day 15 Recap")
+    assert vf.count("drawbox=") == 3
+    for colour in ("0x169B62", "white", "0xFF883E"):
+        assert f"color={colour}:t=fill" in vf
+    assert "Day 15 Recap" in vf and vf.count("enable='lt(t,3)'") == 4
+    assert vf.endswith(day_reels.site_text_filter()), "the site still runs the whole reel"
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+def test_title_card_filter_renders_with_ffmpeg(tmp_path, monkeypatch):
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
+    monkeypatch.setattr(subprocess, "run", _REAL_RUN)
+    src, out = tmp_path / "in.mp4", tmp_path / "out.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=gray:s=360x640:d=4",
+            "-pix_fmt",
+            "yuv420p",
+            str(src),
+        ],
+        check=True,
+    )
+    day_reels.burn_site_text(src, out, "Day 15 Recap")
+    assert out.stat().st_size > 0
+
+
+# --- reels left on this machine -----------------------------------------------
+
+
+def _reel_file(tmp_path, name="reel.mp4"):
+    path = tmp_path / name
+    path.write_bytes(b"local reel bytes")
+    return path
+
+
+def test_a_local_reel_is_queued_to_all_three_with_the_day_link(tmp_path, _fake_ffprobe):
+    inbox = tmp_path / "inbox"
+    request = day_reels.drop_local_request(
+        inbox,
+        _reel_file(tmp_path),
+        reel_id="ireland-2026-11-day10",
+        caption=CAPTION,
+        recording_date="2026-11-25",
+        journal_url=DAY_10,
+    )
+    assert request.name == "ireland-2026-11-day10.json"
+    copied, calls = [], []
+    plain = _renderer(calls)
+
+    def render(source, output, mask, title=""):
+        copied.append(Path(source).read_bytes())
+        return plain(source, output, mask, title=title)
+
+    outcomes, _ = _run(tmp_path, day_reels.LocalInbox(inbox), renderer=render)
+    assert [o.state for o in outcomes] == ["enqueued"]
+    assert outcomes[0].name == "local:ireland-2026-11-day10.json"
+    assert copied == [b"local reel bytes"]
+    assert [r[0] for r in _rows(tmp_path)] == ["facebook", "instagram", "youtube"]
+    assert _record(tmp_path)["first_comment_by_platform"] == {"facebook": DAY_10, "youtube": DAY_10}
+    again, _ = _run(tmp_path, day_reels.LocalInbox(inbox))
+    assert [o.state for o in again] == ["done"]
+
+
+def test_a_local_request_is_written_after_its_reel_and_never_twice(tmp_path):
+    inbox = tmp_path / "inbox"
+    kwargs = dict(
+        reel_id="ireland-2026-11-day10",
+        caption=CAPTION,
+        recording_date="2026-11-25",
+        journal_url=DAY_10,
+        title_card="Day 10 Recap",
+    )
+    day_reels.drop_local_request(inbox, _reel_file(tmp_path), **kwargs)
+    doc = json.loads((inbox / "ireland-2026-11-day10.json").read_text())
+    assert doc["platforms"] == ["facebook", "instagram", "youtube"]
+    assert doc["title_card"] == "Day 10 Recap"
+    assert (inbox / "ireland-2026-11-day10.mp4").read_bytes() == b"local reel bytes"
+    with pytest.raises(ValueError, match="already"):
+        day_reels.drop_local_request(inbox, _reel_file(tmp_path), **kwargs)
+
+
+@pytest.mark.parametrize(
+    "over, needle",
+    [
+        ({"journal_url": "https://example.com/x"}, "journal_url"),
+        ({"reel_id": "a/b"}, "video_file_id"),
+        ({"caption": ""}, "caption"),
+    ],
+)
+def test_a_bad_local_request_is_refused_before_anything_is_written(tmp_path, over, needle):
+    kwargs = dict(
+        reel_id="ireland-2026-11-day10",
+        caption=CAPTION,
+        recording_date="2026-11-25",
+        journal_url=DAY_10,
+    )
+    kwargs.update(over)
+    with pytest.raises(ValueError, match=needle):
+        day_reels.drop_local_request(tmp_path / "inbox", _reel_file(tmp_path), **kwargs)
+    assert not (tmp_path / "inbox").exists()
+
+
+def test_a_local_request_without_its_reel_is_held_not_refused(tmp_path):
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "lonely-day-reel.json").write_text(_request(video_file_id="lonely-day-reel"))
+    outcomes, _ = _run(tmp_path, day_reels.LocalInbox(inbox))
+    assert [o.state for o in outcomes] == ["held"]
+    assert "not in" in outcomes[0].reason

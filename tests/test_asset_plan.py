@@ -35,8 +35,8 @@ def _fake_ffprobe(monkeypatch):
                         {
                             "codec_type": "video",
                             "codec_name": "h264",
-                            "width": 1080,
-                            "height": 1920,
+                            "width": probe["width"],
+                            "height": probe["height"],
                         }
                     ],
                 }
@@ -44,7 +44,10 @@ def _fake_ffprobe(monkeypatch):
             stderr="",
         )
 
+    # A route-story film is landscape; a test that needs a reel sets it vertical.
+    probe = {"width": 1920, "height": 1080}
     monkeypatch.setattr(subprocess, "run", _fake_run)
+    return probe
 
 
 @pytest.fixture
@@ -179,3 +182,37 @@ def test_without_first_comment_the_record_names_none(video):
 def test_first_comment_refuses_an_unrouted_platform_or_blank_text(video, comment, needle):
     with pytest.raises(ValueError, match=needle):
         _build(video, platforms=["youtube"], first_comment=comment)
+
+
+# --- every reel goes to Facebook, Instagram and YouTube -----------------------
+
+
+@pytest.mark.parametrize(
+    "platforms",
+    [
+        ("facebook",),
+        ("instagram",),
+        ("youtube",),
+        ("facebook", "instagram"),
+        ("facebook", "youtube"),
+        ("instagram", "youtube", "tiktok"),
+    ],
+)
+def test_a_reel_queued_to_fewer_than_the_three_is_refused(video, _fake_ffprobe, platforms):
+    """Any route that builds a reel's sidecar (day-reels, enqueue-asset) goes
+    through here, so no route can queue a reel to fewer than the three."""
+    _fake_ffprobe.update(width=1080, height=1920)
+    with pytest.raises(ValueError, match="a reel goes to Facebook, Instagram and YouTube"):
+        _build(video, platforms=platforms)
+
+
+@pytest.mark.parametrize("extra", [(), ("tiktok",)])
+def test_a_reel_queued_to_all_three_is_accepted(video, _fake_ffprobe, extra):
+    _fake_ffprobe.update(width=1080, height=1080)
+    doc = _build(video, platforms=("facebook", "instagram", "youtube") + extra)
+    assert set(doc["shorts"][0]["routes"]["selected"]) >= {"facebook", "instagram", "youtube"}
+
+
+def test_a_landscape_film_may_go_to_youtube_alone(video):
+    doc = _build(video, platforms=("youtube",))
+    assert doc["shorts"][0]["routes"]["selected"] == ["youtube"]

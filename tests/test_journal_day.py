@@ -638,3 +638,166 @@ def test_parser_accepts_used_media_and_ledger_flags():
         ["journal-day", "p", "--notes", "n", "--day", "1", "--no-used-ledger"]
     )
     assert args.no_used_ledger and args.used_ledger is None
+
+
+# --- the signing key and the reel hand-over ------------------------------------
+
+
+def test_signing_key_comes_from_env_then_the_sops_file(tmp_path, monkeypatch):
+    from gomoveshift.cli.handlers import journal_day as jd
+    from gomoveshift.pipeline import uploader
+
+    enc = tmp_path / "journal_secret.json.enc"
+    monkeypatch.setenv("GMS_JOURNAL_SECRET_ENC", str(enc))
+    monkeypatch.delenv("GMS_JOURNAL_SECRET", raising=False)
+    assert jd.journal_secret() == ""  # nothing stored: the client refuses later
+    enc.write_text("sealed")
+    monkeypatch.setattr(uploader, "sops_decrypt_json", lambda path: {"journal_secret": " k1 "})
+    assert jd.journal_secret() == "k1"
+    monkeypatch.setenv("GMS_JOURNAL_SECRET", "from-env")
+    assert jd.journal_secret() == "from-env"
+
+
+def test_journal_secret_stores_the_key_and_never_prints_it(tmp_path, monkeypatch, capsys):
+    import io
+
+    from gomoveshift.cli.handlers import journal_day as jd
+    from gomoveshift.pipeline import _yt_creds, uploader
+
+    enc = tmp_path / "journal_secret.json.enc"
+    monkeypatch.setenv("GMS_JOURNAL_SECRET_ENC", str(enc))
+    monkeypatch.delenv("GMS_JOURNAL_SECRET", raising=False)
+    stored = {}
+    monkeypatch.setattr(_yt_creds, "sops_age_recipients", lambda path: ["age1x"])
+    monkeypatch.setattr(
+        uploader,
+        "sops_encrypt_json",
+        lambda data, path, age_recipients=None: stored.update(
+            data=data, path=path, r=age_recipients
+        ),
+    )
+    monkeypatch.setattr("sys.stdin", io.StringIO("test-value-1\n"))
+    assert jd.cmd_journal_secret(SimpleNamespace(check=False)) == 0
+    assert stored == {"data": {jd.SOPS_ENTRY: "test-value-1"}, "path": enc, "r": ["age1x"]}
+    monkeypatch.setattr("sys.stdin", io.StringIO("\n"))
+    assert jd.cmd_journal_secret(SimpleNamespace(check=False)) == 2
+    assert "test-value-1" not in capsys.readouterr().out
+
+
+def test_apply_hands_the_reel_to_day_reels_for_all_three(tmp_path, monkeypatch, capsys):
+    from gomoveshift.cli.handlers import day_reels as dr_cli
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "captions.json").write_text(
+        json.dumps({"instagram": {"caption": "Day 15. Full story at the link in our bio."}})
+    )
+    (out / "run.json").write_text(json.dumps({"photos": [{"taken": "2026-11-30T10:00:00"}]}))
+    video = tmp_path / "reel.mp4"
+    video.write_bytes(b"reel")
+    inbox = tmp_path / "inbox"
+    monkeypatch.setattr(dr_cli, "local_inbox_dir", lambda: inbox)
+    args = SimpleNamespace(
+        trip="ireland-2026-11",
+        day=15,
+        reel_video=video,
+        reel_title="Day 15 Recap",
+        recording_date=None,
+        no_used_ledger=True,
+    )
+    assert jd._hand_over_reel(build, args, out) == 0
+    doc = json.loads((inbox / "ireland-2026-11-day15.json").read_text())
+    assert doc["platforms"] == ["facebook", "instagram", "youtube"]
+    assert doc["title_card"] == "Day 15 Recap" and doc["recording_date"] == "2026-11-30"
+    assert doc["journal_url"].endswith("#day-15")
+    assert (inbox / "ireland-2026-11-day15.mp4").read_bytes() == b"reel"
+    assert jd._hand_over_reel(build, args, out) == 4  # never queued twice
+    assert "already" in capsys.readouterr().out
+
+
+def test_parser_accepts_journal_secret_and_reel_video(tmp_path):
+    from gomoveshift.cli.parser import _build_parser
+
+    p = _build_parser()
+    assert p.parse_args(["journal-secret", "--check"]).check is True
+    a = p.parse_args(
+        [
+            "journal-day",
+            str(tmp_path),
+            "--notes",
+            "n.txt",
+            "--day",
+            "15",
+            "--reel-video",
+            "r.mp4",
+            "--reel-title",
+            "Day 15 Recap",
+        ]
+    )
+    assert a.reel_video == Path("r.mp4") and a.reel_title == "Day 15 Recap"
+
+
+def test_a_reel_made_of_clips_already_posted_is_refused(tmp_path, monkeypatch, capsys):
+    from gomoveshift.cli.handlers import day_reels as dr_cli
+    from gomoveshift.cli.handlers import journal_day as jd
+    from gomoveshift.journal_day import used_media as um
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "captions.json").write_text(json.dumps({"instagram": {"caption": "Day."}}))
+    video = tmp_path / "reel.mp4"
+    video.write_bytes(b"reel")
+    monkeypatch.setattr(dr_cli, "local_inbox_dir", lambda: tmp_path / "inbox")
+    frames = [0x0F0F0F0F0F0F0F0F, 0x00FF00FF00FF00FF, 0x3333333333333333]
+    monkeypatch.setattr(um, "video_frame_hashes", lambda video: list(frames))
+    ledger = tmp_path / "used.sqlite"
+
+    def args(day):
+        return SimpleNamespace(
+            trip="ireland-2026-11",
+            day=day,
+            reel_video=video,
+            reel_title=None,
+            recording_date="2026-11-30",
+            used_ledger=ledger,
+            no_used_ledger=False,
+        )
+
+    assert jd._hand_over_reel(build, args(15), out) == 0
+    with um.UsedMedia(ledger) as led:
+        assert {u.use for u in led.uses()} == {"reel:ireland-2026-11/day-15"}
+        assert um.reused_reel(led, frames, "reel:ireland-2026-11/day-15") == ""  # its own rebuild
+        led.record(0x1, "journal:ireland-2026-11/day-16", "photo.jpg")
+    assert jd._hand_over_reel(build, args(16), out) == 4
+    assert "already went out in reel:ireland-2026-11/day-15" in capsys.readouterr().out
+    assert not (tmp_path / "inbox" / "ireland-2026-11-day16.json").exists()
+
+
+def test_video_frame_hashes_samples_the_video(tmp_path):
+    import shutil
+    import subprocess
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
+    from gomoveshift.journal_day import used_media as um
+
+    clip = tmp_path / "c.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=s=320x240:d=5",
+            "-pix_fmt",
+            "yuv420p",
+            str(clip),
+        ],
+        check=True,
+    )
+    hashes = um.video_frame_hashes(clip)
+    assert 2 <= len(hashes) <= 4

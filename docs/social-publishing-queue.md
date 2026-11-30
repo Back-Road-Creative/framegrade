@@ -991,11 +991,22 @@ The console's Publishing tab has a matching "Enqueue a standalone asset" form
 ## Day reels from Drive
 
 `gomoveshift day-reels --apply` (`publishing/day_reels.py`) queues an owner's phone reel for
-Facebook and Instagram. The hourly dispatch cron runs it just before `dispatch-queue --apply`.
+Facebook, Instagram and YouTube. The hourly dispatch cron runs it just before `dispatch-queue --apply`.
 The request is a JSON file in one private Drive folder: `{"schema": "gms.day_reel_request/v1",
 "video_file_id": "<Drive id>", "caption": "<verbatim on both platforms>", "recording_date":
 "YYYY-MM-DD", "platforms": ["facebook", "instagram"]}`, plus an optional `"at"` with a UTC offset
-(default: due now). Unknown fields or bad values refuse it.
+(default: due now), and an optional `"title_card"`. Unknown fields or bad values refuse it.
+
+**Two inboxes, same rules.** Requests come from the Drive folder (when signed in) and from a
+local inbox, `<gms_data_home>/day_reels/inbox/`, read first. `journal-day --apply --reel-video
+<file>` drops a reel there (`day_reels.drop_local_request`: the video is copied first, then the
+request written atomically, and a second drop for the same reel is refused), so a reel rendered
+on this machine posts without Drive and without hand scheduling. Local request names carry a
+`local:` prefix in the ledger and outcome lines.
+
+**Title card.** Every day reel opens with a 3 s card: three bands of the Irish flag and `Day N`
+(from the journal link), burned with the site name. `"title_card": "Day 15 Recap"` changes the
+words (one line, at most 40 characters); `false` turns it off.
 
 **Privacy is the night private-video blur pass, never self-attested.** If any required class is
 not `verified` by `attestable_privacy_classes(blur=True)`, the request is held for the next hour
@@ -1012,8 +1023,11 @@ tick is never delayed behind it (note 191).
 request naming fewer platforms is not narrowed (owner rule, 2026-11-30). It is a YouTube Short
 whether or not `platforms` lists `"youtube"`: the
 render is saved as `short_01.mp4` (the YouTube filename guard) and queued for YouTube beside the
-other platforms, unless it is landscape or longer than 180 s (the outcome line says
-`YouTube skipped: ...`). The Short's title is the caption's first line without hashtags (at most
+other platforms. A render YouTube would not take as a Short (landscape, or longer than 180 s)
+is refused whole, never queued without YouTube (the outcome line says `not queued: ...`). Any
+route that builds a reel's bundle (`build_asset_sidecar`: day-reels and `enqueue-asset`) refuses
+a vertical or square video of 180 s or less whose platforms leave out Facebook, Instagram or
+YouTube, before anything is written. The Short's title is the caption's first line without hashtags (at most
 100 characters), its tags are the caption's hashtags, and its description is the caption, then
 `Read the full day: <link>`, then `#Shorts`. The link is the request's optional `"journal_url"`
 (an `https://gomoveshift.com/` page); without one it is the live journal day the reel was filmed

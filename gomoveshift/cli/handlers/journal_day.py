@@ -1,18 +1,83 @@
 """``gomoveshift journal-day <photos> --notes <file> --day N``: build one journal day.
 
 Dry run by default: writes the picks folder, captions and review page under
-``--out`` and publishes nothing. The usual next step is the phone journal's
-"Load from Drive" and Save, because that save also starts the day's Facebook
-post (Waypost: first photo, day link as first comment, phone approval).
-``--apply`` saves the day straight to the website through the signed journal API
-(needs ``GMS_JOURNAL_SECRET``) and starts no Facebook post. See
-``docs/journal-day.md``.
+``--out`` and publishes nothing. ``--apply`` saves the day straight to the
+website through the signed journal API (the signing key comes from
+``GMS_JOURNAL_SECRET``, else the ``journal_secret`` entry of the SOPS file
+``journal_secret.json.enc`` beside the Drive token, which ``journal-secret`` stores); the media
+bridge then finds the saved day on the site and drafts its Facebook AND Instagram
+photo posts for the phone approval, as the phone journal's save does. With
+``--reel-video``, ``--apply`` also leaves the day's reel for the next
+``day-reels`` run, which posts it to Facebook, Instagram and YouTube with the day
+link as the first comment. See ``docs/journal-day.md``.
 """
 
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
+
+SOPS_ENTRY = "journal_secret"  # the entry name in the SOPS file
+
+
+def journal_secret_path() -> Path:
+    """``GMS_JOURNAL_SECRET_ENC``, else ``journal_secret.json.enc`` beside the
+    pipeline's Drive token (same directory, same age keys)."""
+    raw = os.environ.get("GMS_JOURNAL_SECRET_ENC", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    from ...pipeline import uploader
+
+    return Path(uploader.DEFAULT_TOKEN_ENC).parent / "journal_secret.json.enc"
+
+
+def journal_secret() -> str:
+    """The journal API signing key: ``GMS_JOURNAL_SECRET`` if set, else the
+    ``journal_secret`` entry of the SOPS file. Empty when neither has it, and
+    ``site.JournalClient`` then refuses before anything is sent."""
+    env = os.environ.get("GMS_JOURNAL_SECRET", "").strip()
+    if env:
+        return env
+    path = journal_secret_path()
+    if not path.exists():
+        return ""
+    from ...pipeline.uploader import sops_decrypt_json
+
+    return str(sops_decrypt_json(path).get(SOPS_ENTRY, "")).strip()
+
+
+def cmd_journal_secret(args, config=None) -> int:
+    """Store the journal signing key once, SOPS-encrypted for the same age keys
+    as the Drive token. Reads it from the terminal without echo (or stdin when
+    piped); never prints it."""
+    import getpass
+    import sys
+
+    from ...pipeline import uploader
+    from ...pipeline._yt_creds import sops_age_recipients
+
+    path = journal_secret_path()
+    if args.check:
+        try:
+            ok = bool(journal_secret())
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"journal key: not readable ({exc})")
+            return 1
+        print(f"journal key: {'set' if ok else 'missing'} ({path})")
+        return 0 if ok else 1
+    if sys.stdin.isatty():
+        key = getpass.getpass("Journal signing key (JOURNAL_SECRET): ")
+    else:
+        key = sys.stdin.readline()
+    key = key.strip()
+    if not key or any(c.isspace() for c in key):
+        print("ERROR: no key given (or it has spaces); nothing was stored")
+        return 2
+    recipients = sops_age_recipients(Path(uploader.DEFAULT_TOKEN_ENC)) or None
+    uploader.sops_encrypt_json({SOPS_ENTRY: key}, path, age_recipients=recipients)
+    print(f"journal key: stored in {path}")
+    return 0
 
 
 def cmd_journal_day(args, config=None) -> int:
@@ -70,12 +135,16 @@ def _report(build, site, args, out, result) -> int:
         print(f"ai: {result.draft.backend} {result.draft.usage}")
     if not args.apply:
         print(
-            "dry run: nothing published. Next: put the picks folder in Drive, then "
-            "Load from Drive and Save in the phone journal; that save also starts "
-            "the Facebook post for your approval."
+            "dry run: nothing published. Next: run again with --apply (the day, its "
+            "Facebook and Instagram photo drafts, and the reel with --reel-video)."
         )
         return 0
-    client = site.JournalClient(args.origin, os.environ.get("GMS_JOURNAL_SECRET", ""))
+    try:
+        secret = journal_secret()
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"ERROR: the journal signing key could not be read ({exc}); run journal-secret once")
+        return 3
+    client = site.JournalClient(args.origin, secret)
     try:
         done = site.publish(client, args.trip, args.day, result.picks, replace=args.replace)
     except site.JournalError as exc:
@@ -85,9 +154,57 @@ def _report(build, site, args, out, result) -> int:
         f"website: day {args.day} saved ({done['photos']} photos): {build.journal_url(args.trip, args.day)}"
     )
     print(
-        "note: saving this way starts no Facebook post (only the phone journal's save "
-        "does); post from captions.json and the instagram/ folder by hand"
+        "photo post: the media bridge drafts it for Facebook and Instagram from the "
+        "saved day; approve both on the phone"
     )
+    if args.reel_video:
+        return _hand_over_reel(build, args, out)
+    return 0
+
+
+def _hand_over_reel(build, args, out) -> int:
+    """Leave the day's reel in the local inbox: the next ``day-reels --apply``
+    blurs it, adds the site and title card, and queues it for Facebook,
+    Instagram and YouTube with the day link as the first comment."""
+    import json
+
+    from ...publishing import day_reels
+    from ..handlers.day_reels import local_inbox_dir
+
+    caps = json.loads((out / "captions.json").read_text(encoding="utf-8"))
+    when = args.recording_date or ""
+    if not when:
+        run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+        dates = sorted(p["taken"] for p in run.get("photos", []) if p.get("taken"))
+        when = dates[0][:10] if dates else ""
+    from ...journal_day import used_media as um
+
+    use = f"{um.REEL_PREFIX}{args.trip}/day-{args.day}"
+    ledger = None if getattr(args, "no_used_ledger", False) else um.UsedMedia(args.used_ledger)
+    try:
+        hashes = um.video_frame_hashes(Path(args.reel_video)) if ledger else []
+        earlier = um.reused_reel(ledger, hashes, use) if ledger else ""
+        if earlier:
+            print(f"ERROR: reel not handed over: its clips already went out in {earlier}")
+            return 4
+        request = day_reels.drop_local_request(
+            local_inbox_dir(),
+            Path(args.reel_video),
+            reel_id=f"{args.trip}-day{args.day}",
+            caption=caps["instagram"]["caption"][: day_reels.MAX_CAPTION_CHARS],
+            recording_date=when,
+            journal_url=build.journal_url(args.trip, args.day),
+            title_card=args.reel_title,
+        )
+        for h in hashes:
+            ledger.record(h, use, Path(args.reel_video).name)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f"ERROR: reel not handed over: {exc}")
+        return 4
+    finally:
+        if ledger is not None:
+            ledger.close()
+    print(f"reel: handed to day-reels ({request.name}); it goes to Facebook, Instagram and YouTube")
     return 0
 
 

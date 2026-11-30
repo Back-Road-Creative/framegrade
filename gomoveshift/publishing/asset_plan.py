@@ -35,6 +35,18 @@ DEFAULT_TIKTOK_PRIVACY_LEVEL = "SELF_ONLY"
 #: Matches ``dispatch.PRIVACY_ATTESTATION_GLOB`` so the existing drain serves it.
 ASSET_ATTESTATION_FILENAME = "day_asset_privacy_attestation.json"
 
+#: Every reel goes to Facebook, Instagram and YouTube, every time, by any route
+#: (owner, 2026-11-27 and 2026-11-30). A reel is a vertical or square video
+#: YouTube takes as a Short (up to ``REEL_MAX_SECONDS``). No caller can queue
+#: one to fewer: :func:`build_asset_sidecar` refuses before anything is written.
+REEL_PLATFORMS = ("facebook", "instagram", "youtube")
+REEL_MAX_SECONDS = 180.0
+
+
+def is_reel(media) -> bool:
+    """Whether a fingerprinted video is a reel: vertical or square, a Short's length."""
+    return media.width <= media.height and float(media.duration_seconds) <= REEL_MAX_SECONDS
+
 
 def review_hash(title: str, description: str, tags: Sequence[str], sha256: str) -> str:
     """sha256 over a canonical JSON of the four fields a human reviews.
@@ -132,7 +144,8 @@ def build_asset_sidecar(
     comment (``first_comment_by_platform``), used instead of the full-drive
     link: a standalone asset has no full drive. A platform left out gets no
     comment. Raises ``ValueError`` for a platform not in ``platforms`` or a
-    blank text."""
+    blank text. Raises ``ValueError`` for a reel (:func:`is_reel`) whose
+    ``platforms`` leave out any of :data:`REEL_PLATFORMS`."""
     unknown = sorted(set(platforms) - KNOWN_PLATFORMS)
     if unknown:
         raise ValueError(f"build_asset_sidecar: unknown platform(s): {unknown}")
@@ -149,6 +162,13 @@ def build_asset_sidecar(
             raise ValueError("build_asset_sidecar: a first comment is blank")
 
     media = fingerprint_media(Path(video))
+    if is_reel(media):
+        missing = [p for p in REEL_PLATFORMS if p not in platforms]
+        if missing:
+            raise ValueError(
+                "build_asset_sidecar: a reel goes to Facebook, Instagram and YouTube; "
+                f"this one leaves out {missing}. Nothing was queued."
+            )
     if project_name is None:
         project_name = f"asset:{media.sha256[:8]}"
 
