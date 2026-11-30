@@ -50,6 +50,17 @@ def inspect(root, base, head):
         git(root, "cat-file", "-e", f"{commit}^{{commit}}")
     if git(root, "rev-parse", "HEAD").decode().strip() != head:
         raise ValueError("candidate checkout HEAD does not equal the requested head SHA")
+    # What the PR changes is head against its merge base, not against the base
+    # branch's current head: a PR that is merely behind a commit which touched
+    # tools/ or ci/ would otherwise read as changing them and wait on an
+    # approval its own diff never asked for (framegrade #698, 2026-11-30).
+    # No common ancestor: diff against the base itself, which can only find more.
+    try:
+        since = git(root, "merge-base", base, head).decode().strip()
+    except ValueError:
+        since = base
+    if not SHA.fullmatch(since):
+        since = base
     changed = git(
         root,
         "diff",
@@ -58,7 +69,7 @@ def inspect(root, base, head):
         "--no-renames",
         "--name-only",
         "-z",
-        base,
+        since,
         head,
         "--",
     ).split(b"\0")
