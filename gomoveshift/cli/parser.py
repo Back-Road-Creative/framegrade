@@ -1690,6 +1690,32 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--replace", action="store_true", help="With --apply: overwrite a day already on the site."
     )
     p.add_argument("--origin", default="https://gomoveshift.com", help="Journal API origin.")
+    p.add_argument(
+        "--used-ledger",
+        type=Path,
+        default=None,
+        help="Used-photo ledger (default $GMS_USED_MEDIA_DB or "
+        "~/.local/share/gomoveshift/used-media.sqlite): photos in it are left out, "
+        "and this day's picks are recorded.",
+    )
+    p.add_argument(
+        "--no-used-ledger", action="store_true", help="Neither read nor write the ledger."
+    )
+
+
+def _add_used_media_parser(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser(
+        "used-media",
+        help="Used-photo ledger: record a posted folder, check a folder, forget a use, list",
+    )
+    p.add_argument("action", choices=("add", "check", "forget", "list"))
+    p.add_argument("folder", type=Path, nargs="?", help="Photos folder (add, check).")
+    p.add_argument(
+        "--use", default="", help="Where the photos went, e.g. journal:ireland-2026-11/day-3."
+    )
+    p.add_argument(
+        "--ledger", type=Path, default=None, help="Ledger file (default as journal-day)."
+    )
 
 
 def _add_dispatch_queue_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -4055,7 +4081,7 @@ command groups (run `gomoveshift <command> --help` for any of them):
   review and console server, console, doctor, health, status, library-hygiene
   analyze a video    analyze, process, scan, review-set
   route story        route-story-prepare, route-story-proof, route-story-verify, route-story-film
-  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, dispatch-queue, queue, publishing-status,
+  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, used-media, dispatch-queue, queue, publishing-status,
                      publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
   catalog            catalog-inventory, catalog-classify, catalog-fetch
@@ -4132,6 +4158,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_enqueue_asset_parser(subparsers)
     _add_day_reels_parser(subparsers)
     _add_journal_day_parser(subparsers)
+    _add_used_media_parser(subparsers)
     _add_dispatch_queue_parser(subparsers)
     _add_queue_parser(subparsers)
     _add_review_set_parser(subparsers)
