@@ -18,6 +18,7 @@ from pathlib import Path
 def cmd_journal_day(args, config=None) -> int:
     # Lazy: the CLI imports every handler at start-up.
     from ...journal_day import build, site
+    from ...journal_day import used_media as um
 
     notes = Path(args.notes).read_text(encoding="utf-8")
     facts = Path(args.facts).read_text(encoding="utf-8") if args.facts else ""
@@ -28,7 +29,17 @@ def cmd_journal_day(args, config=None) -> int:
         "county": args.county or "",
         "area": args.area or "",
     }
-    result = build.run(
+    ledger = None if args.no_used_ledger else um.UsedMedia(args.used_ledger)
+    try:
+        result = _build(build, args, notes, out, facts, hints, ledger)
+    finally:
+        if ledger is not None:
+            ledger.close()
+    return _report(build, site, args, out, result)
+
+
+def _build(build, args, notes, out, facts, hints, ledger):
+    return build.run(
         Path(args.photos),
         notes,
         args.day,
@@ -41,7 +52,11 @@ def cmd_journal_day(args, config=None) -> int:
         limit=args.candidates,
         reel_video_id=args.reel_video_id or "",
         recording_date=args.recording_date or "",
+        used=ledger,
     )
+
+
+def _report(build, site, args, out, result) -> int:
     for w in result.warnings:
         print(f"warning: {w}")
     for e in result.errors:
@@ -74,3 +89,41 @@ def cmd_journal_day(args, config=None) -> int:
         "does); post from captions.json and the instagram/ folder by hand"
     )
     return 0
+
+
+def cmd_used_media(args, config=None) -> int:
+    """``gomoveshift used-media add|check|forget|list``: the used-photo ledger."""
+    from ...journal_day import photos as ph
+    from ...journal_day import used_media as um
+
+    if args.action in ("add", "check") and not args.folder:
+        print(f"ERROR: used-media {args.action} needs a photos folder")
+        return 2
+    if args.action in ("add", "forget") and not args.use.strip():
+        print(f"ERROR: used-media {args.action} needs --use (where the photos went)")
+        return 2
+    with um.UsedMedia(args.ledger) as ledger:
+        if args.action == "add":
+            added, bad = ledger.record_folder(args.folder, args.use)
+            for b in bad:
+                print(f"warning: skipped {b}")
+            print(f"recorded {added} photo(s) as {args.use} in {ledger.path}")
+            return 0
+        if args.action == "forget":
+            print(f"removed {ledger.forget(args.use)} row(s) for {args.use}")
+            return 0
+        if args.action == "list":
+            for u in ledger.uses():
+                print(f"{u.recorded_at}\t{u.use}\t{u.source}")
+            return 0
+        used = unused = 0
+        for path in ph.list_photos(args.folder):
+            hit = ledger.match(ph.measure(path).phash)
+            if hit:
+                used += 1
+                print(f"used\t{path.name}\t{hit.use}")
+            else:
+                unused += 1
+                print(f"unused\t{path.name}")
+        print(f"{unused} unused, {used} already used")
+        return 0

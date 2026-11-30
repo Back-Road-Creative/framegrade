@@ -1690,6 +1690,32 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--replace", action="store_true", help="With --apply: overwrite a day already on the site."
     )
     p.add_argument("--origin", default="https://gomoveshift.com", help="Journal API origin.")
+    p.add_argument(
+        "--used-ledger",
+        type=Path,
+        default=None,
+        help="Used-photo ledger (default $GMS_USED_MEDIA_DB or "
+        "~/.local/share/gomoveshift/used-media.sqlite): photos in it are left out, "
+        "and this day's picks are recorded.",
+    )
+    p.add_argument(
+        "--no-used-ledger", action="store_true", help="Neither read nor write the ledger."
+    )
+
+
+def _add_used_media_parser(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser(
+        "used-media",
+        help="Used-photo ledger: record a posted folder, check a folder, forget a use, list",
+    )
+    p.add_argument("action", choices=("add", "check", "forget", "list"))
+    p.add_argument("folder", type=Path, nargs="?", help="Photos folder (add, check).")
+    p.add_argument(
+        "--use", default="", help="Where the photos went, e.g. journal:ireland-2026-11/day-3."
+    )
+    p.add_argument(
+        "--ledger", type=Path, default=None, help="Ledger file (default as journal-day)."
+    )
 
 
 def _add_dispatch_queue_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -4132,6 +4158,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_enqueue_asset_parser(subparsers)
     _add_day_reels_parser(subparsers)
     _add_journal_day_parser(subparsers)
+    _add_used_media_parser(subparsers)
     _add_dispatch_queue_parser(subparsers)
     _add_queue_parser(subparsers)
     _add_review_set_parser(subparsers)

@@ -460,3 +460,113 @@ def test_client_needs_https_and_a_secret():
         site.JournalClient("http://gomoveshift.com", "k", session=object())
     with pytest.raises(site.JournalError, match="GMS_JOURNAL_SECRET"):
         site.JournalClient("https://gomoveshift.com", "", session=object())
+
+
+# --- used-media ledger --------------------------------------------------------
+
+
+def test_ledger_matches_a_posted_copy_of_the_original(tmp_path):
+    from gomoveshift.journal_day import used_media as um
+
+    original = _save(tmp_path / "orig.jpg", _scene(7, size=(1600, 1200)))
+    posted = tmp_path / "01.jpg"
+    ph.export_jpeg(original, posted, 800)  # smaller, no EXIF, like a post pick
+    other = ph.measure(_save(tmp_path / "other.jpg", _scene(8)))
+    with um.UsedMedia(tmp_path / "used.sqlite") as led:
+        # 01.jpg hashes the same as orig.jpg, so it is one row, not two.
+        assert led.record_folder(tmp_path, "journal:t/day-1")[0] == 2
+        led.forget("journal:t/day-1")
+        led.record(ph.measure(posted).phash, "journal:t/day-1", str(posted))
+        assert led.record(ph.measure(posted).phash, "journal:t/day-1", "again") is False
+        assert led.match(ph.measure(original).phash).use == "journal:t/day-1"
+        assert led.match(other.phash) is None
+        assert led.match(ph.measure(original).phash, ignore_use="journal:t/day-1") is None
+
+
+def test_ledger_refuses_a_newer_schema(tmp_path):
+    import sqlite3
+
+    from gomoveshift.journal_day import used_media as um
+
+    db = tmp_path / "used.sqlite"
+    sqlite3.connect(db).execute("PRAGMA user_version = 99")
+    with pytest.raises(RuntimeError, match="newer"):
+        um.UsedMedia(db)
+
+
+def test_a_used_photo_is_left_out_and_the_new_picks_are_recorded(day, tmp_path):
+    from gomoveshift.journal_day import used_media as um
+
+    with um.UsedMedia(tmp_path / "used.sqlite") as led:
+        used = ph.measure(day.folder / "IMG_2.jpg")
+        led.record(used.phash, "journal:ireland-2026-11/day-3", "IMG_2.jpg")
+        out = tmp_path / "out"
+        result = build.run(
+            day.folder,
+            NOTES,
+            12,
+            out,
+            "ireland-2026-11",
+            backend="none",
+            gazetteer=day.gaz,
+            hints={"place": "Kilcrohane, Sheep's Head", "county": "Cork", "area": "Sheep's Head"},
+            used=led,
+        )
+        assert not result.errors, result.errors
+        record = json.loads((out / "run.json").read_text())
+        img2 = next(p for p in record["photos"] if p["id"] == "IMG_2.jpg")
+        assert img2["used_in"] == "journal:ireland-2026-11/day-3" and img2["number"] is None
+        assert "already used: journal:ireland-2026-11/day-3" in (out / "review.html").read_text()
+        picked = [p for p in record["photos"] if p["number"]]
+        uses = {u.use for u in led.uses()}
+        assert picked and uses == {
+            "journal:ireland-2026-11/day-3",
+            "journal:ireland-2026-11/day-12",
+        }
+        # Rebuilding the same day does not exclude its own earlier picks.
+        again = build.run(
+            day.folder,
+            NOTES,
+            12,
+            tmp_path / "out2",
+            "ireland-2026-11",
+            backend="none",
+            gazetteer=day.gaz,
+            hints={"place": "Kilcrohane, Sheep's Head", "county": "Cork", "area": "Sheep's Head"},
+            used=led,
+        )
+        again_numbers = [
+            p["id"]
+            for p in json.loads((tmp_path / "out2" / "run.json").read_text())["photos"]
+            if p["number"]
+        ]
+        assert sorted(again_numbers) == sorted(p["id"] for p in picked)
+
+
+def test_used_media_cli_add_check_forget(day, tmp_path, capsys):
+    from gomoveshift.cli.handlers.journal_day import cmd_used_media
+
+    led = tmp_path / "used.sqlite"
+
+    def run(action, folder=None, use=""):
+        return cmd_used_media(SimpleNamespace(action=action, folder=folder, use=use, ledger=led))
+
+    assert run("add", day.folder) == 2  # --use is required
+    assert run("add", day.folder, "recap:ireland-2026-11/southwest") == 0
+    capsys.readouterr()
+    assert run("check", day.folder) == 0
+    assert "0 unused, 6 already used" in capsys.readouterr().out
+    assert run("forget", use="recap:ireland-2026-11/southwest") == 0
+    run("check", day.folder)
+    assert "6 unused, 0 already used" in capsys.readouterr().out
+
+
+def test_parser_accepts_used_media_and_ledger_flags():
+    from gomoveshift.cli.parser import _build_parser
+
+    args = _build_parser().parse_args(["used-media", "add", "d", "--use", "journal:t/day-1"])
+    assert (args.command, args.action, args.use) == ("used-media", "add", "journal:t/day-1")
+    args = _build_parser().parse_args(
+        ["journal-day", "p", "--notes", "n", "--day", "1", "--no-used-ledger"]
+    )
+    assert args.no_used_ledger and args.used_ledger is None

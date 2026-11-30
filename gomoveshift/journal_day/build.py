@@ -7,6 +7,9 @@
 ``<out>/run.json``           the same as data, the checks, and the AI cost
 ``<out>/day-reel-request.json``  only with a reel video id (FB + IG + YouTube)
 
+With a used-media ledger, photos already used anywhere are left out, and the
+day's exported picks are recorded in it (``journal:<trip>/day-N``).
+
 When a check fails only ``review.html`` and ``run.json`` are written.
 """
 
@@ -23,6 +26,7 @@ from PIL import Image
 
 from . import ai, checks, places
 from . import photos as ph
+from . import used_media as um
 
 PUBLISH_DIM = 2048
 REEL_SCHEMA = "gms.day_reel_request/v1"
@@ -41,6 +45,11 @@ class Result:
 
 def journal_url(trip: str, day: int) -> str:
     return f"{SITE}/journeys/{trip}/#day-{day}"
+
+
+def journal_use(trip: str, day: int) -> str:
+    """The used-media ledger's name for this day's picks."""
+    return f"journal:{trip}/day-{day}"
 
 
 def hashtags(county: str, area: str) -> str:
@@ -93,6 +102,8 @@ def _review(path: Path, all_photos, numbering, result: Result, cost: dict) -> No
     for p in sorted(all_photos, key=lambda p: (p.taken or datetime.max, p.id)):
         if p.id in numbering:
             state = f"<b>photo {numbering[p.id]}</b>"
+        elif p.used_in:
+            state = f"already used: {html.escape(p.used_in)}"
         elif p.duplicate_of:
             state = f"look-alike of {html.escape(p.duplicate_of)}"
         else:
@@ -134,6 +145,7 @@ def run(
     limit: int = 16,
     reel_video_id: str = "",
     recording_date: str = "",
+    used: um.UsedMedia | None = None,
     client=None,
     runner=None,
 ) -> Result:
@@ -151,6 +163,11 @@ def run(
         (out / "run.json").write_text(json.dumps({"errors": result.errors}, indent=2))
         return result
 
+    use = journal_use(trip, day)
+    if used is not None:
+        n = um.mark_used(measured, used, current_use=use)
+        if n:
+            result.warnings.append(f"{n} photo(s) already used elsewhere were left out")
     ph.mark_duplicates(measured)
     note_places = places.places_in_notes(gazetteer, notes) if gazetteer else []
     places.assign(measured, note_places)
@@ -202,6 +219,8 @@ def run(
             target = picks / f"{n:02d}.jpg"
             ph.export_jpeg(by_id[pid].path, target, PUBLISH_DIM)
             _crop_4_3(target, insta / target.name)
+            if used is not None:
+                used.record(by_id[pid].phash, use, str(by_id[pid].path))
         (picks / "post.txt").write_text(post_text(draft, numbering), encoding="utf-8")
         (out / "captions.json").write_text(
             json.dumps(caps, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -245,6 +264,7 @@ def run(
                 "gps": p.gps,
                 "place": p.place,
                 "duplicate_of": p.duplicate_of,
+                "used_in": p.used_in,
                 "candidate": p in candidates,
                 "number": numbering.get(p.id),
                 **p.parts,

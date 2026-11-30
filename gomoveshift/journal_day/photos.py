@@ -46,6 +46,7 @@ class Photo:
     faces: int = 0  # OpenCV frontal-face detections (a hint, not proof)
     place: Optional[str] = None
     duplicate_of: Optional[str] = None
+    used_in: Optional[str] = None  # where it already went (used_media ledger)
     parts: dict = field(default_factory=dict)
 
     @property
@@ -212,8 +213,12 @@ def mark_duplicates(photos: list[Photo]) -> None:
 
 def choose_candidates(photos: list[Photo], limit: int = 16) -> list[Photo]:
     """The photos the AI step sees: no duplicates, every named place covered
-    first by its best shot, then the best of the rest; returned in time order."""
-    pool = sorted((p for p in photos if not p.duplicate_of), key=lambda p: (-p.score, p.id))
+    first by its best shot, then the best of the rest; returned in time order.
+    A photo already used elsewhere (``used_in``) is never a candidate."""
+    pool = sorted(
+        (p for p in photos if not p.duplicate_of and not p.used_in),
+        key=lambda p: (-p.score, p.id),
+    )
     chosen: list[Photo] = []
     seen_places: set[str] = set()
     for p in pool:
