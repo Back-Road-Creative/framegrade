@@ -66,7 +66,12 @@ def cmd_journal_secret(args, config=None) -> int:
             return 1
         print(f"journal key: {'set' if ok else 'missing'} ({path})")
         return 0 if ok else 1
-    if sys.stdin.isatty():
+    source = getattr(args, "from_file", None)
+    if source:
+        # A file another Windows account saved (e.g. C:\\Users\\Public), so the key
+        # never goes through a chat or a terminal; it is removed once stored.
+        key = Path(source).read_text(encoding="utf-8-sig").strip()
+    elif sys.stdin.isatty():
         key = getpass.getpass("Journal signing key (JOURNAL_SECRET): ")
     else:
         key = sys.stdin.readline()
@@ -77,6 +82,13 @@ def cmd_journal_secret(args, config=None) -> int:
     recipients = sops_age_recipients(Path(uploader.DEFAULT_TOKEN_ENC)) or None
     uploader.sops_encrypt_json({SOPS_ENTRY: key}, path, age_recipients=recipients)
     print(f"journal key: stored in {path}")
+    if source:
+        try:
+            Path(source).unlink()
+            print(f"journal key: removed {source}")
+        except OSError as exc:
+            print(f"warning: could not remove {source} ({exc}); delete it by hand")
+            return 5
     return 0
 
 
