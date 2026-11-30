@@ -316,6 +316,12 @@ INVENTORY: dict[str, tuple[str, str, str, str]] = {
         "GET-only",
         "opt-in",
     ),
+    "www.instagram.com": (
+        "Expected origin of an Instagram post's permalink, checked on read-back (not fetched)",
+        "Instagram photo and carousel publishing",
+        "GET-only",
+        "opt-in",
+    ),
     "www.topografix.com": (
         "GPX 1.1 XML namespace URI parsed/emitted in GPX files (not fetched)",
         "GPS track parsing",

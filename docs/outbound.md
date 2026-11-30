@@ -36,6 +36,7 @@ Every host `gomoveshift/**/*.py` names, and what it is for. See `docs/pipeline/8
 | `upload.us.tiktokapis.com` | TikTok Direct Post video upload target | TikTok publishing | media/data out | opt-in |
 | `www.facebook.com` | Web origin used to build a clickable permalink from Graph's relative `permalink_url` (not fetched) | Meta (Facebook/Instagram) Reels publishing | GET-only | opt-in |
 | `www.googleapis.com` | YouTube Data API (upload, metadata, playlists) and Drive API calls | YouTube upload / metrics | media/data out | default |
+| `www.instagram.com` | Expected origin of an Instagram post's permalink, checked on read-back (not fetched) | Instagram photo and carousel publishing | GET-only | opt-in |
 | `www.tiktok.com` | Web origin used to build a human-facing TikTok permalink (not fetched) | TikTok publishing status | GET-only | opt-in |
 | `www.topografix.com` | GPX 1.1 XML namespace URI parsed/emitted in GPX files (not fetched) | GPS track parsing | GET-only | default |
 | `www2.census.gov` | Pinned 2026 TIGER county/state ZIPs, SHA-256 verified before caching | Retained-route boundary proof | GET-only | default |
