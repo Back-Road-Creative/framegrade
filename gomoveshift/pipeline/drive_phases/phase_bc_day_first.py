@@ -2817,6 +2817,7 @@ def _reconstruct_day_artifacts_from_disk(
             for p in shorts_dir.glob("short_[0-9][0-9].mp4")
             if p.is_file() and p.stat().st_size > 0
         )
+        short_paths = _drop_shorts_missing_from_sidecar(date, day_dir, short_paths)
 
     return DayArtifacts(
         date=date,
@@ -2840,6 +2841,59 @@ def _reconstruct_day_artifacts_from_disk(
         # publish's shorts by rank position.
         short_ranges=_reconstruct_short_ranges_from_sidecar(date, day_dir, short_paths),
     )
+
+
+def _sidecar_short_ranks(date: str, day_dir: Path) -> Optional[set[int]]:
+    """Ranks the day's ``shorts_ost_audit_<date>.json`` sidecar lists, or ``None``
+    when the sidecar is absent, unreadable or lists no ranks."""
+    sidecar = day_dir.parent / f"shorts_ost_audit_{date}.json"
+    if not sidecar.is_file():
+        return None
+    try:
+        payload = json.loads(sidecar.read_text())
+    except (OSError, ValueError):
+        return None
+    ranks: set[int] = set()
+    for entry in payload.get("shorts") or []:
+        try:
+            ranks.add(int(entry["rank"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return ranks or None
+
+
+def _drop_shorts_missing_from_sidecar(date: str, day_dir: Path, short_paths: list) -> list:
+    """Keep only the short files the day's last render recorded in its sidecar.
+
+    ``run_day_pipeline`` writes one sidecar entry per short it renders, but it
+    does not clear ``shorts/`` first, so a re-render that produces fewer or
+    differently-ranked shorts leaves an older run's ``short_NN.mp4`` behind
+    (Galley Head 2026-12-01: a 11-22 ``short_13.mp4`` byte-identical to the
+    11-25 run's ``short_14.mp4``). Resuming with that orphan either fails the
+    multi-LF attribution guard (the sidecar cannot cover it) or publishes a
+    duplicate Short, so drop it and name it. No usable sidecar: keep every file.
+    """
+    ranks = _sidecar_short_ranks(date, day_dir)
+    if ranks is None:
+        return short_paths
+    kept: list = []
+    for path in short_paths:
+        try:
+            rank = int(Path(path).stem.split("_")[1])
+        except (IndexError, ValueError):
+            kept.append(path)
+            continue
+        if rank in ranks:
+            kept.append(path)
+        else:
+            logger.warning(
+                "  day %s: ignoring %s: the day's last render did not write it "
+                "(not in shorts_ost_audit_%s.json); it is left over from an older run",
+                date,
+                path,
+                date,
+            )
+    return kept
 
 
 def _reconstruct_short_ranges_from_sidecar(
