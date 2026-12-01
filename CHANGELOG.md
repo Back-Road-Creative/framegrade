@@ -5,6 +5,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.201] - 2026-12-01
+
+### Added
+
+- `gomoveshift drive --bracket-dated-country` (only beside `--bracket-gpx`) titles a GPS-less drive whose bracket fixes agree only on the country with the country and the recording date, such as "Ireland (Sep 16, 2025) in 4K", instead of refusing it. It needs exactly one footage date; without the flag a bare-country agreement is still refused. A resume keeps it (`gomoveshift drive --from-recipe <project> --bracket-dated-country`), and a `drive_backlog.yaml` row can set `bracket_dated_country: true`.
+- `gomoveshift catalog-retire-title --video-id ID --authorized-by TEXT [--apply]` retires the titles of a video YouTube proves gone (the id was checked by id and is not returned), so its title no longer blocks reuse. A dry run prints what it would record; `--apply` appends one `video_gone` event to the published-titles ledger. A still-live or unchecked id is refused.
+- `gomoveshift queue check-place-labels` lists the queued posts that check would hold, and why, without changing anything.
+
+### Fixed
+
+- A queued Short whose title or on-screen label names a town the clip never reaches (a townland off the road, a same-name beach, the parent drive's destination) is now held right before upload. The gate reruns the render's 0.5 km place rule from the clip's own GPS; a Short with no GPS must carry its county or a dated label.
+
 ## [0.3.200] - 2026-12-01
 
 ### Fixed
@@ -2228,7 +2240,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.200...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.201...HEAD
+[0.3.201]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.200...v0.3.201
 [0.3.200]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.199...v0.3.200
 [0.3.199]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.198...v0.3.199
 [0.3.198]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.197...v0.3.198
