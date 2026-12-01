@@ -119,6 +119,30 @@ def _per_lf_location_kv(raw: str) -> tuple[int, str]:
     return (idx, value)
 
 
+def _short_county_arg(raw: str) -> str:
+    """argparse ``type=`` for ``--short-county DATE:RANK`` (e.g. ``2025-09-20:6``).
+
+    Names one short (its recording day and its rank that day, ``short_06`` = rank
+    6); never text, so the county it burns is still the clip's own GPS vote.
+    """
+    import datetime as _dt
+
+    value = (raw or "").strip()
+    date, sep, rank = value.partition(":")
+    try:
+        if not sep or len(date) != 10:
+            raise ValueError
+        _dt.date.fromisoformat(date)
+        n = int(rank)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"--short-county expects 'YYYY-MM-DD:RANK', e.g. 2025-09-20:6 (got {raw!r})"
+        ) from exc
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"--short-county RANK must be >= 1 (got {raw!r})")
+    return f"{date}:{n}"
+
+
 def _insert_clip_arg(raw: str) -> str:
     """argparse ``type=`` for ``--insert-clip``: validate ``PATH@MM:SS``, keep the raw spec."""
     from ..pipeline.inserts import InsertError, parse_insert_clip
@@ -720,6 +744,18 @@ def _add_drive_parser(subparsers: argparse._SubParsersAction) -> None:
         help="9:16 short crop: 'center' is the fixed centre crop; 'tracked' slides "
         "the window sideways to follow the road (config.drive.short_reframe, "
         "default center).",
+    )
+    p.add_argument(
+        "--short-county",
+        action="append",
+        type=_short_county_arg,
+        dest="short_county",
+        default=None,
+        metavar="DATE:RANK",
+        help="Burn the clip's own voted county instead of its settlement or destination "
+        "on one short, e.g. '2025-09-20:6' for that day's short_06 (repeatable). For a "
+        "GPS-true name viewers would misread, such as a hamlet named like a nearby "
+        "beach. Kept on resume; a later --short-county list replaces it.",
     )
     p.add_argument(
         "--output-cadence",
