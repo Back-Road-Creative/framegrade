@@ -1934,6 +1934,45 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     b.add_argument("--sidecar", required=True, metavar="PATH", help="the *_publish_plan.json")
     b.add_argument("--apply", action="store_true", help="Write the plan (default: dry run).")
+    at = actions.add_parser(
+        "attest-bracket-place",
+        help="Back a GPS-less drive's Shorts with the county or state its two bracketing "
+        "GPX tracks agree on, past the usual gap cap only on a named person's recorded word "
+        "(at most 72 h). Writes the record to the LF sidecars and the Shorts' regions; "
+        "then run sync-bracket-short-text. Dry run unless --apply; no queue writes",
+    )
+    at.add_argument("--sidecar", required=True, metavar="PATH", help="the *_publish_plan.json")
+    at.add_argument("--before-gpx", required=True, metavar="PATH", help="track ending before the footage")
+    at.add_argument("--after-gpx", required=True, metavar="PATH", help="track starting after it")
+    at.add_argument(
+        "--authorized-by", required=True, help="Who vouches for the gap, and when (recorded verbatim)."
+    )
+    at.add_argument(
+        "--statement", required=True, help="What they said about where the footage was (verbatim)."
+    )
+    at.add_argument(
+        "--lf", type=int, action="append", default=None, help="Only this LF index; repeatable."
+    )
+    at.add_argument("--apply", action="store_true", help="Write the files (default: dry run).")
+    rc = actions.add_parser(
+        "restore-cancelled",
+        help="Put ONE cancelled, never-uploaded YouTube row back in the queue at its own slot "
+        "as a new linked row, only if the slot is free and at least an hour away and the "
+        "Short passes the pre-upload place check now. Dry run unless --apply",
+    )
+    rc.add_argument("--id", type=int, required=True, help="Delivery id of the cancelled row.")
+    rc.add_argument(
+        "--authorized-by",
+        required=True,
+        help="Who authorized this and when, recorded verbatim on the new row and audit log.",
+    )
+    rc.add_argument(
+        "--sidecar-dir",
+        type=Path,
+        default=None,
+        help="Directory holding publish-plan sidecars (default: seo.storage_path), as dispatch-queue.",
+    )
+    rc.add_argument("--apply", action="store_true", help="Insert the row (default: dry run).")
     ss = actions.add_parser(
         "sync-short-text",
         help="Re-write each queued YouTube Short's title, description and tags (slot more "

@@ -284,6 +284,21 @@ def backed_bracket_label(text: str, bracket_route: "Optional[dict]") -> str:
 # ─── location hashtags ────────────────────────────────────────────
 
 
+def _bracket_title_anchor(label: str, bracket_route: "Optional[dict]") -> str:
+    """The title anchor for a backed bracket ``label``: the label itself, except a county
+    with no state (``"County Cork, Ireland"``) drops its country tail. The tail adds only
+    the country, which the final-text review refuses in a title as a name nothing backs
+    (2026-12-01, the Clonakilty drive's "County Cork, Ireland #POVDriving" variant); the
+    whole label still stands in the descriptions and the record."""
+    if not label or str((bracket_route or {}).get("level") or "") != "county":
+        return label
+    for key in ("before_place", "after_place"):
+        if str(((bracket_route or {}).get(key) or {}).get("state") or "").strip():
+            return label
+    county, sep, _country = label.rpartition(", ")
+    return county.strip() if sep and county.strip() else label
+
+
 def _location_hashtags(location: str, bracket_route: "Optional[dict]" = None) -> list[str]:
     """Emit one hashtag per comma-delimited location component.
 
@@ -1115,8 +1130,8 @@ class SocialGenerator:
             parse_lf_label(parts[0]).place if parts else parse_lf_label(location_no_suffix).place
         )
         self._bracket_route = bracket_route
-        self.location_short = backed_bracket_label(
-            self.location_short_full, bracket_route
+        self.location_short = _bracket_title_anchor(
+            backed_bracket_label(self.location_short_full, bracket_route), bracket_route
         ) or _arc_safe_anchor(self.location_short_full)
 
         # Destination-anchored location text for the secondary text surfaces

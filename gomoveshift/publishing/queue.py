@@ -2295,9 +2295,14 @@ RECOVERY_PLAN_HASH_TAG = "#recovers-"
 _RECOVERABLE_STATUSES = ("failed_permanent", STATUS_MISSING_REMOTE)
 
 
-def check_recoverable(conn: sqlite3.Connection, delivery_id: int) -> sqlite3.Row:
+def check_recoverable(
+    conn: sqlite3.Connection,
+    delivery_id: int,
+    statuses: Tuple[str, ...] = _RECOVERABLE_STATUSES,
+) -> sqlite3.Row:
     """The terminal row, or ``RecoveryRefusedError``: only a ``failed_permanent``
-    or ``missing_remote`` row not already recovered qualifies. ``retry_delivery``
+    or ``missing_remote`` row not already recovered qualifies (``statuses``;
+    :func:`restore_cancelled_delivery` passes ``cancelled``). ``retry_delivery``
     refuses terminal rows by design; this is the one audited way past that, and
     it never mutates the row it recovers."""
     if facebook_photo_attempt(conn, delivery_id):
@@ -2305,10 +2310,10 @@ def check_recoverable(conn: sqlite3.Connection, delivery_id: int) -> sqlite3.Row
     row = conn.execute("SELECT * FROM deliveries WHERE id=?", (delivery_id,)).fetchone()
     if row is None:
         raise RecoveryRefusedError(f"no delivery with id {delivery_id}")
-    if row["status"] not in _RECOVERABLE_STATUSES:
+    if row["status"] not in statuses:
         raise RecoveryRefusedError(
-            f"delivery {delivery_id} is {row['status']!r}; only failed_permanent or "
-            "missing_remote can be recovered"
+            f"delivery {delivery_id} is {row['status']!r}; only "
+            f"{' or '.join(statuses)} can be recovered"
         )
     prior = conn.execute(
         "SELECT id FROM deliveries WHERE recovers_delivery_id=?", (delivery_id,)
@@ -2328,6 +2333,8 @@ def recover_terminal_delivery(
     evidence: Dict[str, Any],
     now: Optional[str] = None,
     scheduled_at: Optional[str] = None,
+    statuses: Tuple[str, ...] = _RECOVERABLE_STATUSES,
+    action: str = "recover_terminal",
 ) -> int:
     """Insert ONE new ``queued`` delivery for the same short/platform, linked
     to the terminal row by ``recovers_delivery_id``; returns its
@@ -2343,7 +2350,7 @@ def recover_terminal_delivery(
     evidence_json = json.dumps(evidence, sort_keys=True, default=str)
     try:
         with conn:
-            old = check_recoverable(conn, delivery_id)
+            old = check_recoverable(conn, delivery_id, statuses)
             cur = conn.execute(
                 "INSERT INTO deliveries "
                 "(project_name, short_index, platform, plan_hash, status, attempt_count, "
@@ -2369,10 +2376,11 @@ def recover_terminal_delivery(
             )
             conn.execute(
                 "INSERT INTO response_log (at, platform, state, cap, action, mode, reason) "
-                "VALUES (?, ?, 'recovered', 0, 'recover_terminal', 'live', ?)",
+                "VALUES (?, ?, 'recovered', 0, ?, 'live', ?)",
                 (
                     now,
                     old["platform"],
+                    action,
                     json.dumps(
                         {
                             "recovered": delivery_id,
