@@ -147,8 +147,13 @@ def validate_restored_state(conn, credentials_dir, *, now: "Optional[str]" = Non
     # a coherent state: the queue says uploaded, YouTube says no such video.
     # A recovery row (``queue recover-terminal``) is the operator's decision
     # and resolves it; the new row is then checked like any other.
+    # ``found_at`` is the ``mark_missing_remote`` audit row's time (the row's
+    # ``updated_at`` when that log is gone), so the line says when it vanished.
     for gone in conn.execute(
-        "SELECT id, platform, platform_upload_id FROM deliveries d WHERE status=? "
+        "SELECT id, platform, platform_upload_id, COALESCE((SELECT MAX(l.at) FROM response_log l "
+        "WHERE l.action='mark_missing_remote' AND json_extract(CASE WHEN "
+        "json_valid(l.reason) THEN l.reason END, '$.delivery_id') = d.id), updated_at) AS found_at "
+        "FROM deliveries d WHERE status=? "
         "AND NOT EXISTS (SELECT 1 FROM deliveries r WHERE r.recovers_delivery_id = d.id) "
         "ORDER BY id",
         (STATUS_MISSING_REMOTE,),
@@ -158,7 +163,8 @@ def validate_restored_state(conn, credentials_dir, *, now: "Optional[str]" = Non
                 gone["id"],
                 gone["platform"],
                 "missing_remote",
-                f"uploaded as {gone['platform_upload_id']} but YouTube returns no such video; "
+                f"uploaded as {gone['platform_upload_id']} but YouTube returns no such video "
+                f"(found missing {gone['found_at'] or 'at an unknown time'}); "
                 "terminal, never re-uploaded unasked -- re-queueing it is the operator's per-row decision: "
                 f"`gomoveshift queue recover-terminal --id {gone['id']} --authorized-by "
                 "'<who, when>'` dry-runs every gate, then add `--apply` to write",

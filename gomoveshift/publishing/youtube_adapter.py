@@ -559,11 +559,16 @@ def confirm_scheduled_live(
 
 def recheck_published_videos(conn, service, now: Optional[str] = None) -> int:
     """Look up, on a slow rotation, whether the channel still returns every
-    ``published`` YouTube row's video; return how many rows went ``missing_remote``.
+    ``published`` or ``uploaded`` YouTube row's video; return how many rows went
+    ``missing_remote``.
 
     Nothing else ever looked again once a row was ``published``: a video deleted or
     removed afterwards stayed ``published`` until someone ran
-    ``queue mark-missing-remote`` by hand. One ``videos.list`` of up to
+    ``queue mark-missing-remote`` by hand. An ``uploaded`` row (its id recorded, the
+    playlist step still owed) is checked the same way: its resume skips the
+    post-insert lookup, so a video gone while the row waited was never noticed and
+    every resume retried the playlist insert on it. A row whose lease is still live
+    is skipped: its worker is between the insert and its own lookup. One ``videos.list`` of up to
     ``RECHECK_BATCH`` ids per pass, for rows not seen within ``RECHECK_INTERVAL``.
     An id absent from it is looked up again after ``VERIFY_RECHECK_SEC``; absent
     twice, its rows move to ``missing_remote`` with a health incident. A lookup that
@@ -572,10 +577,11 @@ def recheck_published_videos(conn, service, now: Optional[str] = None) -> int:
     cutoff = (datetime.fromisoformat(now) - RECHECK_INTERVAL).isoformat()
     rows = conn.execute(
         "SELECT id, platform_upload_id FROM deliveries WHERE platform='youtube' "
-        "AND status='published' AND platform_upload_id IS NOT NULL "
+        "AND status IN ('published', 'uploaded') AND platform_upload_id IS NOT NULL "
+        "AND (lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= ?) "
         "AND (remote_checked_at IS NULL OR remote_checked_at <= ?) "
         "ORDER BY remote_checked_at IS NOT NULL, remote_checked_at, id LIMIT ?",
-        (cutoff, RECHECK_BATCH),
+        (now, cutoff, RECHECK_BATCH),
     ).fetchall()
     by_video: Dict[str, List[int]] = {}
     for row in rows:
