@@ -272,6 +272,11 @@ def _validate_per_lf_location_args(args: argparse.Namespace) -> None:
                 "that names its places is checked against its trace; a placeless label "
                 "claims none."
             )
+    if getattr(args, "bracket_dated_country", None) and not getattr(args, "bracket_gpx", None):
+        raise argparse.ArgumentTypeError(
+            "--bracket-dated-country only applies with --bracket-gpx: the dated country "
+            "label is computed from the two bracket fixes."
+        )
     if getattr(args, "bracket_gpx", None):
         # The bracket label is computed from the two fixes; a typed label or a trace of the
         # footage itself would be a second, different basis for the same burned text.
@@ -571,6 +576,16 @@ def _add_drive_parser(subparsers: argparse._SubParsersAction) -> None:
         "footage dates fall outside them, or they share no region at a level the gap "
         "allows; refused with "
         "--location, --per-lf-location, --day-gpx or --placeless-label.",
+    )
+    p.add_argument(
+        "--bracket-dated-country",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Only with --bracket-gpx. When both bracket fixes agree only on the country "
+        "(too far apart for a county or state), label the drive with the country and its "
+        "recording date, e.g. 'Ireland (Sep 16, 2025)', instead of refusing. Needs exactly "
+        "one footage recording date. Without it a country-only agreement stays refused.",
     )
     # Discovery-only mode. Runs Phase A + builds the drive plan,
     # prints the LF index → suggested-label table, exits 0 without
@@ -2031,6 +2046,23 @@ def _add_catalog_fetch_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Also check by id every upload id the delivery queue holds for a published "
         "or uploaded YouTube row, so `queue mark-missing-remote` can act on the result",
+    )
+
+
+def _add_catalog_retire_title_parser(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser(
+        "catalog-retire-title",
+        help="Stop a deleted video's title blocking reuse: look the id up by id on YouTube "
+        "and, only if it was checked and is gone, record a video_gone event so the "
+        "published-titles ledger drops its titles. Dry run unless --apply. Never writes "
+        "to YouTube",
+    )
+    p.add_argument("--video-id", required=True, help="the YouTube video id to retire")
+    p.add_argument(
+        "--authorized-by", required=True, help="who authorized the retirement (recorded)"
+    )
+    p.add_argument(
+        "--apply", action="store_true", help="append the video_gone event (default: dry run)"
     )
 
 
@@ -4179,7 +4211,7 @@ command groups (run `gomoveshift <command> --help` for any of them):
   publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, journal-secret, used-media, reel-audio, dispatch-queue, queue, publishing-status,
                      publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
-  catalog            catalog-inventory, catalog-classify, catalog-fetch
+  catalog            catalog-inventory, catalog-classify, catalog-fetch, catalog-retire-title
   metrics            metrics, platform-decline, post-anomaly, comments
   photos             photos
 """
@@ -4263,6 +4295,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_catalog_inventory_parser(subparsers)
     _add_catalog_classify_parser(subparsers)
     _add_catalog_fetch_parser(subparsers)
+    _add_catalog_retire_title_parser(subparsers)
     _add_metrics_parser(subparsers)
     _add_platform_decline_parser(subparsers)
     _add_post_anomaly_parser(subparsers)

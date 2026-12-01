@@ -581,6 +581,7 @@ def _enrich_per_lf_gps(
             geocode_fn=geocoder.reverse_geocode_detailed,
             footage_dates=getattr(state, "episode_dates", None) or [],
             workdir=_Path(str(_stages)) / "bracket_gpx",
+            dated_country=bool(getattr(state, "bracket_dated_country", None)),
         )
         for _lfs in (lf_plans_by_date or {}).values():
             for _lf in _lfs or []:

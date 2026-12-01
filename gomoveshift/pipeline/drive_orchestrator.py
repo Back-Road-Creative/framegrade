@@ -1125,6 +1125,7 @@ class DrivePipelineOrchestrator:
         insert_still_motion: Optional[str] = None,
         placeless_label: Optional[str] = None,
         bracket_gpx: Optional[list] = None,
+        bracket_dated_country: Optional[bool] = None,
     ) -> DrivePipelineResult:
         """Execute the full Drive Pipeline (or a single phase).
 
@@ -1373,6 +1374,7 @@ class DrivePipelineOrchestrator:
                 insert_still_motion=insert_still_motion,
                 placeless_label=placeless_label,
                 bracket_gpx=bracket_gpx,
+                bracket_dated_country=bracket_dated_country,
             )
             stages_dir = stages_base
             if str(output_base).startswith("/mnt/"):
@@ -2287,6 +2289,7 @@ class DrivePipelineOrchestrator:
         insert_still_motion: Optional[str] = None,
         placeless_label: Optional[str] = None,
         bracket_gpx: Optional[list] = None,
+        bracket_dated_country: Optional[bool] = None,
     ) -> tuple[PipelineState, bool, bool, bool]:
         """Construct the fresh ``PipelineState`` + coerce CLI sentinels.
 
@@ -2369,6 +2372,7 @@ class DrivePipelineOrchestrator:
                 "insert_still_motion": insert_still_motion,
                 "placeless_label": placeless_label,
                 "bracket_gpx": bracket_gpx,
+                "bracket_dated_country": bracket_dated_country,
             },
             config=self.config,
         )

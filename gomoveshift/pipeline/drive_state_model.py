@@ -582,6 +582,7 @@ class PipelineState:
     # record: both fixes, their gap, both geocodes, the common-region level and the
     # computed label) and burns that label on every LF as the ladder's bracket tier.
     bracket_gpx: Optional[list] = None
+    bracket_dated_country: Optional[bool] = None
     bracket_route: Optional[dict] = None
 
     # ── Orchestrator bookkeeping ───────────────────────────────────────
