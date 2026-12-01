@@ -624,6 +624,82 @@ def _cmd_sync_short_text(args, config) -> int:
     return 1 if refused else 0
 
 
+def _cmd_attest_bracket_place(args, config, geocode_fn=None) -> int:
+    """Write a person-vouched bracket record to a plan's LF sidecars and Shorts. Local file
+    writes only; dry run unless ``--apply``."""
+    from gomoveshift.publishing.plan_place_attest import AttestRefusedError, attest_bracket_place
+
+    if geocode_fn is None:
+        from gomoveshift.pipeline.ingest.geocoding import _get_shared_geocoder
+
+        geocode_fn = _get_shared_geocoder().reverse_geocode_detailed
+    try:
+        result = attest_bracket_place(
+            Path(args.sidecar),
+            before_gpx=Path(args.before_gpx),
+            after_gpx=Path(args.after_gpx),
+            geocode_fn=geocode_fn,
+            authorized_by=args.authorized_by,
+            statement=args.statement,
+            lf_indexes=args.lf,
+            apply=args.apply,
+        )
+    except (AttestRefusedError, OSError, ValueError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 1
+    rec = result.record
+    print(
+        f"bracket {rec['label']!r} ({rec['level']}) from {rec['before']['time']} to "
+        f"{rec['after']['time']}, {rec['gap_h']} h apart"
+        + (f"; vouched by {rec['attestation']['by']!r}" if rec.get("attestation") else "")
+    )
+    verb = "wrote" if result.written else "dry run: would write"
+    for name in result.lf_sidecars:
+        print(f"{verb} {name}: drive_text_inputs.bracket_route")
+    for project, index, old, new in result.shorts:
+        print(f"{verb} {project}#{index}: sampled_regions {old!r} -> {new!r}")
+    if not args.apply:
+        print("dry run: re-run with --apply to write, then queue sync-bracket-short-text")
+    return 0
+
+
+def _cmd_restore_cancelled(args, config) -> int:
+    """Re-queue one cancelled, never-uploaded YouTube row at its own slot."""
+    from gomoveshift.publishing.place_label_gate import row_place_label_check
+    from gomoveshift.publishing.queue_restore import restore_cancelled
+
+    from .dispatch_queue import SidecarRecordLoader
+
+    sidecar_dir = Path(args.sidecar_dir) if args.sidecar_dir else Path(config.seo.storage_path)
+    conn = open_queue_db(config.seo.storage_path)
+    try:
+        loader = SidecarRecordLoader(sidecar_dir, conn=conn)
+        evidence = restore_cancelled(
+            conn,
+            args.id,
+            args.authorized_by,
+            record_loader=loader,
+            place_check=row_place_label_check(loader),
+            apply=args.apply,
+        )
+    except RecoveryRefusedError as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    if args.apply:
+        print(
+            f"restored delivery {args.id} as delivery {evidence['new_id']} at "
+            f"{evidence['slot']}: {evidence['title']!r}"
+        )
+    else:
+        print(
+            f"dry run: every gate passed; delivery {args.id} would be restored at "
+            f"{evidence['slot']}: {evidence['title']!r}"
+        )
+    return 0
+
+
 def cmd_queue(args, config) -> int:
     if args.queue_action not in (
         "recover-terminal",
@@ -638,6 +714,8 @@ def cmd_queue(args, config) -> int:
         "remeasure-short-route",
         "edit-facebook-caption",
         "check-place-labels",
+        "attest-bracket-place",
+        "restore-cancelled",
     ):
         print(f"Error: unknown queue action {args.queue_action!r}", file=sys.stderr)
         return 2
@@ -676,6 +754,10 @@ def cmd_queue(args, config) -> int:
         from .queue_place_labels import cmd_check_place_labels
 
         return cmd_check_place_labels(args, config)
+    if args.queue_action == "attest-bracket-place":
+        return _cmd_attest_bracket_place(args, config)
+    if args.queue_action == "restore-cancelled":
+        return _cmd_restore_cancelled(args, config)
     if args.queue_action == "edit-facebook-caption":
         from .queue_facebook_caption import cmd_edit_facebook_caption
 

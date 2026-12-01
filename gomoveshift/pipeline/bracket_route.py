@@ -45,6 +45,14 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
 STATES_LEVEL = "states"
 #: Longest gap that brackets anything at all; past it the bracket is refused.
 BRACKET_MAX_GAP_H = max(BRACKET_MAX_GAP_H_BY_LEVEL.values())
+#: A county or state whose two fixes agree but sit further apart than that level's cap
+#: (a day off the track between two day tracks) stands only on a person's recorded word
+#: for the gap: an ``attestation`` on the record naming who said it, what they said and
+#: when (2026-12-01, the Sep 19 2025 Clonakilty drive: fixes 43.8 h apart, both in County
+#: Cork, and Joe's word that the morning started around Clonakilty). Never past this many
+#: hours, and never for a two-state leg or a country.
+ATTESTED_MAX_GAP_H = 72.0
+ATTESTABLE_LEVELS = ("county", "state")
 #: ``tier_reason`` recorded on an LF whose label is the bracket label.
 BRACKET_TIER_REASON = "bracket_route"
 #: Ladder tier awarded per common-region level: a county agreed by both fixes is the one
@@ -57,9 +65,26 @@ _GPX_SUFFIXES = {".gpx"}
 _VIDEO_SUFFIXES = {".mp4", ".mov"}
 
 
+def attestation_valid(attestation) -> bool:
+    """A recorded word for a bracket's gap: who (``by``), what they said (``statement``)
+    and when (``at``), each non-empty."""
+    return isinstance(attestation, dict) and all(
+        str(attestation.get(k) or "").strip() for k in ("by", "statement", "at")
+    )
+
+
+def _attested_caps(caps: dict) -> dict:
+    """``caps`` with each attestable level's cap raised to :data:`ATTESTED_MAX_GAP_H`."""
+    out = dict(caps)
+    for level in ATTESTABLE_LEVELS:
+        out[level] = max(float(out.get(level, 0.0)), ATTESTED_MAX_GAP_H)
+    return out
+
+
 def bracket_record_valid(record) -> bool:
     """``record`` (``state.bracket_route``) names a label at a known level and its fix
-    gap is within that level's cap (:data:`BRACKET_MAX_GAP_H_BY_LEVEL`)."""
+    gap is within that level's cap (:data:`BRACKET_MAX_GAP_H_BY_LEVEL`), or, for a county
+    or state only, within :data:`ATTESTED_MAX_GAP_H` with a valid ``attestation``."""
     if not isinstance(record, dict) or not str(record.get("label") or "").strip():
         return False
     level = str(record.get("level") or "")
@@ -68,7 +93,13 @@ def bracket_record_valid(record) -> bool:
         gap = float(record["gap_h"])
     except (KeyError, TypeError, ValueError):
         return False
-    return cap is not None and 0 <= gap <= cap
+    if cap is not None and 0 <= gap <= cap:
+        return True
+    return (
+        level in ATTESTABLE_LEVELS
+        and attestation_valid(record.get("attestation"))
+        and 0 <= gap <= ATTESTED_MAX_GAP_H
+    )
 
 
 class BracketRouteRefusedError(ValueError):
@@ -97,6 +128,7 @@ class BracketRoute:
     level: str
     label: str
     dated_on: str = ""  # ISO recording date of a ``country_dated`` label, else ""
+    attestation: Optional[dict] = None  # a person's word for a gap past the level's cap
 
     def to_record(self) -> dict:
         """JSON-scalar provenance record (``state.bracket_route``, the sidecar)."""
@@ -111,6 +143,8 @@ class BracketRoute:
         }
         if self.dated_on:
             record["dated_on"] = self.dated_on
+        if self.attestation:
+            record["attestation"] = {k: str(v) for k, v in self.attestation.items()}
         return record
 
     @classmethod
@@ -127,6 +161,7 @@ class BracketRoute:
             level=str(rec["level"]),
             label=str(rec["label"]),
             dated_on=str(rec.get("dated_on") or ""),
+            attestation=dict(rec["attestation"]) if rec.get("attestation") else None,
         )
 
 
@@ -232,6 +267,7 @@ def resolve_bracket_route(
     workdir: Optional[Path] = None,
     max_gap_h_by_level: Optional[dict] = None,
     dated_country: bool = False,
+    attestation: Optional[dict] = None,
 ) -> BracketRoute:
     """The bracket route for footage recorded on ``footage_dates`` between the last fix
     of ``before_path`` and the first fix of ``after_path``.
@@ -245,7 +281,15 @@ def resolve_bracket_route(
     days with one day of slack each side, since footage dates are the camera's local day
     and fix times are UTC); a geocode misses; or there is no common region. ``dated_country`` lets a country-only agreement
     through as ``"<Country> (<Mon> <D>, <YYYY>)"``; that needs exactly one footage date.
+    ``attestation`` (``{"by", "statement", "at"}``, a person's word for the gap) lets a
+    county or state stand up to :data:`ATTESTED_MAX_GAP_H`; it is kept on the record only
+    when the gap needed it, and a gap past every normal cap that still names no county or
+    state is refused.
     """
+    if attestation is not None and not attestation_valid(attestation):
+        raise BracketRouteRefusedError(
+            "an attestation needs a non-empty 'by', 'statement' and 'at'"
+        )
     last = bracket_fixes(before_path, workdir)[-1]
     first = bracket_fixes(after_path, workdir)[0]
     before = BracketFix(float(last.lat), float(last.lon), float(last.timestamp), str(before_path))
@@ -256,7 +300,8 @@ def resolve_bracket_route(
             f"fix {after.time_iso} ({after.source})"
         )
     gap_h = (after.ts - before.ts) / 3600.0
-    caps = dict(max_gap_h_by_level or BRACKET_MAX_GAP_H_BY_LEVEL)
+    normal_caps = dict(max_gap_h_by_level or BRACKET_MAX_GAP_H_BY_LEVEL)
+    caps = _attested_caps(normal_caps) if attestation is not None else normal_caps
     levels = _levels_within(gap_h, caps)
     if not levels:
         raise BracketRouteRefusedError(
@@ -293,6 +338,15 @@ def resolve_bracket_route(
                 f"{[str(d) for d in days]}: a single date cannot name a multi-day drive"
             ) from None
         raise
+    normal_cap = normal_caps.get("country" if level == COUNTRY_DATED_LEVEL else level)
+    if level == STATES_LEVEL:
+        normal_cap = normal_caps.get("state")
+    needs_word = normal_cap is None or gap_h > float(normal_cap)
+    if needs_word and level not in ATTESTABLE_LEVELS:
+        raise BracketRouteRefusedError(
+            f"bracket fixes are {gap_h:.1f} h apart, past the {level} cap; a person's word "
+            f"backs only a county or state ({ATTESTABLE_LEVELS}), not {label!r}"
+        )
     return BracketRoute(
         before=before,
         after=after,
@@ -302,6 +356,7 @@ def resolve_bracket_route(
         level=level,
         label=label,
         dated_on=one_day.isoformat() if level == COUNTRY_DATED_LEVEL else "",
+        attestation=dict(attestation) if attestation is not None and needs_word else None,
     )
 
 
@@ -316,7 +371,10 @@ def recomputed_region(record: Optional[dict]) -> Optional[tuple[str, str]]:
     earns nothing. A resumed drive compares it with the label the record was burned
     under (``drive_orchestrator.relabel_bracket_on_resume``)."""
     try:
-        levels = _levels_within(float(record["gap_h"]), BRACKET_MAX_GAP_H_BY_LEVEL)
+        caps = BRACKET_MAX_GAP_H_BY_LEVEL
+        if attestation_valid(record.get("attestation")):
+            caps = _attested_caps(caps)
+        levels = _levels_within(float(record["gap_h"]), caps)
         dated = None
         if record.get("level") == COUNTRY_DATED_LEVEL:
             dated = datetime.strptime(str(record["dated_on"]), "%Y-%m-%d").date()
