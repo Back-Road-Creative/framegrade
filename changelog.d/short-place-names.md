@@ -1,4 +1,0 @@
-### Fixed
-
-- A Short's on-screen place now names only a town the clip is actually at (within 0.5 km of its own GPS, down from 2 km). A townland, locality or farm name never counts, and a town that shares its name with a nearby beach, head, bay or island is used only when the clip is at that landmark. Otherwise the Short shows its county. Galley Head Short #6 showed "Owenahincha", a townland that viewers read as the beach, on a clip of an inland road.
-- A title or on-screen place is never just a country such as "Ireland". A day labelled from the GPS fixes before and after it (`--bracket-gpx`) is now refused, not named after the country, when those fixes agree only on the country. Every location gate also refuses a bare country, including on days with no GPS, so the render stops before encoding or uploading.
