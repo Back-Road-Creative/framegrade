@@ -315,6 +315,10 @@ class DrainResult:
     #: names a problem on their (platform, project). Same contract as the
     #: privacy hold: no lease, no transition, no attempt charged.
     held_validate: int = 0
+    #: Due deliveries left untouched because their place label names only a
+    #: country (``place_label_gate``). Same contract as the privacy hold; each
+    #: raises one ``delivery_place_label_hold`` incident.
+    held_place_label: int = 0
     #: YouTube Shorts moved to the next free slot because another Short already
     #: held that clock hour (this pass or the queue).
     moved_same_hour: int = 0
@@ -1187,6 +1191,7 @@ def drain_queue(
     held_scopes: Optional[Collection[Tuple[str, str]]] = None,
     facebook_photo_reconciler: Optional[Callable[[Dict[str, Any]], None]] = None,
     incidents_dir: Optional[Path] = None,
+    place_label_problem: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
 ) -> DrainResult:
     """One drain pass. Never raises on an empty queue, an unavailable lease,
     or a single handler's exception — all recorded on ``DrainResult`` so one
@@ -1217,6 +1222,13 @@ def drain_queue(
     queued, untouched, for the next pass (``spaced_one_per_pass``). Enforced
     here, at the lease, rather than in ``_select_due``: a held row must not use
     up its platform's turn, and the TikTok pack sweep shares that selection.
+
+    ``place_label_problem`` resolves a delivery row to why its place label may
+    not publish (``place_label_gate.row_place_label_check``), ``None`` when it
+    may. A named row is HELD like a privacy hold, on every platform, and raises
+    one ``delivery_place_label_hold`` incident at once: a row queued before the
+    render-time label gates still carries its old text, and this is the last
+    look before the upload. Left ``None``, the gate is inert.
 
     ``facebook_photo_reconciler`` is an explicitly trusted read-only port for
     persisted Page-photo kinds. It runs without current-draft validation or
@@ -1328,6 +1340,27 @@ def drain_queue(
                     "dispatch: delivery %s held, privacy not verified: %s", delivery_id, hold
                 )
                 _raise_held_incident(row, now, f"privacy hold: {hold}", incidents_dir)
+                continue
+
+        if not photo_read and place_label_problem is not None:
+            try:
+                label_hold = place_label_problem(row)
+            except Exception as exc:  # noqa: BLE001 -- fail closed, as the privacy hold does
+                label_hold = f"place label unreadable: {_detail(exc)}"
+            if label_hold is not None:
+                from .place_label_gate import PLACE_LABEL_HOLD_KIND
+
+                result.held_place_label += 1
+                reason = f"place label hold: {label_hold}"
+                result.errors.append(f"{platform}#{delivery_id}: {reason}")
+                logger.warning("dispatch: delivery %s held: %s", delivery_id, reason)
+                _write_delivery_incident(
+                    row,
+                    now,
+                    PLACE_LABEL_HOLD_KIND,
+                    f"{platform}#{delivery_id} {reason}",
+                    incidents_dir,
+                )
                 continue
 
         if platform == "youtube" and not photo_read:

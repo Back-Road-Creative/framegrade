@@ -1087,6 +1087,23 @@ Listing and reading a request give up fast (`READ_TIMEOUT_S` 60 s, `--low-level-
 - **One post per platform per pass.** On every platform, `drain_queue` sends at most one delivery per pass, oldest `scheduled_at` first (a row with none counts as oldest), then lowest id. After an outage every overdue row is due at once; the rest stay queued, with no lease, attempt or new slot, and the next pass takes the next one. A held row (validate or privacy) does not use up its platform's turn. `DrainResult.spaced_one_per_pass` counts the rows left for later.
 - **Unreadable slots.** Dispatch reads every `scheduled_at` through `dispatch._slot_time`: a time with no zone (written before `queue.normalise_slot`) is read as UTC, and one that is not a time at all is held, with one `delivery_slot_unreadable` incident (`DrainResult.held_unreadable_slot`), while the rest of the pass goes on.
 
+## A queued row's place label is re-checked before upload
+
+The render-time gates refuse a Short labelled with only a country, but a row queued
+before those gates existed keeps its old text. `dispatch_queue` passes
+`place_label_gate.row_place_label_check(loader)` to `drain_queue`, which re-reads each
+due row's record just before the lease and applies the same rule
+(`content_gates.bare_country_problem`) to its title's place, the stamped title's body
+place, its `sampled_regions` and its bracket label. A row it names is held: no lease, no
+transition, no attempt charged, one `delivery_place_label_hold` incident (key
+`delivery_place_label_hold:<id>`), and the pass counts it as `held_place_label`. A check
+that raises holds the row too (fail closed). Facebook photo reconcile rows are not
+checked. The row publishes once its text is fixed (a re-render, `queue
+sync-short-text`) or the operator cancels it.
+
+This check reads the record only. The finer rules (a town within 0.5 km of a clip fix, a
+same-name landmark) need the clip's GPS and run at render time, not here.
+
 ## Reconciliation view (console, read-only)
 
 `/publishing/reconcile` (`gomoveshift/console/reconcile.py`) sorts every non-shadow delivery into queued / uploaded / remotely scheduled (`published_at_source=platform_scheduled`, not yet a publication) / published (platform-confirmed or reconciled) / awaiting manual (e.g. TikTok pack or inbox) / unverified (operator-confirmed, legacy, `awaiting_ig_reconcile`, `missing_remote`). Coverage gaps list, per platform and format, each Eastern-time day inside the horizon (`tiktok_pack.SWEEP_HORIZON_DAYS`) with nothing queued, uploaded, scheduled, published or awaiting a person. Failures split into recovered (a later row names it in `recovers_delivery_id` and is published or remotely scheduled), recovery in flight, and unresolved; an unresolved Instagram failure also reports any earlier published row for the same short. The page never writes, retries or republishes.
