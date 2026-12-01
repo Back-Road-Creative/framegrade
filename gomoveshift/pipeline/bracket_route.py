@@ -9,11 +9,12 @@ The label is never typed. It is the narrowest region that BOTH bracketing fixes
 reverse-geocode to -- same county → ``"County, State"`` (or ``"County, Country"`` where
 there is no state), else same state → the state, else two states of one country →
 ``"State A to State B"`` in travel order (the leg between two measured fixes, level
-``states``), else same country → the country, else refused. The two fixes must be in time order and every footage recording date must
-fall between them. How far apart they may be depends on the level claimed
-(:data:`BRACKET_MAX_GAP_H_BY_LEVEL`): a county or state needs a tight bracket, a country
-survives a longer one, and a gap past a level's cap drops the claim to the next broader
-level the fixes agree on. Any failure is a
+``states``), else refused: fixes that agree only on the country name no place a viewer
+can check, so the operator names the county. The two fixes must be in time order and every
+footage recording date must fall between them. How far apart they may be depends on the
+level claimed (:data:`BRACKET_MAX_GAP_H_BY_LEVEL`): a county or state needs a tight
+bracket, and a gap past a level's cap drops the claim to the next broader level the fixes
+agree on (a country-only agreement is refused). Any failure is a
 :class:`BracketRouteRefusedError`: a bracket that cannot prove a region names none.
 """
 
@@ -130,8 +131,9 @@ def common_region(
     county → :func:`region_label` (``"County, State"``; a stateless county carries its
     country, the same tail the per-LF model uses); state → the state; two different
     states of one country → ``"<before state> to <after state>"`` (level ``states``:
-    the leg between the two fixes, 2026-11-13 rec0063 "United States"); country → the
-    country. Unresolved slots never match each other. A level left out of ``levels``
+    the leg between the two fixes, 2026-11-13 rec0063 "United States"). Fixes that
+    agree only on the country are refused: a bare country is never a place label.
+    Unresolved slots never match each other. A level left out of ``levels``
     (its gap cap is exceeded) is never claimed.
     """
     allowed = set(levels)
@@ -155,7 +157,14 @@ def common_region(
     if "state" in allowed and same["country"] and b["state"] and a["state"]:
         return STATES_LEVEL, f"{b['state']} to {a['state']}"
     if "country" in allowed and same["country"]:
-        return "country", b["country"]
+        # A bare country names no place a viewer can check ("Ireland" on a
+        # Kerry drive, 2026-12-01). Refuse, so the operator names the county.
+        raise BracketRouteRefusedError(
+            f"bracket fixes agree only on the country {b['country']!r} at "
+            f"{sorted(allowed)} (before geocodes to {before_place!r}, after to "
+            f"{after_place!r}); a bare country is never a place label, so name the "
+            'county with --per-lf-location "County X"'
+        )
     raise BracketRouteRefusedError(
         f"bracket fixes share no common region at {sorted(allowed)}: before geocodes to "
         f"{before_place!r}, after to {after_place!r}"

@@ -67,7 +67,9 @@ def _run(state, tmp_path):
 
 def test_the_record_recomputes_its_own_label():
     assert br.recomputed_region(_record()) == ("states", NEW)
-    assert br.recomputed_region(_record(gap_h=40.0)) == ("country", OLD)
+    # 40 h earns only the country, which is refused: the old label stands and
+    # the bare-country location gates then stop the resumed render.
+    assert br.recomputed_region(_record(gap_h=40.0)) is None
     assert br.recomputed_region(_record(gap_h=60.0)) is None
     assert br.recomputed_region({"label": OLD}) is None
     assert br.recomputed_region(None) is None

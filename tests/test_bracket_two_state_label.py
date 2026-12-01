@@ -40,18 +40,23 @@ def test_two_states_in_one_country_name_both_in_travel_order():
     assert br.common_region(FRANKLIN_PA, ROANOKE_VA) == ("states", "Pennsylvania to Virginia")
 
 
-def test_a_gap_past_the_state_cap_names_only_the_country():
+# Until 2026-12-01 these three named the bare country ("United States",
+# "Ireland"); a country alone is never a place label, so they are refused.
+def test_a_gap_past_the_state_cap_is_refused():
     # 40 h is too long to prove the leg stayed between the two states' fixes.
-    assert br.common_region(ROANOKE_VA, FRANKLIN_PA, ("country",)) == ("country", "United States")
+    with pytest.raises(br.BracketRouteRefusedError, match="only on the country"):
+        br.common_region(ROANOKE_VA, FRANKLIN_PA, ("country",))
 
 
-def test_stateless_fixes_still_fall_to_the_country():
-    assert br.common_region(KERRY, CORK) == ("country", "Ireland")
+def test_stateless_fixes_in_two_counties_are_refused():
+    with pytest.raises(br.BracketRouteRefusedError, match="only on the country 'Ireland'"):
+        br.common_region(KERRY, CORK)
 
 
-def test_one_fix_without_a_state_falls_to_the_country():
+def test_one_fix_without_a_state_is_refused():
     no_state = {**FRANKLIN_PA, "state": None}
-    assert br.common_region(ROANOKE_VA, no_state) == ("country", "United States")
+    with pytest.raises(br.BracketRouteRefusedError, match="only on the country"):
+        br.common_region(ROANOKE_VA, no_state)
 
 
 def test_states_in_different_countries_are_still_refused():

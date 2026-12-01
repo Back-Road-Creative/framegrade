@@ -115,6 +115,36 @@ def _nominatim_places(location_str: str, limit: int = 5) -> list[tuple[str, floa
     return out
 
 
+# Settlement kinds a viewer reads as "a town": a label naming one of these is a
+# claim the viewer can check on a map. Irish townlands, localities, farms and
+# isolated dwellings are not on the list: their names are often the names of a
+# beach, head or strand nearby (Owenahincha), so a Short labelled with one reads
+# as that landmark.
+TOWN_KINDS = frozenset({"city", "town", "village", "hamlet", "suburb"})
+
+# Search-hit classes that name a landmark a viewer expects to see on screen.
+LANDMARK_CLASSES = frozenset({"natural", "leisure", "tourism", "waterway"})
+
+
+def _nominatim_place_hits(location_str: str, limit: int = 10) -> list[tuple]:
+    """Every named search hit as ``(name, lat, lon, class, kind)``.
+
+    ``kind`` is the hit's ``type`` (``village``, ``townland``, ``beach``), or
+    its ``addresstype`` for a ``boundary`` hit. Unlike ``_nominatim_places`` it
+    keeps non-settlement hits, so a caller can see that a name also belongs to a
+    beach or headland. ``[]`` on no hits or network failure.
+    """
+    out: list[tuple] = []
+    for hit in _nominatim_results(location_str, limit) or []:
+        cls = str(hit.get("class") or "")
+        kind = str((hit.get("addresstype") if cls == "boundary" else hit.get("type")) or "")
+        name = (hit.get("name") or str(hit.get("display_name") or "").split(",")[0]).strip()
+        if not name:
+            continue
+        out.append((name, float(hit["lat"]), float(hit["lon"]), cls, kind))
+    return out
+
+
 def forward_geocode(town: str):
     """Defensive forward-geocode for the ladder's endpoint-proximity check.
 
@@ -139,4 +169,18 @@ def forward_geocode_places(query: str) -> list:
         return _nominatim_places(query)
     except Exception as exc:  # noqa: BLE001 — unverified, never a crash
         logger.warning("TRACE-UNVERIFIED-PLACE: %r — geocoder failed (%s)", query, exc)
+        return []
+
+
+def forward_geocode_place_hits(query: str) -> list:
+    """Defensive typed lookup for checking a Short's place label.
+
+    Wraps ``_nominatim_place_hits`` so any failure degrades to ``[]`` (nothing
+    verified: the Short burns its county). The failure is logged so it is not
+    mistaken for "no place of that name".
+    """
+    try:
+        return _nominatim_place_hits(query)
+    except Exception as exc:  # noqa: BLE001 — unverified, never a crash
+        logger.warning("SHORT-PLACE-UNVERIFIED: %r — geocoder failed (%s)", query, exc)
         return []

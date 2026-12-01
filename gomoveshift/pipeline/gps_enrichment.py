@@ -964,12 +964,12 @@ def _make_short_ost_text_fn(geocoder, *, poi_source=None, places_fn=None):
 
     Trace rule: a voted settlement name (``dom.name``) is the reverse
     geocoder's address claim, which can name a hamlet kilometres off the
-    road. With ``places_fn`` (forward settlement lookup ``query -> [(name,
-    lat, lon)]``) the name burns only when a settlement of exactly that name
-    lies within the LF surface's trace distance of one of the clip's own
-    fixes; otherwise — or when the lookup fails — the short burns the voted
-    county, which the clip's own GPS does corroborate. Without ``places_fn``
-    the vote stands unchecked.
+    road. With ``places_fn`` (``forward_geocode.forward_geocode_place_hits``)
+    the name burns only when the clip is at a town of exactly that name
+    (``SHORT_PLACE_KM``) and no landmark sharing the name lies nearby out of
+    the clip's reach (see ``_settlement_on_clip_trace``); otherwise — or when
+    the lookup fails — the short burns the voted county, which the clip's own
+    GPS does corroborate. Without ``places_fn`` the vote stands unchecked.
     """
 
     def _fn(trimmed_points, short_range):
@@ -1031,38 +1031,131 @@ def _make_short_ost_text_fn(geocoder, *, poi_source=None, places_fn=None):
     return _fn
 
 
-def _settlement_on_clip_trace(dom, pts, places_fn, short_range) -> bool:
-    """True when a settlement named exactly ``dom.name`` lies within
-    ``_TRACE_VERIFIED_PLACE_KM`` of one of the short's own fixes.
+# A Short is one ~38 s clip, so the place it names must be where the clip is:
+# a town the clip's own fixes pass through or right beside, not one a few
+# kilometres off the road. The LF surface's 2 km rule
+# (``content_gates._TRACE_VERIFIED_PLACE_KM``) proves an endpoint of a whole
+# drive; for a Short it let Galley Head #6 (37 s inland on the R598) burn
+# "Owenahincha", which viewers read as the beach.
+SHORT_PLACE_KM = 0.5
 
-    Same forward-lookup + trace rule the LF surface uses for an endpoint town
-    (``content_gates.trace_verified_endpoint_towns``), scoped to the voted
-    county. No timed fixes or a failing geocoder: unverified (fail closed).
+# A town name that is also a landmark's name (Owenahincha / Owenahincha Beach)
+# burns only when the clip is at that landmark, if the landmark lies within this
+# distance of the clip. Otherwise viewers read the label as the landmark and
+# the footage does not show it.
+LANDMARK_NAMESAKE_KM = 5.0
+
+# Words a landmark's name adds to a place name ("Owenahincha Beach",
+# "Galley Head", "Lough Hyne"); stripped to compare a landmark with a town.
+_LANDMARK_WORDS = frozenset(
+    {
+        "beach",
+        "strand",
+        "bay",
+        "head",
+        "point",
+        "harbour",
+        "harbor",
+        "cove",
+        "island",
+        "lough",
+        "lake",
+        "pier",
+        "cliff",
+        "cliffs",
+        "falls",
+        "waterfall",
+        "mountain",
+        "peak",
+        "river",
+        "viewpoint",
+    }
+)
+_LANDMARK_PLACE_KINDS = frozenset({"island", "islet"})
+
+
+def _landmark_base_key(name) -> str:
+    """``name``'s exact-match key with landmark words removed."""
+    from .validation.content_gates import _place_name_key
+
+    words = [w for w in _place_name_key(name).split() if w not in _LANDMARK_WORDS]
+    return " ".join(words)
+
+
+def _settlement_on_clip_trace(dom, pts, places_fn, short_range) -> bool:
+    """True when ``dom.name`` names a town the Short's own clip is at.
+
+    ``places_fn(query)`` returns search hits for ``"<name>, <county>, <state>"``,
+    either ``(name, lat, lon)`` (kind unknown, treated as a town) or
+    ``(name, lat, lon, class, kind)`` from
+    ``forward_geocode.forward_geocode_place_hits``. The name verifies only when:
+
+    - a hit of exactly that name that is a town (``TOWN_KINDS``; a townland,
+      locality or farm is not) lies within ``SHORT_PLACE_KM`` of one of the
+      clip's own fixes; and
+    - no landmark sharing the name (a beach, head, bay or island within
+      ``LANDMARK_NAMESAKE_KM``) is one the clip does not reach, because viewers
+      read the label as that landmark.
+
+    No timed fixes, a failing geocoder or no hits: unverified (fail closed), and
+    the caller burns the voted county.
     """
     from . import gps_quality as gq
-    from .validation.content_gates import _TRACE_VERIFIED_PLACE_KM, _nearest_same_name_km
+    from .forward_geocode import LANDMARK_CLASSES, TOWN_KINDS
+    from .validation.content_gates import _place_name_key
 
     rank = getattr(short_range, "rank", "?")
     scope = ", ".join(s for s in (dom.county, dom.state) if s)
     query = f"{dom.name}, {scope}" if scope else dom.name
     window = gq.trace_time_window(pts)
-    nearest = None
-    if window is not None:
+    key = _place_name_key(dom.name)
+    town_km = None
+    landmark_miss = None  # (landmark name, km from the clip)
+    failed = False
+    if window is not None and key:
         try:
-            nearest = _nearest_same_name_km(dom.name, query, pts, window, places_fn)
+            hits = list(places_fn(query) or [])
         except Exception as exc:  # noqa: BLE001 — unverified, never a crash
             logger.warning(
                 "SHORT-PLACE-UNVERIFIED: rank %s %r — geocoder failed (%s)", rank, query, exc
             )
-    if nearest is not None and nearest <= _TRACE_VERIFIED_PLACE_KM:
+            hits, failed = [], True
+        for hit in hits:
+            name, lat, lon = hit[0], float(hit[1]), float(hit[2])
+            cls, kind = (str(hit[3]), str(hit[4])) if len(hit) >= 5 else (None, None)
+            d = gq.nearest_trace_distance_km(lat, lon, pts, *window)
+            if d is None:
+                continue
+            is_town = cls is None or (cls in ("place", "boundary") and kind in TOWN_KINDS)
+            is_landmark = cls in LANDMARK_CLASSES or (
+                cls == "place" and kind in _LANDMARK_PLACE_KINDS
+            )
+            if is_town and _place_name_key(name) == key:
+                town_km = d if town_km is None else min(town_km, d)
+            elif is_landmark and _landmark_base_key(name) == key:
+                if SHORT_PLACE_KM < d <= LANDMARK_NAMESAKE_KM and (
+                    landmark_miss is None or d < landmark_miss[1]
+                ):
+                    landmark_miss = (name, d)
+    if town_km is not None and town_km <= SHORT_PLACE_KM and landmark_miss is None:
         return True
+    if failed:
+        reason = "geocoder failed"
+    elif landmark_miss is not None and town_km is not None and town_km <= SHORT_PLACE_KM:
+        reason = (
+            f"the name is also {landmark_miss[0]!r}, {landmark_miss[1]:.2f} km away, "
+            "which the clip does not reach"
+        )
+    else:
+        reason = (
+            f"no town of that name within {SHORT_PLACE_KM:g} km of the clip's GPS "
+            f"(nearest: {'none' if town_km is None else f'{town_km:.2f} km'})"
+        )
     logger.warning(
-        "SHORT-PLACE-UNVERIFIED: rank %s %r — no settlement of that name within %g km "
-        "of the clip's GPS (nearest: %s); burning the county %r instead",
+        "SHORT-PLACE-UNVERIFIED: rank %s %r — %s; burning the county %r instead",
         rank,
         dom.name,
-        _TRACE_VERIFIED_PLACE_KM,
-        "none" if nearest is None else f"{nearest:.2f} km",
+        reason,
         dom.county,
     )
     return False

@@ -609,8 +609,8 @@ def default_title_kit(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def hermetic_forward_geocode(request, monkeypatch):
-    """Stub ``_nominatim_search`` to ``None`` and ``_nominatim_places`` to
-    ``[]`` — no live Nominatim from tests.
+    """Stub ``_nominatim_search`` to ``None`` and ``_nominatim_places`` /
+    ``_nominatim_place_hits`` to ``[]`` — no live Nominatim from tests.
 
     The pre-encode specificity ladder wires a forward geocoder
     (``phase_bc_day_first._ladder_forward_geocode``) into every production
@@ -636,6 +636,7 @@ def hermetic_forward_geocode(request, monkeypatch):
     for module in (forward_geocode, nominatim_source):
         monkeypatch.setattr(module, "_nominatim_search", lambda _q: None)
         monkeypatch.setattr(module, "_nominatim_places", lambda _q, **_kw: [])
+    monkeypatch.setattr(forward_geocode, "_nominatim_place_hits", lambda _q, **_kw: [])
 
 
 _LIVE_NETWORK_OPT_IN_MARKERS = (
