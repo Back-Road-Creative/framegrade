@@ -1050,6 +1050,7 @@ def _cmd_drive_impl(args, config):
             map_inset_trim_end_m=getattr(args, "map_inset_trim_end_m", None),
             map_inset_privacy_zones=getattr(args, "map_inset_privacy_zones", None),
             short_reframe=getattr(args, "short_reframe", None),
+            short_county=getattr(args, "short_county", None),
             output_cadence=getattr(args, "output_cadence", None),
             insert_still_motion=getattr(args, "insert_still_motion", None),
             placeless_label=getattr(args, "placeless_label", None),

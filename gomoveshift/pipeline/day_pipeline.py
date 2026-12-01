@@ -1024,6 +1024,21 @@ def _is_publish_run(state) -> bool:
     return getattr(state, "youtube_upload", None) is True
 
 
+def _short_county_requested(state, date: str, rank: int) -> bool:
+    """True when ``--short-county`` named this short (``"<date>:<rank>"``).
+
+    Read off a ``PipelineState`` or a plain dict, like :func:`_is_publish_run`.
+    """
+    if state is None:
+        return False
+    wanted = (
+        state.get("short_county")
+        if isinstance(state, dict)
+        else getattr(state, "short_county", None)
+    )
+    return f"{date}:{int(rank)}" in set(wanted or ())
+
+
 def _short_upscaled_from(master_path) -> Optional[list]:
     """``[crop_w, crop_h]`` when the master is too small for a native 1080x1920 crop, else None."""
     try:
@@ -1260,7 +1275,10 @@ def _render_day_shorts(
         if short_ost_text_fn is not None and _trimmed_points:
             _degrade_reason = "derivation returned no label (geocode quorum miss / no county)"
             try:
-                derived = short_ost_text_fn(_trimmed_points, short_range)
+                if _short_county_requested(state, date, rank):
+                    derived = short_ost_text_fn(_trimmed_points, short_range, county_only=True)
+                else:
+                    derived = short_ost_text_fn(_trimmed_points, short_range)
             except Exception as exc:  # noqa: BLE001 — never fail a short on OST text derivation
                 _degrade_reason = f"short_ost_text_fn raised: {exc}"
                 derived = None
