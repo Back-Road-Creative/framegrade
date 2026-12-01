@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.198] - 2026-12-01
+
+### Added
+
+- `gomoveshift drive --short-county DATE:RANK` makes one Short show its clip's own county instead of a town or landmark name, for a real place name viewers would misread (for example a hamlet named like a nearby beach). Resumed runs keep the choice, and only that Short is rendered again.
+
 ## [0.3.197] - 2026-12-01
 
 ### Fixed
@@ -2200,7 +2206,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.197...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.198...HEAD
+[0.3.198]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.197...v0.3.198
 [0.3.197]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.196...v0.3.197
 [0.3.196]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.195...v0.3.196
 [0.3.195]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.194...v0.3.195
