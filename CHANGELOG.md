@@ -5,6 +5,17 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.200] - 2026-12-01
+
+### Fixed
+
+- Shorts queued before the place-name gates still carried their old labels, such as
+  "Sep 19, 1st stretch: 38 seconds, Ireland", and nothing re-read them before upload.
+  The queue drain now re-checks every due row's title, place labels and bracket label
+  just before it uploads, on every platform, and holds a row that names only a country:
+  no upload, no attempt charged, one `delivery_place_label_hold` incident. The row posts
+  once its text is fixed or it is cancelled.
+
 ## [0.3.199] - 2026-12-01
 
 ### Fixed
@@ -2217,7 +2228,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.199...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.200...HEAD
+[0.3.200]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.199...v0.3.200
 [0.3.199]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.198...v0.3.199
 [0.3.198]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.197...v0.3.198
 [0.3.197]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.196...v0.3.197
