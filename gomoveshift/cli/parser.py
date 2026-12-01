@@ -1942,10 +1942,14 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         "then run sync-bracket-short-text. Dry run unless --apply; no queue writes",
     )
     at.add_argument("--sidecar", required=True, metavar="PATH", help="the *_publish_plan.json")
-    at.add_argument("--before-gpx", required=True, metavar="PATH", help="track ending before the footage")
+    at.add_argument(
+        "--before-gpx", required=True, metavar="PATH", help="track ending before the footage"
+    )
     at.add_argument("--after-gpx", required=True, metavar="PATH", help="track starting after it")
     at.add_argument(
-        "--authorized-by", required=True, help="Who vouches for the gap, and when (recorded verbatim)."
+        "--authorized-by",
+        required=True,
+        help="Who vouches for the gap, and when (recorded verbatim).",
     )
     at.add_argument(
         "--statement", required=True, help="What they said about where the footage was (verbatim)."

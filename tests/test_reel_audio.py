@@ -194,8 +194,9 @@ def _make(tmp_path: Path, name: str, audio_graph: str, seconds: float = 8.0) -> 
 
 
 # Pink noise stands in for outdoor sound: broadband, so the band under 150 Hz
-# is a small share of it.
-AMBIENCE = "anoisesrc=color=pink:amplitude=0.15:d=8:r=48000"
+# is a small share of it. Seeded: unseeded noise drew a wind_rumble reading on a
+# CI run (PR #738), so the measure must see the same samples every run.
+AMBIENCE = "anoisesrc=color=pink:amplitude=0.15:d=8:r=48000:seed=1"
 
 
 @needs_ffmpeg
