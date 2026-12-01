@@ -65,7 +65,7 @@ written. The text output, which is what the cron logs, prints `retired <project>
 `held <stages dir> (no-auto-resume)`, or `would retire` and `would hold` under `--dry-run`.
 The row is the first `drive_backlog.yaml` row for the region that is not skipped. Each skip is
 reported with its reason: already in the store (with its status), already in the content ledger,
-a missing source file, a missing `day_gpx` track, any `placeless_label` (a last resort: give `bracket_gpx`), typed
+a missing source file, a missing `day_gpx` track, `bracket_dated_country: true` without `bracket_gpx` (the opt-in dated country label, doc 01, passes `--bracket-dated-country`), any `placeless_label` (a last resort: give `bracket_gpx`), typed
 labels (`per_lf_locations` / `location`) the drive's own `--per-lf-location` rules would refuse
 (`location labels: <the parser's reason>`), an operator hold (a `no-auto-resume` file under `<stages root>/<project>`,
 or a held earlier stage whose sources overlap the row's), or every source already staged by an

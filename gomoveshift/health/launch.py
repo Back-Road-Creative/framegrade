@@ -414,6 +414,8 @@ def bracket_gpx_skip_reason(row) -> Optional[str]:
     The region itself is computed by the drive, not judged here."""
     pair = [str(p) for p in (getattr(row, "bracket_gpx", ()) or ())]
     if not pair:
+        if getattr(row, "bracket_dated_country", False):
+            return "bracket_dated_country needs bracket_gpx (the dated label comes from the fixes)"
         return None
     if len(pair) != 2:
         return f"bracket_gpx needs exactly two files (before, after), got {len(pair)}"
@@ -1502,6 +1504,8 @@ def _run(res, region, rows, drives, free_slots, known, stages_root, output_root,
         drive_argv += ["--placeless-label", row.placeless_label]
     if getattr(row, "bracket_gpx", ()):  # both files present: _skip_reason refused the rest
         drive_argv += ["--bracket-gpx", *[str(p) for p in row.bracket_gpx]]
+        if getattr(row, "bracket_dated_country", False):  # opt-in: country + recording date
+            drive_argv += ["--bracket-dated-country"]
     for idx, label in getattr(row, "per_lf_locations", ()) or ():  # _skip_reason validated
         drive_argv += ["--per-lf-location", f"{idx}={label}"]
     if getattr(row, "location", ""):

@@ -1055,6 +1055,7 @@ def _cmd_drive_impl(args, config):
             insert_still_motion=getattr(args, "insert_still_motion", None),
             placeless_label=getattr(args, "placeless_label", None),
             bracket_gpx=getattr(args, "bracket_gpx", None),
+            bracket_dated_country=getattr(args, "bracket_dated_country", None) is True,
         )
     except PipelineValidationError as exc:
         # Outermost boundary: log full report and exit non-zero. The

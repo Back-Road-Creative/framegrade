@@ -38,6 +38,7 @@ OVERRIDE_FLAGS: Dict[str, int] = {
     "--no-youtube-upload": 0,
     "--force": 0,
     "--no-tmux": 0,
+    "--bracket-dated-country": 0,
 }
 
 
