@@ -78,6 +78,20 @@ def test_village_sharing_a_nearby_beach_name_burns_the_county():
     assert _run(hits) == "County Cork"
 
 
+def test_galley_6_hamlet_right_on_the_road_still_burns_the_county():
+    """The #728 reading of Galley #6: the hamlet sits 0.03 km from the clip.
+
+    On the trace is not enough when a same-name beach is a kilometre off;
+    viewers read the label as the beach.
+    """
+    hamlet = (51.5912, -9.0080)  # ~0.03 km from the 660 s fix
+    hits = [
+        ("Owenahincha", *hamlet, "place", "hamlet"),
+        ("Owenahincha Beach", *_BEACH_NEAR, "natural", "beach"),
+    ]
+    assert _run(hits) == "County Cork"
+
+
 def test_village_kept_when_the_clip_is_at_the_namesake_beach():
     hits = [
         ("Owenahincha", *_ON_CLIP, "place", "village"),
