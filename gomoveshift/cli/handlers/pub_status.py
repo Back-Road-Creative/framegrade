@@ -32,6 +32,7 @@ from typing import Dict, List, Optional
 from ...publishing.plan_io import PublishPlanFormatError, load_publish_plan
 from ...publishing.plan_title_sync import applied_retitles
 from ...publishing.queue import (
+    ACCEPT_MISSING_REMOTE_ACTION,
     STATUS_AWAITING_IG_RECONCILE,
     STATUS_AWAITING_MANUAL_PUBLISH,
     STATUS_MISSING_REMOTE,
@@ -145,8 +146,9 @@ def validate_restored_state(conn, credentials_dir, *, now: "Optional[str]" = Non
     problems: List[RestoreProblem] = []
     # missing_remote is terminal (nothing will re-upload it) but it is never
     # a coherent state: the queue says uploaded, YouTube says no such video.
-    # A recovery row (``queue recover-terminal``) is the operator's decision
-    # and resolves it; the new row is then checked like any other.
+    # A recovery row (``queue recover-terminal``) or a "leave it gone" record
+    # (``queue accept-missing``) is the operator's decision and resolves it; a
+    # recovery row is then checked like any other.
     # ``found_at`` is the ``mark_missing_remote`` audit row's time (the row's
     # ``updated_at`` when that log is gone), so the line says when it vanished.
     for gone in conn.execute(
@@ -155,8 +157,10 @@ def validate_restored_state(conn, credentials_dir, *, now: "Optional[str]" = Non
         "json_valid(l.reason) THEN l.reason END, '$.delivery_id') = d.id), updated_at) AS found_at "
         "FROM deliveries d WHERE status=? "
         "AND NOT EXISTS (SELECT 1 FROM deliveries r WHERE r.recovers_delivery_id = d.id) "
+        "AND NOT EXISTS (SELECT 1 FROM response_log a WHERE a.action=? AND json_extract("
+        "CASE WHEN json_valid(a.reason) THEN a.reason END, '$.delivery_id') = d.id) "
         "ORDER BY id",
-        (STATUS_MISSING_REMOTE,),
+        (STATUS_MISSING_REMOTE, ACCEPT_MISSING_REMOTE_ACTION),
     ).fetchall():
         problems.append(
             RestoreProblem(
@@ -165,9 +169,11 @@ def validate_restored_state(conn, credentials_dir, *, now: "Optional[str]" = Non
                 "missing_remote",
                 f"uploaded as {gone['platform_upload_id']} but YouTube returns no such video "
                 f"(found missing {gone['found_at'] or 'at an unknown time'}); "
-                "terminal, never re-uploaded unasked -- re-queueing it is the operator's per-row decision: "
+                "terminal, never re-uploaded unasked -- the operator decides per row: re-upload with "
                 f"`gomoveshift queue recover-terminal --id {gone['id']} --authorized-by "
-                "'<who, when>'` dry-runs every gate, then add `--apply` to write",
+                "'<who, when>'` (dry-runs every gate, then add `--apply`), or leave it gone with "
+                f"`gomoveshift queue accept-missing --id {gone['id']} --authorized-by '<who, when>' "
+                "--apply`",
             )
         )
     plan_cache: Dict[str, object] = {}

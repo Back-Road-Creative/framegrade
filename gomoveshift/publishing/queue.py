@@ -1615,6 +1615,75 @@ def mark_missing_remote(
     return True
 
 
+#: ``response_log.action`` of an operator's "leave it gone" decision on a
+#: ``missing_remote`` row (``accept_missing_remote``).
+ACCEPT_MISSING_REMOTE_ACTION = "accept_missing_remote"
+
+
+def accept_missing_remote(
+    conn: sqlite3.Connection,
+    delivery_id: int,
+    *,
+    authorized_by: str,
+    now: Optional[str] = None,
+) -> bool:
+    """Record the operator's decision that a ``missing_remote`` row stays gone.
+
+    ``recover-terminal`` (a re-upload) was the only way to resolve the
+    ``missing_remote`` validate problem, so a video deliberately left off the
+    channel failed validate for ever. This appends one ``response_log`` audit
+    row naming who decided and when; validate then treats the row as decided.
+    The row itself is not touched (it stays ``missing_remote`` with its upload
+    id as the receipt), nothing remote is called, and a later
+    ``recover-terminal`` stays possible. Returns ``False`` (writing nothing)
+    unless the row is ``missing_remote``, not recovered and not yet accepted."""
+    if not (authorized_by or "").strip():
+        raise ValueError("--authorized-by must be a non-empty statement")
+    now = now or _now_iso()
+    with conn:
+        row = conn.execute(
+            "SELECT status, platform_upload_id FROM deliveries WHERE id=?", (delivery_id,)
+        ).fetchone()
+        if row is None or row["status"] != STATUS_MISSING_REMOTE:
+            return False
+        if conn.execute(
+            "SELECT 1 FROM deliveries WHERE recovers_delivery_id=?", (delivery_id,)
+        ).fetchone():
+            return False
+        if missing_remote_accepted(conn, delivery_id):
+            return False
+        conn.execute(
+            "INSERT INTO response_log (at, platform, state, cap, action, mode, reason) "
+            "VALUES (?, 'youtube', ?, 0, ?, 'live', ?)",
+            (
+                now,
+                STATUS_MISSING_REMOTE,
+                ACCEPT_MISSING_REMOTE_ACTION,
+                json.dumps(
+                    {
+                        "delivery_id": delivery_id,
+                        "video_id": row["platform_upload_id"],
+                        "authorized_by": authorized_by.strip(),
+                    },
+                    sort_keys=True,
+                ),
+            ),
+        )
+    return True
+
+
+def missing_remote_accepted(conn: sqlite3.Connection, delivery_id: int) -> bool:
+    """Whether ``accept_missing_remote`` recorded "leave it gone" for this row."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM response_log WHERE action=? AND json_extract(CASE WHEN "
+            "json_valid(reason) THEN reason END, '$.delivery_id') = ?",
+            (ACCEPT_MISSING_REMOTE_ACTION, delivery_id),
+        ).fetchone()
+        is not None
+    )
+
+
 def mark_remote_checked(conn: sqlite3.Connection, delivery_ids: Iterable[int], now: str) -> None:
     """Stamp ``remote_checked_at`` on rows whose video ``videos.list`` just returned.
 
