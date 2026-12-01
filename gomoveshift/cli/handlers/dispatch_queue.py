@@ -44,6 +44,7 @@ from ...publishing.meta_comments import drain_meta_first_comments
 from ...publishing.models import ShortPublishRecord
 from ...publishing.photo_adapter import PhotoPermanentError
 from ...publishing.photo_image_url import PhotoImageUrlError, image_url_for_media_path
+from ...publishing.place_label_gate import row_place_label_check
 from ...publishing.plan_io import PublishPlanFormatError, load_publish_plan
 from ...publishing.queue import (
     TERMINAL_STATUSES,
@@ -598,6 +599,7 @@ def cmd_dispatch_queue(args, config) -> int:
             owner=worker_id,
             privacy_attestations=privacy,
             held_scopes=held_scopes,
+            place_label_problem=row_place_label_check(loader),
         )
 
         # (who, result) for each first-comment drain that ran: added up onto
@@ -749,6 +751,11 @@ def cmd_dispatch_queue(args, config) -> int:
             # was refused at the irreversible step. Printed only when
             # non-zero so it never becomes a field nobody reads.
             + (f" held_validate={result.held_validate}" if result.held_validate else "")
+            + (
+                f" held_place_label={result.held_place_label} Held: place label names only a country"
+                if result.held_place_label
+                else ""
+            )
             + (
                 f" held_privacy_unverified={result.held_privacy_unverified}"
                 " Held: privacy classes unverified"

@@ -381,7 +381,8 @@ _NO_TOKEN_CATCH = {
     "publishing/day_reels.py:_process_one": "the local privacy render",
     "publishing/day_reels.py:_register_tracking_safely": "local tracking files",
     "publishing/dispatch.py:drain_queue": (
-        "a local privacy-attestation read, and every handler is wrapped in _pause_on_auth"
+        "local privacy-attestation and place-label reads; every handler is wrapped in "
+        "_pause_on_auth"
     ),
     "publishing/facebook_photo_client.py:_token_refused": "decodes a response already received",
     "publishing/facebook_photo_delivery.py:_authorized": "the local approval callback",
@@ -395,6 +396,8 @@ _NO_TOKEN_CATCH = {
     "publishing/photo_run_hooks.py:next_photo_voice_style": "the local theme rotator",
     "publishing/photo_run_hooks.py:photo_upscale_policy": "the local brand media profile",
     "publishing/photo_run_hooks.py:record_photo_theme_usage": "the local theme rotator",
+    "publishing/place_label_gate.py:check": "reads a local plan sidecar",
+    "publishing/place_label_gate.py:row_place_label_check": "reads a local plan sidecar",
     "publishing/plan_bracket_sync.py:sync_bracket_short_text": "the local text generator",
     "publishing/queue.py:_register_platform_id_best_effort": "local tracking files",
     "publishing/queue_repair.py:repair_queued_shorts": "local plans and the geocoder",
