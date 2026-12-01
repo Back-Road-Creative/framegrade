@@ -85,6 +85,8 @@ class Draft:
     county: str = ""
     area: str = ""
     faces: list[str] = field(default_factory=list)
+    # Further counties the day's photos were taken in (a recap day), from GPS.
+    more_counties: list[str] = field(default_factory=list)
     backend: str = "none"
     usage: dict = field(default_factory=dict)
 

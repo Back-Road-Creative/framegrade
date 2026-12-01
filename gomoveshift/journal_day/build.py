@@ -52,10 +52,11 @@ def journal_use(trip: str, day: int) -> str:
     return f"journal:{trip}/day-{day}"
 
 
-def hashtags(county: str, area: str) -> str:
+def hashtags(county: str, area: str, more_counties=()) -> str:
     tags = ["#Ireland"]
-    if county:
-        tags.append(f"#County{county}")
+    for c in [county, *more_counties]:
+        if c and f"#County{c}" not in tags:
+            tags.append(f"#County{c}")
     area_tag = re.sub(r"[^A-Za-z0-9]", "", area.replace("'s", "s"))
     if area_tag and f"#{area_tag}" not in tags:
         tags.append(f"#{area_tag}")
@@ -63,7 +64,7 @@ def hashtags(county: str, area: str) -> str:
 
 
 def captions(draft: ai.Draft, trip: str, day: int) -> dict:
-    tags = hashtags(draft.county, draft.area)
+    tags = hashtags(draft.county, draft.area, draft.more_counties)
     body = f"{draft.place_line}\n\n{draft.social_text}".strip()
     return {
         "facebook": {
@@ -73,6 +74,39 @@ def captions(draft: ai.Draft, trip: str, day: int) -> dict:
         "instagram": {"caption": f"{body}\n\nFull story at the link in our bio.\n\n{tags}"},
         "journal_url": journal_url(trip, day),
     }
+
+
+def _place_from_gps(draft: ai.Draft, candidates, gazetteer: Path | None) -> list[str]:
+    """Fill a missing county and place line from the placed photos' GPS.
+
+    A recap day's notes often name neither. The county is the one most of the
+    day's placed photos were taken in (any others go in the hashtags too); the
+    place line names those counties, or just ``Ireland`` when no photo has GPS.
+    Every fill is a warning, so the review page shows where it came from.
+    """
+    if draft.county and draft.place_line:
+        return []
+    by_id = {p.id: p for p in candidates}
+    placed = [by_id[pid] for para in draft.paragraphs for pid in para["photos"] if pid in by_id]
+    points = [p.gps for p in placed if p.gps] or [p.gps for p in candidates if p.gps]
+    found = places.counties_by_gps(gazetteer, points) if gazetteer else []
+    notes = []
+    if not draft.county and found:
+        draft.county, draft.more_counties = found[0], found[1:3]
+        notes.append(f"county from the photos' GPS: {', '.join(found[:3])}")
+    if not draft.place_line:
+        draft.place_line = places.place_line_from(found or [c for c in [draft.county] if c])
+        if found:
+            source = "the photos' GPS"
+        elif draft.county:
+            source = "the county"
+        else:
+            source = "no photo GPS matched a county"
+        notes.append(
+            f"no place line in the notes: used {draft.place_line!r} ({source}); "
+            "check it before publishing"
+        )
+    return notes
 
 
 def post_text(draft: ai.Draft, numbering: dict[str, int]) -> str:
@@ -189,7 +223,9 @@ def run(
 
     numbering: dict[str, int] = {}
     if draft:
+        result.warnings += _place_from_gps(draft, candidates, gazetteer)
         place_names = " ".join(p.name for p in note_places)
+        place_names += "".join(f" County {c}" for c in [draft.county, *draft.more_counties] if c)
         errors, warnings = checks.check(
             draft, candidates, f"{notes}\nDay {day}", facts, place_names
         )

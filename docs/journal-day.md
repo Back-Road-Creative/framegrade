@@ -16,6 +16,7 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt --day 12 \
 | Skip used photos | The used-media ledger (`docs/pipeline/192-used-media.md`): a photo within 5 pHash bits of one already posted, or a second shot of the same scene (16 bits, within 60 s), is left out, and the day's picks are recorded with their capture time | free |
 | Drop look-alikes | 64-bit DCT pHash: within 5 bits, or 16 bits when shot within 60 s (same rule as the photo sort); the better-scoring shot stays | free |
 | Places | EXIF GPS matched offline to the places the notes name, within 4 km (GeoNames `IE.txt`, CC BY 4.0). A photo never gets a place the notes don't name | free |
+| County and place line | When the notes give no county or place line (a recap day), the county each placed photo was taken in, from the same `IE.txt` admin codes (nearest entry within 15 km). The county most photos share fills the county, any others join the hashtags, and the place line names them (`County Cork and County Kerry`), or reads `Ireland` when no photo GPS matches. Each fill is a warning on the review page | free |
 | Faces | OpenCV frontal-face cascade: a warning on the review page | free |
 | Tidy notes, place photos | One model call (below), at most 16 candidate photos | one call or none |
 | Checks | Refuse added numbers, names or brochure words; both units; photo labels; faces the model saw; caption layout | free |
@@ -49,7 +50,8 @@ and a failed check writes nothing for publishing.
 - `captions.json`: Facebook caption and first comment (the day link), Instagram
   caption. Each starts with the place, keeps both units, has
   `Full story at the link in our bio.` on Instagram, and ends with
-  `#Ireland #County<County> #<Area>`.
+  `#Ireland #County<County> #<Area>` (one `#County` tag per county a recap
+  day's photos came from).
 - `review.html`: every photo with its scores and what happened to it, the
   checks, and the post text. Read it before publishing.
 - `run.json`: the same as data, plus the model's draft and usage.
