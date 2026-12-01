@@ -1101,8 +1101,22 @@ that raises holds the row too (fail closed). Facebook photo reconcile rows are n
 checked. The row publishes once its text is fixed (a re-render, `queue
 sync-short-text`) or the operator cancels it.
 
-This check reads the record only. The finer rules (a town within 0.5 km of a clip fix, a
-same-name landmark) need the clip's GPS and run at render time, not here.
+For a Short (media `short_<rank>`) the gate then reruns the render's full place rule
+(`place_label_gate.full_place_problem`) on every place its title names and on the burned
+on-screen label. It reads the clip's GPS back from the run's stages
+(`gps_points_<date>.json` trimmed to the clip range in `shorts_ost_audit_<date>.json`,
+under `paths.gms_intermediate_dir` or beside the plan sidecar) and asks
+`gps_enrichment.settlement_trace_problem`, the same function the render uses: a town must
+be within 0.5 km of a clip fix with no same-name beach or headland nearby that the clip
+does not reach, or be the destination the clip is inside. Anything else (a townland off
+the road, the parent drive's destination, a clip with no GPS naming a town) is held. A
+county, state or region the record measured, and a valid dated bracket label, pass
+without a lookup. A town whose stages are gone, or whose audit entry does not match the
+media length, is held (fail closed). Geocoder answers are kept for the pass and one
+Short is judged once for all its platform rows.
+
+`gomoveshift queue check-place-labels [--id N]` lists every queued row this gate would
+hold and why. It is read-only: no row changes, no incident, no platform call.
 
 ## Reconciliation view (console, read-only)
 

@@ -752,7 +752,7 @@ def cmd_dispatch_queue(args, config) -> int:
             # non-zero so it never becomes a field nobody reads.
             + (f" held_validate={result.held_validate}" if result.held_validate else "")
             + (
-                f" held_place_label={result.held_place_label} Held: place label names only a country"
+                f" held_place_label={result.held_place_label} Held: place label not verified for the clip"
                 if result.held_place_label
                 else ""
             )

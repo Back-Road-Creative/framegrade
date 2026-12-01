@@ -1964,6 +1964,19 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         "else refused), whatever its rank.",
     )
     rm.add_argument("--apply", action="store_true", help="Write the sidecar (default: dry run).")
+    pl = actions.add_parser(
+        "check-place-labels",
+        help="List the queued posts the pre-upload place-label check would hold, and why "
+        "(the same check dispatch-queue runs before upload). Read-only: changes no row and "
+        "calls no platform",
+    )
+    pl.add_argument("--id", type=int, default=None, help="Only this delivery id.")
+    pl.add_argument(
+        "--sidecar-dir",
+        type=Path,
+        default=None,
+        help="Directory holding publish-plan sidecars (default: seo.storage_path), as dispatch-queue.",
+    )
     fc = actions.add_parser(
         "edit-facebook-caption",
         help="Rewrite the description of a published Facebook Reel and record it in the "
