@@ -1,4 +1,0 @@
-### Added
-
-- `gomoveshift drive --bracket-dated-country` (only beside `--bracket-gpx`) titles a GPS-less drive whose bracket fixes agree only on the country with the country and the recording date, such as "Ireland (Sep 16, 2025) in 4K", instead of refusing it. It needs exactly one footage date; without the flag a bare-country agreement is still refused. A resume keeps it (`gomoveshift drive --from-recipe <project> --bracket-dated-country`), and a `drive_backlog.yaml` row can set `bracket_dated_country: true`.
-- `gomoveshift catalog-retire-title --video-id ID --authorized-by TEXT [--apply]` retires the titles of a video YouTube proves gone (the id was checked by id and is not returned), so its title no longer blocks reuse. A dry run prints what it would record; `--apply` appends one `video_gone` event to the published-titles ledger. A still-live or unchecked id is refused.
