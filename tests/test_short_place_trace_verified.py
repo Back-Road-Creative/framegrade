@@ -2,8 +2,10 @@
 
 The reverse geocoder can name a hamlet in its address although the clip never
 passes it, so the voted name is verified against the clip's fixes. The LF
-surface proves an endpoint town with a forward lookup and the 2 km trace rule;
-the short surface does the same, else burns the voted county.
+surface proves an endpoint town with a forward lookup and the 2 km trace rule.
+A Short is one clip, so its town must be right at the clip (``SHORT_PLACE_KM``),
+must be a town (not a townland), and must not share its name with a nearby
+landmark the clip doesn't reach; else the Short burns the voted county.
 
 All offline: ``dominant_location`` is patched and ``places_fn`` is injected.
 """
@@ -22,7 +24,8 @@ _TRIMMED = [
 ]
 _SHORT = SimpleNamespace(rank=1, start_sec=640.0, end_sec=678.0)
 _BRUSH_HARBOR = ("Brush Harbor", 37.1843, -80.2909)  # 2.46 km from the nearest fix
-_DEN_HILL = ("Den Hill", 37.1557, -80.3131)  # ~1 km from the nearest fix
+_DEN_HILL = ("Den Hill", 37.1675, -80.3165)  # 0.07 km from the nearest fix
+_DEN_HILL_1KM = ("Den Hill", 37.1557, -80.3131)  # ~1 km from the nearest fix
 
 
 def _dom(name):
@@ -41,6 +44,11 @@ def test_settlement_off_the_trace_burns_the_county():
 
 def test_settlement_on_the_trace_is_kept():
     assert _run("Den Hill", lambda _q: [_DEN_HILL]) == "Den Hill, Virginia"
+
+
+def test_town_a_kilometre_off_the_clip_burns_the_county():
+    """The LF's 2 km rule is too loose for one ~38 s clip."""
+    assert _run("Den Hill", lambda _q: [_DEN_HILL_1KM]) == "Montgomery County, Virginia"
 
 
 def test_nearest_same_name_candidate_wins():
@@ -86,4 +94,7 @@ def test_drive_and_single_video_callers_wire_the_forward_geocoder():
 
     for mod in (phase_bc_day_first, shorts_extractor):
         src = inspect.getsource(mod)
-        assert "_make_short_ost_text_fn(geocoder, places_fn=" in src, mod.__name__
+        assert "_make_short_ost_text_fn(geocoder, places_fn=_short_place_hits)" in src, mod.__name__
+    from gomoveshift.pipeline.forward_geocode import forward_geocode_place_hits
+
+    assert phase_bc_day_first._short_place_hits is forward_geocode_place_hits

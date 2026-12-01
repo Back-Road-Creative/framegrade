@@ -800,7 +800,7 @@ def _derive_short_location_map(
         from ..analysis.gps_parser import parse_gpx_file
         from ..analysis.shorts_models import effective_offset, footage_origin
         from ..analysis.shorts_time_mapping import VideoToGpsTimeMapper
-        from .drive_phases.phase_bc_day_first import _forward_geocode_places
+        from .drive_phases.phase_bc_day_first import _short_place_hits
         from .gps_enrichment import _build_shared_geocoder, _make_short_ost_text_fn
 
         gps_data = parse_gpx_file(Path(gpx_path))
@@ -819,7 +819,7 @@ def _derive_short_location_map(
             crossfade_duration=config.stop_detection.crossfade_duration,
             footage_clock=footage_origin(gps_data) is not None,
         )
-        ost_text_fn = _make_short_ost_text_fn(geocoder, places_fn=_forward_geocode_places)
+        ost_text_fn = _make_short_ost_text_fn(geocoder, places_fn=_short_place_hits)
         location_map: dict[int, str] = {}
         for short in shorts:
             gps_t0 = mapper.video_to_gps_time(short.start_time)

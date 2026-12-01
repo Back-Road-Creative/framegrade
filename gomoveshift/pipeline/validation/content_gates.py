@@ -355,6 +355,51 @@ def check_metadata_quality(
     )
 
 
+# A label that is only a country names no place a viewer can check: a Kerry
+# drive titled "Ireland" reads as vague or wrong. These, and the resolved
+# model's own ``country``, are never a whole place label.
+_BARE_COUNTRY_NAMES = frozenset(
+    {
+        "ireland",
+        "eire",
+        "republic of ireland",
+        "northern ireland",
+        "united kingdom",
+        "uk",
+        "great britain",
+        "britain",
+        "england",
+        "scotland",
+        "wales",
+        "united states",
+        "united states of america",
+        "usa",
+        "us",
+        "america",
+        "canada",
+    }
+)
+_IN_4K_SUFFIX_RE = re.compile(r"\s+in\s+4k\s*$", re.IGNORECASE)
+
+
+def bare_country_problem(label, country=None) -> Optional[str]:
+    """A message when ``label`` is only a country name ("Ireland", "Ireland in
+    4K"), else ``None``. ``country`` adds the resolved model's own country."""
+    text = _IN_4K_SUFFIX_RE.sub("", str(label or "")).strip(" .,|-")
+    if not text:
+        return None
+    key = _place_name_key(text)
+    names = set(_BARE_COUNTRY_NAMES)
+    if isinstance(country, str) and country.strip():
+        names.add(_place_name_key(country))
+    if key in names:
+        return (
+            f"{label!r} names only a country, not a place a viewer can check; "
+            'use the county the GPS voted, or pass --per-lf-location "County X"'
+        )
+    return None
+
+
 def check_location_invariant(metadata_json: dict) -> GateResult:
     """Cross-surface location invariant.
 
@@ -408,6 +453,16 @@ def check_location_invariant(metadata_json: dict) -> GateResult:
     legacy / single-video path).
     """
     resolved = metadata_json.get("resolved_location")
+    # Before the skips: a GPS-less or legacy LF can still ship a bare country.
+    _country = resolved.get("country") if isinstance(resolved, dict) else None
+    for _surface in ("title", "location"):
+        _problem = bare_country_problem(metadata_json.get(_surface), _country)
+        if _problem:
+            return GateResult(
+                gate="location_invariant",
+                passed=False,
+                message=f"location invariant HARD FAIL: {_surface} {_problem}",
+            )
     if not isinstance(resolved, dict):
         return GateResult(
             gate="location_invariant",
@@ -1060,6 +1115,13 @@ def check_short_location_invariant(
     cannot describe a clip that shows two. ``None`` keeps membership-only
     behaviour.
     """
+    _problem = bare_country_problem(burned_text)
+    if _problem:
+        return GateResult(
+            gate="short_location_invariant",
+            passed=False,
+            message=f"short location invariant HARD FAIL: {_problem}",
+        )
     if sampled_vote and len(sampled_vote) >= 2:
         a, b, *_ = list(sampled_vote)
         return GateResult(

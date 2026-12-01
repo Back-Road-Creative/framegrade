@@ -110,12 +110,12 @@ def test_phase_bc_passes_gps_and_ost_fn_to_run_all_days(tmp_path):
             "gomoveshift.pipeline.drive_phases.phase_bc_day_first.run_all_days",
             side_effect=_fake_run_all_days,
         ),
-        # Offline settlement lookup for the closure's trace check:
-        # Port Royal sits ~0.7 km from the trimmed fixes below, so the voted
-        # town verifies without calling the live geocoder.
+        # Offline place lookup for the closure's trace check: Port Royal (a
+        # town) sits ~0.07 km from the trimmed fixes below, inside the Short's
+        # SHORT_PLACE_KM, so the voted town verifies without the live geocoder.
         patch(
-            "gomoveshift.pipeline.drive_phases.phase_bc_day_first._forward_geocode_places",
-            return_value=[("Port Royal", 32.305, -80.605)],
+            "gomoveshift.pipeline.drive_phases.phase_bc_day_first._short_place_hits",
+            return_value=[("Port Royal", 32.3005, -80.6005, "place", "town")],
         ),
     ):
         phase.run(state, probe_duration_fn=lambda p: 100.0)

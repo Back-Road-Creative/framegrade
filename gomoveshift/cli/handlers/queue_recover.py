@@ -1,4 +1,5 @@
-"""Handlers for ``gomoveshift queue recover-terminal`` and ``mark-missing-remote``.
+"""Handlers for ``gomoveshift queue recover-terminal``, ``mark-missing-remote`` and
+``accept-missing``.
 
 ``retry_delivery`` refuses a ``failed_permanent`` row by design, and raw SQL is
 not an approved way past that. This is the gated, audited way: it inserts a NEW
@@ -46,8 +47,10 @@ replaced by the region's next free Waypost slot (the allocator behind
 the new row; with no allocator supplied it refuses as before. A dry run names
 the slot and writes nothing.
 
-A recovery row resolves the ``missing_remote`` validate problem; until one
-exists that problem names this command.
+A recovery row resolves the ``missing_remote`` validate problem, and so does
+``accept-missing``: the operator's recorded decision to leave the video gone
+(``queue.accept_missing_remote``; an audit row only, nothing remote). Until one
+exists that problem names both commands.
 """
 
 from __future__ import annotations
@@ -64,6 +67,7 @@ from ...publishing.ig_media_scan import SCAN_LIMIT, scan_for_post
 from ...publishing.plan_title_sync import applied_retitles, sync_plan_title
 from ...publishing.queue import (
     RecoveryRefusedError,
+    accept_missing_remote,
     check_recoverable,
     mark_missing_remote,
     open_queue_db,
@@ -454,6 +458,49 @@ def _cmd_mark_missing_remote(args, config) -> int:
     return 0
 
 
+def _cmd_accept_missing(args, config) -> int:
+    """Record "leave it gone" for one ``missing_remote`` row. Dry run unless
+    ``--apply``; never calls YouTube, never re-uploads."""
+    conn = open_queue_db(config.seo.storage_path)
+    try:
+        row = conn.execute(
+            "SELECT status, platform_upload_id FROM deliveries WHERE id=?", (args.id,)
+        ).fetchone()
+        if row is None or row["status"] != "missing_remote":
+            state = "no such row" if row is None else repr(row["status"])
+            print(
+                f"REFUSED: delivery {args.id} is {state}; only missing_remote can be accepted",
+                file=sys.stderr,
+            )
+            return 1
+        if not args.apply:
+            print(
+                f"dry run: would record delivery {args.id} ({row['platform_upload_id']}) as "
+                "gone for good; re-run with --apply to write"
+            )
+            return 0
+        try:
+            done = accept_missing_remote(
+                conn,
+                args.id,
+                authorized_by=args.authorized_by,
+                now=datetime.now(timezone.utc).isoformat(),
+            )
+        except ValueError as exc:
+            print(f"REFUSED: {exc}", file=sys.stderr)
+            return 1
+    finally:
+        conn.close()
+    if not done:
+        print(
+            f"REFUSED: delivery {args.id} is already recovered or already accepted",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"recorded delivery {args.id} ({row['platform_upload_id']}) as gone for good")
+    return 0
+
+
 def _cmd_sync_plan_titles(args, config) -> int:
     """Replay retitle_apply audit logs into the publish-plan sidecars: each
     video's newest APPLIED title becomes its plan title. Local file writes
@@ -581,6 +628,7 @@ def cmd_queue(args, config) -> int:
     if args.queue_action not in (
         "recover-terminal",
         "mark-missing-remote",
+        "accept-missing",
         "sync-plan-titles",
         "sync-plan-tags",
         "sync-bracket-short-text",
@@ -601,6 +649,8 @@ def cmd_queue(args, config) -> int:
         return 1
     if args.queue_action == "mark-missing-remote":
         return _cmd_mark_missing_remote(args, config)
+    if args.queue_action == "accept-missing":
+        return _cmd_accept_missing(args, config)
     if args.queue_action == "sync-plan-titles":
         return _cmd_sync_plan_titles(args, config)
     if args.queue_action == "sync-plan-tags":

@@ -47,6 +47,7 @@ from ..bracket_route import BRACKET_TIER_REASON
 from ..day_grouper import group_episodes_by_day
 from ..day_pipeline import DayArtifacts, _enforce_shorts_contract, run_all_days
 from ..forward_geocode import forward_geocode as _ladder_forward_geocode
+from ..forward_geocode import forward_geocode_place_hits as _short_place_hits
 from ..forward_geocode import forward_geocode_places as _forward_geocode_places
 from ..gps_enrichment import (
     _assert_per_lf_locations_resolvable,
@@ -666,7 +667,7 @@ class PhaseBCDayFirst:
                 if _inserts_wanted
                 else None
             )
-            short_ost_text_fn = _make_short_ost_text_fn(geocoder, places_fn=_forward_geocode_places)
+            short_ost_text_fn = _make_short_ost_text_fn(geocoder, places_fn=_short_place_hits)
             # Regions closure for the cross-surface shorts location gate
             # (hard-fails a short whose burned county is in zero of its own clip's
             # sampled GPS regions). Same geocoder, same trimmed-clip points.
@@ -1971,6 +1972,7 @@ def _assert_pre_encode_location_invariant(
     fails closed -- never a silent skip.
     """
     from ..validation.content_gates import (
+        bare_country_problem,
         check_location_invariant,
         check_specificity_ladder,
         resolved_location_gate_dict,
@@ -1980,6 +1982,10 @@ def _assert_pre_encode_location_invariant(
     for lf_idx, ost_text in sorted(per_lf_ost_text.items()):
         rl = resolved_by_lf.get(int(lf_idx))
         if rl is None:
+            # No model to reconcile against, but a bare country is never a label.
+            problem = bare_country_problem(ost_text)
+            if problem:
+                failures.append(f"  LF {lf_idx}: {problem}")
             continue
         gate = check_location_invariant(
             {

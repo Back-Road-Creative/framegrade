@@ -1874,6 +1874,19 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         help="live_catalog.json from `gomoveshift catalog-fetch --known-ids-from-queue`",
     )
     m.add_argument("--apply", action="store_true", help="Write the marks (default: dry run).")
+    a = actions.add_parser(
+        "accept-missing",
+        help="Record that ONE missing_remote YouTube row stays gone (no re-upload), so "
+        "validate stops flagging it. Dry run unless --apply; audit row only, never calls "
+        "YouTube; recover-terminal stays possible later",
+    )
+    a.add_argument("--id", type=int, required=True, help="Delivery id of the missing_remote row.")
+    a.add_argument(
+        "--authorized-by",
+        required=True,
+        help="Who decided and when, recorded verbatim on the audit log.",
+    )
+    a.add_argument("--apply", action="store_true", help="Write the record (default: dry run).")
     s = actions.add_parser(
         "sync-plan-titles",
         help="Write each retitled short's newest APPLIED title (tools/retitle_apply.py audit "
