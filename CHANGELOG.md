@@ -5,6 +5,17 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.199] - 2026-12-01
+
+### Fixed
+
+- `journal-day` no longer stops on a recap day whose notes name no place. With a gazetteer it takes the county from where the day's photos were taken, adds one `#County` tag per county, and uses those counties as the place line (`Ireland` when no photo GPS matches). The review page says where each came from.
+- A Short's on-screen place now names only a town the clip is actually at (within 0.5 km of its own GPS, down from 2 km). A townland, locality or farm name never counts, and a town that shares its name with a nearby beach, head, bay or island is used only when the clip is at that landmark. Otherwise the Short shows its county. Galley Head Short #6 showed "Owenahincha", a townland that viewers read as the beach, on a clip of an inland road.
+- A title or on-screen place is never just a country such as "Ireland". A day labelled from the GPS fixes before and after it (`--bracket-gpx`) is now refused, not named after the country, when those fixes agree only on the country. Every location gate also refuses a bare country, including on days with no GPS, so the render stops before encoding or uploading.
+- A YouTube row left `uploaded` (its video id recorded, the playlist step still owed) is now included in the dispatcher's daily published-video recheck. Before, only `published` rows were looked at again, and a resumed `uploaded` row skipped the lookup, so a video removed from YouTube while its row waited stayed `uploaded` and nothing reported it. Now a video missing on two lookups moves the row to `missing_remote` and opens a `youtube_video_missing` incident. It is never re-uploaded. A row whose lease is still live is skipped.
+- `publishing-status --validate` now says when each `missing_remote` row was found missing. The time comes from its audit log entry, or from the row's last update when there is no log entry.
+- `gomoveshift queue accept-missing --id N --authorized-by '<who, when>' --apply` records that a `missing_remote` YouTube row stays gone, so `publishing-status --validate` stops failing on a video deliberately left off the channel. It writes one audit row, never calls YouTube, and a later `recover-terminal` stays possible.
+
 ## [0.3.198] - 2026-12-01
 
 ### Added
@@ -2206,7 +2217,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.198...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.199...HEAD
+[0.3.199]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.198...v0.3.199
 [0.3.198]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.197...v0.3.198
 [0.3.197]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.196...v0.3.197
 [0.3.196]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.195...v0.3.196
