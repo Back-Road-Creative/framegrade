@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.197] - 2026-12-01
+
+### Fixed
+
+- A drive resumed from finished files no longer fails, or publishes a duplicate Short, because an older run left a short file behind. Short files that the day's last render did not record are now skipped, and the log names each one.
+
 ## [0.3.196] - 2026-11-30
 
 ### Added
@@ -2194,7 +2200,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.196...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.197...HEAD
+[0.3.197]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.196...v0.3.197
 [0.3.196]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.195...v0.3.196
 [0.3.195]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.194...v0.3.195
 [0.3.194]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.193...v0.3.194

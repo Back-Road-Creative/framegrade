@@ -970,9 +970,14 @@ def _make_short_ost_text_fn(geocoder, *, poi_source=None, places_fn=None):
     the clip's reach (see ``_settlement_on_clip_trace``); otherwise — or when
     the lookup fails — the short burns the voted county, which the clip's own
     GPS does corroborate. Without ``places_fn`` the vote stands unchecked.
+
+    ``county_only=True`` (``--short-county``) burns the voted county even when a
+    destination or a trace-verified settlement would win, for a GPS-true name
+    viewers would misread. No voted county: ``None``, so the caller's hard gate
+    refuses the short instead of burning inherited text.
     """
 
-    def _fn(trimmed_points, short_range):
+    def _fn(trimmed_points, short_range, *, county_only=False):
         pts = list(trimmed_points or [])
         if not pts:
             return None
@@ -1000,7 +1005,9 @@ def _make_short_ost_text_fn(geocoder, *, poi_source=None, places_fn=None):
         # ``[]`` off the SAME quorum miss — so degrade to the caller fallback
         # instead of shipping ungated text.
         destination = (
-            _resolve_short_destination(pts, poi_source=poi_source) if dom is not None else None
+            _resolve_short_destination(pts, poi_source=poi_source)
+            if dom is not None and not county_only
+            else None
         )
         if destination:
             return f"{destination}, {dom.state}" if dom.state else destination
@@ -1013,8 +1020,8 @@ def _make_short_ost_text_fn(geocoder, *, poi_source=None, places_fn=None):
                 getattr(short_range, "rank", "?"),
             )
             return None
-        primary = dom.name or dom.county
-        if primary and dom.name and dom.county and places_fn is not None:
+        primary = dom.county if county_only else (dom.name or dom.county)
+        if primary and not county_only and dom.name and dom.county and places_fn is not None:
             if not _settlement_on_clip_trace(dom, pts, places_fn, short_range):
                 primary = dom.county
         if not primary:
