@@ -272,7 +272,9 @@ def _validate_per_lf_location_args(args: argparse.Namespace) -> None:
                 "that names its places is checked against its trace; a placeless label "
                 "claims none."
             )
-    if getattr(args, "bracket_dated_country", None) and not getattr(args, "bracket_gpx", None):
+    if getattr(args, "bracket_dated_country", None) is True and not getattr(
+        args, "bracket_gpx", None
+    ):
         raise argparse.ArgumentTypeError(
             "--bracket-dated-country only applies with --bracket-gpx: the dated country "
             "label is computed from the two bracket fixes."
