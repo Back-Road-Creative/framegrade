@@ -144,6 +144,77 @@ def test_photo_takes_only_a_place_the_notes_name(day):
     assert near.place == "Kilcrohane" and bantry.place is None
 
 
+def _geonames_row(gid, name, lat, lon, code, a1, a2):
+    """One row in GeoNames dump layout (19 tab-separated columns)."""
+    cols = [
+        str(gid),
+        name,
+        name,
+        "",
+        str(lat),
+        str(lon),
+        "A" if code.startswith("ADM") else "P",
+        code,
+        "IE",
+        "",
+        a1,
+        a2,
+        "",
+        "",
+        "0",
+        "",
+        "",
+        "Europe/Dublin",
+        "2024-01-01",
+    ]
+    return "\t".join(cols) + "\n"
+
+
+@pytest.fixture
+def counties_gaz(tmp_path):
+    """Provinces as ADM1 and counties as ADM2, as the IE dump codes them."""
+    gaz = tmp_path / "IE-admin.txt"
+    gaz.write_text(
+        _geonames_row(1, "Munster", 52.3, -8.6, "ADM1", "M", "")
+        + _geonames_row(2, "County Cork", 51.97, -8.58, "ADM2", "M", "04")
+        + _geonames_row(3, "Kerry", 52.17, -9.62, "ADM2", "M", "11")
+        + _geonames_row(4, "Kilcrohane", 51.5786, -9.7044, "PPL", "M", "04")
+        + _geonames_row(5, "Kenmare", 51.8801, -9.5835, "PPL", "M", "11"),
+        encoding="utf-8",
+    )
+    return gaz
+
+
+def test_counties_by_gps_reads_the_admin_codes(counties_gaz):
+    kenmare = (51.88, -9.58)
+    found = places.counties_by_gps(counties_gaz, [KILCROHANE, kenmare, (51.58, -9.70), None])
+    assert found == ["Cork", "Kerry"]  # most photos first
+    assert places.counties_by_gps(counties_gaz, [(53.35, -6.26)]) == []  # Dublin: nothing near
+
+
+def test_counties_by_gps_also_reads_counties_coded_as_adm1(tmp_path):
+    gaz = tmp_path / "IE-old.txt"
+    gaz.write_text(
+        _geonames_row(1, "Cork", 51.97, -8.58, "ADM1", "04", "")
+        + _geonames_row(2, "Kilcrohane", 51.5786, -9.7044, "PPL", "04", ""),
+        encoding="utf-8",
+    )
+    assert places.counties_by_gps(gaz, [KILCROHANE]) == ["Cork"]
+
+
+def test_place_line_from_counties():
+    assert places.place_line_from([]) == "Ireland"
+    assert places.place_line_from(["Cork"]) == "County Cork"
+    assert places.place_line_from(["Cork", "Kerry"]) == "County Cork and County Kerry"
+    assert places.place_line_from(["Cork", "Kerry", "Clare", "Galway"]) == (
+        "County Cork, County Kerry and County Clare"
+    )
+
+
+def test_hashtags_list_every_county_once():
+    assert build.hashtags("Cork", "", ["Kerry", "Cork"]) == "#Ireland #CountyCork #CountyKerry"
+
+
 # --- checks -----------------------------------------------------------------
 
 
@@ -807,3 +878,44 @@ def test_video_frame_hashes_samples_the_video(tmp_path):
     )
     hashes = um.video_frame_hashes(clip)
     assert 2 <= len(hashes) <= 4
+
+
+RECAP_NOTES = """# Day 15: A rained-in day
+
+We stayed in and looked back over the week."""
+
+
+def test_recap_day_with_no_place_takes_the_county_from_gps(day, counties_gaz, tmp_path):
+    out = tmp_path / "recap"
+    result = build.run(day.folder, RECAP_NOTES, 15, out, "ireland-2026-11", gazetteer=counties_gaz)
+    assert result.errors == [], result.errors
+    assert result.draft.place_line == "County Cork" and result.draft.county == "Cork"
+    assert any("GPS" in w and "County Cork" in w for w in result.warnings)
+    assert not any(w.startswith("no county") for w in result.warnings)
+    fb = json.loads((out / "captions.json").read_text())["facebook"]["caption"]
+    assert fb.startswith("County Cork\n") and fb.endswith("#Ireland #CountyCork")
+
+
+def test_recap_day_with_no_gps_county_says_ireland_and_warns(day, tmp_path):
+    out = tmp_path / "recap-nogaz"
+    result = build.run(day.folder, RECAP_NOTES, 15, out, "ireland-2026-11")
+    assert result.errors == [], result.errors
+    assert result.draft.place_line == "Ireland"
+    assert any("no photo GPS matched a county" in w for w in result.warnings)
+    assert any(w.startswith("no county") for w in result.warnings)
+
+
+def test_place_given_in_the_notes_is_left_alone(day, counties_gaz, tmp_path):
+    result = build.run(
+        day.folder,
+        NOTES,
+        12,
+        tmp_path / "o",
+        "ireland-2026-11",
+        gazetteer=counties_gaz,
+        hints={"place": "Kilcrohane, Sheep's Head", "county": "Cork", "area": "Sheep's Head"},
+    )
+    assert (
+        result.draft.place_line == "Kilcrohane, Sheep's Head" and result.draft.more_counties == []
+    )
+    assert not any("GPS" in w for w in result.warnings)
