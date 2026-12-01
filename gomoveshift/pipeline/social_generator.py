@@ -299,6 +299,10 @@ def _location_hashtags(location: str, bracket_route: "Optional[dict]" = None) ->
     # A backed bracket-route label ("Virginia to Pennsylvania") names a leg, not a
     # place, so it gets no hashtag (JP 2026-11-16: "#VirginiatoPennsylvania" reads
     # badly); collapsing it to the destination would name an unmeasured endpoint.
+    # The whole label is checked first: a dated country label ("Ireland (Sep 16,
+    # 2025)") holds a comma of its own that would split it into "#IrelandSep16" and "#2025".
+    if backed_bracket_label(base, bracket_route):
+        return []
     parts = [
         _arc_safe_anchor(p.strip())
         for p in base.split(",")
@@ -1087,7 +1091,13 @@ class SocialGenerator:
         # Strip any trailing " — Part N" before splitting so the first
         # component is the actual region, not a region with series suffix.
         location_no_suffix = _strip_series_suffix(location)
-        parts = [p.strip() for p in location_no_suffix.split(",")]
+        # A backed bracket label is one unit: a dated country label ("Ireland (Sep 16,
+        # 2025)") holds a comma of its own that must not split it.
+        parts = (
+            [location_no_suffix.strip()]
+            if backed_bracket_label(location_no_suffix, bracket_route)
+            else [p.strip() for p in location_no_suffix.split(",")]
+        )
         # ``location_short_full`` keeps the whole first component — including any
         # "A to B [via {road}]" drive-arc / origin — for the surfaces that name
         # the WHOLE route: the long-form ``youtube_description`` and the phrase/
@@ -2057,11 +2067,18 @@ class SocialGenerator:
         # comma component (``parse_lf_label``, as ``_arc_safe_anchor`` does), so
         # "To Goleen, County Cork" cannot leak "To Goleen" into the phrase tags
         # or into ``_region_tags``' string-parse fallback. No-op without one.
+        _backed = backed_bracket_label(location_for_tags, self._bracket_route)
         location_stripped = ", ".join(
             place
-            for place in (parse_lf_label(p).place for p in location_for_tags.split(","))
+            for place in (
+                parse_lf_label(p).place
+                for p in ([location_for_tags] if _backed else location_for_tags.split(","))
+            )
             if place.strip()
         )
+        if _backed and "(" in location_stripped:
+            # dated country label: tag the country, never the "(Sep 16, 2025)" date
+            location_stripped = location_stripped.partition(" (")[0]
 
         if not interactive:
             # Add location parts as phrase tags (split by comma, not whitespace)

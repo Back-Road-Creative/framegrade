@@ -14,14 +14,16 @@ can check, so the operator names the county. The two fixes must be in time order
 footage recording date must fall between them. How far apart they may be depends on the
 level claimed (:data:`BRACKET_MAX_GAP_H_BY_LEVEL`): a county or state needs a tight
 bracket, and a gap past a level's cap drops the claim to the next broader level the fixes
-agree on (a country-only agreement is refused). Any failure is a
+agree on (a country-only agreement is refused, unless the operator opts into the dated
+country label, ``--bracket-dated-country``: ``"Ireland (Sep 16, 2025)"``, level
+``country_dated``). Any failure is a
 :class:`BracketRouteRefusedError`: a bracket that cannot prove a region names none.
 """
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
@@ -35,6 +37,10 @@ from gomoveshift.pipeline.gps_enrichment import region_label
 #: longer prove a county, but a road trip does not leave the country in two days. A gap past
 #: a level's cap names only a broader level the two fixes agree on.
 BRACKET_MAX_GAP_H_BY_LEVEL = {"county": 36.0, "state": 36.0, "states": 36.0, "country": 48.0}
+#: Level of the opt-in ``"<Country> (<Mon> <D>, <YYYY>)"`` label; it is claimed under the
+#: ``country`` cap and never by the ladder walk (it is not a place key).
+COUNTRY_DATED_LEVEL = "country_dated"
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 #: Level of a two-state leg label; it is claimed under the ``state`` cap.
 STATES_LEVEL = "states"
 #: Longest gap that brackets anything at all; past it the bracket is refused.
@@ -44,7 +50,7 @@ BRACKET_TIER_REASON = "bracket_route"
 #: Ladder tier awarded per common-region level: a county agreed by both fixes is the one
 #: corroboration tier 3 asks for; a bare state (or a country, which is broader) is the
 #: ladder's "state only -- bracket route alone" tier 4.
-BRACKET_LEVEL_TIER = {"county": 3, "state": 4, "states": 4, "country": 4}
+BRACKET_LEVEL_TIER = {"county": 3, "state": 4, "states": 4, "country": 4, "country_dated": 4}
 _PLACE_KEYS = ("county", "state", "country")
 _UNRESOLVED = {"", "none", "null", "unknown"}
 _GPX_SUFFIXES = {".gpx"}
@@ -56,7 +62,8 @@ def bracket_record_valid(record) -> bool:
     gap is within that level's cap (:data:`BRACKET_MAX_GAP_H_BY_LEVEL`)."""
     if not isinstance(record, dict) or not str(record.get("label") or "").strip():
         return False
-    cap = BRACKET_MAX_GAP_H_BY_LEVEL.get(str(record.get("level") or ""))
+    level = str(record.get("level") or "")
+    cap = BRACKET_MAX_GAP_H_BY_LEVEL.get("country" if level == COUNTRY_DATED_LEVEL else level)
     try:
         gap = float(record["gap_h"])
     except (KeyError, TypeError, ValueError):
@@ -89,10 +96,11 @@ class BracketRoute:
     after_place: dict
     level: str
     label: str
+    dated_on: str = ""  # ISO recording date of a ``country_dated`` label, else ""
 
     def to_record(self) -> dict:
         """JSON-scalar provenance record (``state.bracket_route``, the sidecar)."""
-        return {
+        record = {
             "label": self.label,
             "level": self.level,
             "gap_h": round(float(self.gap_h), 3),
@@ -101,6 +109,9 @@ class BracketRoute:
             "before_place": dict(self.before_place),
             "after_place": dict(self.after_place),
         }
+        if self.dated_on:
+            record["dated_on"] = self.dated_on
+        return record
 
     @classmethod
     def from_record(cls, rec: dict) -> "BracketRoute":
@@ -115,6 +126,7 @@ class BracketRoute:
             after_place=dict(rec["after_place"]),
             level=str(rec["level"]),
             label=str(rec["label"]),
+            dated_on=str(rec.get("dated_on") or ""),
         )
 
 
@@ -124,7 +136,10 @@ def _slot(place: dict, key: str) -> str:
 
 
 def common_region(
-    before_place: dict, after_place: dict, levels: Iterable[str] = _PLACE_KEYS
+    before_place: dict,
+    after_place: dict,
+    levels: Iterable[str] = _PLACE_KEYS,
+    dated_country: Optional[date] = None,
 ) -> tuple[str, str]:
     """``(level, label)``: the narrowest region in ``levels`` both geocodes agree on.
 
@@ -132,7 +147,10 @@ def common_region(
     country, the same tail the per-LF model uses); state → the state; two different
     states of one country → ``"<before state> to <after state>"`` (level ``states``:
     the leg between the two fixes, 2026-11-13 rec0063 "United States"). Fixes that
-    agree only on the country are refused: a bare country is never a place label.
+    agree only on the country are refused: a bare country is never a place label,
+    unless ``dated_country`` (the drive's recording date, ``--bracket-dated-country``)
+    is given: then the label is ``"<country> (<Mon> <D>, <YYYY>)"``, level
+    ``country_dated``, a country plus a date nobody can call wrong.
     Unresolved slots never match each other. A level left out of ``levels``
     (its gap cap is exceeded) is never claimed.
     """
@@ -156,6 +174,9 @@ def common_region(
         return "state", b["state"]
     if "state" in allowed and same["country"] and b["state"] and a["state"]:
         return STATES_LEVEL, f"{b['state']} to {a['state']}"
+    if "country" in allowed and same["country"] and dated_country is not None:
+        day = f"{_MONTHS[dated_country.month - 1]} {dated_country.day}, {dated_country.year}"
+        return COUNTRY_DATED_LEVEL, f"{b['country']} ({day})"
     if "country" in allowed and same["country"]:
         # A bare country names no place a viewer can check ("Ireland" on a
         # Kerry drive, 2026-12-01). Refuse, so the operator names the county.
@@ -210,6 +231,7 @@ def resolve_bracket_route(
     footage_dates: Iterable = (),
     workdir: Optional[Path] = None,
     max_gap_h_by_level: Optional[dict] = None,
+    dated_country: bool = False,
 ) -> BracketRoute:
     """The bracket route for footage recorded on ``footage_dates`` between the last fix
     of ``before_path`` and the first fix of ``after_path``.
@@ -221,7 +243,8 @@ def resolve_bracket_route(
     :data:`BRACKET_MAX_GAP_H_BY_LEVEL`; a level whose cap the gap exceeds is never
     claimed); a footage date lies outside the bracket (judged on calendar
     days with one day of slack each side, since footage dates are the camera's local day
-    and fix times are UTC); a geocode misses; or there is no common region.
+    and fix times are UTC); a geocode misses; or there is no common region. ``dated_country`` lets a country-only agreement
+    through as ``"<Country> (<Mon> <D>, <YYYY>)"``; that needs exactly one footage date.
     """
     last = bracket_fixes(before_path, workdir)[-1]
     first = bracket_fixes(after_path, workdir)[0]
@@ -255,7 +278,21 @@ def resolve_bracket_route(
                 f"bracket fix {fix.lat:.5f},{fix.lon:.5f} ({fix.source}) did not geocode"
             )
         places.append({k: place.get(k) for k in _PLACE_KEYS})
-    level, label = common_region(places[0], places[1], levels)
+    days = sorted(set(_footage_dates(footage_dates)))
+    one_day = days[0] if dated_country and len(days) == 1 else None
+    try:
+        level, label = common_region(places[0], places[1], levels, one_day)
+    except BracketRouteRefusedError:
+        if dated_country and one_day is None:
+            try:
+                common_region(places[0], places[1], levels, date.min)
+            except BracketRouteRefusedError:
+                raise
+            raise BracketRouteRefusedError(
+                f"--bracket-dated-country needs exactly one footage recording date, got "
+                f"{[str(d) for d in days]}: a single date cannot name a multi-day drive"
+            ) from None
+        raise
     return BracketRoute(
         before=before,
         after=after,
@@ -264,6 +301,7 @@ def resolve_bracket_route(
         after_place=places[1],
         level=level,
         label=label,
+        dated_on=one_day.isoformat() if level == COUNTRY_DATED_LEVEL else "",
     )
 
 
@@ -279,7 +317,10 @@ def recomputed_region(record: Optional[dict]) -> Optional[tuple[str, str]]:
     under (``drive_orchestrator.relabel_bracket_on_resume``)."""
     try:
         levels = _levels_within(float(record["gap_h"]), BRACKET_MAX_GAP_H_BY_LEVEL)
-        return common_region(record["before_place"], record["after_place"], levels)
+        dated = None
+        if record.get("level") == COUNTRY_DATED_LEVEL:
+            dated = datetime.strptime(str(record["dated_on"]), "%Y-%m-%d").date()
+        return common_region(record["before_place"], record["after_place"], levels, dated)
     except (KeyError, TypeError, ValueError, AttributeError, BracketRouteRefusedError):
         return None
 

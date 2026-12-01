@@ -396,7 +396,7 @@ _NO_TOKEN_CATCH = {
     "publishing/photo_run_hooks.py:next_photo_voice_style": "the local theme rotator",
     "publishing/photo_run_hooks.py:photo_upscale_policy": "the local brand media profile",
     "publishing/photo_run_hooks.py:record_photo_theme_usage": "the local theme rotator",
-    "publishing/place_label_gate.py:check": "reads a local plan sidecar",
+    "publishing/place_label_gate.py:_check": "reads a local plan sidecar",
     "publishing/place_label_gate.py:row_place_label_check": "reads a local plan sidecar",
     "publishing/plan_bracket_sync.py:sync_bracket_short_text": "the local text generator",
     "publishing/queue.py:_register_platform_id_best_effort": "local tracking files",

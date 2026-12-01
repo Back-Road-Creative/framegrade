@@ -12,7 +12,7 @@ import sys
 from ..config import get_config
 from .handlers.analysis import cmd_analyze, cmd_find_stops, cmd_process, cmd_scan
 from .handlers.catalog_classify import cmd_catalog_classify
-from .handlers.catalog_fetch import cmd_catalog_fetch
+from .handlers.catalog_fetch import cmd_catalog_fetch, cmd_catalog_retire_title
 from .handlers.catalog_inventory import cmd_catalog_inventory
 from .handlers.cleanup import cmd_cleanup
 from .handlers.clip_claims import cmd_clip_claims
@@ -87,6 +87,7 @@ __all__ = [
     "cmd_catalog_classify",
     "cmd_catalog_inventory",
     "cmd_catalog_fetch",
+    "cmd_catalog_retire_title",
     "cmd_publishing_status",
     "cmd_publish_journal",
     "cmd_clip_claims",
@@ -140,6 +141,7 @@ _COMMAND_MAP = {
     "catalog-classify": cmd_catalog_classify,
     "catalog-inventory": cmd_catalog_inventory,
     "catalog-fetch": cmd_catalog_fetch,
+    "catalog-retire-title": cmd_catalog_retire_title,
     "metrics": cmd_metrics,
     "platform-decline": cmd_platform_decline,
     "post-anomaly": cmd_post_anomaly,

@@ -8,17 +8,24 @@ the generator never imports a platform client (``tests/test_platform_client_boun
 
 from __future__ import annotations
 
+import re
+
 from ..pipeline.location_evidence import _evidence_id
 from .models import ShortPublishRecord
 
 _PLACE_SOURCE = "clip_gps_vote"
+#: A comma outside any parentheses: the split between a region vote's place and its state.
+_OUTER_COMMA = re.compile(r",(?![^()]*\))")
 
 
 def clip_places(record: ShortPublishRecord, segment_id: str) -> list[dict]:
     """The clip's own GPS region votes (``"County, State"``) as place evidence."""
     places = []
     for label in record.sampled_regions:
-        county, _, state = (part.strip() for part in label.partition(","))
+        # a comma inside parentheses is part of the name: the dated country label
+        # "Ireland (Sep 16, 2025)" is one place, not "Ireland (Sep 16" in "2025)"
+        county, state = (_OUTER_COMMA.split(label, maxsplit=1) + [""])[:2]
+        county, state = county.strip(), state.strip()
         if county:
             places.append(
                 {

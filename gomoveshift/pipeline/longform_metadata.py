@@ -325,29 +325,27 @@ def read_published_titles() -> tuple[set[str], str]:
     event ledger :meth:`LongFormMetadataGenerator._batch_sync_stats` fills with
     every channel video's ``data.title``. Blank titles and the standalone word
     ``"test"`` (case-insensitive, word-boundary) are skipped. A single
-    malformed JSON line is skipped, not treated as unreadable.
+    malformed JSON line is skipped, not treated as unreadable. A title whose event
+    carries a ``data.video_id`` that a ``video_gone`` event retired
+    (``gomoveshift catalog-retire-title``) is dropped; events with no video id are not.
     """
     events = DEFAULT_SEO_STORAGE / "gomoveshift" / "events.jsonl"
     if not events.exists():
         return set(), LEDGER_MISSING
-    titles: set[str] = set()
+    titled: list[tuple[str, str]] = []  # (video_id or "", title)
+    gone: set[str] = set()
     try:
-        with open(events, encoding="utf-8") as fh:
-            for raw in fh:
-                raw = raw.strip()
-                if not raw:
-                    continue
-                try:
-                    event = json.loads(raw)
-                except (json.JSONDecodeError, ValueError):
-                    continue
-                if not isinstance(event, dict):
-                    continue
-                data = event.get("data")
-                title = data.get("title", "") if isinstance(data, dict) else ""
-                if not title or _TEST_TITLE_RE.search(title):
-                    continue
-                titles.add(title)
+        for event in _ledger_events(events):
+            data = event.get("data")
+            if not isinstance(data, dict):
+                continue
+            if _is_video_gone(event):
+                gone.add(str(data.get("video_id") or ""))
+                continue
+            title = data.get("title", "")
+            if not title or _TEST_TITLE_RE.search(title):
+                continue
+            titled.append((str(data.get("video_id") or ""), title))
     except (OSError, UnicodeDecodeError) as exc:
         logger.warning(
             "published-titles ledger unreadable at %s (%s) — duplicate-title "
@@ -356,7 +354,87 @@ def read_published_titles() -> tuple[set[str], str]:
             exc,
         )
         return set(), LEDGER_UNREADABLE
-    return titles, LEDGER_OK
+    gone.discard("")
+    return {title for vid, title in titled if vid not in gone}, LEDGER_OK
+
+
+def _ledger_events(events: Path):
+    """Each JSON-object line of the ledger file; a malformed line is skipped."""
+    with open(events, encoding="utf-8") as fh:
+        for raw in fh:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                event = json.loads(raw)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if isinstance(event, dict):
+                yield event
+
+
+def _is_video_gone(event: dict) -> bool:
+    """A ``video_gone`` retirement (see :func:`record_video_gone`)."""
+    data = event.get("data")
+    return "video_gone" in (event.get("type"), data.get("type") if isinstance(data, dict) else None)
+
+
+def retired_video_ids() -> set[str]:
+    """Video ids a ``video_gone`` event retired; a missing or unreadable ledger is empty."""
+    events = DEFAULT_SEO_STORAGE / "gomoveshift" / "events.jsonl"
+    try:
+        return {
+            str(e["data"].get("video_id") or "")
+            for e in _ledger_events(events)
+            if _is_video_gone(e) and isinstance(e.get("data"), dict)
+        } - {""}
+    except (OSError, UnicodeDecodeError):
+        return set()
+
+
+def titles_for_video(video_id: str) -> list[str]:
+    """Every title the ledger holds for ``video_id`` (``data.video_id``), sorted."""
+    events = DEFAULT_SEO_STORAGE / "gomoveshift" / "events.jsonl"
+    if not events.exists():
+        return []
+    return sorted(
+        {
+            str(e["data"]["title"])
+            for e in _ledger_events(events)
+            if isinstance(e.get("data"), dict)
+            and e["data"].get("video_id") == video_id
+            and e["data"].get("title")
+            and not _is_video_gone(e)
+        }
+    )
+
+
+def record_video_gone(video_id: str, titles: list[str], authorized_by: str, checked_at: str) -> str:
+    """Append one ``video_gone`` event for ``video_id`` to the ledger and return its id.
+
+    Written through the Waypost event store so the line carries the checksum the store
+    verifies (a hand-written line would be quarantined as corrupt). The store only accepts
+    its own ``EventType`` values, so the retirement rides ``auto_fix_applied`` (nothing
+    reads that type) and is recognised by ``data.type == "video_gone"``.
+    """
+    from seo_manager.core.events import EventType, SEOEvent
+    from seo_manager.storage.event_store import SEOEventStore
+
+    event = SEOEvent(
+        event_id=f"video_gone_{video_id}_{checked_at}",
+        event_type=EventType.AUTO_FIX_APPLIED,
+        site_id="gomoveshift",
+        content_id=video_id,
+        timestamp=checked_at,
+        data={
+            "type": "video_gone",
+            "video_id": video_id,
+            "titles": list(titles),
+            "authorized_by": authorized_by,
+            "checked_at": checked_at,
+        },
+    )
+    return SEOEventStore(DEFAULT_SEO_STORAGE / "gomoveshift").append_event(event)
 
 
 def load_published_titles() -> set[str]:
@@ -442,9 +520,14 @@ def known_channel_titles() -> set[str]:
     """Every title either source knows is live: the analytics ledger
     (:func:`load_published_titles`) unioned with the live-catalog snapshot
     (original case, stripped). The duplicate-title gates read this so a title
-    only one source has seen still fails. A missing source contributes nothing.
+    only one source has seen still fails. A missing source contributes nothing. A video
+    retired by ``catalog-retire-title`` contributes nothing from either source, so a stale
+    catalog snapshot cannot re-add its title.
     """
-    return load_published_titles() | {title for _vid, title in _live_catalog_titles()}
+    gone = retired_video_ids()
+    return load_published_titles() | {
+        title for vid, title in _live_catalog_titles() if vid not in gone
+    }
 
 
 def refresh_channel_title_ledger(credentials_dir: Optional[Path] = None) -> dict[str, str]:

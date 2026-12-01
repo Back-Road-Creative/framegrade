@@ -581,6 +581,7 @@ def _enrich_per_lf_gps(
             geocode_fn=geocoder.reverse_geocode_detailed,
             footage_dates=getattr(state, "episode_dates", None) or [],
             workdir=_Path(str(_stages)) / "bracket_gpx",
+            dated_country=bool(getattr(state, "bracket_dated_country", None)),
         )
         for _lfs in (lf_plans_by_date or {}).values():
             for _lf in _lfs or []:
@@ -1090,7 +1091,29 @@ def _landmark_base_key(name) -> str:
 
 
 def _settlement_on_clip_trace(dom, pts, places_fn, short_range) -> bool:
-    """True when ``dom.name`` names a town the Short's own clip is at.
+    """True when ``dom.name`` names a town the Short's own clip is at
+    (:func:`settlement_trace_problem` finds none); otherwise logs
+    ``SHORT-PLACE-UNVERIFIED`` and the caller burns the voted county."""
+    problem = settlement_trace_problem(dom, pts, places_fn, rank=getattr(short_range, "rank", "?"))
+    if problem is None:
+        return True
+    logger.warning(
+        "SHORT-PLACE-UNVERIFIED: rank %s %r — %s; burning the county %r instead",
+        getattr(short_range, "rank", "?"),
+        dom.name,
+        problem,
+        dom.county,
+    )
+    return False
+
+
+def settlement_trace_problem(dom, pts, places_fn, *, rank="?") -> Optional[str]:
+    """Why ``dom.name`` does not name a town the Short's own clip is at, ``None``
+    when it does. ``dom`` needs ``name``, ``county`` and ``state``.
+
+    The render runs this before it burns a town (``_settlement_on_clip_trace``) and
+    the queue drain runs it again before an upload
+    (``publishing.place_label_gate``), so one rule decides both.
 
     ``places_fn(query)`` returns search hits for ``"<name>, <county>, <state>"``,
     either ``(name, lat, lon)`` (kind unknown, treated as a town) or
@@ -1104,14 +1127,12 @@ def _settlement_on_clip_trace(dom, pts, places_fn, short_range) -> bool:
       ``LANDMARK_NAMESAKE_KM``) is one the clip does not reach, because viewers
       read the label as that landmark.
 
-    No timed fixes, a failing geocoder or no hits: unverified (fail closed), and
-    the caller burns the voted county.
+    No timed fixes, a failing geocoder or no hits: unverified (fail closed).
     """
     from . import gps_quality as gq
     from .forward_geocode import LANDMARK_CLASSES, TOWN_KINDS
     from .validation.content_gates import _place_name_key
 
-    rank = getattr(short_range, "rank", "?")
     scope = ", ".join(s for s in (dom.county, dom.state) if s)
     query = f"{dom.name}, {scope}" if scope else dom.name
     window = gq.trace_time_window(pts)
@@ -1145,27 +1166,20 @@ def _settlement_on_clip_trace(dom, pts, places_fn, short_range) -> bool:
                 ):
                     landmark_miss = (name, d)
     if town_km is not None and town_km <= SHORT_PLACE_KM and landmark_miss is None:
-        return True
+        return None
     if failed:
-        reason = "geocoder failed"
-    elif landmark_miss is not None and town_km is not None and town_km <= SHORT_PLACE_KM:
-        reason = (
+        return "geocoder failed"
+    if window is None:
+        return "the clip has fewer than two timed GPS fixes"
+    if landmark_miss is not None and town_km is not None and town_km <= SHORT_PLACE_KM:
+        return (
             f"the name is also {landmark_miss[0]!r}, {landmark_miss[1]:.2f} km away, "
             "which the clip does not reach"
         )
-    else:
-        reason = (
-            f"no town of that name within {SHORT_PLACE_KM:g} km of the clip's GPS "
-            f"(nearest: {'none' if town_km is None else f'{town_km:.2f} km'})"
-        )
-    logger.warning(
-        "SHORT-PLACE-UNVERIFIED: rank %s %r — %s; burning the county %r instead",
-        rank,
-        dom.name,
-        reason,
-        dom.county,
+    return (
+        f"no town of that name within {SHORT_PLACE_KM:g} km of the clip's GPS "
+        f"(nearest: {'none' if town_km is None else f'{town_km:.2f} km'})"
     )
-    return False
 
 
 def _assert_per_lf_locations_resolvable(

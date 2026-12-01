@@ -13,6 +13,7 @@ gate hold a pair for a video that still exists.
 from __future__ import annotations
 
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -48,6 +49,37 @@ def cmd_catalog_fetch(args, config) -> int:
         print(f"gate snapshot -> {snapshot}")
     else:
         print("gate snapshot not updated: only a --known-ids-from-queue pass refreshes it")
+    return 0
+
+
+def cmd_catalog_retire_title(args, config) -> int:
+    """Retire the ledger titles of a video YouTube proves gone: the id was asked about by
+    id (``checked_ids``) and not returned (``videos``). Dry run unless ``--apply``."""
+    from ...pipeline import longform_metadata as lm
+
+    vid = args.video_id.strip()
+    catalog = fetch_catalog(_build_readonly_youtube_service(), [vid], known_ids=[vid])
+    if vid not in set(catalog.get("checked_ids") or []):
+        print(
+            f"refused: {vid} was not checked by id, so its absence proves nothing", file=sys.stderr
+        )
+        return 2
+    if vid in (catalog.get("videos") or {}):
+        print(f"refused: {vid} is still live on YouTube; nothing to retire", file=sys.stderr)
+        return 2
+    titles = lm.titles_for_video(vid)
+    checked_at = _utcnow().isoformat()
+    print(
+        f"{vid} is gone (checked by id, not returned). Would retire {len(titles)} "
+        f"title(s): {titles} (authorized by {args.authorized_by!r})"
+        if not args.apply
+        else f"{vid} is gone. Retiring {len(titles)} title(s): {titles}"
+    )
+    if not args.apply:
+        print("dry run: nothing recorded; re-run with --apply")
+        return 0
+    lm.record_video_gone(vid, titles, args.authorized_by, checked_at)
+    print("recorded one video_gone event")
     return 0
 
 
