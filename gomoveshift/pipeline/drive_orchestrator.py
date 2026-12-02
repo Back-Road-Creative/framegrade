@@ -683,6 +683,82 @@ def reburn_finals_of_an_old_label(
     )
 
 
+def reburn_days_of_changed_short_county(
+    state,
+    resumed_phases: list[str],
+    stages_completed: list[str],
+    *,
+    output_base,
+    stages_dir,
+) -> list[str]:
+    """Send a day back to the Shorts burn when ``--short-county`` changed since it burned.
+
+    ``--short-county DATE:RANK`` only acts while ``run_day_pipeline`` renders the
+    Shorts, and a checkpointed ``phase_bc_day_first`` never reaches it: a resume
+    that adds a short to the list re-ran only phase_d and kept the old burned text
+    (2026-12-02, Galley Head Short 6 still "Owenahincha" after two resumes). The
+    staged ``shorts_ost_audit_<date>.json`` records, per short, whether the list
+    named it when it burned (``county_only``). A short the saved list names whose
+    entry says otherwise, or the reverse, marks only its day in ``reburn_days`` and
+    drops that day's ``per_day_completed`` record, so phase_bc runs that day again;
+    the long-forms and every other Short are reused by their burned-text
+    fingerprints. A day with no sidecar, or a rank it does not list, gives no
+    verdict. Returns ``resumed_phases``.
+    """
+    wanted: dict[str, set[int]] = {}
+    for item in getattr(state, "short_county", None) or ():
+        date, _, rank = str(item).partition(":")
+        if date and rank.strip().isdigit():
+            wanted.setdefault(date, set()).add(int(rank))
+    changed: dict[str, list[int]] = {}
+    seen: set[Path] = set()
+    for base in (Path(stages_dir), Path(output_base), Path(output_base) / "_stages"):
+        for path in sorted(base.glob("shorts_ost_audit_*.json")):
+            if path.resolve() in seen:
+                continue
+            seen.add(path.resolve())
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                date = str(payload["date"])
+                entries = payload["shorts"]
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            for entry in entries if isinstance(entries, list) else []:
+                if not isinstance(entry, dict):
+                    continue
+                try:
+                    rank = int(entry.get("rank"))
+                except (TypeError, ValueError):
+                    continue
+                if (rank in wanted.get(date, ())) != (entry.get("county_only") is True):
+                    changed.setdefault(date, []).append(rank)
+    if not changed:
+        return resumed_phases
+    reburn = dict(getattr(state, "reburn_days", None) or {})
+    per_day = dict(getattr(state, "per_day_completed", None) or {})
+    for date in sorted(changed):
+        ranks = sorted(set(changed[date]))
+        logger.warning(
+            "SHORT-COUNTY-CHANGED: day %s Short(s) %s were burned under another "
+            "--short-county list -- burning that day's Shorts again (long-forms and "
+            "unchanged Shorts are reused) and re-running %s.",
+            date,
+            ", ".join(str(r) for r in ranks),
+            ", ".join(_PLACELESS_RELABEL_REBUILT_PHASES),
+        )
+        reburn.setdefault(date, "--short-county changed on resume")
+        per_day.pop(date, None)
+    state.reburn_days = reburn
+    state.per_day_completed = per_day
+    drop = set(_PLACELESS_RELABEL_REBUILT_PHASES)
+    resumed_phases = [p for p in resumed_phases if p not in drop]
+    stages_completed[:] = [p for p in stages_completed if p not in drop]
+    state.phases_completed = [
+        p for p in (getattr(state, "phases_completed", None) or []) if p not in drop
+    ]
+    return resumed_phases
+
+
 def restamp_unmeasured_place_source_on_resume(state, *, output_base, stages_dir) -> int:
     """Re-stamp a staged shorts sidecar's ``place_source`` from the drive's evidence.
 
@@ -1448,6 +1524,14 @@ class DrivePipelineOrchestrator:
             )
             # A drive relabelled by an earlier run whose finals were never burned again.
             resumed_phases = reburn_finals_of_an_old_label(
+                state,
+                resumed_phases,
+                stages_completed,
+                output_base=output_base,
+                stages_dir=stages_dir,
+            )
+            # A --short-county list that changed since the Shorts burned.
+            resumed_phases = reburn_days_of_changed_short_county(
                 state,
                 resumed_phases,
                 stages_completed,
