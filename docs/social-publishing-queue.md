@@ -995,7 +995,8 @@ Facebook, Instagram and YouTube. The hourly dispatch cron runs it just before `d
 The request is a JSON file in one private Drive folder: `{"schema": "gms.day_reel_request/v1",
 "video_file_id": "<Drive id>", "caption": "<verbatim on both platforms>", "recording_date":
 "YYYY-MM-DD", "platforms": ["facebook", "instagram"]}`, plus an optional `"at"` with a UTC offset
-(default: due now), and an optional `"title_card"`. Unknown fields or bad values refuse it.
+(default: due now), an optional `"title_card"` and an optional `"place"`. Unknown fields or bad
+values refuse it.
 
 **Two inboxes, same rules.** Requests come from the Drive folder (when signed in) and from a
 local inbox, `<gms_data_home>/day_reels/inbox/`, read first. `journal-day --apply --reel-video
@@ -1007,6 +1008,14 @@ on this machine posts without Drive and without hand scheduling. Local request n
 **Title card.** Every day reel opens with a 3 s card: three bands of the Irish flag and `Day N`
 (from the journal link), burned with the site name. `"title_card": "Day 15 Recap"` changes the
 words (one line, at most 40 characters); `false` turns it off.
+
+**Place line.** `"place": "County Donegal"` burns that place bottom left for the whole reel,
+beside the site name (one line, at most 40 characters), and records it in the render evidence.
+It must name what the clip shows; no request place, no line.
+
+**First comment.** On Facebook and YouTube the first comment is `Day N in full: <journal day
+link>` when the link names a day (`#day-N`); a link without a day anchor is posted bare.
+Instagram gets no comment (links there are not clickable).
 
 **Privacy is the night private-video blur pass, never self-attested.** If any required class is
 not `verified` by `attestable_privacy_classes(blur=True)`, the request is held for the next hour

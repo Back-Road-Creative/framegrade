@@ -70,6 +70,7 @@ _FIELDS = {
     "at",
     "journal_url",
     "title_card",
+    "place",
 }
 _JOURNAL_URL = re.compile(r"https://(?:www\.)?gomoveshift\.com/[^\s<>\"]{0,300}")
 _HASHTAG = re.compile(r"#(\w+)")
@@ -104,6 +105,8 @@ class DayReelRequest:
     journal_url: Optional[str] = None
     #: The opening title card's words; None for the default ("Day N"), "" for none.
     title_card: Optional[str] = None
+    #: The place the reel shows, burned on screen for the whole reel; "" for none.
+    place: str = ""
 
 
 @dataclass(frozen=True)
@@ -175,6 +178,16 @@ def parse_request(name: str, text: str) -> DayReelRequest:
     ):
         raise ValueError(f"{name}: journal_url must be an https://gomoveshift.com/ page")
 
+    place = doc.get("place")
+    if place is not None and (
+        not isinstance(place, str)
+        or not place.strip()
+        or len(place) > MAX_TITLE_CARD_CHARS
+        or "\n" in place
+    ):
+        raise ValueError(
+            f"{name}: place must be one line of at most {MAX_TITLE_CARD_CHARS} characters"
+        )
     title_card = doc.get("title_card")
     if title_card is False:
         title_card = ""
@@ -198,6 +211,7 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         at=at,
         journal_url=journal_url,
         title_card=title_card.strip() if title_card else title_card,
+        place=place.strip() if place else "",
     )
 
 
@@ -344,7 +358,10 @@ def journal_first_comment(platforms, journal_url: str) -> dict:
     """The day reel's first comments: the journal day link, on each routed
     platform in :data:`JOURNAL_COMMENT_PLATFORMS`. The queue's comment step
     posts them, so no comment is ever posted by hand."""
-    return {p: journal_url.strip() for p in platforms if p in JOURNAL_COMMENT_PLATFORMS}
+    link = journal_url.strip()
+    match = _DAY_ANCHOR.search(link)
+    text = f"Day {match[1]} in full: {link}" if match else link
+    return {p: text for p in platforms if p in JOURNAL_COMMENT_PLATFORMS}
 
 
 def _short_platforms(request: DayReelRequest, media) -> Tuple[Tuple[str, ...], str]:
@@ -625,6 +642,9 @@ _TRICOLOUR = ("0x169B62", "white", "0xFF883E")  # green, white, orange
 _FLAG_BAND_W = 0.08  # each band, as a fraction of the frame width (flag 2:1)
 _FLAG_TOP = 0.26  # flag's top edge, as a fraction of the frame height
 _TITLE_FONT_SIZE = 0.085
+#: The place line (a request's ``"place"``): bottom left, opposite the site.
+_PLACE_FONT_SIZE = 0.045
+_PLACE_LEFT_MARGIN = 0.06
 _DAY_ANCHOR = re.compile(r"#day-([1-9][0-9]{0,2})$")
 
 
@@ -662,21 +682,41 @@ def title_card_filter(title: str) -> str:
     return ",".join(parts)
 
 
-def site_text_filter(title: str = "") -> str:
+def place_filter(place: str) -> str:
+    """The drawtext filter that burns the request's ``place`` for the whole reel:
+    bottom left, on the site line's baseline band (clear of the caption and
+    progress bar), a little larger than the site and fully opaque."""
+    return (
+        f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(place)}'"
+        f":fontsize='min(w,h)*{_PLACE_FONT_SIZE}':fontcolor=white"
+        ":borderw=3:bordercolor=black@0.7:shadowcolor=black@0.5:shadowx=2:shadowy=2"
+        f":x='w*{_PLACE_LEFT_MARGIN}':y='h-text_h-h*{_SITE_BOTTOM_MARGIN:.4f}'"
+    )
+
+
+def site_text_filter(title: str = "", place: str = "") -> str:
     """The drawtext filter that burns :data:`SITE_TEXT` for the whole reel:
     semi-transparent white with a dark edge, so it reads on sky and on grass.
-    With a ``title``, the opening title card (:func:`title_card_filter`) first."""
+    With a ``title``, the opening title card (:func:`title_card_filter`) first;
+    with a ``place``, its line (:func:`place_filter`) before the site."""
     site = (
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(SITE_TEXT)}'"
         f":fontsize='min(w,h)*{_SITE_FONT_SIZE}':fontcolor=white@0.85"
         ":borderw=2:bordercolor=black@0.6:shadowcolor=black@0.5:shadowx=2:shadowy=2"
         f":x='w-text_w-w*{_SITE_RIGHT_MARGIN}':y='h-text_h-h*{_SITE_BOTTOM_MARGIN:.4f}'"
     )
-    return f"{title_card_filter(title)},{site}" if title else site
+    parts = [title_card_filter(title)] if title else []
+    if place:
+        parts.append(place_filter(place))
+    return ",".join([*parts, site])
 
 
 def burn_site_text(
-    source: Path, output: Path, title: str = "", audio_filter: Optional[str] = None
+    source: Path,
+    output: Path,
+    title: str = "",
+    audio_filter: Optional[str] = None,
+    place: str = "",
 ) -> Path:
     """Re-encode ``source`` with the site (and the title card, given a
     ``title``) burned in and all metadata stripped again. The sound is copied,
@@ -684,7 +724,7 @@ def burn_site_text(
     is given. Raises ``RuntimeError`` when ffmpeg fails, with nothing left at
     ``output``."""
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(source)]
-    cmd += ["-vf", site_text_filter(title), "-map", "0:v:0", "-map", "0:a?"]
+    cmd += ["-vf", site_text_filter(title, place), "-map", "0:v:0", "-map", "0:a?"]
     if audio_filter:
         cmd += ["-af", audio_filter, "-c:a", "aac", "-b:a", REEL_AUDIO_BITRATE, "-ar", "48000"]
     else:
@@ -698,7 +738,9 @@ def burn_site_text(
     return Path(output)
 
 
-def _default_renderer(source: Path, output: Path, mask: Path, title: str = "") -> dict:
+def _default_renderer(
+    source: Path, output: Path, mask: Path, title: str = "", place: str = ""
+) -> dict:
     """The privacy render, then the site (and the title card) burned over it, so
     every route that renders a day reel -- the Drive requests and any direct
     enqueue -- gets them. The same encode checks and fixes the sound
@@ -712,10 +754,17 @@ def _default_renderer(source: Path, output: Path, mask: Path, title: str = "") -
     try:
         evidence = _render_private_video(source, blurred, mask)
         audio = plan_reel_audio(blurred)
-        burn_site_text(blurred, output, title, audio.audio_filter)
+        burn_site_text(blurred, output, title, audio.audio_filter, place=place)
     finally:
         blurred.unlink(missing_ok=True)
-    return {**evidence, "site_text": SITE_TEXT, "title_card": title, "audio": audio.evidence()}
+    shown = {"place": place} if place else {}
+    return {
+        **evidence,
+        "site_text": SITE_TEXT,
+        "title_card": title,
+        **shown,
+        "audio": audio.evidence(),
+    }
 
 
 def audio_note(evidence: dict) -> str:
@@ -994,7 +1043,10 @@ def _process_one(
         except DriveReadError as exc:
             return Outcome(request.name, "held", str(exc))
         try:
-            evidence = renderer(source, output, mask, title=title_card_text(request, link))
+            shown = {"title": title_card_text(request, link)}
+            if request.place:
+                shown["place"] = request.place
+            evidence = renderer(source, output, mask, **shown)
         except Exception as exc:  # any failed privacy pass refuses; nothing is queued
             return _refuse(ledger, request, f"privacy render failed: {exc}")
     finally:

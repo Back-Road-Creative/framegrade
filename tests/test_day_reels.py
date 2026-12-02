@@ -795,7 +795,19 @@ def test_every_day_reel_gets_its_journal_day_as_the_first_comment(tmp_path):
     finally:
         conn.close()
     # Instagram links are not clickable, so it gets no comment.
-    assert got == {"facebook": DAY_10, "instagram": None, "youtube": DAY_10}
+    said = "Day 10 in full: " + DAY_10
+    assert got == {"facebook": said, "instagram": None, "youtube": said}
+
+
+def test_the_first_comment_names_the_day_and_a_link_without_one_stays_bare():
+    # Owner's wording (2026-12-02): "Day 17 in full: <journal day link>".
+    day_17 = "https://gomoveshift.com/journeys/ireland-2026-11/#day-17"
+    assert day_reels.journal_first_comment(("facebook", "instagram", "youtube"), day_17) == {
+        "facebook": "Day 17 in full: " + day_17,
+        "youtube": "Day 17 in full: " + day_17,
+    }
+    page = "https://gomoveshift.com/journeys/ireland-2026-11/"
+    assert day_reels.journal_first_comment(("facebook",), page) == {"facebook": page}
 
 
 _AUDIO_PLAN = reel_audio.AudioPlan(
@@ -980,6 +992,65 @@ def test_title_card_filter_renders_with_ffmpeg(tmp_path, monkeypatch):
     assert out.stat().st_size > 0
 
 
+# --- the place shown on screen ------------------------------------------------
+
+
+def _placed(tmp_path, **over):
+    seen = []
+
+    def render(source, output, mask, title="", **kw):
+        seen.append(kw.get("place", ""))
+        output.write_bytes(b"blurred reel")
+        return {"masked_frames": 12}
+
+    _run(tmp_path, FakeDrive({"day10.json": _request(**over)}), renderer=render)
+    return seen
+
+
+def test_a_request_can_name_the_place_its_reel_shows(tmp_path):
+    assert _placed(tmp_path / "a", place="County Donegal") == ["County Donegal"]
+    assert _placed(tmp_path / "b") == [""], "no place line unless the request names one"
+
+
+@pytest.mark.parametrize("bad", ["", "  ", "x" * 41, "two\nlines", 3, True, False])
+def test_a_bad_place_is_refused(bad):
+    with pytest.raises(ValueError, match="place"):
+        day_reels.parse_request("r.json", _request(place=bad))
+
+
+def test_place_filter_shows_the_place_for_the_whole_reel_beside_the_site():
+    vf = day_reels.site_text_filter("Day 17 Recap", place="County Donegal")
+    place = [f for f in vf.split(",drawtext=") if "County Donegal" in f]
+    assert len(place) == 1 and "enable=" not in place[0], "shown the whole reel"
+    assert vf.endswith(day_reels.site_text_filter()), "the site still runs the whole reel"
+    assert vf.startswith(day_reels.title_card_filter("Day 17 Recap"))
+    assert "County Donegal" not in day_reels.site_text_filter("Day 17 Recap")
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+def test_place_filter_renders_with_ffmpeg(tmp_path, monkeypatch):
+    monkeypatch.setattr(subprocess, "run", _REAL_RUN)
+    src, out = tmp_path / "in.mp4", tmp_path / "out.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=gray:s=360x640:d=4",
+            "-pix_fmt",
+            "yuv420p",
+            str(src),
+        ],
+        check=True,
+    )
+    day_reels.burn_site_text(src, out, "Day 17 Recap", place="County Donegal")
+    assert out.stat().st_size > 0
+
+
 # --- reels left on this machine -----------------------------------------------
 
 
@@ -1012,7 +1083,8 @@ def test_a_local_reel_is_queued_to_all_three_with_the_day_link(tmp_path, _fake_f
     assert outcomes[0].name == "local:ireland-2026-11-day10.json"
     assert copied == [b"local reel bytes"]
     assert [r[0] for r in _rows(tmp_path)] == ["facebook", "instagram", "youtube"]
-    assert _record(tmp_path)["first_comment_by_platform"] == {"facebook": DAY_10, "youtube": DAY_10}
+    said = "Day 10 in full: " + DAY_10
+    assert _record(tmp_path)["first_comment_by_platform"] == {"facebook": said, "youtube": said}
     again, _ = _run(tmp_path, day_reels.LocalInbox(inbox))
     assert [o.state for o in again] == ["done"]
 
