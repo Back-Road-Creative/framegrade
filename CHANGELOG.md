@@ -7,6 +7,14 @@ All notable changes to this project are recorded here. The format follows
 
 ## [0.3.207] - 2026-12-02
 
+### Added
+
+- A day-reel request can name the place its reel shows (`"place"`, one line of at most 40 characters). It is burned for the whole reel one line above the site line, sharing its right edge (a long name is drawn smaller to fit), and recorded in the render evidence. No place line unless the request names one.
+
+### Changed
+
+- A day reel's first comment on Facebook and YouTube now reads "Day N in full: <journal day link>" when the link names a day; a link without a day anchor stays bare.
+
 ### Fixed
 
 - A long-form title dated to tell it from another drive's video of the same place no longer fails its own final-text review on the month word. The reviewed title is the assembled one, where the date sits before " in 4K" (and before any "(Part k of K)"), so the 0.3.203 check for a title that ends in the date never matched: Old Head Courtmacsherry, "County Cork, Ireland (Sep 19, 2025) in 4K", still refused `name_unbacked:title:sep` on 0.3.206. Another day's month still refuses.
