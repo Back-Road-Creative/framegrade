@@ -701,9 +701,9 @@ def reburn_days_of_changed_short_county(
     named it when it burned (``county_only``). A short the saved list names whose
     entry says otherwise, or the reverse, marks only its day in ``reburn_days`` and
     drops that day's ``per_day_completed`` record, so phase_bc runs that day again;
-    the long-forms and every other Short are reused by their burned-text
-    fingerprints. A day with no sidecar, or a rank it does not list, gives no
-    verdict. Returns ``resumed_phases``.
+    the long-forms are reused by their burned-text fingerprints and the Shorts burn
+    the same clips again (``keep_burned_short_windows_for_reburn``). A day with no
+    sidecar, or a rank it does not list, gives no verdict. Returns ``resumed_phases``.
     """
     wanted: dict[str, set[int]] = {}
     for item in getattr(state, "short_county", None) or ():
@@ -740,8 +740,8 @@ def reburn_days_of_changed_short_county(
         ranks = sorted(set(changed[date]))
         logger.warning(
             "SHORT-COUNTY-CHANGED: day %s Short(s) %s were burned under another "
-            "--short-county list -- burning that day's Shorts again (long-forms and "
-            "unchanged Shorts are reused) and re-running %s.",
+            "--short-county list -- burning that day's Shorts again on the same clips "
+            "(long-forms are reused) and re-running %s.",
             date,
             ", ".join(str(r) for r in ranks),
             ", ".join(_PLACELESS_RELABEL_REBUILT_PHASES),
@@ -757,6 +757,76 @@ def reburn_days_of_changed_short_county(
         p for p in (getattr(state, "phases_completed", None) or []) if p not in drop
     ]
     return resumed_phases
+
+
+def keep_burned_short_windows_for_reburn(state, *, output_base, stages_dir) -> int:
+    """Record the Short clips each re-burn day burned, so its re-burn keeps them.
+
+    A day in ``reburn_days`` runs ``run_day_pipeline`` again only to change burned
+    text, but the Shorts step planned the day afresh under the CURRENT settings and
+    deleted every staged Short first: Galley Head 2025-09-20, re-burned for one
+    ``--short-county`` change, went from the 14 approved Shorts to 2 (2026-12-02,
+    the one-Short-per-drive brand cap added after it burned). The staged
+    ``shorts_ost_audit_<date>.json`` lists each burned Short's window; this copies
+    them into ``state.reburn_short_windows`` before the day re-runs (the re-run
+    rewrites that sidecar, the state keeps the copy across a crash), and
+    ``run_day_pipeline`` burns those windows again. A day already recorded, or with
+    no usable sidecar, is left as is. Returns the days recorded.
+    """
+    marked = getattr(state, "reburn_days", None) or {}
+    kept = dict(getattr(state, "reburn_short_windows", None) or {})
+    wanted = {str(d) for d in marked if d not in kept}
+    if not wanted:
+        return 0
+    found: dict[str, list[dict]] = {}
+    seen: set[Path] = set()
+    for base in (Path(stages_dir), Path(output_base), Path(output_base) / "_stages"):
+        for path in sorted(base.glob("shorts_ost_audit_*.json")):
+            if path.resolve() in seen:
+                continue
+            seen.add(path.resolve())
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                date = str(payload["date"])
+                entries = payload["shorts"]
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if date not in wanted or date in found or not isinstance(entries, list):
+                continue
+            windows: list[dict] = []
+            for entry in entries:
+                try:
+                    rank = int(entry["rank"])
+                    start = float(entry["start_sec"])
+                    end = float(entry["end_sec"])
+                except (KeyError, TypeError, ValueError):
+                    windows = []
+                    break
+                if rank < 1 or end <= start:
+                    windows = []
+                    break
+                windows.append(
+                    {
+                        "rank": rank,
+                        "start_sec": start,
+                        "end_sec": end,
+                        "parent_lf_index": entry.get("parent_lf_index"),
+                    }
+                )
+            if windows and len({w["rank"] for w in windows}) == len(windows):
+                found[date] = sorted(windows, key=lambda w: w["rank"])
+    for date in sorted(found):
+        logger.info(
+            "REBURN-KEEPS-SHORTS: day %s re-burns its %d burned Short clip(s) (ranks %s) "
+            "instead of planning new ones.",
+            date,
+            len(found[date]),
+            ", ".join(str(w["rank"]) for w in found[date]),
+        )
+        kept[date] = found[date]
+    if found:
+        state.reburn_short_windows = kept
+    return len(found)
 
 
 def restamp_unmeasured_place_source_on_resume(state, *, output_base, stages_dir) -> int:
@@ -1537,6 +1607,10 @@ class DrivePipelineOrchestrator:
                 stages_completed,
                 output_base=output_base,
                 stages_dir=stages_dir,
+            )
+            # Every day sent back to the burn keeps the Short clips it burned.
+            keep_burned_short_windows_for_reburn(
+                state, output_base=output_base, stages_dir=stages_dir
             )
             # A staged shorts sidecar takes the place source its evidence proves now.
             restamp_unmeasured_place_source_on_resume(
