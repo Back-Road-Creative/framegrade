@@ -24,8 +24,10 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt --day 12 \
 `--ai` picks the one call (default `claude-cli`):
 
 - `none`: no model. The notes go in as written, the missing unit is
-  added after each measurement (`2 km` becomes `2 km (about 1.2 miles)`), and the
-  best photos are spread through the paragraphs in time order. Use `--place`,
+  added after each measurement (`2 km` becomes `2 km (about 1.2 miles)`). A
+  `[photo N]` line puts the Nth candidate photo (in time order) with the words
+  that follow it, and only marked photos are used; with no such lines, the best
+  photos are spread through the paragraphs in time order. Use `--place`,
   `--county` and `--area` for the captions.
 - `claude-cli`: one `claude -p --model haiku` call on the machine's own Claude
   plan, with the photos as one labelled contact sheet. No API account.

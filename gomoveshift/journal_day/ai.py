@@ -263,8 +263,34 @@ def via_cli(notes, candidates, facts="", hints=None, run=subprocess.run, claude=
     return _draft_from(json.loads(text[start : end + 1]), candidates, "claude-cli", usage)
 
 
+_MARKER = re.compile(r"^\[photo\s+(\d+)\]$", re.IGNORECASE)
+
+
+def _placed_by_markers(paras, in_time):
+    """Honour ``[photo N]`` lines in the notes: photo N is the Nth candidate in
+    time order, placed in the paragraph whose words follow it. Returns the
+    paragraphs and whether any marker named a photo; numbers past the last
+    candidate, repeats and anything beyond MAX_PHOTOS are dropped."""
+    out, used = [], []
+    for para in paras:
+        ids, words = [], []
+        for line in para.split("\n"):
+            m = _MARKER.match(line.strip())
+            if not m:
+                words.append(line)
+                continue
+            n = int(m.group(1))
+            if 1 <= n <= len(in_time) and in_time[n - 1].id not in used and len(used) < MAX_PHOTOS:
+                used.append(in_time[n - 1].id)
+                ids.append(in_time[n - 1].id)
+        out.append({"text": "\n".join(words).strip(), "photos": ids})
+    out = [o for o in out if o["text"] or o["photos"]] or [{"text": "", "photos": []}]
+    return out, bool(used)
+
+
 def without_ai(notes, candidates, hints=None) -> Draft:
-    """Zero tokens: the notes as written, the best photos spread in time order."""
+    """Zero tokens: the notes as written. Photos go where the notes' ``[photo N]``
+    lines put them; with no such lines, the best photos are spread in time order."""
     from .checks import add_units
 
     hints = hints or {}
@@ -273,13 +299,16 @@ def without_ai(notes, candidates, hints=None) -> Draft:
     if lines and lines[0].startswith("#"):
         heading = lines.pop(0).lstrip("#").strip()
     paras = [p.strip() for p in "\n".join(lines).split("\n\n") if p.strip()]
-    picks = sorted(
-        sorted(candidates, key=lambda p: -p.score)[:MAX_PHOTOS],
-        key=lambda p: (p.taken is None, p.taken, p.id),
-    )
-    out = [{"text": t, "photos": []} for t in paras] or [{"text": "", "photos": []}]
-    for i, p in enumerate(picks):
-        out[min(len(out) - 1, i * len(out) // max(1, len(picks)))]["photos"].append(p.id)
+    in_time = sorted(candidates, key=lambda p: (p.taken is None, p.taken, p.id))
+    out, marked = _placed_by_markers(paras, in_time)
+    if not marked:
+        best = {p.id for p in sorted(candidates, key=lambda p: -p.score)[:MAX_PHOTOS]}
+        picks = [p for p in in_time if p.id in best]
+        texts = [o["text"] for o in out if o["text"]]
+        out = [{"text": t, "photos": []} for t in texts] or [{"text": "", "photos": []}]
+        for i, p in enumerate(picks):
+            out[min(len(out) - 1, i * len(out) // max(1, len(picks)))]["photos"].append(p.id)
+    paras = [o["text"] for o in out if o["text"]]
     first = ""
     for sentence in re.split(r"(?<=[.!?])\s+", paras[0] if paras else ""):
         if first and len(first) + len(sentence) > 280:
