@@ -209,6 +209,31 @@ class TestBuild:
         policy = final_text_context(state, 1, _plan_lf(), {"title": title})["text_policy"]
         assert "Jan" in policy.filler_words
 
+    @pytest.mark.parametrize("part", ["", " (Part 1 of 2)"])
+    def test_own_drive_date_before_the_assembled_4k_tail_agrees(self, part):
+        # The reviewed title is the ASSEMBLED one: the date sits before " in 4K"
+        # (and before a part suffix), so "ends in the suffix" never held. Old Head
+        # Courtmacsherry, 2026-12-02: "County Cork, Ireland (Sep 19, 2025) in 4K"
+        # still refused name_unbacked:title:sep on 0.3.206.
+        from gomoveshift.pipeline.final_text_record import final_text_context
+        from gomoveshift.pipeline.longform_metadata import assemble_final_title
+
+        title = assemble_final_title(OST + " (Jan 2, 2026)" + part)
+        assert title == OST + " (Jan 2, 2026) in 4K" + part
+        state = _state()
+        review = _metadata(state, title=title)["final_text_review"]
+        assert review["verdict"] == "agree", review
+        policy = final_text_context(state, 1, _plan_lf(), {"title": title})["text_policy"]
+        assert "Jan" in policy.filler_words
+
+    def test_another_days_month_before_the_4k_tail_still_refuses(self):
+        from gomoveshift.pipeline.longform_metadata import assemble_final_title
+
+        title = assemble_final_title(OST + " (Feb 2, 2026)")
+        review = _metadata(_state(), title=title)["final_text_review"]
+        assert review["verdict"] != "agree"
+        assert "name_unbacked:title:feb" in review["reasons"], review["reasons"]
+
     @pytest.mark.parametrize(
         ("suffix", "word"),
         [
