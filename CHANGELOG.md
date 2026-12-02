@@ -5,6 +5,15 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.205] - 2026-12-02
+
+### Fixed
+
+- `queue attest-bracket-place --apply` refused with `[Errno 1] Operation not permitted` on
+  the output drive and wrote nothing. That drive is a drvfs mount where every file shows the
+  pipeline user as owner, and the `.pre-attest` backup used `copy2`, which also copies the
+  file's mode and times, which only the owner may do. The backup now copies the contents only.
+
 ## [0.3.204] - 2026-12-02
 
 ### Fixed
@@ -2274,7 +2283,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.204...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.205...HEAD
+[0.3.205]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.204...v0.3.205
 [0.3.204]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.203...v0.3.204
 [0.3.203]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.202...v0.3.203
 [0.3.202]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.201...v0.3.202
