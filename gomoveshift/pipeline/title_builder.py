@@ -1878,8 +1878,7 @@ def append_full_drive_part_suffix(
     return f"{base}{suffix}"
 
 
-#: The month words ``_cross_drive_dated`` writes (``%b``, English); the final-text
-#: review takes them as filler, since the date suffix names no place.
+#: The month words of the drive-date suffix (English, whatever the locale).
 DRIVE_DATE_MONTHS = (
     "Jan",
     "Feb",
@@ -1901,6 +1900,17 @@ _DRIVE_DATE_SUFFIX_RE = re.compile(
 )
 
 
+def drive_date_suffix(recording_date) -> Optional[str]:
+    """`` (Mon D, YYYY)`` for ``recording_date`` (ISO, date first), else ``None``."""
+    import datetime as _dt
+
+    try:
+        day = _dt.date.fromisoformat(str(recording_date or "").strip()[:10])
+    except ValueError:
+        return None
+    return f" ({DRIVE_DATE_MONTHS[day.month - 1]} {day.day}, {day.year})"
+
+
 def strip_drive_date(label: str) -> str:
     """``label`` without the drive-date suffix ``_cross_drive_dated`` adds; else unchanged."""
     return _DRIVE_DATE_SUFFIX_RE.sub("", label)
@@ -1908,16 +1918,11 @@ def strip_drive_date(label: str) -> str:
 
 def _cross_drive_dated(title, lf_dates, lf_idx, drive_project, video_id, video_projects):
     """``title`` + `` (Mon D, YYYY)`` when the live video is a different drive's, else None."""
-    import datetime as _dt
-
     # a resumed run reloads ``per_lf_recording_date`` from pipeline_state.json with string keys
     dates = lf_dates or {}
     raw = str(dates.get(lf_idx) or dates.get(str(lf_idx)) or "").strip()
-    if not (drive_project and video_id and raw):
-        return None
-    try:
-        day = _dt.date.fromisoformat(raw[:10])
-    except ValueError:
+    suffix = drive_date_suffix(raw)
+    if not (drive_project and video_id and suffix):
         return None
     if video_projects is None:
         from .longform_metadata import ledger_video_projects
@@ -1926,7 +1931,7 @@ def _cross_drive_dated(title, lf_dates, lf_idx, drive_project, video_id, video_p
     other = (video_projects.get(video_id) or "").strip()
     if not other or other == drive_project:
         return None
-    return f"{title} ({DRIVE_DATE_MONTHS[day.month - 1]} {day.day}, {day.year})"
+    return title + suffix
 
 
 def _own_live_video(drive_project, video_id, video_projects) -> bool:

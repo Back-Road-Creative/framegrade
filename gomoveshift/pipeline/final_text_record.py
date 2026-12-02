@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import re
+from dataclasses import replace
 from typing import Optional
 
 from seo_manager.analytics.drive_templates import LAYOUT as DRIVE_LAYOUT
@@ -45,7 +46,7 @@ from .route_claims import (
     REGION_MIN_COVERAGE,
     recheck_place_text,
 )
-from .title_builder import DRIVE_DATE_MONTHS
+from .title_builder import drive_date_suffix
 
 
 def boundary_review_available() -> bool:
@@ -80,17 +81,28 @@ logger = logging.getLogger(__name__)
 #: The GMS route-claim policy agreed with Waypost: a place needs a minute of
 #: retained footage; a region stands in for places only with full coverage.
 #: "part" is filler: a split drive's titles end in the deliberate
-#: "— Part k of K" suffix (phase_d_metadata), which names no place. So are the
-#: month words of the " (Sep 19, 2025)" suffix ``_cross_drive_dated`` adds to tell a
-#: drive from another drive's live video of the same place.
+#: "— Part k of K" suffix (phase_d_metadata), which names no place.
 GMS_TEXT_POLICY = FinalTextPolicy(
     "gms-route-claims-2",
     MIN_PLACE_S,
     REGION_MIN_COVERAGE,
-    filler_words=(*DEFAULT_FILLER_WORDS, "part", *DRIVE_DATE_MONTHS),
+    filler_words=(*DEFAULT_FILLER_WORDS, "part"),
 )
 
 _REGION_LEVELS = ("county", "counties", "state")
+
+
+def lf_text_policy(title: str, recording_date: Optional[str]) -> FinalTextPolicy:
+    """``GMS_TEXT_POLICY``, plus the month word of the drive-date suffix when ``title``
+    ends in exactly the suffix ``_cross_drive_dated`` makes from the LF's own
+    ``recording_date`` (" (Sep 19, 2025)"): that date backs it. Any other month word,
+    or another day's, stays a name nothing backs."""
+    suffix = drive_date_suffix(recording_date)
+    if not suffix or not str(title or "").endswith(suffix):
+        return GMS_TEXT_POLICY
+    month = suffix[2:5]
+    return replace(GMS_TEXT_POLICY, filler_words=(*GMS_TEXT_POLICY.filler_words, month))
+
 
 #: The description layout every GMS drive upload (long-form, superlong part) is
 #: reviewed under; Waypost's id, never a literal here.
@@ -388,7 +400,7 @@ def build_final_text_review(state, lf, metadata: dict) -> Optional[dict]:
     evaluated = _evaluated_decision(
         decision, title, route_places, regions, location.get("places") or []
     )
-    review = review_final_text(approved, evaluated, evidence, GMS_TEXT_POLICY)
+    review = review_final_text(approved, evaluated, evidence, lf_text_policy(title, date))
     level = logging.INFO if review.verdict == "agree" else logging.ERROR
     logger.log(
         level,
@@ -417,6 +429,10 @@ def final_text_context(state, lf_idx: int, lf, metadata) -> Optional[dict]:
         "source_fingerprint": source_fingerprint(state) or "",
         "plan_fingerprint": plan_fingerprint(lf) or "",
         "policy_version": str((meta.get("title_decision") or {}).get("policy_version") or ""),
+        "text_policy": lf_text_policy(
+            str((meta.get("title_decision") or {}).get("chosen_title") or meta.get("title") or ""),
+            str(_per_lf(state, "per_lf_recording_date", lf_idx) or "") or None,
+        ),
     }
 
 
