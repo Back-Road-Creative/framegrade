@@ -92,13 +92,24 @@ GMS_TEXT_POLICY = FinalTextPolicy(
 _REGION_LEVELS = ("county", "counties", "state")
 
 
+def _drive_label(title: str) -> str:
+    """``title`` without what ``assemble_final_title`` adds after the label: the part
+    suffix it re-appends, then the ``"{route} in 4K"`` template tail. The reviewed
+    title is the assembled one, so the drive-date suffix sits before " in 4K"."""
+    from .longform_metadata import _PART_SUFFIX_RE, _SEO_TITLE_TEMPLATE
+
+    tail = _SEO_TITLE_TEMPLATE.split("{route}", 1)[1]
+    label = _PART_SUFFIX_RE.sub("", title)
+    return label[: -len(tail)] if tail and label.endswith(tail) else label
+
+
 def lf_text_policy(title: str, recording_date: Optional[str]) -> FinalTextPolicy:
     """``GMS_TEXT_POLICY``, plus the month word of the drive-date suffix when ``title``
     ends in exactly the suffix ``_cross_drive_dated`` makes from the LF's own
     ``recording_date`` (" (Sep 19, 2025)"): that date backs it. Any other month word,
     or another day's, stays a name nothing backs."""
     suffix = drive_date_suffix(recording_date)
-    if not suffix or not str(title or "").endswith(suffix):
+    if not suffix or not _drive_label(str(title or "")).endswith(suffix):
         return GMS_TEXT_POLICY
     month = suffix[2:5]
     return replace(GMS_TEXT_POLICY, filler_words=(*GMS_TEXT_POLICY.filler_words, month))
