@@ -5,6 +5,23 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.203] - 2026-12-02
+
+### Fixed
+
+- `queue attest-bracket-place` refused the very drive it was written for. The Clonakilty
+  LF sidecar already held the "Ireland" bracket a `--bracket-gpx` render wrote over the same
+  two fixes, and any different valid bracket refused. The person's word now replaces that
+  unattested country record when its two fixes match by place and time (the day tracks were
+  renamed since). A bracket over other fixes, another country, or any other level still
+  refuses, and the old file is kept as `.pre-attest`.
+- A drive titled with the date `_cross_drive_dated` adds, such as "County Cork, Ireland
+  (Sep 19, 2025) in 4K", was refused by its own final-text review as
+  `name_unbacked:title:sep`: the month word counted as a place nothing backs. The month is
+  now accepted when the title ends in exactly the suffix the LF's own recording date makes,
+  at review and again at upload. Another day's month, a full month name, or any other
+  unbacked word still refuses, and Shorts keep their own stamp check.
+
 ## [0.3.202] - 2026-12-01
 
 ### Added
@@ -2251,7 +2268,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.202...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.203...HEAD
+[0.3.203]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.202...v0.3.203
 [0.3.202]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.201...v0.3.202
 [0.3.201]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.200...v0.3.201
 [0.3.200]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.199...v0.3.200
