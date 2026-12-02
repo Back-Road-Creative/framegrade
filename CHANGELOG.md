@@ -5,6 +5,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.207] - 2026-12-02
+
+### Fixed
+
+- A long-form title dated to tell it from another drive's video of the same place no longer fails its own final-text review on the month word. The reviewed title is the assembled one, where the date sits before " in 4K" (and before any "(Part k of K)"), so the 0.3.203 check for a title that ends in the date never matched: Old Head Courtmacsherry, "County Cork, Ireland (Sep 19, 2025) in 4K", still refused `name_unbacked:title:sep` on 0.3.206. Another day's month still refuses.
+- A resume with a new `--shorts-target` kept the Shorts a day had already planned: the
+  flag only acts while the day plans its Shorts, and a resumed drive skips that step.
+  Galley Head planned 2 Shorts under the one-per-drive cap and a resume with
+  `--shorts-target 7` ended with 2 again. A finished day now records the flag it planned
+  under, and a resume whose flag differs plans that day's Shorts again
+  (`SHORTS-TARGET-CHANGED`), reusing the day master and the long-forms.
+
 ## [0.3.206] - 2026-12-02
 
 ### Fixed
@@ -2289,7 +2301,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.206...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.207...HEAD
+[0.3.207]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.206...v0.3.207
 [0.3.206]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.205...v0.3.206
 [0.3.205]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.204...v0.3.205
 [0.3.204]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.203...v0.3.204
