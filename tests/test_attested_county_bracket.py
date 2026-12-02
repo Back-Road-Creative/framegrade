@@ -284,6 +284,30 @@ def test_attest_then_sync_titles_the_shorts_county_cork_and_they_pass(tmp_path):
         assert place_label_problem(rec) is None
 
 
+def test_attest_and_sync_write_where_another_user_owns_the_files(tmp_path, monkeypatch):
+    # 2026-12-02: D: is a drvfs mount with uid=1000 (pipeline), so every file there shows
+    # pipeline as owner. Run as joe, copy2's permission and time copy raised EPERM after the
+    # backup copy and before any replace, so --apply refused with nothing written.
+    import errno
+    import os
+
+    plan = _plan(tmp_path, [_short(1), _short(2)])
+    before = plan.read_text()
+
+    def not_owner(*_a, **_k):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "chmod", not_owner)
+    monkeypatch.setattr(os, "utime", not_owner)
+    result = _attest(tmp_path, plan)
+    assert result.written
+    assert (tmp_path / f"{plan.name}.pre-attest").read_text() == before
+    assert not list(tmp_path.glob("*.attest-tmp"))
+    changes = sync_bracket_short_text(plan, apply=True)
+    assert [c.status for c in changes] == ["changed"] * 2, [c.reason for c in changes]
+    assert all("County Cork" in r.payloads.youtube.title for r in load_publish_plan(plan).shorts)
+
+
 def test_dry_run_writes_nothing(tmp_path):
     plan = _plan(tmp_path, [_short(1)])
     before = plan.read_text()
