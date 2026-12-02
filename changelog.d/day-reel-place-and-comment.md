@@ -1,6 +1,6 @@
 ### Added
 
-- A day-reel request can name the place its reel shows (`"place"`, one line of at most 40 characters). It is burned bottom left for the whole reel, beside the site line, and recorded in the render evidence. No place line unless the request names one.
+- A day-reel request can name the place its reel shows (`"place"`, one line of at most 40 characters). It is burned for the whole reel one line above the site line, sharing its right edge (a long name is drawn smaller to fit), and recorded in the render evidence. No place line unless the request names one.
 
 ### Changed
 

@@ -12,6 +12,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -642,9 +643,13 @@ _TRICOLOUR = ("0x169B62", "white", "0xFF883E")  # green, white, orange
 _FLAG_BAND_W = 0.08  # each band, as a fraction of the frame width (flag 2:1)
 _FLAG_TOP = 0.26  # flag's top edge, as a fraction of the frame height
 _TITLE_FONT_SIZE = 0.085
-#: The place line (a request's ``"place"``): bottom left, opposite the site.
+#: The place line (a request's ``"place"``): one line above the site, sharing its
+#: right edge, so it grows leftward and never runs into it.
 _PLACE_FONT_SIZE = 0.045
-_PLACE_LEFT_MARGIN = 0.06
+#: Widest the place line may get, as a share of the frame width; a long name
+#: is drawn smaller rather than off the frame (about 0.6 em per character).
+_PLACE_MAX_WIDTH = 0.76
+_PLACE_EM_WIDTH = 0.6
 _DAY_ANCHOR = re.compile(r"#day-([1-9][0-9]{0,2})$")
 
 
@@ -682,15 +687,23 @@ def title_card_filter(title: str) -> str:
     return ",".join(parts)
 
 
+def place_font_size(place: str) -> float:
+    """The place line's font size as a share of ``min(w, h)``: larger than the
+    site, shrunk for a long name so it stays within :data:`_PLACE_MAX_WIDTH`."""
+    fit = _PLACE_MAX_WIDTH / (max(len(place), 1) * _PLACE_EM_WIDTH)
+    return math.floor(min(_PLACE_FONT_SIZE, fit) * 10000) / 10000
+
+
 def place_filter(place: str) -> str:
     """The drawtext filter that burns the request's ``place`` for the whole reel:
-    bottom left, on the site line's baseline band (clear of the caption and
-    progress bar), a little larger than the site and fully opaque."""
+    one line above the site (clear of the caption and progress bar), right edge
+    shared with it, fully opaque."""
+    above_site = f"h*{_SITE_BOTTOM_MARGIN:.4f}+min(w,h)*{_SITE_FONT_SIZE * 1.8:.4f}"
     return (
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(place)}'"
-        f":fontsize='min(w,h)*{_PLACE_FONT_SIZE}':fontcolor=white"
+        f":fontsize='min(w,h)*{place_font_size(place)}':fontcolor=white"
         ":borderw=3:bordercolor=black@0.7:shadowcolor=black@0.5:shadowx=2:shadowy=2"
-        f":x='w*{_PLACE_LEFT_MARGIN}':y='h-text_h-h*{_SITE_BOTTOM_MARGIN:.4f}'"
+        f":x='w-text_w-w*{_SITE_RIGHT_MARGIN}':y='h-text_h-({above_site})'"
     )
 
 

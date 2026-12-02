@@ -1009,8 +1009,9 @@ on this machine posts without Drive and without hand scheduling. Local request n
 (from the journal link), burned with the site name. `"title_card": "Day 15 Recap"` changes the
 words (one line, at most 40 characters); `false` turns it off.
 
-**Place line.** `"place": "County Donegal"` burns that place bottom left for the whole reel,
-beside the site name (one line, at most 40 characters), and records it in the render evidence.
+**Place line.** `"place": "County Donegal"` burns that place for the whole reel, one line
+above the site name and sharing its right edge (one line, at most 40 characters; a long name is
+drawn smaller to fit), and records it in the render evidence.
 It must name what the clip shows; no request place, no line.
 
 **First comment.** On Facebook and YouTube the first comment is `Day N in full: <journal day

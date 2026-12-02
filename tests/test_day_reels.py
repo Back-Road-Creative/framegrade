@@ -1027,6 +1027,16 @@ def test_place_filter_shows_the_place_for_the_whole_reel_beside_the_site():
     assert "County Donegal" not in day_reels.site_text_filter("Day 17 Recap")
 
 
+def test_place_line_sits_above_the_site_and_a_long_name_shrinks_to_fit():
+    vf = day_reels.place_filter("County Donegal")
+    assert ":x='w-text_w-w*0.18'" in vf, "right edge shared with the site"
+    # Higher than the site's y ('h-text_h-h*0.1146'): the whole offset is subtracted.
+    assert ":y='h-text_h-(h*0.1146+min(w,h)*0.0576)'" in vf, "one site line above the site"
+    assert day_reels.place_font_size("County Donegal") == 0.045
+    longest = day_reels.place_font_size("x" * 40)
+    assert longest < 0.045 and longest * 40 * 0.6 <= 0.76
+
+
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
 def test_place_filter_renders_with_ffmpeg(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "run", _REAL_RUN)
