@@ -3,6 +3,7 @@ structure, error classes, and host-allowlist approach."""
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
@@ -41,6 +42,14 @@ UPLOAD_TIMEOUT = (60, 300)
 #: How many times one byte upload carries on from the bytes Facebook holds
 #: after its send breaks off; each must have gained bytes since the last.
 UPLOAD_RESUMES = 5
+#: Reads of a reel that is still processing after finish, ``READBACK_WAIT_S``
+#: apart, before it is left to the next drain. Seven reels (2026-11-27 to
+#: 2026-12-02) read "processing" once, right after finish, and so waited a
+#: whole hourly drain to be marked published, with their first comment held
+#: back as long. A failed or missing reel is never read again.
+READBACK_TRIES = 6
+READBACK_WAIT_S = 20
+_sleep = time.sleep  # the wait between reads; tests replace it
 #: Graph returns ``permalink_url`` RELATIVE ("/reel/<video id>/"); the web
 #: origin that makes it clickable is not part of the API response.
 WEB_ORIGIN = "https://www.facebook.com"
@@ -542,8 +551,21 @@ class FacebookShortsAdapter:
         # published stays the unknown outcome ``_reconcile`` keeps reading,
         # never a published receipt. A scheduled reel only has to exist and
         # not have failed: it publishes at its slot.
+        # A read that raises (a missing reel) ends the reads: only a reel
+        # found still processing is read again.
         try:
-            state = self._reels.check_video_status(video_id)
+            for read in range(READBACK_TRIES):
+                if read:
+                    _sleep(READBACK_WAIT_S)
+                state = self._reels.check_video_status(video_id)
+                still_processing = (
+                    isinstance(state, dict)
+                    and not state.get("processing_failed")
+                    and not scheduled
+                    and state.get("published") is not True
+                )
+                if not still_processing:
+                    break
         except FacebookAuthBlockedError:
             raise  # a dead token: the handler pauses Facebook; the row stays unknown
         except Exception:

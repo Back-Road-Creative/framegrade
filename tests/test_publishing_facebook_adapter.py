@@ -16,6 +16,8 @@ from gomoveshift.publishing.facebook_adapter import (
     FacebookPermanentError,
     FacebookReelsAdapter,
     FacebookRetryableError,
+    READBACK_TRIES,
+    READBACK_WAIT_S,
     FacebookShortsAdapter,
     ScheduleWindowError,
     UnsafeUploadHostError,
@@ -471,8 +473,16 @@ def test_finish_success_is_not_a_published_receipt_until_the_reel_reads_back_liv
     assert row["platform_post_id"] is None and row["published_at"] is None
 
 
+@pytest.fixture(autouse=True)
+def no_readback_wait(monkeypatch):
+    waits = []
+    monkeypatch.setattr("gomoveshift.publishing.facebook_adapter._sleep", waits.append)
+    return waits
+
+
 def test_a_reel_still_processing_is_published_by_the_next_read(queue_conn):
-    session = _finish_ok_session(_resp(200, PROCESSING_BODY), _resp(200, LIVE_STATUS_BODY))
+    still = [_resp(200, PROCESSING_BODY)] * READBACK_TRIES
+    session = _finish_ok_session(*still, _resp(200, LIVE_STATUS_BODY))
     adapter = FacebookShortsAdapter(FacebookReelsAdapter(CREDS, session=session))
     record = _record()
     delivery_id = enqueue(queue_conn, record.project_name, record.short_index, "facebook", "h1")
@@ -588,3 +598,51 @@ def test_an_upload_url_without_a_video_id_is_not_resumed():
             "https://rupload.facebook.com/x", b"abcdefgh"
         )
     session.get.assert_not_called()
+
+
+# --- Read-back: a reel still processing is read again before the hour's wait ---
+
+
+def _publish_once(queue_conn, session):
+    adapter = FacebookShortsAdapter(FacebookReelsAdapter(CREDS, session=session))
+    record = _record()
+    delivery_id = enqueue(queue_conn, record.project_name, record.short_index, "facebook", "h1")
+    adapter.publish(record, conn=queue_conn, delivery_id=delivery_id, video_bytes=b"x")
+    return find_delivery(queue_conn, record.project_name, record.short_index, "facebook")
+
+
+def test_a_reel_still_processing_after_finish_is_published_in_the_same_drain(
+    queue_conn, no_readback_wait
+):
+    # 27 Nov - 2 Dec 2026: seven reels (rows 286-397) read "processing" right
+    # after finish and so waited a whole hourly drain to be marked published,
+    # with their first comment held back that long.
+    session = _finish_ok_session(
+        _resp(200, PROCESSING_BODY), _resp(200, PROCESSING_BODY), _resp(200, LIVE_STATUS_BODY)
+    )
+    row = _publish_once(queue_conn, session)
+    assert row["status"] == "published" and row["platform_post_id"] == "v-1"
+    assert no_readback_wait == [READBACK_WAIT_S, READBACK_WAIT_S]
+    assert session.post.call_count == 3
+
+
+def test_read_back_stops_after_a_bounded_number_of_reads(queue_conn, no_readback_wait):
+    session = _finish_ok_session(*[_resp(200, PROCESSING_BODY)] * (READBACK_TRIES + 3))
+    with pytest.raises(FacebookFinishUnknownError, match="does not read back published"):
+        _publish_once(queue_conn, session)
+    assert session.get.call_count == READBACK_TRIES
+    assert READBACK_TRIES * READBACK_WAIT_S <= 180  # a drain is never held for long
+
+
+@pytest.mark.parametrize(
+    "read_back",
+    [
+        _resp(200, FAILED_BODY),
+        _resp(400, {"error": {"code": 100, "message": "Unsupported get request"}}),
+    ],
+)
+def test_a_failed_or_missing_reel_is_not_read_again(queue_conn, no_readback_wait, read_back):
+    session = _finish_ok_session(read_back, _resp(200, LIVE_STATUS_BODY))
+    with pytest.raises(FacebookFinishUnknownError):
+        _publish_once(queue_conn, session)
+    assert session.get.call_count == 1 and no_readback_wait == []
