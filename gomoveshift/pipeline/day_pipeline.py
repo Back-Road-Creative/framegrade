@@ -1272,10 +1272,11 @@ def _render_day_shorts(
                 and per_lf_locations[_parent_lf_idx]
             ):
                 short_ost_text = per_lf_locations[_parent_lf_idx]
+        _county_only = _short_county_requested(state, date, rank)
         if short_ost_text_fn is not None and _trimmed_points:
             _degrade_reason = "derivation returned no label (geocode quorum miss / no county)"
             try:
-                if _short_county_requested(state, date, rank):
+                if _county_only:
                     derived = short_ost_text_fn(_trimmed_points, short_range, county_only=True)
                 else:
                     derived = short_ost_text_fn(_trimmed_points, short_range)
@@ -1510,6 +1511,10 @@ def _render_day_shorts(
                 "regions": list(_clip_regions or []),
                 "roads": list(getattr(_clip_regions, "roads", None) or []),
                 "route_record": _short_route_records.get(rank),
+                # ``--short-county`` named this short, so its text is the clip's
+                # voted county. A resume compares this with the saved list
+                # (``reburn_days_of_changed_short_county``).
+                "county_only": bool(_county_only),
                 "median_speed_mps": _median_speed,
                 "place_source": (
                     "clip_gps"

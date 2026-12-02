@@ -290,6 +290,11 @@ def format_shorts_ost_audit(date: str, entries: Iterable[dict]) -> dict:
                 # Whether the clip sat inside a measured landmark polygon (the
                 # ranking bonus). Observability only: excluded from the hash.
                 "landmark": e.get("landmark") if isinstance(e.get("landmark"), bool) else None,
+                # Whether ``--short-county`` named this short when it was burned.
+                # Records which rule chose ``ost_text``, so excluded from the hash
+                # like ``place_source``: a change of rule that changes the text
+                # already changes ``ost_text``.
+                "county_only": e.get("county_only") is True,
             }
             for e in entries
         ),
@@ -341,6 +346,7 @@ _HASH_EXCLUDED_ENTRY_KEYS = (
     "quality_bar",
     "moment_kind",
     "landmark",
+    "county_only",
 )
 
 
