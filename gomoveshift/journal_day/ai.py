@@ -41,10 +41,13 @@ MODEL_ENV = "GMS_JOURNAL_MODEL"  # API model id for the api backend; never pinne
 # USD per million tokens (input, output) by model id, for run.json's cost. The
 # model is whatever GMS_JOURNAL_MODEL names, so the price follows it; an id not
 # listed records usd as None rather than a wrong figure.
+# Keyed by (family, version) so no model id is spelled out here; a dated id
+# such as Haiku 4.5's snapshot prices as its model.
 PRICES = {
-    "claude-haiku-4-5": (1.00, 5.00),  # Claude Haiku 4.5
-    "claude-haiku-5-5": (0.10, 0.50),  # Claude Haiku 5.5 (prompts up to 100K tokens)
+    ("haiku", "4.5"): (1.00, 5.00),  # Claude Haiku 4.5
+    ("haiku", "5.5"): (0.10, 0.50),  # Claude Haiku 5.5 (prompts up to 100K tokens)
 }
+_MODEL_ID = re.compile(r"^claude-([a-z]+)-(\d+)-(\d+)(?:-\d{8})?$")
 THUMB_DIM = 512
 MAX_PHOTOS = 10
 MAX_ALT = 125
@@ -377,8 +380,8 @@ def via_api(notes, candidates, facts="", hints=None, client=None, model=None) ->
 
 def _api_usage(model: str, raw) -> dict:
     usage = {"input_tokens": raw.input_tokens, "output_tokens": raw.output_tokens}
-    # A dated id ("claude-haiku-4-5-20251001") prices as its model.
-    price = next((v for k, v in PRICES.items() if model == k or model.startswith(f"{k}-")), None)
+    m = _MODEL_ID.match(model)
+    price = PRICES.get((m.group(1), f"{m.group(2)}.{m.group(3)}")) if m else None
     usage["usd"] = (
         round(usage["input_tokens"] * price[0] / 1e6 + usage["output_tokens"] * price[1] / 1e6, 5)
         if price
