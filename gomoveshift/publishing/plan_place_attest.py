@@ -16,10 +16,12 @@ Short's ``sampled_regions`` as ``[label]``. The Shorts' text is then rebuilt by
 ``queue sync-bracket-short-text`` (the generator's words, the Short review re-run).
 
 Refuses (writes nothing) when: the plan is not valid; an LF sidecar is unreadable or
-already holds a different valid bracket record; any Short of those LFs has a route record
-or a measured region other than the bracket's own country (a Short with real clip GPS keeps
-its own place); the bracket refuses; or it names neither a county nor a state. Each file it
-replaces is first copied beside itself as ``<name>.pre-attest``. Dry run unless ``apply``.
+already holds a different valid bracket record (the one it replaces is the unattested
+country record over the same two fixes, which a ``--bracket-gpx`` render wrote); any Short
+of those LFs has a route record or a measured region other than the bracket's own country
+(a Short with real clip GPS keeps its own place); the bracket refuses; or it names neither
+a county nor a state. Each file it replaces is first copied beside itself as
+``<name>.pre-attest``. Dry run unless ``apply``.
 """
 
 from __future__ import annotations
@@ -50,6 +52,28 @@ class AttestResult:
 
 def _lf_path(plan_dir: Path, project: str, lf_index: int) -> Path:
     return plan_dir / f"{project}_lf{lf_index:02d}_youtube.json"
+
+
+def _fix(end: object) -> Optional[Tuple[float, float, float]]:
+    try:
+        return (float(end["lat"]), float(end["lon"]), float(end["ts"]))  # type: ignore[index]
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _same_bracket_country_record(existing: dict, record: dict, country: str) -> bool:
+    """True when ``existing`` is the unattested country record over the same two fixes.
+
+    A render with ``--bracket-gpx`` writes that record when the gap is past the county cap
+    (the live Clonakilty LF held "Ireland" so). The word stretches exactly that bracket to
+    its county, so it may replace it. The fixes are compared by place and time, not by GPX
+    path, since the day tracks were renamed after that render. Any other record refuses."""
+    if existing.get("level") != "country" or existing.get("attestation"):
+        return False
+    if str(existing.get("label") or "").strip().casefold() != country:
+        return False
+    pairs = [(_fix(existing.get(end)), _fix(record.get(end))) for end in ("before", "after")]
+    return all(old is not None and old == new for old, new in pairs)
 
 
 def _write_json(path: Path, data: dict, *, check: Optional[Callable[[Path], object]] = None):
@@ -138,7 +162,11 @@ def attest_bracket_place(
     new_sides: Dict[Tuple[str, int], dict] = {}
     for key, positions in lfs.items():
         existing = (sides[key].get("drive_text_inputs") or {}).get("bracket_route")
-        if bracket_record_valid(existing) and existing != record:
+        if (
+            bracket_record_valid(existing)
+            and existing != record
+            and not _same_bracket_country_record(existing, record, country)
+        ):
             raise AttestRefusedError(
                 f"LF sidecar {_lf_path(sidecar.parent, *key).name} already holds the bracket "
                 f"{existing.get('label')!r}"

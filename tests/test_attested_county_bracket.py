@@ -321,6 +321,76 @@ def test_an_lf_with_a_different_bracket_is_refused(tmp_path):
         _attest(tmp_path, plan)
 
 
+def _country_bracket(tmp_path, *, after_ts=None, label="Ireland"):
+    """The record a render with ``--bracket-gpx`` wrote for the live Clonakilty LF: the
+    same two fixes, level country (the 43.8 h gap is past the county cap), no word."""
+    after = AFTER_START.timestamp() if after_ts is None else after_ts
+    return {
+        "label": label,
+        "level": "country",
+        "gap_h": 43.819,
+        "before": {
+            "lat": 51.622364,
+            "lon": -8.886226,
+            "ts": BEFORE_END.timestamp(),
+            "source": str(tmp_path / "ireland-2025-09-enhanced-day12.gpx"),
+            "time": _iso(BEFORE_END),
+        },
+        "after": {
+            "lat": 51.618014,
+            "lon": -8.542575,
+            "ts": after,
+            "source": str(tmp_path / "ireland-2025-09-enhanced-day13.gpx"),
+            "time": _iso(datetime.fromtimestamp(after, timezone.utc)),
+        },
+        "before_place": CORK,
+        "after_place": CORK,
+    }
+
+
+def test_the_word_replaces_the_same_brackets_country_record(tmp_path):
+    # Live 2026-12-01: the LF sidecar already held the unattested "Ireland" record over
+    # the same two fixes (the GPX files since renamed), and the attest refused.
+    old = _country_bracket(tmp_path)
+    assert br.bracket_record_valid(old)
+    side_path = tmp_path / f"{PROJECT}_lf01_youtube.json"
+    plan = _plan(
+        tmp_path, [_short(1)], side={"location": "x", "drive_text_inputs": {"bracket_route": old}}
+    )
+    result = _attest(tmp_path, plan)
+    assert result.written and result.record["label"] == "County Cork, Ireland"
+    side = json.loads(side_path.read_text())
+    assert side["drive_text_inputs"]["bracket_route"] == result.record
+    kept = json.loads((tmp_path / f"{side_path.name}.pre-attest").read_text())
+    assert kept["drive_text_inputs"]["bracket_route"] == old
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        lambda p: _country_bracket(p, after_ts=AFTER_START.timestamp() + 3600),
+        lambda p: _country_bracket(p, label="United Kingdom"),
+        lambda p: {
+            **_country_bracket(p),
+            "level": "county",
+            "label": "County Cork, Ireland",
+            "gap_h": 10.0,
+        },
+    ],
+    ids=["other-fix", "other-country", "not-country-level"],
+)
+def test_a_country_record_over_other_fixes_or_levels_still_refuses(tmp_path, old):
+    plan = _plan(
+        tmp_path,
+        [_short(1)],
+        side={"location": "x", "drive_text_inputs": {"bracket_route": old(tmp_path)}},
+    )
+    before = plan.read_text()
+    with pytest.raises(AttestRefusedError, match="already holds"):
+        _attest(tmp_path, plan)
+    assert plan.read_text() == before
+
+
 def test_fixes_in_two_counties_are_refused(tmp_path):
     plan = _plan(tmp_path, [_short(1)])
     with pytest.raises(AttestRefusedError, match="bracket refused"):
