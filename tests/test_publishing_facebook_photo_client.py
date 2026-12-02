@@ -377,3 +377,30 @@ def test_unconfirmed_comment_raises_without_sensitive_details(responses):
     assert TOKEN not in rendered and COMMENT not in rendered
     if responses[0].__class__ is not Response or responses[0].status_code != 200:
         assert len(session.calls) == 1  # a failed read never posts
+
+
+# --- alt text ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "alt, sent",
+    [
+        ("A stone pier on calm water", "A stone pier on calm water"),
+        ("  two   spaces\n", "two spaces"),
+        ("x" * 250, "x" * 200),  # the site's own 200-character limit
+        ("", None),
+        ("   ", None),
+    ],
+)
+def test_upload_sends_alt_text_custom_only_when_there_is_some(alt, sent):
+    instance, session = client(Response({"id": "456"}))
+    upload(instance, alt_text=alt)
+    data = session.calls[0][2]["data"]
+    assert data.get("alt_text_custom") == sent
+    assert ("alt_text_custom" in data) is (sent is not None)
+
+
+def test_upload_without_alt_text_keeps_the_old_request():
+    instance, session = client(Response({"id": "456"}))
+    upload(instance)
+    assert "alt_text_custom" not in session.calls[0][2]["data"]

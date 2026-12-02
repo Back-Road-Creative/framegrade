@@ -2,49 +2,18 @@
 
 ``errors`` stop the run (no picks folder, no captions). ``warnings`` go on the
 review page. Every rule here is one of the owner's own: his words only, nothing
-added, both units, no faces, place first, then hashtags.
+added, both units, no faces, place first, then hashtags (the country's first).
+``word_diff`` and ``inserted_words`` show the owner what the tidy-up changed.
 """
 
 from __future__ import annotations
 
+import difflib
 import re
 
-MAX_PHOTOS = 10
+from . import regions as rg
 
-COUNTIES = {
-    "Antrim",
-    "Armagh",
-    "Carlow",
-    "Cavan",
-    "Clare",
-    "Cork",
-    "Derry",
-    "Donegal",
-    "Down",
-    "Dublin",
-    "Fermanagh",
-    "Galway",
-    "Kerry",
-    "Kildare",
-    "Kilkenny",
-    "Laois",
-    "Leitrim",
-    "Limerick",
-    "Longford",
-    "Louth",
-    "Mayo",
-    "Meath",
-    "Monaghan",
-    "Offaly",
-    "Roscommon",
-    "Sligo",
-    "Tipperary",
-    "Tyrone",
-    "Waterford",
-    "Westmeath",
-    "Wexford",
-    "Wicklow",
-}
+MAX_PHOTOS = 10
 
 BROCHURE = (
     "stunning",
@@ -269,10 +238,10 @@ def check(
     )
     for problem in unit_problems(words):
         errors.append(problem)
-    extra = added_numbers(words, notes)
+    extra = added_numbers(words, f"{notes}\n{facts}")
     if extra:
-        errors.append(f"numbers not in the notes: {', '.join(extra)}")
-    names = added_names(words, "\n".join([notes, facts, places, draft.county, draft.area]))
+        errors.append(f"numbers not in the notes or facts: {', '.join(extra)}")
+    names = added_names(words, allowed_text(draft, notes, facts, places))
     if names:
         errors.append(f"names not in the notes or facts: {', '.join(names)}")
     lowered = words.lower()
@@ -280,10 +249,13 @@ def check(
     if brochure:
         errors.append(f"brochure words: {', '.join(brochure)}")
 
-    if draft.county and draft.county not in COUNTIES:
-        errors.append(f"county {draft.county!r} is not an Irish county")
-    if not draft.county:
-        warnings.append("no county: the hashtags will have #Ireland and the area only")
+    if not draft.country:
+        errors.append(
+            "no country: give --country, or a GeoNames gazetteer with country codes; "
+            "the hashtags start with the country"
+        )
+    if not draft.region:
+        warnings.append("no region: the hashtags will have the country and area only")
     if not draft.place_line:
         errors.append("no place line: captions start with the place")
 
@@ -299,14 +271,99 @@ def check(
     return errors, warnings
 
 
-def caption_problems(caption: str, place_line: str) -> list[str]:
+def allowed_text(draft, notes: str, facts: str = "", places: str = "") -> str:
+    """Everything a name in the draft may come from: the notes, the facts file,
+    the places matched to the photos, and the (already checked) country, region
+    and area lines."""
+    regions = [rg.label(draft.country, r) for r in [draft.region, *draft.more_regions] if r]
+    return "\n".join([notes, facts, places, draft.country, draft.area, *regions])
+
+
+def alt_problems(alt: str, notes: str, facts: str, allowed: str) -> list[str]:
+    """A photo description held to the text's rules: no number, name or
+    brochure word the notes and facts don't have."""
+    out = []
+    extra = added_numbers(alt, f"{notes}\n{facts}")
+    if extra:
+        out.append(f"numbers not in the notes or facts: {', '.join(extra)}")
+    names = added_names(alt, allowed)
+    if names:
+        out.append(f"names not in the notes or facts: {', '.join(names)}")
+    brochure = [w for w in BROCHURE if w in alt.lower()]
+    if brochure:
+        out.append(f"brochure words: {', '.join(brochure)}")
+    return out
+
+
+_MARKER_LINE = re.compile(r"^\s*\[photo\s+\d+\]\s*$", re.IGNORECASE | re.MULTILINE)
+_UNIT_WORDS = {u.lower() for u in _FAMILY} | {"°c", "°f", "c", "f", "degrees", "about"}
+STOPWORDS = frozenset(
+    """a an and are as at be been but by for from had has have he her his i i'd i'm i've
+    in into is it it's its me my of on or our out over so than that the their them then
+    there they this to too up us was we were what when where which while who will with
+    you your just very also all any some not no""".split()
+)
+
+
+def _words(text: str) -> list[str]:
+    return _norm(_MARKER_LINE.sub("", text)).replace("#", " ").split()
+
+
+def word_diff(notes: str, final: str) -> list[tuple[str, str]]:
+    """``(op, words)`` runs from the notes to the final text, word by word:
+    op is ``=`` (kept), ``+`` (inserted) or ``-`` (removed)."""
+    a, b = _words(notes), _words(final)
+    keys_a = [_bare_word(w) or w for w in a]  # case and punctuation aside
+    keys_b = [_bare_word(w) or w for w in b]
+    out: list[tuple[str, str]] = []
+    matcher = difflib.SequenceMatcher(a=keys_a, b=keys_b, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag in ("delete", "replace"):
+            out.append(("-", " ".join(a[i1:i2])))
+        if tag in ("insert", "replace"):
+            out.append(("+", " ".join(b[j1:j2])))
+        if tag == "equal":
+            out.append(("=", " ".join(b[j1:j2])))
+    return out
+
+
+def _bare_word(word: str) -> str:
+    return re.sub(r"^[^\w°]+|[^\w°]+$", "", word.lower()).removesuffix("'s")
+
+
+def inserted_words(notes: str, final: str, facts: str = "") -> list[str]:
+    """Content words the final text has that the notes (or facts) never use:
+    not stopwords, units, numbers or punctuation, so an added claim shows."""
+    known = {_bare_word(w) for w in _words(f"{notes}\n{facts}")}
+    out: list[str] = []
+    for op, run in word_diff(notes, final):
+        if op != "+":
+            continue
+        for word in run.split():
+            bare = _bare_word(word)
+            if (
+                not bare
+                or bare in known
+                or bare in STOPWORDS
+                or bare in _UNIT_WORDS
+                or _NUMBER.fullmatch(bare)
+                or not re.search(r"[^\W\d_]", bare)
+                or bare in out
+            ):
+                continue
+            out.append(bare)
+    return out
+
+
+def caption_problems(caption: str, place_line: str, country: str) -> list[str]:
     out = []
     if not caption.startswith(place_line):
         out.append("caption must start with the place")
     out += unit_problems(caption)
     tags = re.findall(r"#\w+", caption)
-    if not tags or tags[0] != "#Ireland":
-        out.append("hashtags must start with #Ireland")
+    first = rg.tag(country)
+    if not first or not tags or tags[0] != first:
+        out.append(f"hashtags must start with the country tag {first or '(no country)'}")
     tail = caption.rstrip().split("\n")[-1]
     if not tail.startswith("#"):
         out.append("hashtags must come last")

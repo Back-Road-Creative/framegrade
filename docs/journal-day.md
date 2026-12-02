@@ -1,12 +1,33 @@
 # Journal day: `gomoveshift journal-day`
 
 Turns a folder of the day's photos and the owner's notes into everything the
-journal and the Meta photo post need, with one small AI call at most.
+journal and the Meta photo post need, with one small AI call at most. Nothing
+in it is tied to one country: the country, region, hashtags, journey and day
+all come from the notes, the photos and the site.
 
 ```
-gomoveshift journal-day "<photos folder>" --notes notes.txt --day 12 \
-    --ai claude-cli --facts verified-facts.md --gazetteer IE.txt
+gomoveshift journal-day "<photos folder>" --notes notes.txt \
+    --ai claude-cli --gazetteer <CC>.txt
 ```
+
+## The journey, the day and the facts
+
+- **Journey and day.** `--trip` and `--day` are optional. Left out, they come
+  from the site's public `journal-trips.json` (`<origin>/journal-trips.json`,
+  read without redirects) and the photos' EXIF capture dates: the one journey
+  whose window covers every date, and day N = capture date − journey start + 1,
+  the numbering the journal page uses. Two journeys covering the dates, none,
+  or photos from several dates (a recap) stop the run and say which flag to
+  pass. Given flags always win.
+- **Facts.** `--facts` names the verified-facts file. Left out, the run uses
+  `verified-facts.md` beside the notes when there is one. The file used (or
+  none) is printed and recorded as `facts_file` in `run.json`.
+- **Country and region.** `--country` (`Ireland`, `United States`, ...) and
+  `--region` (an Irish county, a US state, a province; `--county` still works)
+  set them by hand. Otherwise the country is the gazetteer's for the photos'
+  GPS (its country-code column), else the model's reading of the notes; a day
+  with no country at all is blocked. The region is the model's when it is a
+  real region of that country, else the one most placed photos were taken in.
 
 ## What runs, and what it costs
 
@@ -15,11 +36,12 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt --day 12 \
 | Rank photos | Sharpness (Laplacian variance), exposure (mean level and clipping), colourfulness (Hasler and Süsstrunk), on a 1024 px copy | free |
 | Skip used photos | The used-media ledger (`docs/pipeline/192-used-media.md`): a photo within 5 pHash bits of one already posted, or a second shot of the same scene (16 bits, within 60 s), is left out, and the day's picks are recorded with their capture time | free |
 | Drop look-alikes | 64-bit DCT pHash: within 5 bits, or 16 bits when shot within 60 s (same rule as the photo sort); the better-scoring shot stays | free |
-| Places | EXIF GPS matched offline to the places the notes name, within 4 km (GeoNames `IE.txt`, CC BY 4.0). A photo never gets a place the notes don't name | free |
-| County and place line | When the notes give no county or place line (a recap day), the county each placed photo was taken in, from the same `IE.txt` admin codes (nearest entry within 15 km). The county most photos share fills the county, any others join the hashtags, and the place line names them (`County Cork and County Kerry`), or reads `Ireland` when no photo GPS matches. Each fill is a warning on the review page | free |
+| Places | EXIF GPS matched offline to the places the notes name, within 4 km (a GeoNames country dump such as `US.txt` or `IE.txt`, CC BY 4.0). A photo never gets a place the notes don't name | free |
+| Region and place line | When the notes give no region or place line (a recap day), the region each placed photo was taken in, from the same dump's admin codes (nearest entry within 15 km). The region most photos share fills it, any others join the hashtags, and the place line names them (`North Carolina`, `County Cork and County Kerry`), or reads just the country when no photo GPS matches. Each fill is a warning on the review page and a `place_notes` entry in `run.json` | free |
+| Place-name rule | A place line or area must be named in the notes, the facts file or the places the gazetteer found in the notes, and, where the gazetteer knows the name and the photos have GPS, lie within 4 km of a placed photo. A failing area is dropped; a failing place line is replaced by the region line (`North Carolina`), with the reason in `place_notes` | free |
 | Faces | OpenCV frontal-face cascade: a warning on the review page | free |
 | Tidy notes, place photos | One model call (below), at most 16 candidate photos | one call or none |
-| Checks | Refuse added numbers, names or brochure words; both units; photo labels; faces the model saw; caption layout | free |
+| Checks | Refuse added numbers, names or brochure words; both units; photo labels; faces the model saw; caption layout. Warn on every content word the notes and facts don't have | free |
 
 `--ai` picks the one call (default `claude-cli`):
 
@@ -28,18 +50,34 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt --day 12 \
   `[photo N]` line puts the Nth candidate photo (in time order) with the words
   that follow it, and only marked photos are used; with no such lines, the best
   photos are spread through the paragraphs in time order. Use `--place`,
-  `--county` and `--area` for the captions.
+  `--country`, `--region` and `--area` for the captions.
 - `claude-cli`: one `claude -p --model haiku` call on the machine's own Claude
   plan, with the photos as one labelled contact sheet. No API account.
 - `api`: one Claude Haiku call through the Anthropic SDK
   (`pip install anthropic`, `ANTHROPIC_API_KEY`, and the model id in
   `GMS_JOURNAL_MODEL`; no id is pinned in code). About 5k input and 1k output
-  tokens a day, under a cent; `run.json` records the exact usage and cost.
+  tokens a day, about a cent at Haiku 4.5's $1 input / $5 output per million
+  tokens; `run.json` records the exact usage and cost (a model id with no
+  known price records the tokens and no cost).
 
-The model is told the owner's rules: his words, first person, plain; nothing
-added; both units; name the actual bays from the notes or the facts file; no
-face photos. Whatever it returns is only a proposal: the checks above run on it
-and a failed check writes nothing for publishing.
+The model is told the owner's rules: his words, first person, plain; it only
+fixes spelling, grammar, filler, order and flow; it adds no fact unless the
+facts file has it; both units; place names only from the notes or the facts
+file; no face photos. Its reply must fit a fixed shape (both backends check it
+in code, including the limits the API's structured output can't express). A
+reply that doesn't fit is sent back once with the reasons; a second miss stops
+the run and writes nothing. Whatever it returns is only a proposal: the checks
+above run on it and a failed check writes nothing for publishing.
+
+The reply also carries:
+
+- **Suggested facts**: at most 3, each a fact and the `https://` page it came
+  from, that would enrich the day. They are never put in the text; the review
+  page lists them so the owner can add the ones he trusts to the facts file.
+- **Photo descriptions**: one short description (at most 125 characters) per
+  placed photo, for the journal's alt text. Each is held to the text's rules
+  (no added numbers, names or brochure words, and the place-name rule); a
+  failing one is dropped with a warning and that photo goes without.
 
 ## What it writes (`--out`, default `journal-day-N` beside the photos)
 
@@ -50,13 +88,20 @@ and a failed check writes nothing for publishing.
 - `instagram/`: the same photos with portrait ones cropped to 4:3, because a
   carousel takes one shape.
 - `captions.json`: Facebook caption and first comment (the day link), Instagram
-  caption. Each starts with the place, keeps both units, has
+  caption, the `place` object and the photo descriptions (`alts`, by file
+  name). Each caption starts with the place, keeps both units, has
   `Full story at the link in our bio.` on Instagram, and ends with
-  `#Ireland #County<County> #<Area>` (one `#County` tag per county a recap
-  day's photos came from).
+  `#<Country>`, one tag per region, then `#<Area>`: `#Ireland #CountyCork
+  #SheepsHead`, `#UnitedStates #NorthCarolina #BlueRidge`. How a country names
+  its regions lives in one table (`journal_day/regions.py`): Ireland and
+  Northern Ireland say `County X`; every other country uses the region's own
+  name.
 - `review.html`: every photo with its scores and what happened to it, the
-  checks, and the post text. Read it before publishing.
-- `run.json`: the same as data, plus the model's draft and usage.
+  checks, a word-level diff of the notes against the final text (added words
+  marked, dropped words struck), the words that are in neither the notes nor
+  the facts, the suggested facts, and the post text. Read it before publishing.
+- `run.json`: the same as data, plus the model's draft and usage, `facts_file`,
+  `place_notes` and `inserted_words`.
 - `day-reel-request.json`, only with `--reel-video-id`: a
   `gms.day_reel_request/v1` request for every platform (Facebook, Instagram,
   YouTube Shorts) with the day link.
@@ -67,11 +112,9 @@ Without `--apply` nothing is published. The usual route from there:
 
 1. Put the `Day N post picks` folder in Drive.
 2. In the phone journal, **Load from Drive**, read it, **Save**.
-3. That first save of a day with photos also files **Waypost journal day**: the
-   media bridge drafts a Facebook post with the day's first photo, the heading
-   and text as the caption and the day link as the first comment, and it waits
-   for the phone approval (`svc-media-bridge`, "A saved journal day starts its
-   own post").
+3. The media bridge then starts the same posts as for a day saved by `--apply`
+   (below): a Facebook and an Instagram draft with all the day's photos, each
+   waiting for its phone approval.
 
 `--apply` instead saves the day straight to the website through the journal
 API, signed as the phone app signs it. The signing key is the Approval App's
@@ -88,7 +131,14 @@ in Notepad as `C:\Users\Public\journal-key.txt` and run
 `gomoveshift journal-secret --from-file /mnt/c/Users/Public/journal-key.txt`: it
 stores the key and deletes the file.
 It reads the day first, refuses to overwrite one already there unless
-`--replace` is given, and reads it back after saving.
+`--replace` is given, and reads it back after saving. The save carries each
+photo's description as `photos[].alt` (at most 200 characters) and a `place`
+object (`line`, `country`, `region`, `area`, up to 8 `hashtags`), each field
+only when it has something in it.
+
+The used-photo ledger records the day's picks only after a successful
+`--apply` save, so a dry run never marks photos as used. Building the same day
+again replaces that day's rows rather than adding to them.
 
 One command then does the rest, with nothing posted by hand:
 
@@ -97,14 +147,20 @@ One command then does the rest, with nothing posted by hand:
    day saved by `--apply` as for a day saved on the phone: a Facebook draft with
    the day link as the first comment, and an Instagram draft whose caption ends
    `Full story at the link in our bio.`. Every journal day gets both, always
-   (owner rule, 2026-11-30); each waits for its phone approval.
+   (owner rule, 2026-11-30); each waits for its phone approval. The photos'
+   descriptions go with them as alt text (Instagram `alt_text`, Facebook
+   `alt_text_custom`) when the bridge sends them.
 2. **Reel, Facebook, Instagram and YouTube Shorts.** With
    `--reel-video <file>`, `--apply` leaves the reel in the day-reels local inbox
    (`$GMS_DATA_HOME/day_reels/inbox`). The next hourly `day-reels --apply` blurs
-   faces and plates, burns the site name and a 3 s `Day N` title card with the
-   Irish flag (`--reel-title "Day 15 Recap"` changes the words), and queues it
+   faces and plates, burns the site name and a 3 s `Day N` title card
+   (`--reel-title "Day 15 Recap"` changes the words), and queues it
    for all three with the day link as the Facebook and YouTube first comment. No
    route can queue a reel to fewer than the three.
 3. **Clips used once.** The reel's frames (one every 2 s) go into the
    used-photo ledger as `reel:<trip>/day-N`; a later reel made mostly of the same
    clips is refused.
+
+   The title card's flag follows the journey's country: the Irish flag for
+   Ireland, none for any other country. A request with no country (from Drive,
+   or written before the field existed) keeps the Irish flag.

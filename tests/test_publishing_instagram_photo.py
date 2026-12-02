@@ -440,3 +440,61 @@ def test_facebook_row_is_refused(tmp_path):
     with pytest.raises(InstagramAuthorizationError):
         delivery.deliver(row(db, identifier))
     db.close()
+
+
+# --- alt text ----------------------------------------------------------------
+
+
+def test_containers_send_alt_text_only_when_there_is_some():
+    instance, session = client(
+        Response({"id": "11"}), Response({"id": "22"}), Response({"id": "33"})
+    )
+    instance.create_carousel_item(URLS[0], alt_text="A stone pier")
+    instance.create_carousel_item(URLS[1], alt_text="   ")
+    instance.create_photo_container(URLS[0], CAPTION, alt_text="y" * 250)
+    first, second, single = (c[2]["data"] for c in session.calls)
+    assert first == {"image_url": URLS[0], "is_carousel_item": "true", "alt_text": "A stone pier"}
+    assert second == {"image_url": URLS[1], "is_carousel_item": "true"}  # empty: left out
+    assert single["alt_text"] == "y" * 200  # the site's 200-character limit
+
+
+def _alt_fakes(ig):
+    counter = iter(range(300, 400))
+    ig.create_photo_container.side_effect = lambda url, caption, **kw: str(next(counter))
+    ig.create_carousel_item.side_effect = lambda url, **kw: str(next(counter))
+
+
+@pytest.mark.parametrize(
+    "alt_texts, sent",
+    [
+        (("Pier", "", "x" * 250), ["Pier", None, "x" * 200]),  # present, empty, over 200
+        (["", "", ""], [None, None, None]),
+        (("Pier",), [None, None, None]),  # not one per photo: none sent
+    ],
+)
+def test_carousel_children_carry_their_alt_text(setup, alt_texts, sent):
+    db, identifier, approval, authorize, ig, _, delivery = setup
+    _alt_fakes(ig)
+    authorize.return_value = replace(approval, alt_texts=alt_texts)
+    delivery.deliver(row(db, identifier))
+    calls = ig.create_carousel_item.call_args_list
+    assert [c.kwargs.get("alt_text") for c in calls] == sent
+    assert all(("alt_text" in c.kwargs) is (s is not None) for c, s in zip(calls, sent))
+    assert instagram_photo_attempt(db, identifier)["request"]["alt_texts"] == list(alt_texts)
+
+
+@pytest.mark.parametrize("setup", [1], indirect=True)
+def test_single_photo_container_carries_its_alt_text(setup):
+    db, identifier, approval, authorize, ig, _, delivery = setup
+    _alt_fakes(ig)
+    authorize.return_value = replace(approval, alt_texts=("A stone pier",))
+    delivery.deliver(row(db, identifier))
+    ig.create_photo_container.assert_called_once_with(URLS[0], CAPTION, alt_text="A stone pier")
+
+
+def test_photos_without_alt_texts_keep_the_old_calls(setup):
+    db, identifier, approval, _, ig, _, delivery = setup
+    assert approval.alt_texts is None  # the old call shape (the fixture's fakes take no alt)
+    delivery.deliver(row(db, identifier))
+    assert all(c.kwargs == {} for c in ig.create_carousel_item.call_args_list)
+    assert "alt_texts" not in instagram_photo_attempt(db, identifier)["request"]

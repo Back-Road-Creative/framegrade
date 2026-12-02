@@ -1183,3 +1183,63 @@ def test_an_unchecked_sound_says_so_on_the_outcome():
     assert note == "sound not checked: ffprobe failed"
     assert day_reels.audio_note({}) == ""
     assert day_reels.audio_note({"audio": {"checked": True, "unfixed": ["made_up"]}}) == ""
+
+
+# --- the title card's flag follows the country ----------------------------------
+
+
+def test_title_card_flag_is_irish_for_ireland_and_absent_elsewhere():
+    irish = day_reels.title_card_filter("Day 3 Recap", country="Ireland")
+    assert irish.count("drawbox=") == 3
+    assert irish == day_reels.title_card_filter("Day 3 Recap"), "legacy requests keep it"
+    plain = day_reels.title_card_filter("Day 3 Recap", country="United States")
+    assert plain.count("drawbox=") == 0, "no flag outside Ireland"
+    assert "Day 3 Recap" in plain and plain.count("drawtext=") == 1
+
+
+def test_parse_request_reads_an_optional_country():
+    assert day_reels.parse_request("r.json", _request()).country is None
+    request = day_reels.parse_request("r.json", _request(country="United States"))
+    assert request.country == "United States"
+
+
+@pytest.mark.parametrize("bad", ["", "  ", "x" * 61, "two\nlines", 3, True])
+def test_a_bad_country_is_refused(bad):
+    with pytest.raises(ValueError, match="country"):
+        day_reels.parse_request("r.json", _request(country=bad))
+
+
+def test_a_local_request_carries_its_country_only_when_set(tmp_path):
+    kwargs = dict(caption=CAPTION, recording_date="2026-11-25", journal_url=DAY_10)
+    day_reels.drop_local_request(
+        tmp_path / "a",
+        _reel_file(tmp_path),
+        reel_id="usa-2026-11-day03",
+        country="United States",
+        **kwargs,
+    )
+    assert (
+        json.loads((tmp_path / "a" / "usa-2026-11-day03.json").read_text())["country"]
+        == "United States"
+    )
+    day_reels.drop_local_request(
+        tmp_path / "b", _reel_file(tmp_path), reel_id="old-2026-11-day03", **kwargs
+    )
+    assert "country" not in json.loads((tmp_path / "b" / "old-2026-11-day03.json").read_text())
+
+
+def _countries(tmp_path, **over):
+    seen = []
+
+    def render(source, output, mask, title="", **kw):
+        seen.append(kw)
+        output.write_bytes(b"blurred reel")
+        return {"masked_frames": 12}
+
+    _run(tmp_path, FakeDrive({"day10.json": _request(**over)}), renderer=render)
+    return seen
+
+
+def test_the_renderer_gets_the_country_only_when_the_request_names_one(tmp_path):
+    assert _countries(tmp_path / "a", country="United States") == [{"country": "United States"}]
+    assert _countries(tmp_path / "b") == [{}], "a legacy renderer call is unchanged"

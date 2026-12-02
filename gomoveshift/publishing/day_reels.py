@@ -72,6 +72,7 @@ _FIELDS = {
     "journal_url",
     "title_card",
     "place",
+    "country",
 }
 _JOURNAL_URL = re.compile(r"https://(?:www\.)?gomoveshift\.com/[^\s<>\"]{0,300}")
 _HASHTAG = re.compile(r"#(\w+)")
@@ -108,6 +109,10 @@ class DayReelRequest:
     title_card: Optional[str] = None
     #: The place the reel shows, burned on screen for the whole reel; "" for none.
     place: str = ""
+    #: The journey's country: picks the title card's flag (none for a country
+    #: with no flag here). None (a request from before this field) keeps the
+    #: Irish flag those requests were made with.
+    country: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -189,6 +194,11 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         raise ValueError(
             f"{name}: place must be one line of at most {MAX_TITLE_CARD_CHARS} characters"
         )
+    country = doc.get("country")
+    if country is not None and (
+        not isinstance(country, str) or not country.strip() or len(country) > 60 or "\n" in country
+    ):
+        raise ValueError(f"{name}: country must be one line of at most 60 characters")
     title_card = doc.get("title_card")
     if title_card is False:
         title_card = ""
@@ -213,6 +223,7 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         journal_url=journal_url,
         title_card=title_card.strip() if title_card else title_card,
         place=place.strip() if place else "",
+        country=country.strip() if country else None,
     )
 
 
@@ -554,6 +565,7 @@ def drop_local_request(
     recording_date: str,
     journal_url: str,
     title_card: Optional[str] = None,
+    country: str = "",
 ) -> Path:
     """Put a reel and its request in the local inbox for the next ``day-reels``
     run. The request goes to every platform (Facebook, Instagram, YouTube). The
@@ -573,6 +585,8 @@ def drop_local_request(
     }
     if title_card is not None:
         doc["title_card"] = title_card or False
+    if country.strip():
+        doc["country"] = country.strip()
     name = f"{reel_id}.json"
     parse_request(name, json.dumps(doc))  # refuse here, not an hour from now
     inbox = Path(inbox)
@@ -635,11 +649,13 @@ _SITE_BOTTOM_MARGIN = 220 / 1920
 _SITE_FONT_SIZE = 0.032
 
 
-#: The opening title card: an Irish tricolour over the day's title, for the
+#: The opening title card: the journey's flag over the day's title, for the
 #: first seconds of every day reel unless its request says ``"title_card": false``.
 TITLE_CARD_SECONDS = 3.0
 MAX_TITLE_CARD_CHARS = 40
 _TRICOLOUR = ("0x169B62", "white", "0xFF883E")  # green, white, orange
+#: Three vertical bands per country; a country not listed gets a card with no flag.
+FLAGS = {"Ireland": _TRICOLOUR}
 _FLAG_BAND_W = 0.08  # each band, as a fraction of the frame width (flag 2:1)
 _FLAG_TOP = 0.26  # flag's top edge, as a fraction of the frame height
 _TITLE_FONT_SIZE = 0.085
@@ -667,22 +683,28 @@ def title_card_text(request: "DayReelRequest", link: str) -> str:
 REEL_AUDIO_BITRATE = "192k"
 
 
-def title_card_filter(title: str) -> str:
-    """Drawbox/drawtext filters that show the tricolour and ``title`` for
-    :data:`TITLE_CARD_SECONDS`, centred in the upper third, clear of both
-    platforms' top bars."""
+def title_card_filter(title: str, country: Optional[str] = None) -> str:
+    """Drawbox/drawtext filters that show the country's flag (:data:`FLAGS`;
+    none for a country not there, the tricolour for a request with no country)
+    and ``title`` for :data:`TITLE_CARD_SECONDS`, centred in the upper third,
+    clear of both platforms' top bars."""
     on = f"enable='lt(t,{TITLE_CARD_SECONDS:g})'"
     left = f"(iw-iw*{3 * _FLAG_BAND_W:g})/2"
+    bands = _TRICOLOUR if country is None else FLAGS.get(country.strip(), ())
     parts = [
         f"drawbox=x='{left}+iw*{i * _FLAG_BAND_W:g}':y='ih*{_FLAG_TOP:g}'"
         f":w='iw*{_FLAG_BAND_W:g}':h='iw*{2 * _FLAG_BAND_W:g}':color={colour}:t=fill:{on}"
-        for i, colour in enumerate(_TRICOLOUR)
+        for i, colour in enumerate(bands)
     ]
     parts.append(
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(title)}'"
         f":fontsize='min(w,h)*{_TITLE_FONT_SIZE}':fontcolor=white"
         ":borderw=4:bordercolor=black@0.7:shadowcolor=black@0.5:shadowx=3:shadowy=3"
-        f":x='(w-text_w)/2':y='h*{_FLAG_TOP:g}+w*{2 * _FLAG_BAND_W:g}+h*0.025':{on}"
+        + (
+            f":x='(w-text_w)/2':y='h*{_FLAG_TOP:g}+w*{2 * _FLAG_BAND_W:g}+h*0.025':{on}"
+            if bands
+            else f":x='(w-text_w)/2':y='h*{_FLAG_TOP:g}':{on}"  # no flag: the title takes its place
+        )
     )
     return ",".join(parts)
 
@@ -707,7 +729,7 @@ def place_filter(place: str) -> str:
     )
 
 
-def site_text_filter(title: str = "", place: str = "") -> str:
+def site_text_filter(title: str = "", place: str = "", country: Optional[str] = None) -> str:
     """The drawtext filter that burns :data:`SITE_TEXT` for the whole reel:
     semi-transparent white with a dark edge, so it reads on sky and on grass.
     With a ``title``, the opening title card (:func:`title_card_filter`) first;
@@ -718,7 +740,7 @@ def site_text_filter(title: str = "", place: str = "") -> str:
         ":borderw=2:bordercolor=black@0.6:shadowcolor=black@0.5:shadowx=2:shadowy=2"
         f":x='w-text_w-w*{_SITE_RIGHT_MARGIN}':y='h-text_h-h*{_SITE_BOTTOM_MARGIN:.4f}'"
     )
-    parts = [title_card_filter(title)] if title else []
+    parts = [title_card_filter(title, country)] if title else []
     if place:
         parts.append(place_filter(place))
     return ",".join([*parts, site])
@@ -730,6 +752,7 @@ def burn_site_text(
     title: str = "",
     audio_filter: Optional[str] = None,
     place: str = "",
+    country: Optional[str] = None,
 ) -> Path:
     """Re-encode ``source`` with the site (and the title card, given a
     ``title``) burned in and all metadata stripped again. The sound is copied,
@@ -737,7 +760,7 @@ def burn_site_text(
     is given. Raises ``RuntimeError`` when ffmpeg fails, with nothing left at
     ``output``."""
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(source)]
-    cmd += ["-vf", site_text_filter(title, place), "-map", "0:v:0", "-map", "0:a?"]
+    cmd += ["-vf", site_text_filter(title, place, country), "-map", "0:v:0", "-map", "0:a?"]
     if audio_filter:
         cmd += ["-af", audio_filter, "-c:a", "aac", "-b:a", REEL_AUDIO_BITRATE, "-ar", "48000"]
     else:
@@ -752,7 +775,12 @@ def burn_site_text(
 
 
 def _default_renderer(
-    source: Path, output: Path, mask: Path, title: str = "", place: str = ""
+    source: Path,
+    output: Path,
+    mask: Path,
+    title: str = "",
+    place: str = "",
+    country: Optional[str] = None,
 ) -> dict:
     """The privacy render, then the site (and the title card) burned over it, so
     every route that renders a day reel -- the Drive requests and any direct
@@ -767,7 +795,7 @@ def _default_renderer(
     try:
         evidence = _render_private_video(source, blurred, mask)
         audio = plan_reel_audio(blurred)
-        burn_site_text(blurred, output, title, audio.audio_filter, place=place)
+        burn_site_text(blurred, output, title, audio.audio_filter, place=place, country=country)
     finally:
         blurred.unlink(missing_ok=True)
     shown = {"place": place} if place else {}
@@ -1059,6 +1087,8 @@ def _process_one(
             shown = {"title": title_card_text(request, link)}
             if request.place:
                 shown["place"] = request.place
+            if request.country is not None:
+                shown["country"] = request.country
             evidence = renderer(source, output, mask, **shown)
         except Exception as exc:  # any failed privacy pass refuses; nothing is queued
             return _refuse(ledger, request, f"privacy render failed: {exc}")
