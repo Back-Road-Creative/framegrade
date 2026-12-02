@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.206] - 2026-12-02
+
+### Fixed
+
+- A day sent back to the burn on resume now burns the same Short clips again, with the same ranks, and changes only their text. Before, the Shorts step planned the day afresh under the current settings and deleted every staged Short first: Galley Head 2025-09-20, re-burned for one `--short-county` change, went from its 14 approved Shorts to 2 under the one-Short-per-drive brand cap added after it burned. The resume copies each re-burn day's windows from its Shorts audit sidecar into the drive state, so a crash during the re-burn keeps them. A day sent back because `--shorts-target` changed, or run with an explicit `--shorts-target` other than a long-form's burned count, still plans anew. (The 0.3.204 note said unchanged Shorts were reused; they were planned again.)
+
 ## [0.3.205] - 2026-12-02
 
 ### Fixed
@@ -2283,7 +2289,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.205...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.206...HEAD
+[0.3.206]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.205...v0.3.206
 [0.3.205]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.204...v0.3.205
 [0.3.204]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.203...v0.3.204
 [0.3.203]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.202...v0.3.203
