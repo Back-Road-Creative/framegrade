@@ -796,6 +796,8 @@ class PhaseBCDayFirst:
             if planned_shorts_count is not None:
                 entry["shorts_target_in_force"] = getattr(art, "shorts_target_in_force", None)
                 entry["shorts_expected"] = planned_shorts_count
+                # The --shorts-target it planned under (replan_days_of_changed_shorts_target).
+                entry["shorts_target_flag"] = getattr(state, "shorts_target", None)
             per_day_completed[art.date] = entry
         # Phase D reads rendered paths from this record (Deliverables), never
         # from the flat state lists. Added beside the existing keys for EVERY
@@ -2659,6 +2661,8 @@ def _record_day_and_save(artifacts, state, state_save_fn) -> None:
     if planned_shorts_count is not None:
         entry["shorts_target_in_force"] = getattr(artifacts, "shorts_target_in_force", None)
         entry["shorts_expected"] = planned_shorts_count
+        # The --shorts-target it planned under (replan_days_of_changed_shorts_target).
+        entry["shorts_target_flag"] = getattr(state, "shorts_target", None)
     entry["deliverables"] = _deliverables_record(artifacts, state)
     per_day[artifacts.date] = entry
     state.per_day_completed = per_day

@@ -750,6 +750,12 @@ def reburn_days_of_changed_short_county(
         per_day.pop(date, None)
     state.reburn_days = reburn
     state.per_day_completed = per_day
+    return _drop_rebuilt_phases(state, resumed_phases, stages_completed)
+
+
+def _drop_rebuilt_phases(
+    state, resumed_phases: list[str], stages_completed: list[str]
+) -> list[str]:
     drop = set(_PLACELESS_RELABEL_REBUILT_PHASES)
     resumed_phases = [p for p in resumed_phases if p not in drop]
     stages_completed[:] = [p for p in stages_completed if p not in drop]
@@ -757,6 +763,60 @@ def reburn_days_of_changed_short_county(
         p for p in (getattr(state, "phases_completed", None) or []) if p not in drop
     ]
     return resumed_phases
+
+
+def replan_days_of_changed_shorts_target(
+    state, resumed_phases: list[str], stages_completed: list[str]
+) -> list[str]:
+    """Send a day back to Shorts planning when ``--shorts-target`` changed since it planned.
+
+    ``--shorts-target N`` only acts while ``run_day_pipeline`` plans the Shorts, and
+    a checkpointed ``phase_bc_day_first`` never reaches it: Galley Head planned 2
+    Shorts under the brand cap of one per drive, and a resume with
+    ``--shorts-target 7`` re-ran only phase_d and ended with 2 again (2026-12-02).
+    Each completed day records the flag it planned under (``shorts_target_flag``);
+    a record from before that key compares its ``shorts_target_in_force`` instead,
+    so it re-plans at most once. A day whose value differs from this run's flag is
+    marked in ``reburn_days`` and leaves ``per_day_completed``, so phase_bc runs
+    that day again; the cached master and the long-forms are reused. No flag on
+    this run never re-plans (a relaunch without it keeps the day as it is), and a
+    day that planned with no target in force gives no verdict. Returns
+    ``resumed_phases``.
+    """
+    flag = getattr(state, "shorts_target", None)
+    if flag is None:
+        return resumed_phases
+    per_day = dict(getattr(state, "per_day_completed", None) or {})
+    changed = []
+    for date, entry in sorted(per_day.items()):
+        if not isinstance(entry, dict):
+            continue
+        if "shorts_target_flag" in entry:
+            planned = entry["shorts_target_flag"]
+        elif entry.get("shorts_target_in_force") is not None:
+            planned = entry["shorts_target_in_force"]
+        else:
+            continue
+        if planned != flag:
+            changed.append((date, planned))
+    if not changed:
+        return resumed_phases
+    reburn = dict(getattr(state, "reburn_days", None) or {})
+    for date, planned in changed:
+        logger.warning(
+            "SHORTS-TARGET-CHANGED: day %s planned its Shorts under %s, this run asks "
+            "--shorts-target %s -- planning that day's Shorts again (master and "
+            "long-forms are reused) and re-running %s.",
+            date,
+            planned,
+            flag,
+            ", ".join(_PLACELESS_RELABEL_REBUILT_PHASES),
+        )
+        reburn.setdefault(date, "--shorts-target changed on resume")
+        per_day.pop(date, None)
+    state.reburn_days = reburn
+    state.per_day_completed = per_day
+    return _drop_rebuilt_phases(state, resumed_phases, stages_completed)
 
 
 def restamp_unmeasured_place_source_on_resume(state, *, output_base, stages_dir) -> int:
@@ -1537,6 +1597,10 @@ class DrivePipelineOrchestrator:
                 stages_completed,
                 output_base=output_base,
                 stages_dir=stages_dir,
+            )
+            # A --shorts-target that changed since a day planned its Shorts.
+            resumed_phases = replan_days_of_changed_shorts_target(
+                state, resumed_phases, stages_completed
             )
             # A staged shorts sidecar takes the place source its evidence proves now.
             restamp_unmeasured_place_source_on_resume(
