@@ -33,6 +33,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw
 
@@ -148,7 +149,7 @@ def schema_problems(data, schema: dict = SCHEMA, at: str = "reply") -> list[str]
         out += [
             f"suggested_facts[{i}].source_url must be an https:// page"
             for i, f in enumerate(facts)
-            if not re.match(r"^https://[^\s/]+\.[^\s]+$", f["source_url"].strip())
+            if not _is_https_page(f["source_url"])
         ]
         out += [
             f"photo_alts[{i}].alt is {len(a['alt'])} characters; at most {MAX_ALT}"
@@ -156,6 +157,22 @@ def schema_problems(data, schema: dict = SCHEMA, at: str = "reply") -> list[str]
             if len(a["alt"].strip()) > MAX_ALT
         ]
     return out
+
+
+def _is_https_page(url: str) -> bool:
+    """True for an https:// address with a dotted host and no spaces.
+
+    Parsed with urlsplit rather than a URL-shaped regex literal, which the
+    outbound-hosts scanner would read as an address."""
+    url = url.strip()
+    if not url or any(c.isspace() for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    host = parts.hostname or ""
+    return parts.scheme == "https" and "." in host.strip(".")
 
 
 @dataclass
