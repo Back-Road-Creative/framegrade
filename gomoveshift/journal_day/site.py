@@ -19,9 +19,10 @@ import io
 import json
 import re
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from PIL import Image
 
@@ -175,7 +176,29 @@ def fetch_trips(origin: str, session=None, timeout: float = 20.0) -> str:
     return response.text
 
 
-def _trips(text: str) -> list[tuple[str, date, int | None]]:
+def _zone(name) -> timezone | ZoneInfo:
+    """The trip's ``timezone`` (an IANA name; the site defaults it to "UTC");
+    UTC for a missing or unknown one."""
+    if isinstance(name, str) and name.strip():
+        try:
+            return ZoneInfo(name.strip())
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    return timezone.utc
+
+
+def trip_date(taken, zone) -> date:
+    """The calendar date of a capture time in the trip's time zone. A time with
+    a UTC offset (EXIF ``OffsetTimeOriginal``) is converted; a camera's plain
+    local time is already the trip's local time; a ``date`` is kept."""
+    if isinstance(taken, datetime):
+        if taken.tzinfo is not None:
+            return taken.astimezone(zone).date()
+        return taken.date()
+    return taken
+
+
+def _trips(text: str) -> list[tuple[str, date, int | None, timezone | ZoneInfo]]:
     try:
         trips = json.loads(text).get("trips")
     except (TypeError, ValueError, AttributeError):
@@ -194,33 +217,43 @@ def _trips(text: str) -> list[tuple[str, date, int | None]]:
         except ValueError:
             continue
         ok = isinstance(days, int) and not isinstance(days, bool) and days >= 1
-        out.append((slug, first, days if ok else None))
+        out.append((slug, first, days if ok else None, _zone(trip.get("timezone"))))
     return out
 
 
 def resolve_trip_day(trips_text: str, slug: str | None, dates, day: int | None) -> tuple[str, int]:
-    """The journey slug and day number for photos taken on ``dates``.
+    """The journey slug and day number for photos taken at ``dates``.
 
-    Day N of a journey is ``start + N - 1`` (the numbering the journal page
-    uses). With ``slug`` given, its start comes from the list; without, the one
-    journey whose window covers every date is used. The day is computed only
-    when all the photos share one date; a recap day spanning several needs
-    ``--day``. Anything ambiguous raises ``JournalError`` saying what to pass."""
-    taken = sorted(set(dates))
+    ``dates`` are capture times (or dates); each becomes a calendar date in the
+    trip's ``timezone``. Day N of a journey is ``start + N - 1`` (the numbering
+    the journal page uses), and a date is inside a journey from ``start``
+    through ``start + days - 1``, where ``days`` is the site's posting window
+    (``journal_days``, else ``duration_days``). With ``slug`` given, its start
+    comes from the list; without, the one journey whose window covers every
+    date is used. The day is computed only when all the photos share one date;
+    a recap day spanning several needs ``--day``. Anything ambiguous raises
+    ``JournalError`` saying what to pass."""
     trips = _trips(trips_text)
+
+    def local(trip) -> list[date]:
+        return sorted({trip_date(d, trip[3]) for d in dates})
+
+    def inside(trip) -> bool:
+        return all(
+            (d - trip[1]).days >= 0 and (trip[2] is None or (d - trip[1]).days < trip[2])
+            for d in local(trip)
+        )
+
     if slug:
         match = [t for t in trips if t[0] == slug]
         if not match:
             raise JournalError(f"journey {slug!r} is not in the site's trip list; pass --day")
         chosen = match[0]
     else:
-        if not taken:
+        if not dates:
             raise JournalError("no photo has a capture date; pass --trip and --day")
-        cover = [
-            t
-            for t in trips
-            if all((d - t[1]).days >= 0 and (t[2] is None or (d - t[1]).days < t[2]) for d in taken)
-        ]
+        cover = [t for t in trips if inside(t)]
+        taken = sorted({trip_date(d, timezone.utc) for d in dates})
         if len(cover) != 1:
             why = "no journey" if not cover else f"{len(cover)} journeys"
             raise JournalError(
@@ -228,6 +261,7 @@ def resolve_trip_day(trips_text: str, slug: str | None, dates, day: int | None) 
                 f"{taken[0]}..{taken[-1]}; pass --trip"
             )
         chosen = cover[0]
+    taken = local(chosen)
     if day is not None:
         return chosen[0], day
     if len(taken) != 1:
@@ -239,6 +273,11 @@ def resolve_trip_day(trips_text: str, slug: str | None, dates, day: int | None) 
     n = (taken[0] - chosen[1]).days + 1
     if n < 1:
         raise JournalError(f"the photos ({taken[0]}) predate journey {chosen[0]!r}; pass --day")
+    if chosen[2] is not None and n > chosen[2]:
+        raise JournalError(
+            f"the photos ({taken[0]}) are after journey {chosen[0]!r}'s "
+            f"{chosen[2]}-day window; pass --day"
+        )
     return chosen[0], n
 
 

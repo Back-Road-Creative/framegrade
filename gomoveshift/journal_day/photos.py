@@ -102,6 +102,24 @@ def _degrees(dms, ref) -> Optional[float]:
     return value
 
 
+_OFFSET_ORIGINAL = 36881  # EXIF OffsetTimeOriginal, e.g. "-04:00"
+
+
+def read_capture_time(path: Path) -> Optional[datetime]:
+    """The capture time, with its UTC offset when the camera wrote
+    ``OffsetTimeOriginal`` (an aware datetime), else the camera's plain local
+    time; None when unreadable."""
+    taken, _ = read_exif(path)
+    if taken is None:
+        return None
+    try:
+        raw = Image.open(path).getexif().get_ifd(_EXIF_IFD).get(_OFFSET_ORIGINAL)
+        offset = datetime.strptime(str(raw).strip(), "%z").tzinfo if raw else None
+    except Exception:
+        offset = None
+    return taken.replace(tzinfo=offset) if offset else taken
+
+
 def read_exif(path: Path) -> tuple[Optional[datetime], Optional[tuple[float, float]]]:
     try:
         exif = Image.open(path).getexif()

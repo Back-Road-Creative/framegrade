@@ -101,6 +101,7 @@ def _run(
     location_free=True,
     journal_link=lambda recording_date: DAY_10,
     now_utc="2026-11-25T23:00:00+00:00",
+    trip_country=lambda journal_url, recording_date: None,
 ):
     calls = []
     outcomes = day_reels.process_requests(
@@ -114,6 +115,7 @@ def _run(
         location_check=lambda path: location_free,
         gpu_lock=day_reels.no_gpu_lock,
         journal_link=journal_link,
+        trip_country_lookup=trip_country,
     )
     return outcomes, calls
 
@@ -270,6 +272,7 @@ def test_busy_gpu_leaves_the_request_pending(tmp_path):
         location_check=lambda path: True,
         gpu_lock=busy,
         journal_link=lambda recording_date: DAY_10,
+        trip_country_lookup=lambda journal_url, recording_date: None,
     )
     assert [o.state for o in outcomes] == ["held"]
     assert "GPU" in outcomes[0].reason
@@ -777,6 +780,7 @@ def test_a_tracking_failure_never_undoes_a_queued_reel(tmp_path):
         gpu_lock=day_reels.no_gpu_lock,
         journal_link=lambda recording_date: DAY_10,
         register_tracking=broken,
+        trip_country_lookup=lambda journal_url, recording_date: None,
     )
     assert [o.state for o in outcomes] == ["enqueued"]
     assert "tracking record not written: disk full" in outcomes[0].reason
@@ -1243,3 +1247,125 @@ def _countries(tmp_path, **over):
 def test_the_renderer_gets_the_country_only_when_the_request_names_one(tmp_path):
     assert _countries(tmp_path / "a", country="United States") == [{"country": "United States"}]
     assert _countries(tmp_path / "b") == [{}], "a legacy renderer call is unchanged"
+
+
+# --- a request with no country takes its trip's country from the trip list ------
+
+COUNTRY_TRIPS = json.dumps(
+    {
+        "trips": [
+            {
+                "slug": "ireland-2026-11",
+                "start": "2026-11-16",
+                "days": 14,
+                "timezone": "Europe/Dublin",
+                "country": "Ireland",
+            },
+            {
+                "slug": "usa-2027-06",
+                "start": "2027-06-01",
+                "days": 10,
+                "timezone": "America/New_York",
+                "country": "United States",
+            },
+        ]
+    }
+)
+US_DAY_3 = "https://gomoveshift.com/journeys/usa-2027-06/#day-3"
+
+
+def _flag_count(tmp_path, monkeypatch, trips, link, recording_date):
+    if trips is None:
+        monkeypatch.setattr(day_reels, "_fetch_trips", lambda timeout_s=20.0: (None, "HTTP 503"))
+    else:
+        monkeypatch.setattr(day_reels, "_fetch_trips", lambda timeout_s=20.0: (trips, ""))
+    seen = []
+
+    def render(source, output, mask, title="", **kw):
+        seen.append(day_reels.title_card_filter(title or "Day 3", kw.get("country")))
+        output.write_bytes(b"blurred reel")
+        return {"masked_frames": 12}
+
+    drive = FakeDrive({"r.json": _request(recording_date=recording_date)})
+    outcomes, _ = _run(
+        tmp_path,
+        drive,
+        renderer=render,
+        journal_link=lambda d: link,
+        now_utc=f"{recording_date}T23:00:00+00:00",
+        trip_country=day_reels.lookup_trip_country,
+    )
+    assert outcomes[0].state != "refused", outcomes[0].reason
+    return seen[0].count("drawbox=")
+
+
+def test_an_ireland_trip_without_a_country_in_the_request_gets_the_flag(tmp_path, monkeypatch):
+    assert _flag_count(tmp_path, monkeypatch, COUNTRY_TRIPS, DAY_10, "2026-11-25") == 3
+
+
+def test_a_us_trip_without_a_country_in_the_request_gets_no_flag(tmp_path, monkeypatch):
+    assert _flag_count(tmp_path, monkeypatch, COUNTRY_TRIPS, US_DAY_3, "2027-06-03") == 0
+
+
+def test_a_failed_trip_list_lookup_keeps_the_irish_flag_and_still_renders(tmp_path, monkeypatch):
+    assert _flag_count(tmp_path, monkeypatch, None, US_DAY_3, "2027-06-03") == 3
+
+
+def test_a_lookup_that_raises_never_fails_the_render(tmp_path):
+    def broken(journal_url, recording_date):
+        raise RuntimeError("boom")
+
+    seen = []
+
+    def render(source, output, mask, title="", **kw):
+        seen.append(kw)
+        output.write_bytes(b"blurred reel")
+        return {"masked_frames": 12}
+
+    outcomes, _ = _run(
+        tmp_path, FakeDrive({"r.json": _request()}), renderer=render, trip_country=broken
+    )
+    assert outcomes[0].state == "enqueued" and seen == [{}]
+
+
+def test_a_request_country_wins_over_the_trip_list(tmp_path):
+    seen = []
+
+    def render(source, output, mask, title="", **kw):
+        seen.append(kw.get("country"))
+        output.write_bytes(b"blurred reel")
+        return {"masked_frames": 12}
+
+    asked = []
+    _run(
+        tmp_path,
+        FakeDrive({"r.json": _request(country="Canada")}),
+        renderer=render,
+        trip_country=lambda *a: asked.append(a) or "Ireland",
+    )
+    assert seen == ["Canada"] and asked == []
+
+
+@pytest.mark.parametrize(
+    "link, recording_date, expected",
+    [
+        (DAY_10, "2026-11-25", "Ireland"),
+        (US_DAY_3, "2026-11-25", "United States"),  # the link's trip wins
+        ("", "2027-06-10", "United States"),  # last day of the window
+        ("", "2027-06-11", None),  # one past it
+        ("", "2026-11-15", None),  # the day before the start
+        ("https://example.com/journeys/usa-2027-06/", "2027-06-03", "United States"),
+    ],
+)
+def test_trip_country_matches_the_link_then_the_window(link, recording_date, expected):
+    assert day_reels.trip_country(COUNTRY_TRIPS, link, recording_date) == expected
+
+
+def test_trip_country_reads_an_iso_code_and_refuses_junk():
+    trips = json.dumps(
+        {"trips": [{"slug": "a", "start": "2026-01-01", "days": 5, "country": "IE"}]}
+    )
+    assert day_reels.trip_country(trips, "", "2026-01-02") == "Ireland"
+    junk = json.dumps({"trips": [{"slug": "a", "start": "2026-01-01", "days": 5, "country": 3}]})
+    assert day_reels.trip_country(junk, "", "2026-01-02") is None
+    assert day_reels.trip_country("not json", "", "2026-01-02") is None

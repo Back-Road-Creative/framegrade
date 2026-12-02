@@ -380,6 +380,9 @@ _NO_TOKEN_CATCH = {
     "publishing/day_reels.py:_fetch_trips": "the site's own public trip list; no platform token",
     "publishing/day_reels.py:_process_one": "the local privacy render",
     "publishing/day_reels.py:_register_tracking_safely": "local tracking files",
+    "publishing/day_reels.py:_trip_country_or_none": (
+        "the site's own public trip list, for the title card's flag; no platform token"
+    ),
     "publishing/dispatch.py:drain_queue": (
         "local privacy-attestation and place-label reads; every handler is wrapped in "
         "_pause_on_auth"

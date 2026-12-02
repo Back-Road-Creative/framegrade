@@ -113,11 +113,11 @@ def _trip_and_day(site, args) -> tuple[str, int, str]:
         return args.trip, args.day, ""
     from ...journal_day import photos as ph
 
-    dates = set()
+    dates = set()  # capture times; each becomes a date in the trip's time zone
     for path in ph.list_photos(Path(args.photos)):
-        taken, _ = ph.read_exif(path)
+        taken = ph.read_capture_time(path)
         if taken:
-            dates.add(taken.date())
+            dates.add(taken)
     trip, day = site.resolve_trip_day(site.fetch_trips(args.origin), args.trip, dates, args.day)
     return trip, day, "from the site's trip list and the photos' dates"
 

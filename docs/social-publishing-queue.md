@@ -1008,8 +1008,11 @@ on this machine posts without Drive and without hand scheduling. Local request n
 **Title card.** Every day reel opens with a 3 s card: the country's flag and `Day N` (from the
 journal link), burned with the site name. `"country"` (one line, at most 60 characters) picks the
 flag: `"Ireland"` draws three bands of the Irish flag, any other country draws none and the title
-sits alone. A request with no `"country"` keeps the Irish flag, so older and Drive requests render
-as before; `journal-day --apply --reel-video` writes the journey's country. `"title_card": "Day 15
+sits alone. A request with no `"country"` (a Drive request) takes its trip's `country` from
+`/journal-trips.json`: the trip its journal link names, else the one whose posting window covers
+the recording date. Only when no country is found, including a failed lookup (logged; the render
+goes on), does it keep the Irish flag, so current Ireland reels look the same.
+`journal-day --apply --reel-video` writes the journey's country. `"title_card": "Day 15
 Recap"` changes the words (one line, at most 40 characters); `false` turns it off.
 
 **Place line.** `"place": "County Donegal"` burns that place for the whole reel, one line

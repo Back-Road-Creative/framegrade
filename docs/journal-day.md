@@ -14,9 +14,14 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
 
 - **Journey and day.** `--trip` and `--day` are optional. Left out, they come
   from the site's public `journal-trips.json` (`<origin>/journal-trips.json`,
-  read without redirects) and the photos' EXIF capture dates: the one journey
-  whose window covers every date, and day N = capture date − journey start + 1,
-  the numbering the journal page uses. Two journeys covering the dates, none,
+  read without redirects) and the photos' EXIF capture times: the one journey
+  whose posting window covers every date, and day N = capture date − journey
+  start + 1, the numbering the journal page uses. The window is `start`
+  through `start + days − 1`, where `days` is the site's posting window
+  (`journal_days`, else `duration_days`), not the length shown on the page.
+  Each capture time becomes a date in the trip's `timezone` (UTC when missing
+  or unknown): a time with an EXIF UTC offset is converted, a camera's plain
+  local time is taken as the trip's local time. Two journeys covering the dates, none,
   or photos from several dates (a recap) stop the run and say which flag to
   pass. Given flags always win.
 - **Facts.** `--facts` names the verified-facts file. Left out, the run uses
@@ -163,4 +168,7 @@ One command then does the rest, with nothing posted by hand:
 
    The title card's flag follows the journey's country: the Irish flag for
    Ireland, none for any other country. A request with no country (from Drive,
-   or written before the field existed) keeps the Irish flag.
+   or written before the field existed) takes its trip's `country` from the
+   site's trip list (the trip its journal link names, else the one whose window
+   covers the recording date); only when no country can be found, including a
+   failed lookup, does it keep the Irish flag.

@@ -361,6 +361,71 @@ def lookup_journal_link(recording_date: str) -> str:
     return link
 
 
+_JOURNEY_LINK = re.compile(re.escape(JOURNAL_SITE) + r"/journeys/([a-z0-9-]{1,60})/")
+
+
+def trip_country(trips_text: str, journal_url: str, recording_date: str) -> Optional[str]:
+    """The ``country`` of the reel's trip in the site's trip list, or None.
+
+    The trip is the one the journal link names (``/journeys/<slug>/``), else
+    the one trip whose posting window (``start`` through ``start + days - 1``)
+    covers the recording date. None when the list is malformed, no single trip
+    matches, or the trip has no usable country (one line, at most 60
+    characters)."""
+    try:
+        trips = json.loads(trips_text).get("trips")
+    except (TypeError, ValueError, AttributeError):
+        return None
+    if not isinstance(trips, list):
+        return None
+    trips = [t for t in trips if isinstance(t, dict)]
+    named = _JOURNEY_LINK.match(journal_url or "")
+    if named:
+        match = [t for t in trips if t.get("slug") == named.group(1)]
+    else:
+        try:
+            filmed = date.fromisoformat(recording_date)
+        except (TypeError, ValueError):
+            return None
+        match = []
+        for trip in trips:
+            days = trip.get("days")
+            try:
+                first = date.fromisoformat(trip.get("start"))
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(days, int) or isinstance(days, bool) or days < 1:
+                continue
+            if 0 <= (filmed - first).days < days:
+                match.append(trip)
+    if len(match) != 1:
+        return None
+    country = match[0].get("country")
+    if not isinstance(country, str):
+        return None
+    country = country.strip()
+    if not country or len(country) > 60 or "\n" in country or "\r" in country:
+        return None
+    if re.fullmatch(r"[A-Za-z]{2}", country):  # an ISO code ("IE") reads as its name
+        from gomoveshift.journal_day.regions import country_name
+
+        country = country_name(country) or country
+    return country
+
+
+def lookup_trip_country(journal_url: str, recording_date: str) -> Optional[str]:
+    """The reel's trip country from the site's trip list, or None (logged)
+    when the list can't be read or names no country for the trip."""
+    trips, why = _fetch_trips()
+    if trips is None:
+        logger.warning("day reel country: fetching the site's trip list failed (%s)", why)
+        return None
+    country = trip_country(trips, journal_url, recording_date)
+    if country is None:
+        logger.info("day reel country: the trip list gives no country for %s", journal_url)
+    return country
+
+
 #: Where a day reel's journal link is its first comment: Instagram links in
 #: comments are not clickable, so it gets none.
 JOURNAL_COMMENT_PLATFORMS = ("youtube", "facebook")
@@ -982,11 +1047,15 @@ def process_requests(
     gpu_lock: Callable = shared_gpu_lock,
     journal_link: Callable[[str], Optional[str]] = lookup_journal_link,
     register_tracking: Callable = _default_register_tracking,
+    trip_country_lookup: Callable[[str, str], Optional[str]] = lookup_trip_country,
 ) -> list:
     """Handle every request in the folder once. Returns one :class:`Outcome`
     per request. A dry run (``apply=False``) reads and validates requests
     only: no download, no render, no file written. ``journal_link`` returns the
-    reel's journal day link, or None or ``JournalLinkMissingError`` (saying why) to hold it."""
+    reel's journal day link, or None or ``JournalLinkMissingError`` (saying why) to hold it.
+    ``trip_country_lookup`` gives the trip's country for a request that names
+    none (a Drive request); any failure there is logged and the request keeps
+    the legacy title card."""
     state_dir = Path(state_dir)
     outcomes = []
     privacy: Optional[dict] = None
@@ -1028,6 +1097,9 @@ def process_requests(
         if not link:
             outcomes.append(_hold_for_link(state_dir, request, now_utc, why))
             continue
+        country = request.country
+        if country is None:
+            country = _trip_country_or_none(trip_country_lookup, request, link)
         try:
             with gpu_lock():
                 outcome = _process_one(
@@ -1042,6 +1114,7 @@ def process_requests(
                     location_check=location_check,
                     link=link,
                     register_tracking=register_tracking,
+                    country=country,
                 )
         except GpuLockBusyError as exc:
             outcome = Outcome(name, "held", f"shared GPU lock busy: {exc}")
@@ -1051,6 +1124,16 @@ def process_requests(
             _resolve_link_hold_incident(name)
         outcomes.append(outcome)
     return outcomes
+
+
+def _trip_country_or_none(lookup: Callable, request: DayReelRequest, link: str) -> Optional[str]:
+    """The trip's country for the title card, or None (the legacy flag): the
+    flag is cosmetic, so a failed lookup is logged and never fails the render."""
+    try:
+        return lookup(link, request.recording_date)
+    except Exception as exc:
+        logger.warning("day reel country lookup failed for %s: %s", request.name, exc)
+        return None
 
 
 def _refuse(ledger: Path, request: DayReelRequest, reason: str) -> Outcome:
@@ -1072,6 +1155,7 @@ def _process_one(
     location_check: Callable[[Path], bool],
     link: str,
     register_tracking: Callable = _default_register_tracking,
+    country: Optional[str] = None,
 ) -> Outcome:
     if work.exists():
         shutil.rmtree(work)
@@ -1087,8 +1171,8 @@ def _process_one(
             shown = {"title": title_card_text(request, link)}
             if request.place:
                 shown["place"] = request.place
-            if request.country is not None:
-                shown["country"] = request.country
+            if country is not None:
+                shown["country"] = country
             evidence = renderer(source, output, mask, **shown)
         except Exception as exc:  # any failed privacy pass refuses; nothing is queued
             return _refuse(ledger, request, f"privacy render failed: {exc}")

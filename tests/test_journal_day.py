@@ -1407,3 +1407,60 @@ def test_parser_takes_country_and_region_and_computes_the_day_by_default():
     assert (args.country, args.region) == ("United States", "Ohio")
     old = _build_parser().parse_args(["journal-day", "p", "--notes", "n", "--county", "Cork"])
     assert old.region == "Cork", "--county still works"
+
+
+# --- the trip's posting window and time zone --------------------------------------
+
+ZONED_TRIPS = json.dumps(
+    {
+        "trips": [
+            {
+                "slug": "usa-2026-06",
+                "start": "2026-06-01",
+                "days": 10,
+                "timezone": "America/New_York",
+            },
+            {"slug": "odd-2026-08", "start": "2026-08-01", "days": 5, "timezone": "Not/AZone"},
+        ]
+    }
+)
+
+
+def test_a_day_is_inside_the_trip_from_start_through_start_plus_days_minus_one():
+    from datetime import date
+
+    assert site.resolve_trip_day(ZONED_TRIPS, None, [date(2026, 6, 10)], None) == (
+        "usa-2026-06",
+        10,
+    )
+    with pytest.raises(site.JournalError, match="pass --trip"):
+        site.resolve_trip_day(ZONED_TRIPS, None, [date(2026, 6, 11)], None)
+    with pytest.raises(site.JournalError, match="10-day window"):
+        site.resolve_trip_day(ZONED_TRIPS, "usa-2026-06", [date(2026, 6, 11)], None)
+
+
+def test_capture_times_become_dates_in_the_trips_time_zone():
+    from datetime import timezone as tz
+
+    # 02:30 UTC on 4 June is still 3 June in New York.
+    late = datetime(2026, 6, 4, 2, 30, tzinfo=tz.utc)
+    assert site.resolve_trip_day(ZONED_TRIPS, None, [late], None) == ("usa-2026-06", 3)
+    # A camera's plain local time is already the trip's local time.
+    assert site.resolve_trip_day(ZONED_TRIPS, None, [datetime(2026, 6, 3, 23, 30)], None) == (
+        "usa-2026-06",
+        3,
+    )
+    # An unknown zone reads as UTC, the site's default.
+    early = datetime(2026, 8, 2, 23, 30, tzinfo=tz(timedelta(hours=-4)))
+    assert site.resolve_trip_day(ZONED_TRIPS, None, [early], None) == ("odd-2026-08", 3)
+
+
+def test_capture_time_carries_the_cameras_utc_offset(tmp_path):
+    path = tmp_path / "a.jpg"
+    exif = Image.Exif()
+    exif.get_ifd(0x8769).update({36867: "2026:06:03 22:30:00", 36881: "-04:00"})
+    Image.fromarray(_scene(1)).save(path, "JPEG", exif=exif)
+    taken = ph.read_capture_time(path)
+    assert taken.utcoffset() == timedelta(hours=-4) and taken.hour == 22
+    plain = _save(tmp_path / "b.jpg", _scene(2), datetime(2026, 6, 3, 9, 0))
+    assert ph.read_capture_time(plain) == datetime(2026, 6, 3, 9, 0)
