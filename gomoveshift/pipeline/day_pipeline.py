@@ -783,6 +783,45 @@ def _cap_shorts_target_by_moving_budget(
     return min(target_count, supportable)
 
 
+def _reburn_kept_short_ranges(state, date: str, explicit_per_lf) -> "list[ShortRange] | None":
+    """The Short clips ``date`` burned before it was sent back to the burn, or None.
+
+    A day in ``reburn_days`` re-runs only to change burned text, so it burns the
+    windows ``drive_orchestrator.keep_burned_short_windows_for_reburn`` recorded,
+    with their ranks, instead of planning anew under settings that changed since
+    (Galley Head 2025-09-20 lost 12 of its 14 approved Shorts to a brand cap added
+    after it burned, 2026-12-02). A day sent back because its ``--shorts-target``
+    changed asks for a different count, and an explicit ``--shorts-target`` other
+    than a long-form's recorded count asks for one too, so either plans anew.
+    """
+    if state is None:
+        return None
+    marked = state.get("reburn_days", None)
+    kept = state.get("reburn_short_windows", None)
+    if not isinstance(marked, dict) or date not in marked or not isinstance(kept, dict):
+        return None
+    if "--shorts-target" in str(marked.get(date) or ""):
+        return None
+    windows = kept.get(date)
+    if not windows:
+        return None
+    if explicit_per_lf is not None:
+        per_lf: dict = {}
+        for w in windows:
+            per_lf[w.get("parent_lf_index")] = per_lf.get(w.get("parent_lf_index"), 0) + 1
+        if int(explicit_per_lf) != max(per_lf.values()):
+            return None
+    return [
+        ShortRange(
+            start_sec=float(w["start_sec"]),
+            end_sec=float(w["end_sec"]),
+            integrated_score=0.0,
+            rank=int(w["rank"]),
+        )
+        for w in sorted(windows, key=lambda w: int(w["rank"]))
+    ]
+
+
 def _shorts_planning_mask(
     stop_mask,
     day_scores,
@@ -3326,12 +3365,31 @@ def run_day_pipeline(
         _shorts_kw["target_count"] = target_count
     if min_gap_sec is not None:
         _shorts_kw["min_gap_sec"] = min_gap_sec
-    short_ranges = (
-        plan_shorts(day_scores, stop_mask=_plan_mask, **_shorts_kw)
-        if day_scores is not None
-        else []
+    # A re-burn changes text only: it burns the clips this day burned before.
+    _kept_ranges = (
+        _reburn_kept_short_ranges(state, date, _state_target) if day_scores is not None else None
     )
-    logger.info("Day %s: %d short ranges planned", date, len(short_ranges))
+    if _kept_ranges:
+        short_ranges = _kept_ranges
+        target_count = len(short_ranges)
+        _per_lf_counts: dict = {}
+        for _w in (state.get("reburn_short_windows", None) or {}).get(date, ()):
+            _k = _w.get("parent_lf_index")
+            _per_lf_counts[_k] = _per_lf_counts.get(_k, 0) + 1
+        _effective_per_lf = max(_per_lf_counts.values())
+        logger.info(
+            "Day %s: re-burn keeps its %d burned Short clip(s) (ranks %s) -- no new plan",
+            date,
+            len(short_ranges),
+            ", ".join(str(r.rank) for r in short_ranges),
+        )
+    else:
+        short_ranges = (
+            plan_shorts(day_scores, stop_mask=_plan_mask, **_shorts_kw)
+            if day_scores is not None
+            else []
+        )
+        logger.info("Day %s: %d short ranges planned", date, len(short_ranges))
     # SHORTS-CONTRACT: ``allow_short_count`` still escapes the render-stage and
     # resume gates; the planned count is the contract (see below).
     allow_short_count = bool(state.get("allow_short_count")) if state is not None else False
@@ -3346,7 +3404,7 @@ def run_day_pipeline(
     _per_lf_capacity = _effective_per_lf
     if _derived_per_lf is not None and _per_lf_capacity is not None:
         _per_lf_capacity = min(_per_lf_capacity, _derived_per_lf)
-    if day_scores is not None and short_ranges:
+    if day_scores is not None and short_ranges and not _kept_ranges:
         short_ranges, _capacity_dropped = cap_shorts_to_per_lf_capacity(
             short_ranges,
             lf_plans or [],
@@ -3382,15 +3440,16 @@ def run_day_pipeline(
                 len(_refilled),
                 len(short_ranges),
             )
-    short_ranges = _adopt_landmark_plan(
-        short_ranges,
-        day_scores,
-        _plan_mask,
-        _shorts_kw,
-        lf_plans,
-        compute_day_file_boundaries(day_batch),
-        _per_lf_capacity,
-    )
+    if not _kept_ranges:
+        short_ranges = _adopt_landmark_plan(
+            short_ranges,
+            day_scores,
+            _plan_mask,
+            _shorts_kw,
+            lf_plans,
+            compute_day_file_boundaries(day_batch),
+            _per_lf_capacity,
+        )
     # No planned-stage count gate: ``target_count`` is a maximum, and a plan with
     # fewer shorts (quality bar, gap, per-LF window) is valid. The count that
     # will be rendered is now the contract for the rest of the day: the

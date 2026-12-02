@@ -2670,6 +2670,9 @@ def _record_day_and_save(artifacts, state, state_save_fn) -> None:
     marked = getattr(state, "reburn_days", None)
     if isinstance(marked, dict) and artifacts.date in marked:
         state.reburn_days = {d: r for d, r in marked.items() if d != artifacts.date}
+    kept = getattr(state, "reburn_short_windows", None)
+    if isinstance(kept, dict) and artifacts.date in kept:
+        state.reburn_short_windows = {d: w for d, w in kept.items() if d != artifacts.date}
     if state_save_fn is not None:
         try:
             state_save_fn(state)
