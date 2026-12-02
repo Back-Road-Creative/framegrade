@@ -198,11 +198,13 @@ def attest_bracket_place(
         for tmp in side_tmps.values():
             tmp.unlink()
         return result
+    # copyfile, not copy2: the output drive is a drvfs mount whose files all show the
+    # pipeline user as owner, so copying their mode and times as anyone else is EPERM.
     for key, tmp in side_tmps.items():
         path = _lf_path(sidecar.parent, *key)
-        shutil.copy2(path, path.with_name(path.name + ".pre-attest"))
+        shutil.copyfile(path, path.with_name(path.name + ".pre-attest"))
         os.replace(tmp, path)
-    shutil.copy2(sidecar, sidecar.with_name(sidecar.name + ".pre-attest"))
+    shutil.copyfile(sidecar, sidecar.with_name(sidecar.name + ".pre-attest"))
     os.replace(plan_tmp, sidecar)
     result.written = True
     return result
