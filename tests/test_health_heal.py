@@ -541,6 +541,30 @@ def test_registering_a_recipe_twice_keeps_its_attempt_history(tmp_path):
     assert [a["action"] for a in row["resume_attempts"]] == ["launched"]
 
 
+def test_registering_the_same_drive_from_another_root_heals_that_recipe(tmp_path):
+    # Galley Head 2026-12-02: its row was registered from the ~/.cache stage root on Nov 30;
+    # `heal --recipe <C: root>/resume.json` reopened that row but kept the cache path, so the
+    # resume ran the cache recipe without the C: recipe's --shorts-target 7.
+    rig = Rig(tmp_path)
+    old = _second_recipe(tmp_path)
+    key = heal.register_recipe(rig.inc, old, now_iso="t")
+    rig.run(only_key=key)
+    stages = tmp_path / "other-root" / "demo-drive-b" / "_stages"
+    resume.write_recipe(
+        stages,
+        ["drive", "in/demo-drive-b", "--shorts-target", "7"],
+        cwd="/w",
+        sha="old",
+        now_iso="t",
+    )
+    resume.mark_phase(stages, "phase_a")
+    new = stages / "resume.json"
+    assert heal.register_recipe(rig.inc, new, now_iso="t2") == key
+    row = next(r for r in load_all(rig.inc)[0] if r["key"] == key)
+    assert row["resume_recipe"] == str(new.resolve())
+    assert [a["action"] for a in row["resume_attempts"]] == ["launched"]
+
+
 def test_unreadable_recipe_is_not_registered(tmp_path):
     rig = Rig(tmp_path)
     bad = tmp_path / "nope" / "resume.json"
