@@ -15,7 +15,7 @@ copy has no EXIF, so a backfill from a posted folder takes the time from the
 camera originals (``record_folder(..., originals=...)``).
 
 One row per (photo, use). ``use`` says where it went, e.g.
-``journal:ireland-2026-11/day-12`` or ``recap:ireland-2026-11/southwest``. A
+``journal:<journey>/day-12`` or ``recap:<journey>/southwest``. A
 rebuild of the same use does not exclude its own earlier picks.
 
 Default home: ``$GMS_USED_MEDIA_DB``, else

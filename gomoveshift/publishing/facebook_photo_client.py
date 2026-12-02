@@ -19,6 +19,7 @@ from requests.adapters import HTTPAdapter
 from .facebook_adapter import _AUTH_ERROR_CODES, _AUTH_ERROR_SUBCODES
 from .meta_auth import DEFAULT_GRAPH_VERSION
 from .meta_graph import graph_base_url
+from .photo_alt import MAX_ALT
 
 _ID = re.compile(r"[0-9]+")
 _VERSION = re.compile(r"v[0-9]+\.[0-9]+")
@@ -260,6 +261,7 @@ class FacebookPagePhotoClient:
         caption: str,
         expected_sha256: str,
         published: bool,
+        alt_text: str = "",
     ) -> PhotoUploadReceipt:
         """Send one immutable JPEG snapshot with explicit publication intent.
 
@@ -267,6 +269,8 @@ class FacebookPagePhotoClient:
         ambiguous and raises ``PhotoUploadUnknownError``. The caller's durable
         attempt must already exist; even an exception or process crash before
         receiving an ID must never cause an automatic replacement upload.
+        ``alt_text`` goes as ``alt_text_custom`` (cut to 200 characters), and
+        only when it is not empty.
         """
         if type(published) is not bool:
             raise ValueError("published must be an explicit boolean")
@@ -281,13 +285,17 @@ class FacebookPagePhotoClient:
         digest = hashlib.sha256(jpeg_bytes).hexdigest()
         if expected_sha256 != digest:
             raise ValueError("Photo snapshot does not match the approved SHA-256")
+        data = {"caption": caption, "published": "true" if published else "false"}
+        alt = " ".join(alt_text.split())[:MAX_ALT] if isinstance(alt_text, str) else ""
+        if alt:
+            data["alt_text_custom"] = alt
         # Raise outside except to omit the sensitive network exception chain.
         # As with any Python exception, traceback locals must not be logged.
         try:
             body, version = self._request(
                 "POST",
                 f"{self._page_id}/photos",
-                data={"caption": caption, "published": "true" if published else "false"},
+                data=data,
                 files={"source": ("photo.jpg", jpeg_bytes, "image/jpeg")},
             )
             photo_id = body.get("id")

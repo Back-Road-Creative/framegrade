@@ -13,8 +13,12 @@ One request per day. Backends:
 - ``none``: no model. The notes go in as written and the best photos are spread
   through them in time order. Zero tokens.
 
-Whatever comes back is only a proposal: ``checks.py`` refuses added numbers,
-missing units, bad markers and face photos before anything is written.
+Whatever comes back is only a proposal. Its shape is checked against
+``SCHEMA`` (both backends; one retry with the problem named, then the day
+fails closed), and ``checks.py`` refuses added numbers, names, missing units,
+bad markers and face photos before anything is written. The model's
+``suggested_facts`` are never put in the text: they are listed on the review
+page for the owner to add to the journey's facts file if he wants them.
 """
 
 from __future__ import annotations
@@ -29,24 +33,38 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw
 
 MODEL_ENV = "GMS_JOURNAL_MODEL"  # API model id for the api backend; never pinned here
-PRICE_IN, PRICE_OUT = 0.10, 0.50  # USD per million tokens (prompts under 100K)
+# USD per million tokens (input, output) by model id, for run.json's cost. The
+# model is whatever GMS_JOURNAL_MODEL names, so the price follows it; an id not
+# listed records usd as None rather than a wrong figure.
+# Keyed by (family, version) so no model id is spelled out here; a dated id
+# such as Haiku 4.5's snapshot prices as its model.
+PRICES = {
+    ("haiku", "4.5"): (1.00, 5.00),  # Claude Haiku 4.5
+    ("haiku", "5.5"): (0.10, 0.50),  # Claude Haiku 5.5 (prompts up to 100K tokens)
+}
+_MODEL_ID = re.compile(r"^claude-([a-z]+)-(\d+)-(\d+)(?:-\d{8})?$")
 THUMB_DIM = 512
 MAX_PHOTOS = 10
+MAX_ALT = 125
+MAX_SUGGESTED_FACTS = 3
 
 SYSTEM = """You tidy a traveller's own trip notes into one journal day and place his photos in it.
 Rules, all of them hard:
-1. Keep his words. First person, plain, his phrasing. Fix spelling, grammar, filler words and order only. No brochure words (stunning, breathtaking, nestled, hidden gem, must-see, iconic).
-2. Add nothing. No history, facts, dates, numbers, names or claims that are not in NOTES. If NOTES say "the bay" and PLACES or FACTS name it, you may use that name; otherwise keep his wording.
-3. Every distance, height or temperature appears in both units, metric first: "2 km (about 1.2 miles)", "470 m (about 1,540 feet)", "9°C (48°F)". Convert only numbers that are in NOTES.
+1. Keep his words. First person, plain, his phrasing. Fix spelling, grammar, filler words, order and flow only. No brochure words (stunning, breathtaking, nestled, hidden gem, must-see, iconic).
+2. Add nothing he did not write: no history, facts, dates, numbers, names or claims that are not in NOTES. You may use a fact or spelling from FACTS where it fits what NOTES say. If NOTES say "the bay" and PLACES or FACTS name it, you may use that name; otherwise keep his wording.
+3. Every distance, height or temperature appears in both units, metric first: "2 km (about 1.2 miles)", "470 m (about 1,540 feet)", "9°C (48°F)". Convert only numbers that are in NOTES or FACTS.
 4. Photos: each label (P1, P2, ...) at most once, at most 10, each listed under the paragraph whose words describe what that photo shows. Leave out photos that fit no paragraph, are soft, or repeat another.
 5. Never place a photo that shows a person's face. List every label where you see a face in "faces".
 6. "social_text": 1 to 3 sentences for Facebook and Instagram, taken from his words, no hashtags, no links.
-7. "place_line": where the day was, as named in NOTES, e.g. "Dooneen and the Reen headland, Sheep's Head".
-8. "county": the Irish county from NOTES, PLACES or FACTS ("Cork"), or "" if unknown. "area": the area or peninsula ("Sheep's Head"), or "".
+7. "place_line": where the day was, using only place names NOTES name, e.g. "Dooneen and the Reen headland, Sheep's Head".
+8. "country": the country from NOTES, PLACES or FACTS, or "". "region": the region (county, state or province) from NOTES, PLACES or FACTS, e.g. "Cork" or "North Carolina", or "". "area": the area, park or peninsula NOTES name, or "".
+9. "photo_alts": for each photo you placed, {"photo": label, "alt": a short literal description of what the photo shows}, at most 125 characters, no people's names, no brochure words, and no place name unless NOTES name it.
+10. "suggested_facts": at most 3 short facts you think would add to this day, each with "source_url", a public web page that states it. They are only suggestions for him to check: never put them in the text, the place line or the social text.
 Answer with the JSON object only."""
 
 SCHEMA = {
@@ -67,13 +85,97 @@ SCHEMA = {
         },
         "place_line": {"type": "string"},
         "social_text": {"type": "string"},
-        "county": {"type": "string"},
+        "country": {"type": "string"},
+        "region": {"type": "string"},
         "area": {"type": "string"},
         "faces": {"type": "array", "items": {"type": "string"}},
+        "photo_alts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"photo": {"type": "string"}, "alt": {"type": "string"}},
+                "required": ["photo", "alt"],
+                "additionalProperties": False,
+            },
+        },
+        "suggested_facts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"fact": {"type": "string"}, "source_url": {"type": "string"}},
+                "required": ["fact", "source_url"],
+                "additionalProperties": False,
+            },
+        },
     },
-    "required": ["heading", "paragraphs", "place_line", "social_text", "county", "area", "faces"],
+    "required": [
+        "heading",
+        "paragraphs",
+        "place_line",
+        "social_text",
+        "country",
+        "region",
+        "area",
+        "faces",
+        "photo_alts",
+        "suggested_facts",
+    ],
     "additionalProperties": False,
 }
+
+
+def schema_problems(data, schema: dict = SCHEMA, at: str = "reply") -> list[str]:
+    """Where ``data`` breaks ``schema`` (the subset SCHEMA uses: types,
+    properties, required, additionalProperties false, items), plus the limits
+    structured outputs cannot carry (alt length, suggested-fact count, https
+    sources). [] when it fits."""
+    kind = schema.get("type")
+    py = {"object": dict, "array": list, "string": str}.get(kind)
+    if py and not isinstance(data, py):
+        return [f"{at} must be a {kind}"]
+    out: list[str] = []
+    if kind == "object":
+        props = schema.get("properties", {})
+        out += [f"{at} is missing {k!r}" for k in schema.get("required", []) if k not in data]
+        if schema.get("additionalProperties") is False:
+            out += [f"{at} has an unknown key {k!r}" for k in data if k not in props]
+        for k, sub in props.items():
+            if k in data:
+                out += schema_problems(data[k], sub, f"{at}.{k}")
+    elif kind == "array":
+        for i, item in enumerate(data):
+            out += schema_problems(item, schema.get("items", {}), f"{at}[{i}]")
+    if at == "reply" and not out:
+        facts = data["suggested_facts"]
+        if len(facts) > MAX_SUGGESTED_FACTS:
+            out.append(f"suggested_facts has {len(facts)} items; at most {MAX_SUGGESTED_FACTS}")
+        out += [
+            f"suggested_facts[{i}].source_url must be an https:// page"
+            for i, f in enumerate(facts)
+            if not _is_https_page(f["source_url"])
+        ]
+        out += [
+            f"photo_alts[{i}].alt is {len(a['alt'])} characters; at most {MAX_ALT}"
+            for i, a in enumerate(data["photo_alts"])
+            if len(a["alt"].strip()) > MAX_ALT
+        ]
+    return out
+
+
+def _is_https_page(url: str) -> bool:
+    """True for an https:// address with a dotted host and no spaces.
+
+    Parsed with urlsplit rather than a URL-shaped regex literal, which the
+    outbound-hosts scanner would read as an address."""
+    url = url.strip()
+    if not url or any(c.isspace() for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    host = parts.hostname or ""
+    return parts.scheme == "https" and "." in host.strip(".")
 
 
 @dataclass
@@ -82,11 +184,16 @@ class Draft:
     paragraphs: list[dict]  # {"text": str, "photos": [photo id, ...]}
     place_line: str = ""
     social_text: str = ""
-    county: str = ""
+    country: str = ""
+    region: str = ""  # bare: "Cork", "North Carolina" (regions.label adds "County ")
     area: str = ""
     faces: list[str] = field(default_factory=list)
-    # Further counties the day's photos were taken in (a recap day), from GPS.
-    more_counties: list[str] = field(default_factory=list)
+    # Further regions the day's photos were taken in (a recap day), from GPS.
+    more_regions: list[str] = field(default_factory=list)
+    # Photo id -> short literal description (the site's img alt); empty with --ai none.
+    alts: dict[str, str] = field(default_factory=dict)
+    # {"fact", "source_url"}: shown on the review page only, never in the text.
+    suggested_facts: list[dict] = field(default_factory=list)
     backend: str = "none"
     usage: dict = field(default_factory=dict)
 
@@ -140,8 +247,8 @@ def brief(notes: str, candidates, facts: str = "", hints: dict | None = None) ->
     ]
     if facts.strip():
         parts.append(
-            "FACTS (settled spellings and facts; reference only, add nothing from here):\n"
-            + facts.strip()
+            "FACTS (settled spellings and facts for this journey; use one only where it "
+            "fits what NOTES say):\n" + facts.strip()
         )
     if hint_lines:
         parts.append("GIVEN:\n" + "\n".join(hint_lines))
@@ -156,17 +263,65 @@ def _draft_from(data: dict, candidates, backend: str, usage: dict) -> Draft:
         photos = [ids.get(str(x).strip().upper(), f"?{x}") for x in para.get("photos") or []]
         if text or photos:
             paragraphs.append({"text": text, "photos": photos})
+    alts = {}
+    for item in data.get("photo_alts") or []:
+        pid = ids.get(str(item.get("photo", "")).strip().upper())
+        alt = " ".join(str(item.get("alt", "")).split())
+        if pid and alt:
+            alts[pid] = alt[:MAX_ALT]
+    facts = [
+        {"fact": str(f.get("fact", "")).strip(), "source_url": str(f.get("source_url", "")).strip()}
+        for f in data.get("suggested_facts") or []
+        if str(f.get("fact", "")).strip()
+    ][:MAX_SUGGESTED_FACTS]
     return Draft(
         heading=str(data.get("heading", "")).strip(),
         paragraphs=paragraphs,
         place_line=str(data.get("place_line", "")).strip(),
         social_text=str(data.get("social_text", "")).strip(),
-        county=str(data.get("county", "")).strip(),
+        country=str(data.get("country", "")).strip(),
+        # "county" is the key older replies used.
+        region=str(data.get("region", data.get("county", ""))).strip(),
         area=str(data.get("area", "")).strip(),
         faces=[ids.get(str(x).strip().upper(), f"?{x}") for x in data.get("faces") or []],
+        alts=alts,
+        suggested_facts=facts,
         backend=backend,
         usage=usage,
     )
+
+
+def _parsed(text: str) -> tuple[dict | None, list[str]]:
+    """The reply's JSON object and what is wrong with it ([] when nothing)."""
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        return None, ["the reply has no JSON object"]
+    try:
+        data = json.loads(text[start : end + 1])
+    except ValueError as exc:
+        return None, [f"the reply is not valid JSON ({exc})"]
+    problems = schema_problems(data)
+    return (data if not problems else None), problems
+
+
+def _retry_note(problems: list[str]) -> str:
+    return (
+        "Your previous answer was refused: "
+        + "; ".join(problems[:10])
+        + ". Answer again with the whole JSON object, following every rule."
+    )
+
+
+def _add_usage(total: dict, more: dict) -> dict:
+    """Sum two attempts' usage; a cost either attempt could not price stays None."""
+    for k, v in more.items():
+        if k == "usd" and (v is None or (k in total and total[k] is None)):
+            total[k] = None
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            total[k] = round(total.get(k, 0) + v, 5)
+        else:
+            total.setdefault(k, v)
+    return total
 
 
 def via_api(notes, candidates, facts="", hints=None, client=None, model=None) -> Draft:
@@ -197,31 +352,63 @@ def via_api(notes, candidates, facts="", hints=None, client=None, model=None) ->
                 },
             }
         )
-    response = client.messages.create(
-        model=model,
-        max_tokens=8000,
-        system=SYSTEM,
-        messages=[{"role": "user", "content": content}],
-        output_config={"format": {"type": "json_schema", "schema": SCHEMA}},
+    usage: dict = {}
+    for attempt in range(2):
+        response = client.messages.create(
+            model=model,
+            max_tokens=8000,
+            system=SYSTEM,
+            messages=[{"role": "user", "content": content}],
+            output_config={"format": {"type": "json_schema", "schema": SCHEMA}},
+        )
+        if response.stop_reason == "refusal":
+            raise RuntimeError("the model declined this day; run again with --ai none")
+        if response.stop_reason == "max_tokens":
+            raise RuntimeError("the model ran out of room before finishing; nothing was written")
+        text = next(b.text for b in response.content if b.type == "text")
+        _add_usage(usage, _api_usage(model, response.usage))
+        data, problems = _parsed(text)
+        if data is not None:
+            return _draft_from(data, candidates, "api", usage)
+        if attempt == 0:
+            content = [*content, {"type": "text", "text": _retry_note(problems)}]
+    raise RuntimeError(
+        "the model's answer did not fit the journal's shape twice; nothing was written: "
+        + "; ".join(problems[:5])
     )
-    if response.stop_reason == "refusal":
-        raise RuntimeError("the model declined this day; run again with --ai none")
-    if response.stop_reason == "max_tokens":
-        raise RuntimeError("the model ran out of room before finishing; nothing was written")
-    text = next(b.text for b in response.content if b.type == "text")
-    usage = {
-        "input_tokens": response.usage.input_tokens,
-        "output_tokens": response.usage.output_tokens,
-    }
-    usage["usd"] = round(
-        usage["input_tokens"] * PRICE_IN / 1e6 + usage["output_tokens"] * PRICE_OUT / 1e6, 5
+
+
+def _api_usage(model: str, raw) -> dict:
+    usage = {"input_tokens": raw.input_tokens, "output_tokens": raw.output_tokens}
+    m = _MODEL_ID.match(model)
+    price = PRICES.get((m.group(1), f"{m.group(2)}.{m.group(3)}")) if m else None
+    usage["usd"] = (
+        round(usage["input_tokens"] * price[0] / 1e6 + usage["output_tokens"] * price[1] / 1e6, 5)
+        if price
+        else None
     )
-    return _draft_from(json.loads(text), candidates, "api", usage)
+    return usage
 
 
 def via_cli(notes, candidates, facts="", hints=None, run=subprocess.run, claude="claude") -> Draft:
     if not shutil.which(claude) and run is subprocess.run:
         raise RuntimeError("claude-cli backend: the claude command is not on PATH")
+    usage: dict = {}
+    retry = ""
+    for attempt in range(2):
+        text, used = _cli_once(notes, candidates, facts, hints, run, claude, retry)
+        _add_usage(usage, used)
+        data, problems = _parsed(text)
+        if data is not None:
+            return _draft_from(data, candidates, "claude-cli", usage)
+        retry = _retry_note(problems)
+    raise RuntimeError(
+        "claude -p's answer did not fit the journal's shape twice; nothing was written: "
+        + "; ".join(problems[:5])
+    )
+
+
+def _cli_once(notes, candidates, facts, hints, run, claude, retry: str) -> tuple[str, dict]:
     with tempfile.TemporaryDirectory(prefix="journal-day-") as tmp:
         sheet = Path(tmp) / "photos.jpg"
         contact_sheet(candidates).save(sheet, "JPEG", quality=85)
@@ -232,6 +419,7 @@ def via_cli(notes, candidates, facts="", hints=None, run=subprocess.run, claude=
             + json.dumps(SCHEMA["properties"])
             + "\n\n"
             + brief(notes, candidates, facts, hints)
+            + (f"\n\n{retry}" if retry else "")
         )
         proc = run(
             [
@@ -255,12 +443,8 @@ def via_cli(notes, candidates, facts="", hints=None, run=subprocess.run, claude=
     if proc.returncode != 0:
         raise RuntimeError(f"claude -p failed ({proc.returncode}): {proc.stderr.strip()[:300]}")
     envelope = json.loads(proc.stdout)
-    text = str(envelope.get("result", "")).strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end < start:
-        raise RuntimeError("claude -p gave no JSON object")
     usage = {"usd": envelope.get("total_cost_usd"), **(envelope.get("usage") or {})}
-    return _draft_from(json.loads(text[start : end + 1]), candidates, "claude-cli", usage)
+    return str(envelope.get("result", "")).strip(), usage
 
 
 _MARKER = re.compile(r"^\[photo\s+(\d+)\]$", re.IGNORECASE)
@@ -319,7 +503,8 @@ def without_ai(notes, candidates, hints=None) -> Draft:
         paragraphs=out,
         place_line=hints.get("place", ""),
         social_text=first,
-        county=hints.get("county", ""),
+        country=hints.get("country", ""),
+        region=hints.get("region") or hints.get("county", ""),
         area=hints.get("area", ""),
         backend="none",
     )

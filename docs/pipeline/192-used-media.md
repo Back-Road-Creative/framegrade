@@ -33,8 +33,10 @@ Home: `$GMS_USED_MEDIA_DB`, else `~/.local/share/gomoveshift/used-media.sqlite`.
 - `gomoveshift journal-day` reads it by default (`--used-ledger PATH` to choose the
   file, `--no-used-ledger` to skip it). A photo already used is never a candidate;
   `review.html` shows it as "already used: <use>" and `run.json` carries `used_in`.
-  The exported picks are recorded as `journal:<trip>/day-N`. Rebuilding the same day
-  ignores its own earlier rows, so a rerun picks the same photos again.
+  The picks are recorded as `journal:<trip>/day-N` only after a successful `--apply`
+  save, so a dry run records nothing; that save replaces the day's earlier rows.
+  Rebuilding the same day ignores its own earlier rows, so a rerun picks the same
+  photos again.
 - The Meta photo posts and the Instagram carousel are made from the picks folder,
   so recording the picks covers them.
 - `gomoveshift used-media add <folder> --use <use> [--originals <camera folder>]`

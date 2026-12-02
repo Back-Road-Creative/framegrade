@@ -285,3 +285,32 @@ def test_bad_authority_writes_nothing(setup, change):
     with pytest.raises(PhotoSetAuthorizationError):
         delivery.deliver(row(db, identifier))
     assert fb.upload_photo.call_count == 0 and photo_set_attempt(db, identifier) is None
+
+
+# --- alt text ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "alt_texts, sent",
+    [
+        (("Pier", "", "x" * 250), ["Pier", None, "x" * 200]),  # present, empty, over 200
+        (("", "", ""), [None, None, None]),  # all empty: none sent
+        (["Pier", "Gate"], [None, None, None]),  # not one per photo: none sent
+    ],
+)
+def test_each_unpublished_upload_carries_its_alt_text(setup, alt_texts, sent):
+    db, identifier, approval, authorize, fb, delivery = setup
+    authorize.return_value = replace(approval, alt_texts=alt_texts)
+    delivery.deliver(row(db, identifier))
+    calls = fb.upload_photo.call_args_list
+    assert [c.kwargs.get("alt_text") for c in calls] == sent
+    assert all(("alt_text" in c.kwargs) is (s is not None) for c, s in zip(calls, sent))
+    assert photo_set_attempt(db, identifier)["request"]["alt_texts"] == list(alt_texts)
+
+
+def test_a_set_without_alt_texts_keeps_the_old_calls(setup):
+    db, identifier, approval, _, fb, delivery = setup
+    assert approval.alt_texts is None
+    delivery.deliver(row(db, identifier))
+    assert all("alt_text" not in c.kwargs for c in fb.upload_photo.call_args_list)
+    assert "alt_texts" not in photo_set_attempt(db, identifier)["request"]

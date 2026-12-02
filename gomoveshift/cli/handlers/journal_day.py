@@ -1,4 +1,8 @@
-"""``gomoveshift journal-day <photos> --notes <file> --day N``: build one journal day.
+"""``gomoveshift journal-day <photos> --notes <file>``: build one journal day.
+
+The journey slug and day number come from ``--trip``/``--day``, or from the
+site's ``journal-trips.json`` and the photos' capture dates; the facts file from
+``--facts``, or ``verified-facts.md`` beside the notes.
 
 Dry run by default: writes the picks folder, captions and review page under
 ``--out`` and publishes nothing. ``--apply`` saves the day straight to the
@@ -92,30 +96,66 @@ def cmd_journal_secret(args, config=None) -> int:
     return 0
 
 
+FACTS_NAME = "verified-facts.md"  # a journey's own facts file, beside its notes
+
+
+def _facts_path(args) -> Path | None:
+    if args.facts:
+        return Path(args.facts)
+    beside = Path(args.notes).parent / FACTS_NAME
+    return beside if beside.is_file() else None
+
+
+def _trip_and_day(site, args) -> tuple[str, int, str]:
+    """``(slug, day, how)``: as given, else from the site's trip list and the
+    photos' capture dates. Raises ``site.JournalError`` saying what to pass."""
+    if args.trip and args.day:
+        return args.trip, args.day, ""
+    from ...journal_day import photos as ph
+
+    dates = set()  # capture times; each becomes a date in the trip's time zone
+    for path in ph.list_photos(Path(args.photos)):
+        taken = ph.read_capture_time(path)
+        if taken:
+            dates.add(taken)
+    trip, day = site.resolve_trip_day(site.fetch_trips(args.origin), args.trip, dates, args.day)
+    return trip, day, "from the site's trip list and the photos' dates"
+
+
 def cmd_journal_day(args, config=None) -> int:
     # Lazy: the CLI imports every handler at start-up.
     from ...journal_day import build, site
     from ...journal_day import used_media as um
 
     notes = Path(args.notes).read_text(encoding="utf-8")
-    facts = Path(args.facts).read_text(encoding="utf-8") if args.facts else ""
+    facts_path = _facts_path(args)
+    facts = facts_path.read_text(encoding="utf-8") if facts_path else ""
+    try:
+        args.trip, args.day, how = _trip_and_day(site, args)
+    except site.JournalError as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    if how:
+        print(f"journey: {args.trip}, day {args.day} ({how})")
+    print(f"facts: {facts_path or 'none'}")
     out = Path(args.out) if args.out else Path(args.photos).parent / f"journal-day-{args.day}"
     hints = {
         "heading": args.heading or "",
         "place": args.place or "",
-        "county": args.county or "",
+        "country": args.country or "",
+        "region": args.region or "",
         "area": args.area or "",
     }
     ledger = None if args.no_used_ledger else um.UsedMedia(args.used_ledger)
     try:
-        result = _build(build, args, notes, out, facts, hints, ledger)
+        result = _build(build, args, notes, out, facts, hints, ledger, facts_path)
+        return _report(build, site, args, out, result, ledger)
     finally:
         if ledger is not None:
             ledger.close()
-    return _report(build, site, args, out, result)
 
 
-def _build(build, args, notes, out, facts, hints, ledger):
+def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
     return build.run(
         Path(args.photos),
         notes,
@@ -130,10 +170,11 @@ def _build(build, args, notes, out, facts, hints, ledger):
         reel_video_id=args.reel_video_id or "",
         recording_date=args.recording_date or "",
         used=ledger,
+        facts_file=str(facts_path or ""),
     )
 
 
-def _report(build, site, args, out, result) -> int:
+def _report(build, site, args, out, result, ledger=None) -> int:
     for w in result.warnings:
         print(f"warning: {w}")
     for e in result.errors:
@@ -156,15 +197,31 @@ def _report(build, site, args, out, result) -> int:
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"ERROR: the journal signing key could not be read ({exc}); run journal-secret once")
         return 3
+    import json
+
+    caps = json.loads((out / "captions.json").read_text(encoding="utf-8"))
     client = site.JournalClient(args.origin, secret)
     try:
-        done = site.publish(client, args.trip, args.day, result.picks, replace=args.replace)
+        done = site.publish(
+            client,
+            args.trip,
+            args.day,
+            result.picks,
+            replace=args.replace,
+            alts=caps.get("alts") or {},
+            place=caps.get("place") or {},
+        )
     except site.JournalError as exc:
         print(f"ERROR: {exc}")
         return 3
     print(
         f"website: day {args.day} saved ({done['photos']} photos): {build.journal_url(args.trip, args.day)}"
     )
+    if ledger is not None:
+        n = build.record_used(ledger, args.trip, args.day, result.picked)
+        print(
+            f"used-photo ledger: {n} photo(s) recorded as {build.journal_use(args.trip, args.day)}"
+        )
     print(
         "photo post: the media bridge drafts it for Facebook and Instagram from the "
         "saved day; approve both on the phone"
@@ -184,11 +241,14 @@ def _hand_over_reel(build, args, out) -> int:
     from ..handlers.day_reels import local_inbox_dir
 
     caps = json.loads((out / "captions.json").read_text(encoding="utf-8"))
+    run_path = out / "run.json"
+    run = json.loads(run_path.read_text(encoding="utf-8")) if run_path.exists() else {}
     when = args.recording_date or ""
     if not when:
-        run = json.loads((out / "run.json").read_text(encoding="utf-8"))
         dates = sorted(p["taken"] for p in run.get("photos", []) if p.get("taken"))
         when = dates[0][:10] if dates else ""
+    # The title card's flag follows the journey's country (none when unknown).
+    country = str((run.get("draft") or {}).get("country") or "")
     from ...journal_day import used_media as um
 
     use = f"{um.REEL_PREFIX}{args.trip}/day-{args.day}"
@@ -207,6 +267,7 @@ def _hand_over_reel(build, args, out) -> int:
             recording_date=when,
             journal_url=build.journal_url(args.trip, args.day),
             title_card=args.reel_title,
+            country=country,
         )
         for h in hashes:
             ledger.record(h, use, Path(args.reel_video).name)

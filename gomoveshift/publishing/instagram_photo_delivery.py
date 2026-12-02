@@ -32,6 +32,7 @@ from .instagram_photo_client import (
     InstagramReadUnknownError,
     is_https_url,
 )
+from .photo_alt import alt_for, snapshot_alts
 from .queue import PUBLISHED_AT_PLATFORM_RECONCILED, _now_iso, acquire_lease, is_auth_blocked
 
 IG_PHOTO_KIND = "instagram_photo"
@@ -80,6 +81,8 @@ class AuthorizedInstagramPhotos:
     timing: str
     audience: str
     media_purpose: str
+    #: Alt text per photo, in order ("" for none); None from a port that has none.
+    alt_texts: tuple[str, ...] | list[str] | None = None
 
 
 def init_instagram_photo_ledger(conn) -> None:
@@ -241,7 +244,7 @@ def _confirm(conn, delivery_id, media_id, account, permalink) -> bool:
 
 
 def _request_snapshot(approved: AuthorizedInstagramPhotos) -> dict:
-    snapshot = asdict(approved)
+    snapshot = snapshot_alts(asdict(approved))
     snapshot["media_sha256s"] = list(approved.media_sha256s)
     snapshot["image_urls"] = list(approved.image_urls)
     snapshot["valid_until"] = approved.valid_until.astimezone(timezone.utc).isoformat()
@@ -349,12 +352,21 @@ class InstagramPhotoDelivery:
                 raise InstagramPendingError("A photo URL does not serve the approved photo")
 
     def _container(self, approved) -> str:
-        if len(approved.image_urls) == 1:
+        n = len(approved.image_urls)
+
+        def alt(i):  # left out entirely when empty, so the old call shape stays
+            text = alt_for(approved.alt_texts, i, n)
+            return {"alt_text": text} if text else {}
+
+        if n == 1:
             container = self._client.create_photo_container(
-                approved.image_urls[0], approved.caption
+                approved.image_urls[0], approved.caption, **alt(0)
             )
         else:
-            children = [self._client.create_carousel_item(u) for u in approved.image_urls]
+            children = [
+                self._client.create_carousel_item(u, **alt(i))
+                for i, u in enumerate(approved.image_urls)
+            ]
             for child in children:
                 self._wait(child)
             container = self._client.create_carousel(children, approved.caption)

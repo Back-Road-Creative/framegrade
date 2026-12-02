@@ -18,6 +18,7 @@ from .facebook_photo_client import (
     PhotoUploadReceipt,
     PhotoUploadUnknownError,
 )
+from .photo_alt import alt_for, snapshot_alts
 from .queue import (
     FACEBOOK_PHOTO_KIND,
     STATUS_PHOTO_AWAITING_ID,
@@ -72,6 +73,8 @@ class AuthorizedPhoto:
     timing: str
     audience: str
     media_purpose: str
+    #: One alt text for the photo ("" for none); None from a port that has none.
+    alt_texts: tuple[str, ...] | list[str] | None = None
 
 
 class FacebookPhotoDelivery:
@@ -172,7 +175,7 @@ class FacebookPhotoDelivery:
             now=now.isoformat(),
         ):
             raise PhotoDeliveryPendingError("Photo delivery is leased elsewhere")
-        snapshot = asdict(approved)
+        snapshot = snapshot_alts(asdict(approved))
         snapshot.pop("jpeg_bytes")
         snapshot["valid_until"] = approved.valid_until.astimezone(timezone.utc).isoformat()
         if not begin_facebook_photo_attempt(
@@ -185,12 +188,14 @@ class FacebookPhotoDelivery:
             raise PhotoDeliveryPendingError(
                 "Authorization expired or account changed; hold attempt"
             )
+        alt = alt_for(approved.alt_texts, 0, 1)
         try:
             receipt = self._client.upload_photo(
                 approved.jpeg_bytes,
                 caption=approved.caption,
                 expected_sha256=approved.media_sha256,
                 published=True,
+                **({"alt_text": alt} if alt else {}),
             )
             if (
                 not isinstance(receipt, PhotoUploadReceipt)

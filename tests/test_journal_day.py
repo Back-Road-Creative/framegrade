@@ -16,6 +16,7 @@ from PIL import Image
 
 from gomoveshift.journal_day import ai, build, checks, places, site
 from gomoveshift.journal_day import photos as ph
+from gomoveshift.journal_day import regions as rg
 
 KILCROHANE = (51.5786, -9.7044)
 
@@ -185,34 +186,54 @@ def counties_gaz(tmp_path):
     return gaz
 
 
-def test_counties_by_gps_reads_the_admin_codes(counties_gaz):
+def test_regions_by_gps_reads_the_admin_codes(counties_gaz):
     kenmare = (51.88, -9.58)
-    found = places.counties_by_gps(counties_gaz, [KILCROHANE, kenmare, (51.58, -9.70), None])
-    assert found == ["Cork", "Kerry"]  # most photos first
-    assert places.counties_by_gps(counties_gaz, [(53.35, -6.26)]) == []  # Dublin: nothing near
+    pts = [KILCROHANE, kenmare, (51.58, -9.70), None]
+    assert places.regions_by_gps(counties_gaz, pts, "Ireland") == ["Cork", "Kerry"]  # most first
+    assert places.regions_by_gps(counties_gaz, [(53.35, -6.26)], "Ireland") == []  # nothing near
+    assert places.country_by_gps(counties_gaz, [KILCROHANE]) == "Ireland"
 
 
-def test_counties_by_gps_also_reads_counties_coded_as_adm1(tmp_path):
+def test_regions_by_gps_also_reads_counties_coded_as_adm1(tmp_path):
     gaz = tmp_path / "IE-old.txt"
     gaz.write_text(
         _geonames_row(1, "Cork", 51.97, -8.58, "ADM1", "04", "")
         + _geonames_row(2, "Kilcrohane", 51.5786, -9.7044, "PPL", "04", ""),
         encoding="utf-8",
     )
-    assert places.counties_by_gps(gaz, [KILCROHANE]) == ["Cork"]
+    assert places.regions_by_gps(gaz, [KILCROHANE], "Ireland") == ["Cork"]
 
 
-def test_place_line_from_counties():
-    assert places.place_line_from([]) == "Ireland"
-    assert places.place_line_from(["Cork"]) == "County Cork"
-    assert places.place_line_from(["Cork", "Kerry"]) == "County Cork and County Kerry"
-    assert places.place_line_from(["Cork", "Kerry", "Clare", "Galway"]) == (
+def test_place_line_from_regions():
+    assert rg.place_line("Ireland", []) == "Ireland"
+    assert rg.place_line("Ireland", ["Cork"]) == "County Cork"
+    assert rg.place_line("Ireland", ["Cork", "Kerry"]) == "County Cork and County Kerry"
+    assert rg.place_line("Ireland", ["Cork", "Kerry", "Clare", "Galway"]) == (
         "County Cork, County Kerry and County Clare"
     )
+    assert rg.place_line("United States", ["North Carolina"]) == "North Carolina"
+    assert rg.place_line("", []) == ""
 
 
-def test_hashtags_list_every_county_once():
-    assert build.hashtags("Cork", "", ["Kerry", "Cork"]) == "#Ireland #CountyCork #CountyKerry"
+def test_hashtags_list_country_then_every_region_once():
+    assert build.hashtags("Ireland", ["Cork", "Kerry", "Cork"]) == (
+        "#Ireland #CountyCork #CountyKerry"
+    )
+    assert build.hashtags("United States", ["North Carolina"], "Blue Ridge") == (
+        "#UnitedStates #NorthCarolina #BlueRidge"
+    )
+    assert rg.tag("Dún Laoghaire") == "#DunLaoghaire"
+
+
+def test_region_rules_live_in_one_table():
+    assert rg.label("Ireland", "Co. Cork") == "County Cork"
+    assert rg.label("Northern Ireland", "Antrim") == "County Antrim"
+    assert rg.label("Canada", "Nova Scotia") == "Nova Scotia"
+    assert rg.valid_region("Ireland", "Cork") == ""
+    assert "not a region of Ireland" in rg.valid_region("Ireland", "Ohio")
+    assert rg.valid_region("United States", "North Carolina", {"North Carolina"}) == ""
+    assert "admin region" in rg.valid_region("United States", "Narnia", {"North Carolina"})
+    assert rg.valid_region("United States", "Narnia") == ""  # nothing to check against
 
 
 # --- checks -----------------------------------------------------------------
@@ -226,7 +247,8 @@ def _draft(**kw):
         ],
         place_line="Kilcrohane, Sheep's Head",
         social_text="We walked from Kilcrohane.",
-        county="Cork",
+        country="Ireland",
+        region="Cork",
         area="Sheep's Head",
     )
     base.update(kw)
@@ -264,8 +286,11 @@ def test_clean_draft_passes():
     "text,expected",
     [
         ("We walked 2 km from Kilcrohane.", "needs both units"),
-        ("We walked 5 km (about 3.1 miles) from Kilcrohane.", "numbers not in the notes: 5"),
-        ("The pier at Kilcrohane was built in 1890.", "numbers not in the notes: 1890"),
+        (
+            "We walked 5 km (about 3.1 miles) from Kilcrohane.",
+            "numbers not in the notes or facts: 5",
+        ),
+        ("The pier at Kilcrohane was built in 1890.", "numbers not in the notes or facts: 1890"),
         ("We met Father Murphy at Kilcrohane.", "names not in the notes or facts: Father, Murphy"),
         ("A stunning walk from Kilcrohane.", "brochure words: stunning"),
     ],
@@ -316,9 +341,14 @@ def _model_json():
         ],
         "place_line": "Kilcrohane, Sheep's Head",
         "social_text": "We walked from Kilcrohane along the shore.",
-        "county": "Cork",
+        "country": "Ireland",
+        "region": "Cork",
         "area": "Sheep's Head",
         "faces": ["P4"],
+        "photo_alts": [{"photo": "P1", "alt": "A stone pier on calm water"}],
+        "suggested_facts": [
+            {"fact": "The pier was rebuilt in 1890.", "source_url": "https://example.org/pier"}
+        ],
     }
 
 
@@ -336,14 +366,16 @@ def test_api_backend_sends_one_request_and_maps_labels(day):
 
     cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
     draft = ai.via_api(
-        NOTES, cands, client=SimpleNamespace(messages=FakeMessages()), model="test-haiku"
+        NOTES, cands, client=SimpleNamespace(messages=FakeMessages()), model="claude-haiku-4-5"
     )
-    assert len(calls) == 1 and calls[0]["model"] == "test-haiku"
+    assert len(calls) == 1 and calls[0]["model"] == "claude-haiku-4-5"
     assert calls[0]["output_config"]["format"]["type"] == "json_schema"
     assert sum(1 for c in calls[0]["messages"][0]["content"] if c["type"] == "image") == 4
     assert draft.paragraphs[0]["photos"] == [cands[0].id, cands[1].id]
     assert draft.faces == [cands[3].id]
-    assert draft.usage["usd"] == pytest.approx(0.0013)
+    assert draft.usage["usd"] == pytest.approx(0.013)  # Haiku 4.5: $1 in, $5 out per MTok
+    assert draft.alts == {cands[0].id: "A stone pier on calm water"}
+    assert draft.suggested_facts[0]["source_url"] == "https://example.org/pier"
 
 
 def test_api_backend_stops_on_refusal(day):
@@ -387,7 +419,12 @@ def test_dry_run_without_ai_writes_a_ready_day(day, tmp_path):
         out,
         "ireland-2026-11",
         gazetteer=day.gaz,
-        hints={"place": "Kilcrohane, Sheep's Head", "county": "Cork", "area": "Sheep's Head"},
+        hints={
+            "place": "Kilcrohane, Sheep's Head",
+            "country": "Ireland",
+            "county": "Cork",
+            "area": "Sheep's Head",
+        },
         reel_video_id="1AbCdEfGhIjK",
     )
     assert result.errors == [], result.errors
@@ -648,7 +685,12 @@ def test_a_used_photo_is_left_out_and_the_new_picks_are_recorded(day, tmp_path):
             "ireland-2026-11",
             backend="none",
             gazetteer=day.gaz,
-            hints={"place": "Kilcrohane, Sheep's Head", "county": "Cork", "area": "Sheep's Head"},
+            hints={
+                "place": "Kilcrohane, Sheep's Head",
+                "country": "Ireland",
+                "county": "Cork",
+                "area": "Sheep's Head",
+            },
             used=led,
         )
         assert not result.errors, result.errors
@@ -657,8 +699,10 @@ def test_a_used_photo_is_left_out_and_the_new_picks_are_recorded(day, tmp_path):
         assert img2["used_in"] == "journal:ireland-2026-11/day-3" and img2["number"] is None
         assert "already used: journal:ireland-2026-11/day-3" in (out / "review.html").read_text()
         picked = [p for p in record["photos"] if p["number"]]
-        uses = {u.use for u in led.uses()}
-        assert picked and uses == {
+        # A dry run records nothing: rows are written only after --apply saves the day.
+        assert picked and {u.use for u in led.uses()} == {"journal:ireland-2026-11/day-3"}
+        assert build.record_used(led, "ireland-2026-11", 12, result.picked) == len(picked)
+        assert {u.use for u in led.uses()} == {
             "journal:ireland-2026-11/day-3",
             "journal:ireland-2026-11/day-12",
         }
@@ -671,7 +715,12 @@ def test_a_used_photo_is_left_out_and_the_new_picks_are_recorded(day, tmp_path):
             "ireland-2026-11",
             backend="none",
             gazetteer=day.gaz,
-            hints={"place": "Kilcrohane, Sheep's Head", "county": "Cork", "area": "Sheep's Head"},
+            hints={
+                "place": "Kilcrohane, Sheep's Head",
+                "country": "Ireland",
+                "county": "Cork",
+                "area": "Sheep's Head",
+            },
             used=led,
         )
         again_numbers = [
@@ -680,6 +729,10 @@ def test_a_used_photo_is_left_out_and_the_new_picks_are_recorded(day, tmp_path):
             if p["number"]
         ]
         assert sorted(again_numbers) == sorted(p["id"] for p in picked)
+        # Saving the same day again replaces its rows instead of adding to them.
+        build.record_used(led, "ireland-2026-11", 12, again.picked[:1])
+        day12 = [u for u in led.uses() if u.use == "journal:ireland-2026-11/day-12"]
+        assert len(day12) == 1
 
 
 def test_used_media_cli_add_check_forget(day, tmp_path, capsys):
@@ -889,20 +942,29 @@ def test_recap_day_with_no_place_takes_the_county_from_gps(day, counties_gaz, tm
     out = tmp_path / "recap"
     result = build.run(day.folder, RECAP_NOTES, 15, out, "ireland-2026-11", gazetteer=counties_gaz)
     assert result.errors == [], result.errors
-    assert result.draft.place_line == "County Cork" and result.draft.county == "Cork"
+    assert result.draft.place_line == "County Cork" and result.draft.region == "Cork"
+    assert result.draft.country == "Ireland"  # from the gazetteer's country code
     assert any("GPS" in w and "County Cork" in w for w in result.warnings)
-    assert not any(w.startswith("no county") for w in result.warnings)
+    assert not any(w.startswith("no region") for w in result.warnings)
     fb = json.loads((out / "captions.json").read_text())["facebook"]["caption"]
     assert fb.startswith("County Cork\n") and fb.endswith("#Ireland #CountyCork")
 
 
-def test_recap_day_with_no_gps_county_says_ireland_and_warns(day, tmp_path):
+def test_recap_day_with_no_gps_region_names_the_country_and_warns(day, tmp_path):
     out = tmp_path / "recap-nogaz"
-    result = build.run(day.folder, RECAP_NOTES, 15, out, "ireland-2026-11")
+    result = build.run(
+        day.folder, RECAP_NOTES, 15, out, "ireland-2026-11", hints={"country": "Ireland"}
+    )
     assert result.errors == [], result.errors
     assert result.draft.place_line == "Ireland"
-    assert any("no photo GPS matched a county" in w for w in result.warnings)
-    assert any(w.startswith("no county") for w in result.warnings)
+    assert any("no photo GPS matched a region" in w for w in result.warnings)
+    assert any(w.startswith("no region") for w in result.warnings)
+
+
+def test_a_day_with_no_country_anywhere_is_blocked(day, tmp_path):
+    result = build.run(day.folder, RECAP_NOTES, 15, tmp_path / "o", "ireland-2026-11")
+    assert any(e.startswith("no country") for e in result.errors)
+    assert not (tmp_path / "o" / "captions.json").exists()
 
 
 def test_place_given_in_the_notes_is_left_alone(day, counties_gaz, tmp_path):
@@ -913,11 +975,14 @@ def test_place_given_in_the_notes_is_left_alone(day, counties_gaz, tmp_path):
         tmp_path / "o",
         "ireland-2026-11",
         gazetteer=counties_gaz,
-        hints={"place": "Kilcrohane, Sheep's Head", "county": "Cork", "area": "Sheep's Head"},
+        hints={
+            "place": "Kilcrohane, Sheep's Head",
+            "country": "Ireland",
+            "county": "Cork",
+            "area": "Sheep's Head",
+        },
     )
-    assert (
-        result.draft.place_line == "Kilcrohane, Sheep's Head" and result.draft.more_counties == []
-    )
+    assert result.draft.place_line == "Kilcrohane, Sheep's Head" and result.draft.more_regions == []
     assert not any("GPS" in w for w in result.warnings)
 
 
@@ -951,3 +1016,451 @@ def test_without_ai_spreads_photos_when_the_notes_mark_none(day):
     draft = ai.without_ai("# Day\n\nOne.\n\nTwo.\n\n[photo 99]\nThree.", cands)
     assert sum(len(p["photos"]) for p in draft.paragraphs) == len(cands)
     assert [p["text"] for p in draft.paragraphs] == ["One.", "Two.", "Three."]
+
+
+# --- anywhere, not just Ireland: a journey day in North Carolina ----------------
+
+BOONE = (36.2168, -81.6746)
+BLOWING_ROCK = (36.1351, -81.6779)  # about 9 km south of Boone
+
+US_NOTES = """# Day 3: Boone
+
+We walked around Boone in the Blue Ridge in the morning.
+
+Later we drove up the hill for lunch."""
+
+
+def _us_row(gid, name, lat, lon, code, a1):
+    return _geonames_row(gid, name, lat, lon, code, a1, "").replace("\tIE\t", "\tUS\t", 1)
+
+
+@pytest.fixture
+def us_day(tmp_path):
+    folder = tmp_path / "us-photos"
+    folder.mkdir()
+    t0 = datetime(2026, 6, 3, 9, 0)
+    for i in range(3):
+        _save(folder / f"IMG_{i}.jpg", _scene(10 + i), t0 + timedelta(minutes=15 * i), BOONE)
+    gaz = tmp_path / "US.txt"
+    gaz.write_text(
+        _us_row(1, "North Carolina", 35.5, -79.4, "ADM1", "NC")
+        + _us_row(2, "Boone", *BOONE, "PPL", "NC")
+        + _us_row(3, "Blowing Rock", *BLOWING_ROCK, "PPL", "NC"),
+        encoding="utf-8",
+    )
+    return SimpleNamespace(folder=folder, gaz=gaz)
+
+
+def _us_model(**over):
+    data = {
+        "heading": "Day 3: Boone",
+        "paragraphs": [
+            {"text": "We walked around Boone in the Blue Ridge in the morning.", "photos": ["P1"]},
+            {"text": "Later we drove up the hill for lunch.", "photos": ["P2"]},
+        ],
+        "place_line": "Boone",
+        "social_text": "We walked around Boone in the morning.",
+        "country": "United States",
+        "region": "North Carolina",
+        "area": "Blue Ridge",
+        "faces": [],
+        "photo_alts": [],
+        "suggested_facts": [],
+    }
+    data.update(over)
+    return data
+
+
+def _cli(*replies):
+    calls = []
+
+    def runner(cmd, **kw):
+        calls.append(cmd)
+        reply = replies[min(len(calls), len(replies)) - 1]
+        text = reply if isinstance(reply, str) else json.dumps(reply)
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"result": text}), stderr="")
+
+    runner.calls = calls
+    return runner
+
+
+def _us_run(us_day, out, notes=US_NOTES, **over):
+    return build.run(
+        us_day.folder,
+        notes,
+        3,
+        out,
+        "usa-2026-06",
+        backend="claude-cli",
+        gazetteer=us_day.gaz,
+        runner=_cli(_us_model(**over)),
+    )
+
+
+def test_a_us_day_keeps_a_place_named_in_the_notes_and_near_the_photos(us_day, tmp_path):
+    result = _us_run(us_day, tmp_path / "o")
+    assert result.errors == [], result.errors
+    assert result.draft.place_line == "Boone" and result.draft.country == "United States"
+    assert result.place_notes == []
+    caps = json.loads((tmp_path / "o" / "captions.json").read_text())
+    assert caps["facebook"]["caption"].startswith("Boone\n")
+    assert caps["facebook"]["caption"].endswith("#UnitedStates #NorthCarolina #BlueRidge")
+    assert caps["place"] == {
+        "line": "Boone",
+        "country": "United States",
+        "region": "North Carolina",
+        "area": "Blue Ridge",
+        "hashtags": ["#UnitedStates", "#NorthCarolina", "#BlueRidge"],
+    }
+
+
+def test_a_us_place_the_notes_never_name_falls_back_to_the_state(us_day, tmp_path):
+    result = _us_run(us_day, tmp_path / "o", place_line="Blowing Rock", area="Grandfather")
+    assert result.errors == [], result.errors
+    assert result.draft.place_line == "North Carolina" and result.draft.area == ""
+    record = json.loads((tmp_path / "o" / "run.json").read_text())
+    assert any("Blowing Rock" in n and "not named" in n for n in record["place_notes"])
+    assert any("Grandfather" in n for n in record["place_notes"])
+    caption = json.loads((tmp_path / "o" / "captions.json").read_text())["facebook"]["caption"]
+    assert caption.startswith("North Carolina\n") and caption.endswith(
+        "#UnitedStates #NorthCarolina"
+    )
+
+
+def test_a_us_place_named_but_far_from_every_photo_falls_back_to_the_state(us_day, tmp_path):
+    notes = US_NOTES + "\n\nWe skipped Blowing Rock this time."
+    result = _us_run(us_day, tmp_path / "o", notes=notes, place_line="Blowing Rock")
+    assert result.draft.place_line == "North Carolina"
+    assert any("km from the nearest placed photo" in n for n in result.place_notes)
+
+
+def test_check_place_names_reads_the_text_and_the_distance(us_day):
+    assert places.check_place_names("Boone", US_NOTES, us_day.gaz, [BOONE]) == []
+    far = places.check_place_names("Blowing Rock", "Blowing Rock", us_day.gaz, [BOONE])
+    assert far and "km" in far[0]
+    assert places.check_place_names("Asheville", US_NOTES)[0].endswith(
+        "is not named in the notes or facts"
+    )
+    assert places.check_place_names("Asheville", US_NOTES, exempt=["Asheville"]) == []
+
+
+# --- the model's reply is checked against the schema, with one retry ----------
+
+
+def test_a_reply_that_breaks_the_schema_is_retried_once_with_the_reason(day):
+    bad = _model_json()
+    del bad["suggested_facts"]
+    runner = _cli(bad, _model_json())
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    draft = ai.via_cli(NOTES, cands, run=runner)
+    assert len(runner.calls) == 2 and draft.country == "Ireland"
+    prompt = runner.calls[1][2]
+    assert "previous answer was refused" in prompt and "suggested_facts" in prompt
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "no json here",
+        {**_model_json(), "photo_alts": [{"photo": "P1", "alt": "x" * 126}]},
+        {**_model_json(), "suggested_facts": [{"fact": "f", "source_url": "http://a.org"}]},
+        {**_model_json(), "suggested_facts": [{"fact": "f", "source_url": "https://a.org"}] * 4},
+    ],
+)
+def test_a_reply_that_breaks_the_schema_twice_fails_closed(day, tmp_path, bad):
+    runner = _cli(bad, bad)
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    with pytest.raises(RuntimeError, match="twice"):
+        ai.via_cli(NOTES, cands, run=runner)
+    assert len(runner.calls) == 2
+
+
+def test_the_api_backend_retries_once_then_fails_closed(day):
+    replies = [{"heading": "only a heading"}, _model_json()]
+    calls = []
+
+    class FakeMessages:
+        def create(self, **kw):
+            calls.append(kw)
+            text = json.dumps(replies[min(len(calls), len(replies)) - 1])
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[SimpleNamespace(type="text", text=text)],
+                usage=SimpleNamespace(input_tokens=1000, output_tokens=100),
+            )
+
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    client = SimpleNamespace(messages=FakeMessages())
+    draft = ai.via_api(NOTES, cands, client=client, model="claude-haiku-4-5")
+    assert len(calls) == 2 and draft.usage["usd"] == pytest.approx(0.003)
+    assert "previous answer was refused" in json.dumps(calls[1]["messages"])
+    replies[1] = replies[0]
+    calls.clear()
+    with pytest.raises(RuntimeError, match="twice"):
+        ai.via_api(NOTES, cands, client=client, model="claude-haiku-4-5")
+    assert len(calls) == 2
+
+
+def test_an_unknown_model_is_not_priced():
+    usage = ai._api_usage("claude-unknown-9", SimpleNamespace(input_tokens=1, output_tokens=1))
+    assert usage["usd"] is None
+    assert ai._api_usage(
+        "claude-haiku-4-5-20251001", SimpleNamespace(input_tokens=10**6, output_tokens=0)
+    )["usd"] == pytest.approx(1.0)
+
+
+# --- suggested facts, the word diff and the photo descriptions -------------------
+
+
+def test_word_diff_marks_what_the_model_added_and_dropped():
+    diff = checks.word_diff(
+        "We walked to the pier, it was calm.", "We walked to the old pier. Calm."
+    )
+    assert ("+", "old") in diff and any(op == "-" and "was" in w for op, w in diff)
+    assert checks.inserted_words("We walked to the pier.", "We walked to the old pier.") == ["old"]
+    assert checks.inserted_words("a b", "a b the and", "") == [], "stopwords are not content"
+    assert checks.inserted_words("pier", "old pier", "The old pier.") == [], "facts count"
+
+
+def test_review_shows_the_diff_and_the_suggested_facts_but_never_inserts_them(day, tmp_path):
+    out = tmp_path / "o"
+    data = _model_json()
+    data["paragraphs"][1]["text"] = "Later the strong wind came up and we went back for tea."
+    result = build.run(
+        day.folder,
+        NOTES,
+        12,
+        out,
+        "ireland-2026-11",
+        backend="claude-cli",
+        gazetteer=day.gaz,
+        hints={"country": "Ireland", "region": "Cork", "area": "Sheep's Head"},
+        runner=_cli(data),
+    )
+    assert result.errors == [], result.errors
+    html = (out / "review.html").read_text()
+    assert "Changes from your notes" in html and "<ins>strong</ins>" in html
+    assert "Suggested facts" in html and "https://example.org/pier" in html
+    assert "1890" not in (out / "Day 12 post picks" / "post.txt").read_text()
+    record = json.loads((out / "run.json").read_text())
+    assert record["inserted_words"] == ["strong"]
+    assert record["draft"]["suggested_facts"][0]["fact"] == "The pier was rebuilt in 1890."
+    assert any(w.startswith("words not in your notes") for w in result.warnings)
+
+
+def test_a_photo_description_that_adds_a_fact_is_dropped_and_a_good_one_is_sent(day, tmp_path):
+    data = _model_json()
+    data["photo_alts"] = [
+        {"photo": "P1", "alt": "A stone pier on calm water"},
+        {"photo": "P2", "alt": "The pier, built in 1890"},
+    ]
+    out = tmp_path / "o"
+    result = build.run(
+        day.folder,
+        NOTES,
+        12,
+        out,
+        "ireland-2026-11",
+        backend="claude-cli",
+        hints={"country": "Ireland", "region": "Cork", "area": "Sheep's Head"},
+        runner=_cli(data),
+    )
+    assert result.errors == [], result.errors
+    assert any("photo description dropped" in w for w in result.warnings)
+    alts = json.loads((out / "captions.json").read_text())["alts"]
+    assert list(alts.values()) == ["A stone pier on calm water"]
+
+
+def test_save_day_sends_alts_and_the_place_only_when_there_is_something_to_send(tmp_path):
+    fake = FakeSite()
+    client = site.JournalClient("https://gomoveshift.com", "k", session=fake)
+    place = {
+        "line": "Boone",
+        "country": "United States",
+        "region": "North Carolina",
+        "area": "",
+        "hashtags": ["#UnitedStates", "#NorthCarolina", "not a tag", "#Bad-Tag"],
+    }
+    done = site.publish(
+        client, "usa-2026-06", 3, _picks(tmp_path), alts={"01.jpg": " A  pier "}, place=place
+    )
+    assert done["photos"] == 2, "the read-back tolerates alts and the place"
+    saved = fake.days["3"]
+    assert saved["photos"][0]["alt"] == "A pier" and "alt" not in saved["photos"][1]
+    assert saved["place"] == {
+        "line": "Boone",
+        "country": "United States",
+        "region": "North Carolina",
+        "hashtags": ["#UnitedStates", "#NorthCarolina"],
+    }
+    bare = FakeSite()
+    client = site.JournalClient("https://gomoveshift.com", "k", session=bare)
+    client.save_day("usa-2026-06", 4, "Day 4", "", ["a" * 16], alts=[""], place={"line": " "})
+    assert bare.days["4"] == {"heading": "Day 4", "text": "", "photos": [{"key": "a" * 16}]}
+
+
+# --- the journey and day come from the site's trip list ----------------------------
+
+TRIPS = json.dumps(
+    {
+        "trips": [
+            {"slug": "ireland-2026-11", "start": "2026-11-01", "days": 20},
+            {"slug": "usa-2026-06", "start": "2026-06-01", "days": 10},
+            {"slug": "bad slug", "start": "2026-06-01"},
+        ]
+    }
+)
+
+
+def test_the_day_is_counted_from_the_journeys_start():
+    from datetime import date
+
+    assert site.resolve_trip_day(TRIPS, None, [date(2026, 6, 3)], None) == ("usa-2026-06", 3)
+    assert site.resolve_trip_day(TRIPS, "ireland-2026-11", [date(2026, 11, 12)], None) == (
+        "ireland-2026-11",
+        12,
+    )
+    assert site.resolve_trip_day(TRIPS, None, [date(2026, 6, 3), date(2026, 6, 4)], 7) == (
+        "usa-2026-06",
+        7,
+    )
+
+
+@pytest.mark.parametrize(
+    "slug, dates, day, needle",
+    [
+        (None, ["2026-06-03", "2026-06-04"], None, "pass --day"),
+        (None, ["2026-08-01"], None, "pass --trip"),
+        (None, [], None, "capture date"),
+        ("nope-2026", ["2026-06-03"], None, "not in the site's trip list"),
+        ("usa-2026-06", ["2026-05-20"], None, "predate"),
+    ],
+)
+def test_an_ambiguous_day_says_what_to_pass(slug, dates, day, needle):
+    from datetime import date
+
+    with pytest.raises(site.JournalError, match=needle):
+        site.resolve_trip_day(TRIPS, slug, [date.fromisoformat(d) for d in dates], day)
+
+
+def test_the_trip_list_is_fetched_without_redirects_or_signing():
+    seen = {}
+
+    class Session:
+        def get(self, url, **kw):
+            seen.update(url=url, **kw)
+            return SimpleNamespace(status_code=200, text=TRIPS)
+
+    assert site.fetch_trips("https://gomoveshift.com/", session=Session()) == TRIPS
+    assert seen["url"] == "https://gomoveshift.com/journal-trips.json"
+    assert seen["allow_redirects"] is False
+    down = SimpleNamespace(get=lambda url, **kw: SimpleNamespace(status_code=503, text=""))
+    with pytest.raises(site.JournalError, match="HTTP 503"):
+        site.fetch_trips("https://gomoveshift.com", session=down)
+    with pytest.raises(site.JournalError, match="malformed"):
+        site.resolve_trip_day("[]", None, [], None)
+
+
+def test_the_facts_file_defaults_to_verified_facts_beside_the_notes(tmp_path):
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    notes = tmp_path / "day3.md"
+    args = SimpleNamespace(facts="", notes=str(notes))
+    assert jd._facts_path(args) is None
+    (tmp_path / "verified-facts.md").write_text("Boone is in Watauga County.")
+    assert jd._facts_path(args) == tmp_path / "verified-facts.md"
+    assert jd._facts_path(SimpleNamespace(facts="other.md", notes=str(notes))) == Path("other.md")
+
+
+def test_the_reel_hand_over_passes_the_journeys_country(tmp_path, monkeypatch):
+    from gomoveshift.cli.handlers import day_reels as dr_cli
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "captions.json").write_text(json.dumps({"instagram": {"caption": "Day 3."}}))
+    (out / "run.json").write_text(json.dumps({"photos": [], "draft": {"country": "United States"}}))
+    video = tmp_path / "reel.mp4"
+    video.write_bytes(b"reel")
+    monkeypatch.setattr(dr_cli, "local_inbox_dir", lambda: tmp_path / "inbox")
+    args = SimpleNamespace(
+        trip="usa-2026-06",
+        day=3,
+        reel_video=video,
+        reel_title="",
+        recording_date="2026-06-03",
+        no_used_ledger=True,
+    )
+    assert jd._hand_over_reel(build, args, out) == 0
+    doc = json.loads((tmp_path / "inbox" / "usa-2026-06-day3.json").read_text())
+    assert doc["country"] == "United States"
+
+
+def test_parser_takes_country_and_region_and_computes_the_day_by_default():
+    from gomoveshift.cli.parser import _build_parser
+
+    args = _build_parser().parse_args(["journal-day", "p", "--notes", "n.txt"])
+    assert (args.day, args.trip, args.country, args.region) == (None, None, None, None)
+    args = _build_parser().parse_args(
+        ["journal-day", "p", "--notes", "n", "--country", "United States", "--region", "Ohio"]
+    )
+    assert (args.country, args.region) == ("United States", "Ohio")
+    old = _build_parser().parse_args(["journal-day", "p", "--notes", "n", "--county", "Cork"])
+    assert old.region == "Cork", "--county still works"
+
+
+# --- the trip's posting window and time zone --------------------------------------
+
+ZONED_TRIPS = json.dumps(
+    {
+        "trips": [
+            {
+                "slug": "usa-2026-06",
+                "start": "2026-06-01",
+                "days": 10,
+                "timezone": "America/New_York",
+            },
+            {"slug": "odd-2026-08", "start": "2026-08-01", "days": 5, "timezone": "Not/AZone"},
+        ]
+    }
+)
+
+
+def test_a_day_is_inside_the_trip_from_start_through_start_plus_days_minus_one():
+    from datetime import date
+
+    assert site.resolve_trip_day(ZONED_TRIPS, None, [date(2026, 6, 10)], None) == (
+        "usa-2026-06",
+        10,
+    )
+    with pytest.raises(site.JournalError, match="pass --trip"):
+        site.resolve_trip_day(ZONED_TRIPS, None, [date(2026, 6, 11)], None)
+    with pytest.raises(site.JournalError, match="10-day window"):
+        site.resolve_trip_day(ZONED_TRIPS, "usa-2026-06", [date(2026, 6, 11)], None)
+
+
+def test_capture_times_become_dates_in_the_trips_time_zone():
+    from datetime import timezone as tz
+
+    # 02:30 UTC on 4 June is still 3 June in New York.
+    late = datetime(2026, 6, 4, 2, 30, tzinfo=tz.utc)
+    assert site.resolve_trip_day(ZONED_TRIPS, None, [late], None) == ("usa-2026-06", 3)
+    # A camera's plain local time is already the trip's local time.
+    assert site.resolve_trip_day(ZONED_TRIPS, None, [datetime(2026, 6, 3, 23, 30)], None) == (
+        "usa-2026-06",
+        3,
+    )
+    # An unknown zone reads as UTC, the site's default.
+    early = datetime(2026, 8, 2, 23, 30, tzinfo=tz(timedelta(hours=-4)))
+    assert site.resolve_trip_day(ZONED_TRIPS, None, [early], None) == ("odd-2026-08", 3)
+
+
+def test_capture_time_carries_the_cameras_utc_offset(tmp_path):
+    path = tmp_path / "a.jpg"
+    exif = Image.Exif()
+    exif.get_ifd(0x8769).update({36867: "2026:06:03 22:30:00", 36881: "-04:00"})
+    Image.fromarray(_scene(1)).save(path, "JPEG", exif=exif)
+    taken = ph.read_capture_time(path)
+    assert taken.utcoffset() == timedelta(hours=-4) and taken.hour == 22
+    plain = _save(tmp_path / "b.jpg", _scene(2), datetime(2026, 6, 3, 9, 0))
+    assert ph.read_capture_time(plain) == datetime(2026, 6, 3, 9, 0)

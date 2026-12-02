@@ -29,6 +29,7 @@ from requests.adapters import HTTPAdapter
 from .facebook_adapter import _AUTH_ERROR_CODES, _AUTH_ERROR_SUBCODES
 from .meta_auth import DEFAULT_GRAPH_VERSION
 from .meta_graph import graph_base_url
+from .photo_alt import MAX_ALT
 
 _ID = re.compile(r"[0-9]+")
 _VERSION = re.compile(r"v[0-9]+\.[0-9]+")
@@ -46,6 +47,12 @@ def is_https_url(value: object) -> TypeGuard[str]:
     except ValueError:
         return False
     return parts.scheme == "https" and bool(parts.hostname) and parts.path.startswith("/")
+
+
+def _with_alt(fields: dict, alt_text: str) -> dict:
+    """``alt_text`` on an image container (cut to 200 characters), only when not empty."""
+    alt = " ".join(alt_text.split())[:MAX_ALT] if isinstance(alt_text, str) else ""
+    return {**fields, "alt_text": alt} if alt else fields
 
 
 def _matches(value: object, pattern: re.Pattern[str]) -> TypeGuard[str]:
@@ -188,13 +195,15 @@ class InstagramPhotoClient:
             raise ValueError("an https image URL is required")
         return image_url
 
-    def create_photo_container(self, image_url: str, caption: str) -> str:
+    def create_photo_container(self, image_url: str, caption: str, alt_text: str = "") -> str:
         if not isinstance(caption, str) or len(caption) > CAPTION_LIMIT:
             raise ValueError("caption must be text of at most 2200 characters")
-        return self._container({"image_url": self._url(image_url), "caption": caption})
+        fields = {"image_url": self._url(image_url), "caption": caption}
+        return self._container(_with_alt(fields, alt_text))
 
-    def create_carousel_item(self, image_url: str) -> str:
-        return self._container({"image_url": self._url(image_url), "is_carousel_item": "true"})
+    def create_carousel_item(self, image_url: str, alt_text: str = "") -> str:
+        fields = {"image_url": self._url(image_url), "is_carousel_item": "true"}
+        return self._container(_with_alt(fields, alt_text))
 
     def create_carousel(self, children: list[str], caption: str) -> str:
         if (

@@ -1685,8 +1685,19 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--notes", type=Path, required=True, help="The owner's notes for the day (text file)."
     )
-    p.add_argument("--day", type=int, required=True, help="Day number in the trip journal.")
-    p.add_argument("--trip", default="ireland-2026-11", help="Trip slug on the site.")
+    p.add_argument(
+        "--day",
+        type=int,
+        default=None,
+        help="Day number in the journey (default: from the journey's start date on the "
+        "site and the photos' capture date).",
+    )
+    p.add_argument(
+        "--trip",
+        default=None,
+        help="Journey slug on the site (default: the journey in the site's trip list "
+        "whose dates cover the photos).",
+    )
     p.add_argument(
         "--out", type=Path, default=None, help="Output folder (default: beside the photos)."
     )
@@ -1701,20 +1712,33 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--facts",
         type=Path,
         default=None,
-        help="Settled facts file the model may use for spellings.",
+        help="The journey's settled facts file: the model may use these facts and "
+        "spellings (default: verified-facts.md beside the notes, if there is one).",
     )
     p.add_argument(
         "--gazetteer",
         type=Path,
         default=None,
-        help="GeoNames country file (e.g. IE.txt) for GPS place matching.",
+        help="GeoNames country file (e.g. US.txt, IE.txt) for GPS place matching, the "
+        "country and the region.",
     )
     p.add_argument(
         "--heading", default=None, help="Heading when the notes have no '# ' first line."
     )
     p.add_argument("--place", default=None, help="Place line for captions (used with --ai none).")
     p.add_argument(
-        "--county", default=None, help="County for the hashtag, e.g. Cork (used with --ai none)."
+        "--country",
+        default=None,
+        help="Country for the place line and first hashtag, e.g. 'United States' "
+        "(default: from the gazetteer, else the notes).",
+    )
+    p.add_argument(
+        "--region",
+        "--county",
+        dest="region",
+        default=None,
+        help="Region (county, state or province) for the hashtag, e.g. Cork or "
+        "'North Carolina'. --county is the older name.",
     )
     p.add_argument(
         "--area",
@@ -1761,7 +1785,7 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Used-photo ledger (default $GMS_USED_MEDIA_DB or "
         "~/.local/share/gomoveshift/used-media.sqlite): photos in it are left out, "
-        "and this day's picks are recorded.",
+        "and with --apply this day's picks are recorded once the site has saved it.",
     )
     p.add_argument(
         "--no-used-ledger", action="store_true", help="Neither read nor write the ledger."
@@ -1776,7 +1800,7 @@ def _add_used_media_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("action", choices=("add", "check", "forget", "list"))
     p.add_argument("folder", type=Path, nargs="?", help="Photos folder (add, check).")
     p.add_argument(
-        "--use", default="", help="Where the photos went, e.g. journal:ireland-2026-11/day-3."
+        "--use", default="", help="Where the photos went, e.g. journal:<journey-slug>/day-3."
     )
     p.add_argument(
         "--ledger", type=Path, default=None, help="Ledger file (default as journal-day)."

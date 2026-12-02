@@ -438,3 +438,34 @@ def test_approved_photo_never_posts_unapproved_first_comment_and_legacy_still_ca
     )
     assert result.posted == 1
     adapter.post_comment.assert_called_once_with("legacy-story", "Legacy comment")
+
+
+# --- alt text ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "alt_texts, sent",
+    [
+        (("A stone pier on calm water",), "A stone pier on calm water"),
+        (("",), None),  # empty: left out
+        (("one", "two"), None),  # not one entry for the one photo: left out
+    ],
+)
+def test_photo_alt_text_goes_to_the_upload_only_when_present(setup, alt_texts, sent):
+    db, identifier, approval, authorize, client, delivery = setup
+    authorize.return_value = replace(approval, alt_texts=alt_texts)
+    delivery.deliver(row(db, identifier))
+    kwargs = client.upload_photo.call_args.kwargs
+    assert kwargs.get("alt_text") == sent and ("alt_text" in kwargs) is (sent is not None)
+    request = facebook_photo_attempt(db, identifier)["request"]
+    assert request["alt_texts"] == list(alt_texts)
+
+
+def test_photo_without_alt_texts_keeps_the_old_call_and_snapshot(setup):
+    db, identifier, approval, _, client, delivery = setup
+    assert approval.alt_texts is None  # the old call shape: no alt_texts at all
+    delivery.deliver(row(db, identifier))
+    client.upload_photo.assert_called_once_with(
+        JPEG, caption=approval.caption, expected_sha256=SHA, published=True
+    )
+    assert "alt_texts" not in facebook_photo_attempt(db, identifier)["request"]

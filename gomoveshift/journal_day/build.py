@@ -7,8 +7,14 @@
 ``<out>/run.json``           the same as data, the checks, and the AI cost
 ``<out>/day-reel-request.json``  only with a reel video id (FB + IG + YouTube)
 
-With a used-media ledger, photos already used anywhere are left out, and the
-day's exported picks are recorded in it (``journal:<trip>/day-N``).
+With a used-media ledger, photos already used anywhere are left out. The day's
+picks are recorded in it (``journal:<trip>/day-N``) only once ``--apply`` has
+saved the day (:func:`record_used`); a dry run records nothing, and saving the
+same day again replaces its rows.
+
+Nothing here knows a country: the country, region and hashtags come from
+``regions`` (``--country``/``--region``, the gazetteer or the notes), and the
+day link from the journey slug and day number.
 
 When a check fails only ``review.html`` and ``run.json`` are written.
 """
@@ -26,6 +32,7 @@ from PIL import Image
 
 from . import ai, checks, places
 from . import photos as ph
+from . import regions as rg
 from . import used_media as um
 
 PUBLISH_DIM = 2048
@@ -41,6 +48,10 @@ class Result:
     warnings: list[str] = field(default_factory=list)
     picks: Path | None = None
     draft: ai.Draft | None = None
+    # The exported photos in number order: recorded in the ledger after --apply.
+    picked: list = field(default_factory=list)
+    # Why the place line, region, country or area changed (also in run.json).
+    place_notes: list[str] = field(default_factory=list)
 
 
 def journal_url(trip: str, day: int) -> str:
@@ -52,20 +63,32 @@ def journal_use(trip: str, day: int) -> str:
     return f"journal:{trip}/day-{day}"
 
 
-def hashtags(county: str, area: str, more_counties=()) -> str:
-    tags = ["#Ireland"]
-    for c in [county, *more_counties]:
-        if c and f"#County{c}" not in tags:
-            tags.append(f"#County{c}")
-    area_tag = re.sub(r"[^A-Za-z0-9]", "", area.replace("'s", "s"))
-    if area_tag and f"#{area_tag}" not in tags:
-        tags.append(f"#{area_tag}")
-    return " ".join(tags)
+def hashtags(country: str, regions=(), area: str = "") -> str:
+    """``#<Country> #<Region>... #<Area>``: see ``regions.hashtags``."""
+    return " ".join(rg.hashtags(country, regions, area))
 
 
-def captions(draft: ai.Draft, trip: str, day: int) -> dict:
-    tags = hashtags(draft.county, draft.area, draft.more_counties)
+def place_payload(draft: ai.Draft) -> dict:
+    """The ``place`` object the site's day save takes: only non-empty fields."""
+    tags = rg.hashtags(draft.country, [draft.region, *draft.more_regions], draft.area)
+    place = {
+        "line": draft.place_line[:200],
+        "country": draft.country[:60],
+        "region": draft.region[:60],
+        "area": draft.area[:60],
+        "hashtags": [t for t in tags if re.fullmatch(r"#[A-Za-z0-9]{1,40}", t)][:8],
+    }
+    return {k: v for k, v in place.items() if v}
+
+
+def captions(draft: ai.Draft, trip: str, day: int, numbering: dict | None = None) -> dict:
+    tags = hashtags(draft.country, [draft.region, *draft.more_regions], draft.area)
     body = f"{draft.place_line}\n\n{draft.social_text}".strip()
+    alts = {
+        f"{n:02d}.jpg": draft.alts[pid]
+        for pid, n in (numbering or {}).items()
+        if draft.alts.get(pid)
+    }
     return {
         "facebook": {
             "caption": f"{body}\n\n{tags}",
@@ -73,40 +96,136 @@ def captions(draft: ai.Draft, trip: str, day: int) -> dict:
         },
         "instagram": {"caption": f"{body}\n\nFull story at the link in our bio.\n\n{tags}"},
         "journal_url": journal_url(trip, day),
+        "place": place_payload(draft),
+        "alts": alts,
     }
 
 
-def _place_from_gps(draft: ai.Draft, candidates, gazetteer: Path | None) -> list[str]:
-    """Fill a missing county and place line from the placed photos' GPS.
-
-    A recap day's notes often name neither. The county is the one most of the
-    day's placed photos were taken in (any others go in the hashtags too); the
-    place line names those counties, or just ``Ireland`` when no photo has GPS.
-    Every fill is a warning, so the review page shows where it came from.
-    """
-    if draft.county and draft.place_line:
-        return []
+def _placed_points(draft: ai.Draft, candidates) -> list:
     by_id = {p.id: p for p in candidates}
     placed = [by_id[pid] for para in draft.paragraphs for pid in para["photos"] if pid in by_id]
-    points = [p.gps for p in placed if p.gps] or [p.gps for p in candidates if p.gps]
-    found = places.counties_by_gps(gazetteer, points) if gazetteer else []
-    notes = []
-    if not draft.county and found:
-        draft.county, draft.more_counties = found[0], found[1:3]
-        notes.append(f"county from the photos' GPS: {', '.join(found[:3])}")
+    return [p.gps for p in placed if p.gps]
+
+
+def _fill_place(
+    draft: ai.Draft, candidates, gazetteer: Path | None, hints: dict
+) -> tuple[list[str], list[str]]:
+    """Settle the country and region, and fill a missing place line.
+
+    The country is ``--country``, else the gazetteer's country for the placed
+    photos' GPS (or the one most of its rows are in), else the model's reading
+    of the notes. The region is ``--region``, else the model's (when it is a
+    region of that country), else the region most placed photos were taken in;
+    any others go in the hashtags too. A day with no place line (a recap day)
+    gets the region line, or just the country. Returns (notes, errors); every
+    note is a warning, so the review page shows where each fill came from.
+    """
+    notes: list[str] = []
+    errors: list[str] = []
+    points = _placed_points(draft, candidates) or [p.gps for p in candidates if p.gps]
+
+    given = (hints.get("country") or "").strip()
+    from_gaz = places.country_by_gps(gazetteer, points) if gazetteer else ""
+    country = given or from_gaz or draft.country
+    if not given and from_gaz and draft.country and draft.country != from_gaz:
+        notes.append(f"country from the gazetteer: {from_gaz!r}, not {draft.country!r}")
+    elif not given and from_gaz and not draft.country:
+        notes.append(f"country from the gazetteer: {from_gaz}")
+    draft.country = country
+
+    admin = places.admin_names(gazetteer, country) if gazetteer and country else set()
+    hinted = (hints.get("region") or hints.get("county") or "").strip()
+    if hinted:
+        draft.region = hinted
+    draft.region = rg.bare(country, draft.region)
+    problem = rg.valid_region(country, draft.region, admin)
+    if problem and hinted:
+        errors.append(f"region: {problem}")
+    elif problem:
+        notes.append(f"the model's region left out: {problem}")
+        draft.region = ""
+    if draft.region and not problem and not rg.style(country).regions and not admin:
+        notes.append(f"region {draft.region!r} not checked: no gazetteer admin rows for {country}")
+
+    found = places.regions_by_gps(gazetteer, points, country) if gazetteer and country else []
+    if not draft.region and found:
+        draft.region, draft.more_regions = found[0], found[1:3]
+        labels = ", ".join(rg.label(country, r) for r in found[:3])
+        notes.append(f"region from the photos' GPS: {labels}")
+
     if not draft.place_line:
-        draft.place_line = places.place_line_from(found or [c for c in [draft.county] if c])
+        draft.place_line = rg.place_line(country, [draft.region, *draft.more_regions])
         if found:
             source = "the photos' GPS"
-        elif draft.county:
-            source = "the county"
+        elif draft.region:
+            source = "the region"
         else:
-            source = "no photo GPS matched a county"
+            source = "no photo GPS matched a region"
         notes.append(
             f"no place line in the notes: used {draft.place_line!r} ({source}); "
             "check it before publishing"
         )
+    return notes, errors
+
+
+def _verify_place(
+    draft: ai.Draft, candidates, gazetteer: Path | None, named: str, hints: dict
+) -> list[str]:
+    """The owner's rule for a public place name: named in the notes, facts or
+    places (``named``; the area and region he gave by hand count too), and near
+    a placed photo where the gazetteer can tell. A failing area is dropped; a
+    failing place line becomes the region line."""
+    notes: list[str] = []
+    hinted_area = (hints.get("area") or "").strip()
+    sources = f"{named}\n{hinted_area}\n{hints.get('region') or hints.get('county') or ''}"
+    if draft.area and draft.area != hinted_area and places.check_place_names(draft.area, sources):
+        notes.append(f"area {draft.area!r} left out: the notes and facts don't name it")
+        draft.area = ""
+    regions = [r for r in [draft.region, *draft.more_regions] if r]
+    exempt = [draft.country, draft.area, *regions, *(rg.label(draft.country, r) for r in regions)]
+    problems = places.check_place_names(
+        draft.place_line, sources, gazetteer, _placed_points(draft, candidates), exempt
+    )
+    if problems:
+        line = rg.place_line(draft.country, regions)
+        notes.append(
+            f"place line {draft.place_line!r} replaced by {line!r}: " + "; ".join(problems)
+        )
+        draft.place_line = line
     return notes
+
+
+def _check_alts(
+    draft: ai.Draft, candidates, gazetteer: Path | None, notes: str, facts: str, allowed: str
+) -> list[str]:
+    """Keep each placed photo's description only if it passes the text's rules
+    and the place-name rule; a failing one is dropped (the img gets no alt)."""
+    placed = {pid for para in draft.paragraphs for pid in para["photos"]}
+    regions = [r for r in [draft.region, *draft.more_regions] if r]
+    exempt = [draft.country, draft.area, *regions, *(rg.label(draft.country, r) for r in regions)]
+    points = _placed_points(draft, candidates)
+    warnings = []
+    for pid in list(draft.alts):
+        alt = draft.alts[pid]
+        if pid not in placed:
+            del draft.alts[pid]
+            continue
+        problems = checks.alt_problems(alt, notes, facts, allowed)
+        problems += places.check_place_names(
+            alt, allowed, gazetteer, points, exempt, skip_first_word=True, text_check=False
+        )
+        if problems:
+            del draft.alts[pid]
+            warnings.append(f"{pid}: photo description dropped ({'; '.join(problems)})")
+    return warnings
+
+
+def record_used(used: um.UsedMedia, trip: str, day: int, picked) -> int:
+    """Record the day's exported photos in the ledger, replacing any rows an
+    earlier save of the same day left. Call it only after the site save."""
+    use = journal_use(trip, day)
+    used.forget(use)
+    return sum(used.record(p.phash, use, str(p.path), p.taken) for p in picked)
 
 
 def post_text(draft: ai.Draft, numbering: dict[str, int]) -> str:
@@ -131,11 +250,43 @@ def _crop_4_3(src: Path, dst: Path) -> None:
     im.save(dst, "JPEG", quality=90)
 
 
-def _review(path: Path, all_photos, numbering, result: Result, cost: dict) -> None:
+def _diff_html(notes: str, final: str) -> str:
+    parts = []
+    for op, words in checks.word_diff(notes, final):
+        text = html.escape(words)
+        parts.append(
+            f"<ins>{text}</ins>" if op == "+" else f"<del>{text}</del>" if op == "-" else text
+        )
+    return " ".join(parts)
+
+
+def _facts_html(draft: ai.Draft | None) -> str:
+    if not draft or not draft.suggested_facts:
+        return ""
+    rows = []
+    for f in draft.suggested_facts:
+        url = f.get("source_url", "")
+        link = (
+            f" (<a href='{html.escape(url)}' rel=noopener>{html.escape(url)}</a>)"
+            if url.startswith("https://")
+            else ""
+        )
+        rows.append(f"<li>{html.escape(f.get('fact', ''))}{link}</li>")
+    return (
+        "<h2>Suggested facts — add to the journey's facts file to use</h2>"
+        "<p>None of these is in the post. Check each against its source first.</p>"
+        f"<ul>{''.join(rows)}</ul>"
+    )
+
+
+def _review(path: Path, all_photos, numbering, result: Result, cost: dict, notes: str = "") -> None:
+    alts = result.draft.alts if result.draft else {}
     rows = []
     for p in sorted(all_photos, key=lambda p: (p.taken or datetime.max, p.id)):
         if p.id in numbering:
             state = f"<b>photo {numbering[p.id]}</b>"
+            if alts.get(p.id):
+                state += f"<br><i>{html.escape(alts[p.id])}</i>"
         elif p.used_in:
             state = f"already used: {html.escape(p.used_in)}"
         elif p.duplicate_of:
@@ -154,16 +305,29 @@ def _review(path: Path, all_photos, numbering, result: Result, cost: dict) -> No
     post = ""
     if result.picks:
         post = html.escape((result.picks / "post.txt").read_text(encoding="utf-8"))
+    changes = ""
+    if result.draft and notes.strip():
+        changes = (
+            "<h2>Changes from your notes</h2><p>Inserted words are <ins>underlined</ins>, "
+            "removed words <del>struck</del>.</p>"
+            f"<p class=diff>{_diff_html(notes, _final_text(result.draft))}</p>"
+        )
     path.write_text(
         f"""<!doctype html><meta charset=utf-8><title>Journal day review</title>
 <style>body{{font:15px system-ui;margin:16px}}img{{max-width:220px}}td{{padding:4px 8px;vertical-align:top}}
-.e{{color:#b00;font-weight:600}}pre{{white-space:pre-wrap;background:#f4f4f4;padding:8px}}</style>
+.e{{color:#b00;font-weight:600}}pre{{white-space:pre-wrap;background:#f4f4f4;padding:8px}}
+ins{{background:#d8f5d8;text-decoration:underline}}del{{background:#f8d8d8;color:#700}}
+.diff{{background:#f9f9f9;padding:8px;line-height:1.6}}</style>
 <h1>{"Blocked" if result.errors else "Ready to look over"}</h1><ul>{issues or "<li>no problems found</li>"}</ul>
-<p>AI: {html.escape(json.dumps(cost))}</p><h2>post.txt</h2><pre>{post}</pre>
+<p>AI: {html.escape(json.dumps(cost))}</p>{changes}{_facts_html(result.draft)}<h2>post.txt</h2><pre>{post}</pre>
 <h2>Photos</h2><table><tr><th></th><th>file</th><th>use</th><th>score</th><th>sharp</th><th>exposure</th>
 <th>colour</th><th>faces?</th></tr>{"".join(rows)}</table>""",
         encoding="utf-8",
     )
+
+
+def _final_text(draft: ai.Draft) -> str:
+    return "\n\n".join([draft.heading, *(p["text"] for p in draft.paragraphs if p["text"])])
 
 
 def run(
@@ -182,6 +346,7 @@ def run(
     used: um.UsedMedia | None = None,
     client=None,
     runner=None,
+    facts_file: str = "",
 ) -> Result:
     out.mkdir(parents=True, exist_ok=True)
     result = Result(out=out)
@@ -221,26 +386,42 @@ def run(
         draft = None
     result.draft = draft
 
+    hints = hints or {}
     numbering: dict[str, int] = {}
+    inserted: list[str] = []
     if draft:
-        result.warnings += _place_from_gps(draft, candidates, gazetteer)
         place_names = " ".join(p.name for p in note_places)
-        place_names += "".join(f" County {c}" for c in [draft.county, *draft.more_counties] if c)
+        fill_notes, fill_errors = _fill_place(draft, candidates, gazetteer, hints)
+        named = "\n".join([notes, facts, place_names])
+        place_notes = fill_notes + _verify_place(draft, candidates, gazetteer, named, hints)
+        result.place_notes = place_notes
+        result.warnings += place_notes
+        result.errors += fill_errors
+        allowed = checks.allowed_text(draft, notes, facts, place_names)
         errors, warnings = checks.check(
             draft, candidates, f"{notes}\nDay {day}", facts, place_names
         )
         result.errors += errors
         result.warnings += warnings
+        result.warnings += _check_alts(draft, candidates, gazetteer, notes, facts, allowed)
+        inserted = checks.inserted_words(notes, _final_text(draft), facts)
+        if inserted:
+            result.warnings.append(
+                "words not in your notes or facts (check none adds a claim): "
+                + ", ".join(inserted[:30])
+            )
         for para in draft.paragraphs:
             for pid in para["photos"]:
                 numbering.setdefault(pid, len(numbering) + 1)
 
-    caps = captions(draft, trip, day) if draft else {}
+    caps = captions(draft, trip, day, numbering) if draft else {}
     if draft and not result.errors:
         for key in ("facebook", "instagram"):
             result.errors += [
                 f"{key} caption: {p}"
-                for p in checks.caption_problems(caps[key]["caption"], draft.place_line)
+                for p in checks.caption_problems(
+                    caps[key]["caption"], draft.place_line, draft.country
+                )
             ]
 
     by_id = {p.id: p for p in measured}
@@ -255,8 +436,7 @@ def run(
             target = picks / f"{n:02d}.jpg"
             ph.export_jpeg(by_id[pid].path, target, PUBLISH_DIM)
             _crop_4_3(target, insta / target.name)
-            if used is not None:
-                used.record(by_id[pid].phash, use, str(by_id[pid].path), by_id[pid].taken)
+            result.picked.append(by_id[pid])
         (picks / "post.txt").write_text(post_text(draft, numbering), encoding="utf-8")
         (out / "captions.json").write_text(
             json.dumps(caps, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -278,14 +458,17 @@ def run(
             )
 
     cost = draft.usage if draft else {}
-    _review(out / "review.html", measured, numbering, result, {"backend": backend, **cost})
+    _review(out / "review.html", measured, numbering, result, {"backend": backend, **cost}, notes)
     record = {
         "day": day,
         "trip": trip,
         "backend": backend,
         "usage": cost,
+        "facts_file": facts_file,
         "errors": result.errors,
         "warnings": result.warnings,
+        "place_notes": result.place_notes,
+        "inserted_words": inserted,
         "draft": asdict(draft) if draft else None,
         "captions": caps,
         "photos": [

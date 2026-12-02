@@ -34,6 +34,7 @@ from .facebook_photo_client import (
     PhotoUploadReceipt,
     PhotoUploadUnknownError,
 )
+from .photo_alt import alt_for, snapshot_alts
 from .queue import PUBLISHED_AT_PLATFORM_RECONCILED, _now_iso, acquire_lease, is_auth_blocked
 
 PHOTO_SET_KIND = "facebook_page_photo_set"
@@ -80,6 +81,8 @@ class AuthorizedPhotoSet:
     timing: str
     audience: str
     media_purpose: str
+    #: Alt text per photo, in order ("" for none); None from a port that has none.
+    alt_texts: tuple[str, ...] | list[str] | None = None
 
 
 def init_photo_set_ledger(conn) -> None:
@@ -274,7 +277,7 @@ def _confirm(conn, delivery_id, post_id, account) -> bool:
 
 
 def _request_snapshot(approved: AuthorizedPhotoSet) -> dict:
-    snapshot = asdict(approved)
+    snapshot = snapshot_alts(asdict(approved))
     snapshot.pop("jpegs")
     snapshot["media_sha256s"] = list(approved.media_sha256s)
     snapshot["valid_until"] = approved.valid_until.astimezone(timezone.utc).isoformat()
@@ -412,9 +415,14 @@ class FacebookPhotoSetDelivery:
                 self._still_valid(approved)
                 if not _begin_child(self._conn, row["id"], index, sha, self._now().isoformat()):
                     raise PhotoSetPendingError("Photo checkpoint refused; hold attempt")
+                alt = alt_for(approved.alt_texts, index, len(approved.jpegs))
                 try:
                     receipt = self._client.upload_photo(
-                        data, caption="", expected_sha256=sha, published=False
+                        data,
+                        caption="",
+                        expected_sha256=sha,
+                        published=False,
+                        **({"alt_text": alt} if alt else {}),
                     )
                 except PhotoUploadUnknownError as exc:
                     refused = is_auth_blocked(exc)

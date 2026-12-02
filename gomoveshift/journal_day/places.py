@@ -8,24 +8,34 @@ whole words. Each photo with GPS takes the nearest such place within
 ``NOTE_PLACE_KM``; failing that, nothing (it is never given a place the notes
 don't name, so the AI step can't be handed a fact Joe didn't write).
 
-``counties_by_gps`` reads the same file's admin codes to say which county each
-photo was taken in (the nearest gazetteer entry within ``COUNTY_KM`` whose ADM2,
-or failing that ADM1, row names a county). It is how a day whose notes name no
-county or place, such as a recap day, still gets its county and a place line.
+``locate`` reads the same file's country codes (column 9) and admin codes to say
+which country and region each photo was taken in (the nearest gazetteer entry
+within ``REGION_KM`` whose admin row names a region, at the levels
+``regions.STYLES`` gives for that country: an Irish county, a US state, ...). It
+is how a day whose notes name no region or place, such as a recap day, still
+gets its region and a place line. Any country's dump works (``US.txt``,
+``CA.txt``, ``IE.txt``, or several concatenated).
+
+``check_place_names`` is the owner's rule for every place name shown publicly:
+named in the notes, facts or places, and, where the gazetteer knows the name
+and a placed photo has GPS, within ``NOTE_PLACE_KM`` of one of those photos.
 """
 
 from __future__ import annotations
 
+import functools
 import math
 import re
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from . import regions as rg
 
 NOTE_PLACE_KM = 4.0
 MIN_NAME_LEN = 4
-COUNTY_KM = 15.0
-_GRID = 10  # cells per degree for the county lookup
-_COUNTY_PREFIX = re.compile(r"^(county|co\.?)\s+", re.IGNORECASE)
+REGION_KM = 15.0
+_GRID = 10  # cells per degree for the region lookup
 
 
 @dataclass(frozen=True)
@@ -83,16 +93,19 @@ def assign(photos, note_places: list[Place]) -> None:
             p.place = best.name
 
 
-def _county(name: str) -> str:
-    from .checks import COUNTIES
+@dataclass
+class _Index:
+    rows: list = field(default_factory=list)  # (lat, lon, cc, a1, a2)
+    adm1: dict = field(default_factory=dict)  # (cc, a1) -> name
+    adm2: dict = field(default_factory=dict)  # (cc, a1, a2) -> name
+    codes: Counter = field(default_factory=Counter)
+    grid: dict = field(default_factory=dict)  # cell -> [row index]
 
-    bare = _COUNTY_PREFIX.sub("", name.strip())
-    return bare if bare in COUNTIES else ""
 
-
-def _county_index(gazetteer: Path) -> dict[tuple[int, int], list[tuple[float, float, str]]]:
-    rows, adm1, adm2 = [], {}, {}
-    with open(gazetteer, encoding="utf-8") as fh:
+@functools.lru_cache(maxsize=2)
+def _load(path: str, mtime_ns: int, size: int) -> _Index:
+    index = _Index()
+    with open(path, encoding="utf-8") as fh:
         for line in fh:
             cols = line.rstrip("\n").split("\t")
             if len(cols) < 12:
@@ -101,49 +114,186 @@ def _county_index(gazetteer: Path) -> dict[tuple[int, int], list[tuple[float, fl
                 lat, lon = float(cols[4]), float(cols[5])
             except ValueError:
                 continue
-            code, a1, a2 = cols[7], cols[10], cols[11]
-            name = _county(cols[1]) or _county(cols[2])
-            if code == "ADM1" and name:
-                adm1[a1] = name
-            elif code == "ADM2" and name:
-                adm2[(a1, a2)] = name
-            rows.append((lat, lon, a1, a2))
-    grid: dict[tuple[int, int], list[tuple[float, float, str]]] = {}
-    for lat, lon, a1, a2 in rows:
-        county = adm2.get((a1, a2)) or adm1.get(a1, "")
-        if county:
+            code, cc, a1, a2 = cols[7], cols[8].strip().upper(), cols[10], cols[11]
+            if code == "ADM1":
+                index.adm1[(cc, a1)] = cols[1]
+            elif code == "ADM2":
+                index.adm2[(cc, a1, a2)] = cols[1]
+            if cc:
+                index.codes[cc] += 1
             cell = (math.floor(lat * _GRID), math.floor(lon * _GRID))
-            grid.setdefault(cell, []).append((lat, lon, county))
-    return grid
+            index.grid.setdefault(cell, []).append(len(index.rows))
+            index.rows.append((lat, lon, cc, a1, a2))
+    return index
 
 
-def counties_by_gps(gazetteer: Path, points) -> list[str]:
-    """The counties these GPS points fall in, most points first (ties by name)."""
+def _index(gazetteer: Path) -> _Index:
+    st = Path(gazetteer).stat()
+    return _load(str(Path(gazetteer).resolve()), st.st_mtime_ns, st.st_size)
+
+
+def _row_region(index: _Index, row, country: str) -> str:
+    """The region a gazetteer row lies in, named the way ``country`` names it."""
+    _, _, cc, a1, a2 = row
+    style = rg.style(country)
+    for level in style.levels:
+        name = index.adm2.get((cc, a1, a2)) if level == "ADM2" else index.adm1.get((cc, a1))
+        if not name:
+            continue
+        name = rg.bare(country, name)
+        if style.regions and name not in style.regions:
+            continue
+        return name
+    return ""
+
+
+def _nearest(index: _Index, point, accept) -> object:
+    """The value ``accept(row)`` gives for the nearest row within REGION_KM for
+    which it is truthy; "" when there is none."""
+    lat, lon = point
+    reach = math.ceil(REGION_KM / 111.0 * _GRID / max(0.2, math.cos(math.radians(lat))))
+    cy, cx = math.floor(lat * _GRID), math.floor(lon * _GRID)
+    best, best_km = "", REGION_KM
+    for dy in range(-reach, reach + 1):
+        for dx in range(-reach, reach + 1):
+            for i in index.grid.get((cy + dy, cx + dx), ()):
+                row = index.rows[i]
+                km = haversine_km((lat, lon), (row[0], row[1]))
+                if km <= best_km:
+                    value = accept(row)
+                    if value:
+                        best, best_km = value, km
+    return best
+
+
+def country_by_gps(gazetteer: Path, points) -> str:
+    """The country most of these points are in (by the nearest entry's country
+    code); failing that, the country most of the gazetteer's rows are in. ""
+    when the file has no country codes or the code is not in ``regions.COUNTRIES``."""
+    index = _index(gazetteer)
+    counts: Counter = Counter()
+    for pt in [p for p in points if p]:
+        cc = _nearest(index, pt, lambda row: row[2])
+        if cc:
+            counts[cc] += 1
+    if counts:
+        return rg.country_name(sorted(counts, key=lambda c: (-counts[c], c))[0])
+    if index.codes:
+        return rg.country_name(index.codes.most_common(1)[0][0])
+    return ""
+
+
+def regions_by_gps(gazetteer: Path, points, country: str) -> list[str]:
+    """The regions of ``country`` these GPS points fall in, most points first
+    (ties by name), bare (``Cork``, ``North Carolina``)."""
     points = [pt for pt in points if pt]
     if not points:
         return []
-    grid = _county_index(gazetteer)
-    reach = math.ceil(COUNTY_KM / 111.0 * _GRID / 0.55)  # lon degrees shrink by cos(56°)
+    index = _index(gazetteer)
+    cc = rg.country_code(country)
     counts: dict[str, int] = {}
-    for lat, lon in points:
-        cy, cx = math.floor(lat * _GRID), math.floor(lon * _GRID)
-        best, best_km = "", COUNTY_KM
-        for dy in range(-reach, reach + 1):
-            for dx in range(-reach, reach + 1):
-                for plat, plon, county in grid.get((cy + dy, cx + dx), ()):
-                    km = haversine_km((lat, lon), (plat, plon))
-                    if km <= best_km:
-                        best, best_km = county, km
-        if best:
-            counts[best] = counts.get(best, 0) + 1
+    for pt in points:
+        region = _nearest(
+            index,
+            pt,
+            lambda row: (not cc or not row[2] or row[2] == cc) and _row_region(index, row, country),
+        )
+        if region:
+            counts[region] = counts.get(region, 0) + 1
     return sorted(counts, key=lambda c: (-counts[c], c))
 
 
-def place_line_from(counties: list[str]) -> str:
-    """``County Cork`` / ``County Cork and County Kerry`` / ``Ireland``."""
-    named = [f"County {c}" for c in counties[:3]]
-    if not named:
-        return "Ireland"
-    if len(named) == 1:
-        return named[0]
-    return f"{', '.join(named[:-1])} and {named[-1]}"
+def admin_names(gazetteer: Path, country: str) -> set[str]:
+    """Every first- and second-level admin region of ``country`` the gazetteer
+    names (bare), for checking a region given by hand or by the model."""
+    index = _index(gazetteer)
+    cc = rg.country_code(country)
+    names = [n for (c, _), n in index.adm1.items() if not cc or c == cc]
+    names += [n for (c, _, _), n in index.adm2.items() if not cc or c == cc]
+    return {rg.bare(country, n) for n in names}
+
+
+def entries_named(gazetteer: Path, names) -> dict[str, list[tuple[float, float]]]:
+    """Gazetteer positions for each of ``names`` (name, ascii name or alternate
+    name equal to it, case and punctuation aside). A name the file lacks is absent."""
+    wanted = {" ".join(_norm(n).split()): n for n in names if n.strip()}
+    found: dict[str, list[tuple[float, float]]] = {}
+    if not wanted:
+        return found
+    with open(gazetteer, encoding="utf-8") as fh:
+        for line in fh:
+            cols = line.rstrip("\n").split("\t")
+            if len(cols) < 6:
+                continue
+            spellings = {
+                " ".join(_norm(n).split()) for n in (cols[1], cols[2], *cols[3].split(","))
+            }
+            hits = spellings & wanted.keys()
+            if not hits:
+                continue
+            try:
+                pos = (float(cols[4]), float(cols[5]))
+            except ValueError:
+                continue
+            for key in hits:
+                found.setdefault(wanted[key], []).append(pos)
+    return found
+
+
+# A run of capitalised words, as a place name is written ("Sheep's Head",
+# "Blowing Rock", "Dún Chaoin"); lower-case joining words end a run.
+_NAME_RUN = re.compile(r"[A-ZÀ-Ý][\w'’.-]*(?:\s+[A-ZÀ-Ý][\w'’.-]*)*")
+
+
+def _whole(phrase: str, hay: str) -> bool:
+    key = " ".join(_norm(phrase).split())
+    return bool(key) and f" {key} " in hay
+
+
+def check_place_names(
+    text: str,
+    allowed: str,
+    gazetteer: Path | None = None,
+    points=(),
+    exempt=(),
+    skip_first_word: bool = False,
+    text_check: bool = True,
+) -> list[str]:
+    """Why each place name in ``text`` may not be shown, or [] when all pass.
+
+    Each run of capitalised words must appear (as whole words) in ``allowed``
+    (the notes, facts and places). A run the gazetteer knows must also lie
+    within NOTE_PLACE_KM of one of ``points`` (the placed photos' GPS) when
+    there are any. ``exempt`` names (the country, region and area lines) pass
+    the distance test. ``skip_first_word`` leaves out a sentence's first word
+    (a photo description starts with a capital that is no name). With
+    ``text_check`` false only the distance test runs (the caller checks the
+    words some other way)."""
+    hay = f" {' '.join(_norm(allowed).split())} "
+    exempt_keys = {" ".join(_norm(e).split()) for e in exempt if e}
+    runs = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        found = _NAME_RUN.findall(sentence.strip())
+        if skip_first_word and found and sentence.strip().startswith(found[0]):
+            first, _, rest = found[0].partition(" ")
+            found = ([rest] if rest else []) + found[1:]
+        runs += [r.strip(" .") for r in found if r.strip(" .")]
+    problems = []
+    unknown = [
+        r for r in runs if not _whole(r, hay) and " ".join(_norm(r).split()) not in exempt_keys
+    ]
+    if text_check:
+        problems += [f"{r!r} is not named in the notes or facts" for r in unknown]
+    points = [p for p in points if p]
+    checkable = [
+        r for r in runs if r not in unknown and " ".join(_norm(r).split()) not in exempt_keys
+    ]
+    if gazetteer and points and checkable:
+        for name, spots in entries_named(gazetteer, checkable).items():
+            near = min(haversine_km(p, s) for p in points for s in spots)
+            if near > NOTE_PLACE_KM:
+                problems.append(
+                    f"{name!r} is {near:.0f} km from the nearest placed photo "
+                    f"(more than {NOTE_PLACE_KM:g} km)"
+                )
+    return problems

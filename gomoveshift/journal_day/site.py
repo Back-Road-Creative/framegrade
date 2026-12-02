@@ -4,6 +4,10 @@ Signing matches ``svc-media-bridge/approval-app/JournalServer.gs``:
 ``hex(HMAC-SHA256(secret, method + "\\n" + path + "\\n" + ts + "\\n" + body))`` in
 ``X-Journal-Sig``, the unix time in ``X-Journal-Ts``. The secret comes from the
 ``GMS_JOURNAL_SECRET`` environment variable and is never logged.
+
+``fetch_trips`` reads the site's public ``/journal-trips.json`` (no signing) and
+``resolve_trip_day`` turns it and the photos' capture dates into the journey
+slug and day number, so neither is ever hardcoded.
 """
 
 from __future__ import annotations
@@ -15,8 +19,10 @@ import io
 import json
 import re
 import time
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from PIL import Image
 
@@ -24,6 +30,9 @@ MAX_BASE64 = 1_400_000
 MAX_PHOTOS = 10
 KEY = re.compile(r"^[0-9a-f]{16}$")
 SLUG = re.compile(r"^[a-z0-9-]{1,60}$")
+HASHTAG = re.compile(r"^#[A-Za-z0-9]{1,40}$")
+MAX_TRIPS_BYTES = 256 * 1024
+MAX_ALT = 200
 
 
 class JournalError(RuntimeError):
@@ -112,16 +121,178 @@ class JournalClient:
             raise JournalError(f"the server gave no photo key for {path.name}")
         return key
 
-    def save_day(self, slug: str, n: int, heading: str, text: str, keys: list[str]) -> dict:
-        return self._call(
-            "POST",
-            f"/api/journal/{slug}/day/{n}",
-            {"heading": heading, "text": text, "photos": [{"key": k} for k in keys]},
+    def save_day(
+        self,
+        slug: str,
+        n: int,
+        heading: str,
+        text: str,
+        keys: list[str],
+        alts: list[str] | None = None,
+        place: dict | None = None,
+    ) -> dict:
+        photos = []
+        for i, k in enumerate(keys):
+            alt = " ".join(str((alts or [])[i] if i < len(alts or []) else "").split())
+            photos.append({"key": k, "alt": alt[:MAX_ALT]} if alt else {"key": k})
+        payload = {"heading": heading, "text": text, "photos": photos}
+        place = clean_place(place)
+        if place:
+            payload["place"] = place
+        return self._call("POST", f"/api/journal/{slug}/day/{n}", payload)
+
+
+def clean_place(place: dict | None) -> dict:
+    """The save payload's ``place``: only non-empty fields, each within the
+    site's limits (line 200, country/region/area 60, up to 8 ``#Tag``s)."""
+    out: dict = {}
+    for key, limit in (("line", 200), ("country", 60), ("region", 60), ("area", 60)):
+        value = " ".join(str((place or {}).get(key) or "").split())[:limit]
+        if value:
+            out[key] = value
+    tags = [
+        t for t in (place or {}).get("hashtags") or [] if isinstance(t, str) and HASHTAG.match(t)
+    ]
+    if tags:
+        out["hashtags"] = tags[:8]
+    return out
+
+
+def fetch_trips(origin: str, session=None, timeout: float = 20.0) -> str:
+    """The site's public ``/journal-trips.json`` (no signing, no redirects)."""
+    if session is None:
+        import requests
+
+        session = requests.Session()
+    url = origin.rstrip("/") + "/journal-trips.json"
+    try:
+        response = session.get(url, timeout=timeout, allow_redirects=False)
+    except Exception as exc:  # any network failure: the caller asks for --trip/--day
+        raise JournalError(f"could not read {url} ({type(exc).__name__}: {exc})") from exc
+    if response.status_code != 200:
+        raise JournalError(f"could not read {url} (HTTP {response.status_code})")
+    if len(response.text) > MAX_TRIPS_BYTES:
+        raise JournalError(f"{url} is over {MAX_TRIPS_BYTES // 1024} KB")
+    return response.text
+
+
+def _zone(name) -> timezone | ZoneInfo:
+    """The trip's ``timezone`` (an IANA name; the site defaults it to "UTC");
+    UTC for a missing or unknown one."""
+    if isinstance(name, str) and name.strip():
+        try:
+            return ZoneInfo(name.strip())
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    return timezone.utc
+
+
+def trip_date(taken, zone) -> date:
+    """The calendar date of a capture time in the trip's time zone. A time with
+    a UTC offset (EXIF ``OffsetTimeOriginal``) is converted; a camera's plain
+    local time is already the trip's local time; a ``date`` is kept."""
+    if isinstance(taken, datetime):
+        if taken.tzinfo is not None:
+            return taken.astimezone(zone).date()
+        return taken.date()
+    return taken
+
+
+def _trips(text: str) -> list[tuple[str, date, int | None, timezone | ZoneInfo]]:
+    try:
+        trips = json.loads(text).get("trips")
+    except (TypeError, ValueError, AttributeError):
+        raise JournalError("the site's trip list is malformed") from None
+    if not isinstance(trips, list):
+        raise JournalError("the site's trip list is malformed (no trips list)")
+    out = []
+    for trip in trips:
+        if not isinstance(trip, dict):
+            continue
+        slug, start, days = trip.get("slug"), trip.get("start"), trip.get("days")
+        if not (isinstance(slug, str) and SLUG.match(slug) and isinstance(start, str)):
+            continue
+        try:
+            first = date.fromisoformat(start)
+        except ValueError:
+            continue
+        ok = isinstance(days, int) and not isinstance(days, bool) and days >= 1
+        out.append((slug, first, days if ok else None, _zone(trip.get("timezone"))))
+    return out
+
+
+def resolve_trip_day(trips_text: str, slug: str | None, dates, day: int | None) -> tuple[str, int]:
+    """The journey slug and day number for photos taken at ``dates``.
+
+    ``dates`` are capture times (or dates); each becomes a calendar date in the
+    trip's ``timezone``. Day N of a journey is ``start + N - 1`` (the numbering
+    the journal page uses), and a date is inside a journey from ``start``
+    through ``start + days - 1``, where ``days`` is the site's posting window
+    (``journal_days``, else ``duration_days``). With ``slug`` given, its start
+    comes from the list; without, the one journey whose window covers every
+    date is used. The day is computed only when all the photos share one date;
+    a recap day spanning several needs ``--day``. Anything ambiguous raises
+    ``JournalError`` saying what to pass."""
+    trips = _trips(trips_text)
+
+    def local(trip) -> list[date]:
+        return sorted({trip_date(d, trip[3]) for d in dates})
+
+    def inside(trip) -> bool:
+        return all(
+            (d - trip[1]).days >= 0 and (trip[2] is None or (d - trip[1]).days < trip[2])
+            for d in local(trip)
         )
 
+    if slug:
+        match = [t for t in trips if t[0] == slug]
+        if not match:
+            raise JournalError(f"journey {slug!r} is not in the site's trip list; pass --day")
+        chosen = match[0]
+    else:
+        if not dates:
+            raise JournalError("no photo has a capture date; pass --trip and --day")
+        cover = [t for t in trips if inside(t)]
+        taken = sorted({trip_date(d, timezone.utc) for d in dates})
+        if len(cover) != 1:
+            why = "no journey" if not cover else f"{len(cover)} journeys"
+            raise JournalError(
+                f"{why} in the site's trip list cover{'s' if not cover else ''} "
+                f"{taken[0]}..{taken[-1]}; pass --trip"
+            )
+        chosen = cover[0]
+    taken = local(chosen)
+    if day is not None:
+        return chosen[0], day
+    if len(taken) != 1:
+        raise JournalError(
+            "the photos were taken on "
+            + (f"{len(taken)} different dates" if taken else "no known date")
+            + "; pass --day"
+        )
+    n = (taken[0] - chosen[1]).days + 1
+    if n < 1:
+        raise JournalError(f"the photos ({taken[0]}) predate journey {chosen[0]!r}; pass --day")
+    if chosen[2] is not None and n > chosen[2]:
+        raise JournalError(
+            f"the photos ({taken[0]}) are after journey {chosen[0]!r}'s "
+            f"{chosen[2]}-day window; pass --day"
+        )
+    return chosen[0], n
 
-def publish(client: JournalClient, slug: str, n: int, picks: Path, replace: bool = False) -> dict:
-    """Upload the picks folder's photos and save the day. Refuses an existing day without ``replace``."""
+
+def publish(
+    client: JournalClient,
+    slug: str,
+    n: int,
+    picks: Path,
+    replace: bool = False,
+    alts: dict[str, str] | None = None,
+    place: dict | None = None,
+) -> dict:
+    """Upload the picks folder's photos and save the day, with each photo's
+    description (``alts``, by file name) and the ``place`` when given. Refuses
+    an existing day without ``replace``."""
     if not SLUG.match(slug):
         raise JournalError(f"bad trip slug {slug!r}")
     lines = (picks / "post.txt").read_text(encoding="utf-8").strip().split("\n")
@@ -136,7 +307,9 @@ def publish(client: JournalClient, slug: str, n: int, picks: Path, replace: bool
             "use --replace to overwrite it"
         )
     keys = [client.upload(slug, p) for p in photos]
-    client.save_day(slug, n, heading, text, keys)
+    client.save_day(
+        slug, n, heading, text, keys, [(alts or {}).get(p.name, "") for p in photos], place
+    )
     saved = client.day(slug, n) or {}
     if saved.get("heading") != heading or len(saved.get("photos") or []) != len(keys):
         raise JournalError(f"day {n} did not read back as saved")
