@@ -277,6 +277,7 @@ ignore = ["E501"]  # Line length handled separately
 "test_*.py" = ["S101", "S311", "E402", "I001", "S603", "S607", "S108", "S110", "N802", "N806", "F401", "F841"]
 # tree-cleanliness checkers: fixed git argv, no shell, no user-controlled arguments
 "tools/check_public_tree.py" = ["S603", "S607"]
+"tools/check_changelog_fragment.py" = ["S603", "S607"]
 "tools/check_cleanliness_ci.py" = ["S603", "S607"]
 # secret scanner: exception class name shared with the sibling projects (N818);
 # fixed git argv, no shell, no user-controlled arguments (S603, S607)
