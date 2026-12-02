@@ -611,6 +611,12 @@ class PipelineState:
     # here is never skipped or recovered from the finals on disk; the entry is dropped
     # only when the day completes again (``phase_bc_day_first._record_day_and_save``).
     reburn_days: Optional[dict] = None
+    # The Short windows each ``reburn_days`` day burned before it was marked
+    # (``{date: [{"rank", "start_sec", "end_sec", "parent_lf_index"}, ...]}``, set by
+    # ``drive_orchestrator.keep_burned_short_windows_for_reburn``). A re-burn changes
+    # text only, so ``run_day_pipeline`` burns these same clips again instead of
+    # planning new ones; dropped with the day's ``reburn_days`` entry.
+    reburn_short_windows: Optional[dict] = None
     # The insert flags the finished days were rendered with (``inserts.insert_request``); the
     # flags themselves stay per-invocation, a resume is refused if they differ. Bookkeeping.
     insert_request: Optional[dict] = None
