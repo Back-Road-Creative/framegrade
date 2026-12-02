@@ -919,3 +919,35 @@ def test_place_given_in_the_notes_is_left_alone(day, counties_gaz, tmp_path):
         result.draft.place_line == "Kilcrohane, Sheep's Head" and result.draft.more_counties == []
     )
     assert not any("GPS" in w for w in result.warnings)
+
+
+def test_without_ai_puts_photos_where_the_notes_mark_them(day):
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    in_time = sorted(cands, key=lambda p: (p.taken is None, p.taken, p.id))
+    notes = (
+        "# Up the road\n\nA long wet drive first.\n\n"
+        "[photo 1]\nA stop at the memorial.\n\n"
+        "[photo 2]\n[photo 3]\n[photo 9]\n[photo 2]\nSo here we are."
+    )
+    draft = ai.without_ai(notes, cands)
+    assert [p["photos"] for p in draft.paragraphs] == [
+        [],
+        [in_time[0].id],
+        [in_time[1].id, in_time[2].id],
+    ]  # out-of-range 9 and the repeat of 2 are dropped; photo 4 isn't marked so isn't used
+    assert [p["text"] for p in draft.paragraphs] == [
+        "A long wet drive first.",
+        "A stop at the memorial.",
+        "So here we are.",
+    ]
+    assert draft.social_text == "A long wet drive first."
+    numbering = {pid: i for i, pid in enumerate([in_time[0].id, in_time[1].id, in_time[2].id], 1)}
+    post = build.post_text(draft, numbering)
+    assert post.index("[photo 1]") < post.index("A stop") < post.index("[photo 2]")
+
+
+def test_without_ai_spreads_photos_when_the_notes_mark_none(day):
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    draft = ai.without_ai("# Day\n\nOne.\n\nTwo.\n\n[photo 99]\nThree.", cands)
+    assert sum(len(p["photos"]) for p in draft.paragraphs) == len(cands)
+    assert [p["text"] for p in draft.paragraphs] == ["One.", "Two.", "Three."]
