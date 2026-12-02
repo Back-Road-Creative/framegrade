@@ -45,6 +45,7 @@ from .route_claims import (
     REGION_MIN_COVERAGE,
     recheck_place_text,
 )
+from .title_builder import DRIVE_DATE_MONTHS
 
 
 def boundary_review_available() -> bool:
@@ -79,12 +80,14 @@ logger = logging.getLogger(__name__)
 #: The GMS route-claim policy agreed with Waypost: a place needs a minute of
 #: retained footage; a region stands in for places only with full coverage.
 #: "part" is filler: a split drive's titles end in the deliberate
-#: "— Part k of K" suffix (phase_d_metadata), which names no place.
+#: "— Part k of K" suffix (phase_d_metadata), which names no place. So are the
+#: month words of the " (Sep 19, 2025)" suffix ``_cross_drive_dated`` adds to tell a
+#: drive from another drive's live video of the same place.
 GMS_TEXT_POLICY = FinalTextPolicy(
     "gms-route-claims-2",
     MIN_PLACE_S,
     REGION_MIN_COVERAGE,
-    filler_words=(*DEFAULT_FILLER_WORDS, "part"),
+    filler_words=(*DEFAULT_FILLER_WORDS, "part", *DRIVE_DATE_MONTHS),
 )
 
 _REGION_LEVELS = ("county", "counties", "state")

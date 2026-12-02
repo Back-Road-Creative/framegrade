@@ -194,6 +194,23 @@ class TestBuild:
         review = _metadata(state, title=TITLE + " \u2014 Part 1 of 2")["final_text_review"]
         assert review["verdict"] == "agree", review
 
+    @pytest.mark.parametrize("day", ["2025-09-19", "2025-05-03", "2026-03-15"])
+    def test_cross_drive_date_suffix_agrees(self, day):
+        # _cross_drive_dated tells a drive from another drive's live video of the
+        # same place with " (Sep 19, 2025)"; the month is the generator's own word
+        # and names nothing, so it must not refuse as name_unbacked:title:sep.
+        from gomoveshift.pipeline.title_builder import _cross_drive_dated
+
+        title = _cross_drive_dated(TITLE, {1: day}, 1, "this-drive", "vid", {"vid": "other"})
+        review = _metadata(_state(), title=title)["final_text_review"]
+        assert review["verdict"] == "agree", review
+
+    def test_a_month_word_outside_the_date_suffix_still_refuses(self):
+        # Only the 12 suffix abbreviations are filler; a full month name or any
+        # other unbacked word in the title still has no claim behind it.
+        review = _metadata(_state(), title=TITLE + " in September")["final_text_review"]
+        assert review["verdict"] != "agree"
+
     def test_gps_less_lf_has_no_review(self):
         state = _state(per_lf_location_evidence=None, per_lf_route_record=None)
         assert _metadata(state)["final_text_review"] is None

@@ -1878,9 +1878,26 @@ def append_full_drive_part_suffix(
     return f"{base}{suffix}"
 
 
+#: The month words ``_cross_drive_dated`` writes (``%b``, English); the final-text
+#: review takes them as filler, since the date suffix names no place.
+DRIVE_DATE_MONTHS = (
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
+
 # The `` (Mon D, YYYY)`` suffix ``_cross_drive_dated`` appends, and only that.
 _DRIVE_DATE_SUFFIX_RE = re.compile(
-    r" \((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [1-9][0-9]?, [0-9]{4}\)$"
+    r" \((?:" + "|".join(DRIVE_DATE_MONTHS) + r") [1-9][0-9]?, [0-9]{4}\)$"
 )
 
 
@@ -1909,7 +1926,7 @@ def _cross_drive_dated(title, lf_dates, lf_idx, drive_project, video_id, video_p
     other = (video_projects.get(video_id) or "").strip()
     if not other or other == drive_project:
         return None
-    return f"{title} ({day.strftime('%b')} {day.day}, {day.year})"
+    return f"{title} ({DRIVE_DATE_MONTHS[day.month - 1]} {day.day}, {day.year})"
 
 
 def _own_live_video(drive_project, video_id, video_projects) -> bool:
