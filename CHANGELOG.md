@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.204] - 2026-12-02
+
+### Fixed
+
+- A resume that adds a Short to `--short-county` (or takes one off) now burns that day's Shorts again. Before, a checkpointed Phase B+C never reached the Shorts render, so the resume re-ran only the metadata step and the Short kept its old burned place name (Galley Head Short 6, "Owenahincha"). The Shorts audit sidecar records `county_only` per Short, and the resume marks only the changed day for a re-burn; its long-forms and unchanged Shorts are reused by their burned-text fingerprints.
+
 ## [0.3.203] - 2026-12-02
 
 ### Fixed
@@ -2268,7 +2274,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.203...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.204...HEAD
+[0.3.204]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.203...v0.3.204
 [0.3.203]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.202...v0.3.203
 [0.3.202]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.201...v0.3.202
 [0.3.201]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.200...v0.3.201
