@@ -136,7 +136,7 @@ def test_kept_ranges_carry_the_burned_ranks():
     ]
 
 
-def test_no_reburn_mark_or_a_lower_explicit_target_plans_anew():
+def test_no_reburn_mark_or_another_explicit_count_plans_anew():
     windows = {DAY: _windows((1, 100), (2, 900), (3, 1700))}
     assert (
         day_pipeline._reburn_kept_short_ranges(make_state(reburn_short_windows=windows), DAY, None)
@@ -144,8 +144,20 @@ def test_no_reburn_mark_or_a_lower_explicit_target_plans_anew():
     )
     marked = make_state(reburn_days={DAY: "x"}, reburn_short_windows=windows)
     assert day_pipeline._reburn_kept_short_ranges(marked, DAY, 2) is None
-    assert len(day_pipeline._reburn_kept_short_ranges(marked, DAY, 7)) == 3
+    assert day_pipeline._reburn_kept_short_ranges(marked, DAY, 7) is None
+    assert len(day_pipeline._reburn_kept_short_ranges(marked, DAY, 3)) == 3
     assert day_pipeline._reburn_kept_short_ranges(None, DAY, None) is None
+
+
+def test_a_day_sent_back_for_a_new_shorts_target_plans_anew():
+    """Galley Head, 2026-12-02: 2 Shorts under the brand cap, then a resume with
+    ``--shorts-target 7`` to get 14 back must not keep the 2."""
+    state = make_state(
+        reburn_days={DAY: "--shorts-target changed on resume"},
+        reburn_short_windows={DAY: _windows((1, 100), (2, 2400), lf=1)},
+    )
+    assert day_pipeline._reburn_kept_short_ranges(state, DAY, 7) is None
+    assert day_pipeline._reburn_kept_short_ranges(state, DAY, None) is None
 
 
 def _run_capped_day(tmp_path, state):

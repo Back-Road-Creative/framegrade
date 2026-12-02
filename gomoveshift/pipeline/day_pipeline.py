@@ -790,14 +790,17 @@ def _reburn_kept_short_ranges(state, date: str, explicit_per_lf) -> "list[ShortR
     windows ``drive_orchestrator.keep_burned_short_windows_for_reburn`` recorded,
     with their ranks, instead of planning anew under settings that changed since
     (Galley Head 2025-09-20 lost 12 of its 14 approved Shorts to a brand cap added
-    after it burned, 2026-12-02). An explicit ``--shorts-target`` below a long-form's
-    recorded count asks for fewer Shorts, so that plans anew.
+    after it burned, 2026-12-02). A day sent back because its ``--shorts-target``
+    changed asks for a different count, and an explicit ``--shorts-target`` other
+    than a long-form's recorded count asks for one too, so either plans anew.
     """
     if state is None:
         return None
     marked = state.get("reburn_days", None)
     kept = state.get("reburn_short_windows", None)
     if not isinstance(marked, dict) or date not in marked or not isinstance(kept, dict):
+        return None
+    if "--shorts-target" in str(marked.get(date) or ""):
         return None
     windows = kept.get(date)
     if not windows:
@@ -806,7 +809,7 @@ def _reburn_kept_short_ranges(state, date: str, explicit_per_lf) -> "list[ShortR
         per_lf: dict = {}
         for w in windows:
             per_lf[w.get("parent_lf_index")] = per_lf.get(w.get("parent_lf_index"), 0) + 1
-        if int(explicit_per_lf) < max(per_lf.values()):
+        if int(explicit_per_lf) != max(per_lf.values()):
             return None
     return [
         ShortRange(
