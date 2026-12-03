@@ -156,3 +156,15 @@ def test_a_youtube_read_that_fails_keeps_open_rows_open(tmp_path, monkeypatch):
     assert any("rule 18 not evaluated" in n for n in out["notes"])
     rows, _ = load_all(tmp_path / "inc")
     assert [r for r in rows if r["kind"] == "lf_slot_not_scheduled" and not r.get("resolved_at")]
+
+
+def test_a_booked_video_still_processing_near_its_slot_files_an_incident():
+    near = NOW + timedelta(hours=40)
+    rows, _, _ = _rows([_b("v", near)], FakeYT(v={"publish_at": near}))
+    assert len(rows) == 1 and "still processing it 40 h before its slot" in rows[0]["why"]
+    done = FakeYT(v={"publish_at": near, "processing_status": "succeeded"})
+    assert _rows([_b("v", near)], done)[0] == []
+
+
+def test_a_booked_video_still_processing_far_from_its_slot_is_quiet():
+    assert _rows([_b("v", SLOT)], FakeYT(v={"publish_at": SLOT}))[0] == []

@@ -8,6 +8,8 @@ disagree on what "scheduled" means:
   fixed in place (``update_privacy`` to private with the slot, read back) and noted;
 * a booked video that is gone, rejected, failed processing, already public ahead of
   its slot, or will not take the slot, files one incident;
+* a booked video YouTube has not finished processing ``PROCESSING_DUE_H`` before its
+  slot files one incident;
 * a booked video still not public ``PUBLIC_GRACE`` after its slot files one incident;
 * a claim with no video yet, inside ``CLAIM_DUE_H`` of its slot, files one incident.
 
@@ -34,6 +36,9 @@ HORIZON_DAYS = 28
 CLAIM_DUE_H = 72
 #: YouTube flips a scheduled video public within minutes of its ``publishAt``.
 PUBLIC_GRACE = timedelta(hours=1)
+#: A booked video YouTube has not finished processing this close to its slot will most
+#: likely miss it (Galley Head, 2026-12-02: two uploads sat "processing" for days).
+PROCESSING_DUE_H = 72
 #: Slots passed this long ago are no longer checked.
 LOOKBACK = timedelta(hours=48)
 
@@ -92,15 +97,25 @@ def slot_rows(
         seen.add(b.video_id)
         if slot > now:
             st = guard.read_state(yt, b.video_id)
-            if guard.problem(st, slot) is None:
-                continue
-            try:
-                guard.enforce_scheduled(yt, video_id=b.video_id, want=slot, now=now)
-            except guard.LfScheduleUnverifiedError as exc:
-                rows.append(_row(now_iso, b, slot, exc.why))
-                continue
-            healed.append(f"rule 18 set {b.video_id} to go public at {slot.isoformat()}")
-            logger.warning("LF-SLOT-HEALED video_id=%s slot=%s", b.video_id, slot.isoformat())
+            if guard.problem(st, slot) is not None:
+                try:
+                    guard.enforce_scheduled(yt, video_id=b.video_id, want=slot, now=now)
+                except guard.LfScheduleUnverifiedError as exc:
+                    rows.append(_row(now_iso, b, slot, exc.why))
+                    continue
+                healed.append(f"rule 18 set {b.video_id} to go public at {slot.isoformat()}")
+                logger.warning("LF-SLOT-HEALED video_id=%s slot=%s", b.video_id, slot.isoformat())
+            processing = (st or {}).get("processing_status")
+            left_h = (slot - now).total_seconds() / 3600
+            if processing not in (None, "succeeded") and left_h <= PROCESSING_DUE_H:
+                rows.append(
+                    _row(
+                        now_iso,
+                        b,
+                        slot,
+                        f"YouTube is still {processing} it {left_h:.0f} h before its slot",
+                    )
+                )
         elif slot <= now - PUBLIC_GRACE:
             st = guard.read_state(yt, b.video_id)
             if st is not None and st.get("privacy") == "public":

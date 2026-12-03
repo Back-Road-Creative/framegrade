@@ -242,6 +242,8 @@ A relative `seo.storage_path` skips rules 2, 4, 7, 8, 9, 10, 13 and 15 (it would
    but whose `publishAt` is missing or wrong is set in place (`update_privacy` to private with the
    slot, then read back) and noted, not filed. One incident is filed for: a booked video that is
    gone, rejected, failed processing, already public ahead of its slot, or will not take the slot;
+   a booked video YouTube has not finished processing (`processingStatus` not `succeeded`)
+   `PROCESSING_DUE_H` = 72 h before its slot;
    a booked video still not public `PUBLIC_GRACE` = 1 h after its slot; a claim with no video
    within `CLAIM_DUE_H` = 72 h of its slot. Key `lf_slot_not_scheduled:<region>:<slot>:<video id
    or claim>` (`region`, `slot`, `project`, `video_id`, `why`), pushed once

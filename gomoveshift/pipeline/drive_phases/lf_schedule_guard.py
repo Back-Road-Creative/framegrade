@@ -70,8 +70,8 @@ def unplayable(st: dict) -> Optional[str]:
     if upload in BAD_UPLOAD_STATUSES:
         reason = st.get("rejection_reason") or st.get("failure_reason")
         return f"YouTube upload status is {upload}" + (f" ({reason})" if reason else "")
-    if st.get("processing_status") == "failed":
-        return "YouTube processing failed"
+    if st.get("processing_status") in ("failed", "terminated"):
+        return f"YouTube processing {st.get('processing_status')}"
     return None
 
 
