@@ -1022,13 +1022,19 @@ It must name what the clip shows; no request place, no line.
 
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
 most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),
-holds and fades out 5 s later. It sits where the card's flag was, centred, in the same font on a
-translucent black box that fades with it. It is never drawn below 0.05 of the frame's short side
+holds and fades out 5 s later. It is centred, in the same font on a translucent black box that
+fades with it, and it sits where the footage has the least detail, never over the subject: before
+the encode the render scans the quote's time window (2 frames a second, Sobel edges, a box's detail
+is its busiest row so a thin horizon or ridge counts in full, worst frame kept) for every box
+position inside the platform safe zone (below the top bars, above the place line and the site) and
+takes the quietest, the higher one on a tie (sky first). If every position is busier than the fixed
+limit (`_QUOTE_MAX_DETAIL`, calibrated on the Day 18 beach clip: sky 92, wet sand 118, ridge 204, surf
+184, limit 140) the render fails with "quote would cover the scene" rather than cover it. It is never drawn below 0.05 of the frame's short side
 (the place line is 0.045): the quote wraps into as many lines as it needs (at most 5), each within
 0.68 of the width, clear of the right-hand button column, the top bars and the caption band. A
 quote that cannot fit at that size (a word wider than a line, or more than 5 lines) is refused when
-the request is read, never shrunk. Outline, shadow and box padding scale with the frame size. Before
-the encode, the render measures the video's brightness (95th percentile of luma) under the quote
+the request is read, never shrunk. Outline, shadow and box padding scale with the frame size. The
+render then measures the video's brightness (95th percentile of luma) under the quote at that spot
 over its time window and uses the weakest box opacity, from 0.45 up to 0.85, that gives the white
 text a 4.5:1 WCAG contrast; if even 0.85 cannot, the render fails rather than ship an unreadable
 reel. `journal-day` does not write one;

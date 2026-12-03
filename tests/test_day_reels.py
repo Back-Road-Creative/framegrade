@@ -1114,8 +1114,11 @@ def test_quote_filter_fades_in_after_the_title_card_in_the_space_it_leaves():
         assert f"enable='between(t,{start:g},{end:g})'" in line
         assert "alpha='" in line, "fades in and out"
         assert ":x='(w-text_w)/2'" in line, "centred, clear of both side margins"
-    # Top line where the title card's flag sat: below every platform's top bar.
-    assert f":y='h*{day_reels._FLAG_TOP:g}'" in lines[0]
+    # Intentionally changed (footage-driven placement): the top line sits at the
+    # placed box top plus its padding, not at the fixed flag spot.
+    vf2 = day_reels.quote_filter(QUOTE, width=1080, height=1920, top=400)
+    pad = day_reels.quote_style_px(1080, 1920)["pad"]
+    assert f":y='{400 + pad}'" in vf2.split(",drawtext=")[0]
     size = day_reels.quote_font_size(QUOTE)
     widest = max(len(line) for line in day_reels.quote_lines(QUOTE))
     assert size >= day_reels._QUOTE_MIN_FONT_SIZE, "never below the readable floor"
@@ -1287,6 +1290,123 @@ def test_burning_a_quote_over_white_picks_a_stronger_scrim_than_over_black(tmp_p
         _solid(src, name)
         day_reels.burn_site_text(src, tmp_path / f"{name}-out.mp4", "Day 1", quote=QUOTE)
     assert seen[0] > seen[1] == day_reels._QUOTE_SCRIM_FLOOR
+
+
+# --- the quote goes where the footage has the least detail ---------------------
+
+FRAME = (1080, 1920)
+BLOCK = 300
+
+
+def _scores(**by_top):
+    return {int(k[1:]): v for k, v in by_top.items()}
+
+
+def test_the_quietest_band_wins():
+    scores = {300: 40, 500: 5, 700: 30, 900: 12}
+    assert day_reels.choose_quote_top(scores, BLOCK, FRAME) == 500
+
+
+def test_a_tie_goes_to_the_higher_band_sky_first():
+    scores = {900: 6, 300: 6, 600: 6, 1000: 3.6, 1100: 4.4}
+    assert day_reels.choose_quote_top(scores, BLOCK, FRAME) == 1000
+    assert day_reels.choose_quote_top({900: 6, 300: 6, 600: 6}, BLOCK, FRAME) == 300
+
+
+def test_bands_outside_the_platform_safe_zone_are_never_chosen():
+    low, high = day_reels._quote_safe_zone(*FRAME)
+    assert low >= 0.14 * 1920 - 1 and high < 1920 - 220
+    scores = {0: 0, low - 1: 0, high - BLOCK + 1: 0, 1700: 0, low + 400: 9}
+    assert day_reels.choose_quote_top(scores, BLOCK, FRAME) == low + 400
+    with pytest.raises(ValueError, match="cover the scene"):
+        day_reels.choose_quote_top({0: 0, 1700: 0}, BLOCK, FRAME)
+
+
+def test_no_band_under_the_detail_limit_refuses_the_quote():
+    limit = day_reels._QUOTE_MAX_DETAIL
+    busy = {t: limit + 5 for t in range(300, 1200, 50)}
+    with pytest.raises(ValueError, match="cover the scene"):
+        day_reels.choose_quote_top(busy, BLOCK, FRAME)
+    assert day_reels.choose_quote_top({**busy, 650: limit}, BLOCK, FRAME) == 650
+
+
+def test_candidate_tops_stay_in_the_safe_zone():
+    low, high = day_reels._quote_safe_zone(*FRAME)
+    block = day_reels.quote_region(*FRAME, 3, 0)[1]
+    tops = day_reels.quote_candidate_tops(*FRAME, 3)
+    assert tops[0] == low and tops[-1] + block <= high and len(tops) > 50
+
+
+def _scene(path, vf, size="360x640"):
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=c=gray:s={size}:d=10"]
+        + ["-vf", vf, "-pix_fmt", "yuv420p", str(path)],
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+def test_detail_sees_a_thin_horizon_and_plain_areas_stay_quiet(tmp_path, monkeypatch):
+    monkeypatch.setattr(subprocess, "run", _REAL_RUN)
+    src = tmp_path / "horizon.mp4"
+    _scene(src, "drawbox=x=0:y=320:w=iw:h=2:color=white:t=fill")  # 1 line across the middle
+    scores = day_reels.measure_quote_detail(src, 360, 640, 1, 8, 3)
+    h = 640
+    block = day_reels.quote_region(360, h, 1, 0)[1]
+    on_line = [v for t, v in scores.items() if t <= 320 < t + block]
+    off_line = [v for t, v in scores.items() if t + block < 300 or t > 340]
+    assert on_line and off_line
+    assert min(on_line) > day_reels._QUOTE_MAX_DETAIL, "a thin horizon counts as busy"
+    assert max(off_line) < 1, "plain gray is quiet"
+    assert day_reels.choose_quote_top(scores, block, (360, h)) in range(0, 640) and not (
+        day_reels.choose_quote_top(scores, block, (360, h))
+        <= 320
+        < day_reels.choose_quote_top(scores, block, (360, h)) + block
+    )
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+def test_burn_places_the_quote_off_the_busy_band_and_measures_there(tmp_path, monkeypatch):
+    monkeypatch.setattr(subprocess, "run", _REAL_RUN)
+    src = tmp_path / "ridge.mp4"
+    # Plain sky over a striped lower half: the quote belongs in the sky.
+    stripes = ",".join(
+        f"drawbox=x=0:y={y}:w=iw:h=4:color=white:t=fill" for y in range(300, 640, 12)
+    )
+    _scene(src, stripes)
+    seen = {}
+    real = day_reels.site_text_filter
+
+    def spy(*a, **kw):
+        seen.update(kw)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(day_reels, "site_text_filter", spy)
+    luma_at = []
+    real_luma = day_reels.measure_quote_luma
+
+    def luma_spy(*a, **kw):
+        luma_at.append(a[6] if len(a) > 6 else kw.get("top"))
+        return real_luma(*a, **kw)
+
+    monkeypatch.setattr(day_reels, "measure_quote_luma", luma_spy)
+    day_reels.burn_site_text(src, tmp_path / "o.mp4", "Day 1", quote="Go west.")
+    top = seen["quote_top"]
+    assert top is not None and luma_at == [top], "contrast is read at the placed box"
+    assert top + day_reels.quote_region(360, 640, 1, 0)[1] <= 300 + 4
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+def test_burn_refuses_when_every_band_is_busy(tmp_path, monkeypatch):
+    monkeypatch.setattr(subprocess, "run", _REAL_RUN)
+    src = tmp_path / "busy.mp4"
+    stripes = ",".join(f"drawbox=x=0:y={y}:w=iw:h=4:color=white:t=fill" for y in range(0, 640, 12))
+    _scene(src, stripes)
+    out = tmp_path / "o.mp4"
+    with pytest.raises(RuntimeError, match="cover the scene"):
+        day_reels.burn_site_text(src, out, "Day 1", quote="Go west.")
+    assert not out.exists()
 
 
 def test_drop_local_request_carries_the_quote(tmp_path):

@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Iterator, Optional, Tuple
+from typing import Callable, Iterator, Mapping, Optional, Tuple
 
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
@@ -775,6 +775,21 @@ _QUOTE_MIN_CONTRAST = 4.5  # WCAG AA, normal text
 #: patch counts, not just the average), and frames sampled per second.
 _QUOTE_LUMA_PERCENTILE = 95
 _QUOTE_LUMA_FPS = 2
+#: Where the quote may sit: its box starts no higher than this share of the frame
+#: (below both platforms' top bars) and ends above the place line and the site.
+_QUOTE_SAFE_TOP = 0.14
+#: Candidate boxes slide down the safe zone in steps of this share of the height.
+_QUOTE_TOP_STEP = 0.005
+#: Scene detail is read on a frame scaled to this many columns by rows.
+_QUOTE_SCAN_COLS = 108
+_QUOTE_SCAN_ROWS = 192
+#: Most scene detail a quote may sit on: the Sobel edge strength (0-255) of the
+#: busiest row of its box, averaged across the box width, worst sampled frame.
+#: Calibrated on the Day 18 Dooey Beach clip (3840x2160, scanned at 108x192, worst
+#: frame of the 5 s quote window): cirrus sky scored 92, plain wet sand with foam
+#: 118, the mountain ridge 204 and the breaking surf 184. 140 sits between the
+#: sky/sand and the ridge/surf.
+_QUOTE_MAX_DETAIL = 140
 _DAY_ANCHOR = re.compile(r"#day-([1-9][0-9]{0,2})$")
 
 
@@ -919,34 +934,119 @@ def scrim_opacity(
     )
 
 
-def quote_region(width: int, height: int, lines: int) -> Tuple[int, int, int, int]:
-    """``(w, h, x, y)`` in pixels of the box the quote's lines and scrim cover."""
+def quote_region(
+    width: int, height: int, lines: int, top: Optional[int] = None
+) -> Tuple[int, int, int, int]:
+    """``(w, h, x, y)`` in pixels of the box the quote's lines and scrim cover,
+    its top edge at ``top`` (default: where the title card's flag sat)."""
     pad = quote_style_px(width, height)["pad"]
     size = min(width, height) * _QUOTE_MIN_FONT_SIZE
     region_w = min(width, round(width * _QUOTE_MAX_WIDTH + 2 * pad))
     region_h = min(height, round(size * _QUOTE_LINE_PITCH * lines + 2 * pad))
-    top = max(0, round(height * _FLAG_TOP - pad))
+    if top is None:
+        top = round(height * _FLAG_TOP - pad)
+    top = max(0, top)
     return region_w, min(region_h, height - top), (width - region_w) // 2, top
 
 
-def measure_quote_luma(
-    source: Path, width: int, height: int, lines: int, start: float, duration: float
-) -> float:
-    """Luma (0-1) at the :data:`_QUOTE_LUMA_PERCENTILE`th percentile of the
-    quote's screen region over its time window, from frames sampled at
-    :data:`_QUOTE_LUMA_FPS`. Raises ``RuntimeError`` when it cannot be read."""
-    rw, rh, rx, ry = quote_region(width, height, lines)
-    vf = (
-        f"fps={_QUOTE_LUMA_FPS},crop={rw}:{rh}:{rx}:{ry},"
-        "scale=96:-2:in_range=auto:out_range=full,format=gray"
-    )
+def _quote_safe_zone(width: int, height: int) -> Tuple[int, int]:
+    """``(top, bottom)`` in pixels the quote's box must stay inside: below the
+    platforms' top bars, above the place line and the site (which sit above the
+    caption band and the progress bar)."""
+    short = min(width, height)
+    lowest = height * (1 - _SITE_BOTTOM_MARGIN) - short * (_SITE_FONT_SIZE + _PLACE_FONT_SIZE) * 2
+    return round(height * _QUOTE_SAFE_TOP), int(lowest)
+
+
+def quote_candidate_tops(width: int, height: int, lines: int) -> Tuple[int, ...]:
+    """Every box top (pixels) a quote of ``lines`` lines may take inside the safe zone."""
+    low, high = _quote_safe_zone(width, height)
+    block = quote_region(width, height, lines, 0)[1]
+    step = max(1, round(height * _QUOTE_TOP_STEP))
+    return tuple(range(low, high - block + 1, step))
+
+
+def choose_quote_top(
+    scores: Mapping[int, float],
+    block_height: int,
+    frame: Tuple[int, int],
+    limit: float = _QUOTE_MAX_DETAIL,
+) -> int:
+    """The box top (pixels) with the least scene detail. ``scores`` maps a
+    candidate top to its detail score; a candidate outside the platform safe
+    zone for a ``block_height`` box in ``frame`` is ignored. Scores are compared
+    to whole numbers and a tie goes to the higher band (sky first). Raises
+    ``ValueError`` when no candidate is at or under ``limit``: the quote would
+    cover the scene, so it is never placed."""
+    low, high = _quote_safe_zone(*frame)
+    usable = {t: round(v) for t, v in scores.items() if low <= t and t + block_height <= high}
+    if not usable:
+        raise ValueError("quote would cover the scene: no band inside the safe zone was scored")
+    top = min(usable, key=lambda t: (usable[t], t))
+    if usable[top] > limit:
+        raise ValueError(
+            f"quote would cover the scene: the quietest band has detail {usable[top]}, "
+            f"over the limit of {limit:g}"
+        )
+    return top
+
+
+def _run_ffmpeg_raw(source: Path, start: float, duration: float, vf: str, what: str) -> bytes:
     cmd = ["ffmpeg", "-nostats", "-loglevel", "error", "-ss", f"{start:g}", "-t", f"{duration:g}"]
     cmd += ["-i", str(source), "-an", "-vf", vf, "-f", "rawvideo", "-"]
     proc = subprocess.run(cmd, capture_output=True)  # noqa: S603 - fixed argv
     if proc.returncode != 0 or not proc.stdout:
         err = proc.stderr.decode("utf-8", "replace")[-400:]
-        raise RuntimeError(f"could not measure the quote background (rc={proc.returncode}): {err}")
-    values = sorted(proc.stdout)
+        raise RuntimeError(f"could not measure the {what} (rc={proc.returncode}): {err}")
+    return proc.stdout
+
+
+def measure_quote_detail(
+    source: Path, width: int, height: int, lines: int, start: float, duration: float
+) -> dict:
+    """Scene detail under each candidate box top (see :func:`quote_candidate_tops`)
+    over the quote's time window: frames sampled at :data:`_QUOTE_LUMA_FPS`, edges
+    found with Sobel, a row's detail is its mean edge strength across the box
+    width, a box's is its busiest row (so a thin horizon or ridge counts in
+    full), and the worst sampled frame is kept. Raises ``RuntimeError``."""
+    cols, rows = _QUOTE_SCAN_COLS, _QUOTE_SCAN_ROWS
+    rw, _, rx, _ = quote_region(width, height, lines, 0)
+    vf = (
+        f"fps={_QUOTE_LUMA_FPS},crop={rw}:{height}:{rx}:0,scale={cols}:{rows}:flags=area,"
+        "format=gray,sobel=planes=1"
+    )
+    raw = _run_ffmpeg_raw(source, start, duration, vf, "quote background detail")
+    frame_bytes = cols * rows
+    block = quote_region(width, height, lines, 0)[1]
+    worst: dict = {}
+    for offset in range(0, len(raw) - frame_bytes + 1, frame_bytes):
+        frame = raw[offset : offset + frame_bytes]
+        row = [sum(frame[r * cols : (r + 1) * cols]) / cols for r in range(rows)]
+        for top in quote_candidate_tops(width, height, lines):
+            first = top * rows // height
+            last = min(rows, -(-(top + block) * rows // height))
+            worst[top] = max(worst.get(top, 0.0), max(row[first:last]))
+    return worst
+
+
+def measure_quote_luma(
+    source: Path,
+    width: int,
+    height: int,
+    lines: int,
+    start: float,
+    duration: float,
+    top: Optional[int] = None,
+) -> float:
+    """Luma (0-1) at the :data:`_QUOTE_LUMA_PERCENTILE`th percentile of the
+    quote's screen region (its box at ``top``) over its time window, from frames
+    sampled at :data:`_QUOTE_LUMA_FPS`. Raises ``RuntimeError`` when it cannot be read."""
+    rw, rh, rx, ry = quote_region(width, height, lines, top)
+    vf = (
+        f"fps={_QUOTE_LUMA_FPS},crop={rw}:{rh}:{rx}:{ry},"
+        "scale=96:-2:in_range=auto:out_range=full,format=gray"
+    )
+    values = sorted(_run_ffmpeg_raw(source, start, duration, vf, "quote background"))
     index = min(len(values) - 1, math.ceil(len(values) * _QUOTE_LUMA_PERCENTILE / 100) - 1)
     return values[index] / 255
 
@@ -982,11 +1082,12 @@ def quote_filter(
     width: int = 1080,
     height: int = 1920,
     opacity: float = _QUOTE_SCRIM_FLOOR,
+    top: Optional[int] = None,
 ) -> str:
     """Drawtext filters that fade ``quote`` in :data:`QUOTE_GAP_SECONDS` after
     ``after`` (the title card's end; 0 with no card), hold it, and fade it out
-    :data:`QUOTE_SECONDS` later. Centred, starting where the title card's flag
-    sat: below both platforms' top bars and far above their captions. Each line
+    :data:`QUOTE_SECONDS` later. Centred, its box starting ``top`` pixels down
+    (:func:`choose_quote_top`; default where the title card's flag sat). Each line
     sits on a black box at ``opacity`` that fades with it; outline, shadow and
     box padding are in pixels for a ``width`` x ``height`` frame."""
     start, end = quote_window(after)
@@ -997,9 +1098,10 @@ def quote_filter(
     )
     size = quote_font_size(quote)
     px = quote_style_px(width, height)
+    first = quote_region(width, height, len(quote_lines(quote)), top)[3] + px["pad"]
     parts = []
     for i, line in enumerate(quote_lines(quote)):
-        y = f"h*{_FLAG_TOP:g}" + (f"+min(w,h)*{size * _QUOTE_LINE_PITCH * i:.4f}" if i else "")
+        y = str(first) + (f"+min(w,h)*{size * _QUOTE_LINE_PITCH * i:.4f}" if i else "")
         parts.append(
             f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(line)}'"
             f":fontsize='min(w,h)*{size}':fontcolor=white"
@@ -1019,6 +1121,7 @@ def site_text_filter(
     quote: str = "",
     quote_opacity: float = _QUOTE_SCRIM_FLOOR,
     frame: Tuple[int, int] = (1080, 1920),
+    quote_top: Optional[int] = None,
 ) -> str:
     """The drawtext filter that burns :data:`SITE_TEXT` for the whole reel:
     semi-transparent white with a dark edge, so it reads on sky and on grass.
@@ -1034,7 +1137,7 @@ def site_text_filter(
     parts = [title_card_filter(title, country)] if title else []
     if quote:
         after = TITLE_CARD_SECONDS if title else 0
-        parts.append(quote_filter(quote, after, frame[0], frame[1], quote_opacity))
+        parts.append(quote_filter(quote, after, frame[0], frame[1], quote_opacity, quote_top))
     if place:
         parts.append(place_filter(place))
     return ",".join([*parts, site])
@@ -1054,19 +1157,25 @@ def burn_site_text(
     or re-encoded through ``audio_filter`` (``reel_audio.fix_filter``) when one
     is given. Raises ``RuntimeError`` when ffmpeg fails, with nothing left at
     ``output``."""
-    frame, opacity = (1080, 1920), _QUOTE_SCRIM_FLOOR
+    frame, opacity, top = (1080, 1920), _QUOTE_SCRIM_FLOOR, None
     if quote:
-        # Checked against the real background before anything is encoded: the
-        # scrim is the weakest that makes the quote readable, or the render fails.
+        # All checked against the real footage before anything is encoded: the
+        # quote goes where the scene has the least detail (never over the
+        # subject), then the scrim is the weakest that makes it readable there.
         frame = _frame_size(source)
         start, end = quote_window(TITLE_CARD_SECONDS if title else 0)
-        luma = measure_quote_luma(source, *frame, len(quote_lines(quote)), start, end - start)
+        lines = len(quote_lines(quote))
         try:
+            scores = measure_quote_detail(source, *frame, lines, start, end - start)
+            top = choose_quote_top(scores, quote_region(*frame, lines, 0)[1], frame)
+            luma = measure_quote_luma(source, *frame, lines, start, end - start, top)
             opacity = scrim_opacity(luma)
         except ValueError as exc:
             raise RuntimeError(f"site text burn refused: {exc}") from None
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(source)]
-    vf = site_text_filter(title, place, country, quote, quote_opacity=opacity, frame=frame)
+    vf = site_text_filter(
+        title, place, country, quote, quote_opacity=opacity, frame=frame, quote_top=top
+    )
     cmd += ["-vf", vf, "-map", "0:v:0", "-map", "0:a?"]
     if audio_filter:
         cmd += ["-af", audio_filter, "-c:a", "aac", "-b:a", REEL_AUDIO_BITRATE, "-ar", "48000"]
