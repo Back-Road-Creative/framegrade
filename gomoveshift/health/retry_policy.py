@@ -263,3 +263,12 @@ def service_python(code_root: Path) -> str:
         if (venv / "bin" / "python").is_file():
             return str(venv.resolve() / "bin" / "python")
     return str(root / ".venv" / "bin" / "python")
+
+
+def running_python(code_root: Path) -> Optional[str]:
+    """The interpreter the code root's services RUN right now, resolved: ``.venv`` (media-bridge
+    and the crons call ``.venv/bin/python`` by that path), else ``None``. Never a launch's
+    interpreter: launches and their install gate use :func:`service_python`, since ``.venv`` can
+    lag the published venv for hours. Only rule 14 reads it, to alarm while it lags the pin."""
+    python = Path(code_root) / ".venv" / "bin" / "python"
+    return str(python.resolve()) if python.is_file() else None

@@ -35,6 +35,8 @@ _EVENTS = {
     "social_queue_gap": "health_social_queue_gap",
     "short_text_sync_refused": "health_short_text_sync_refused",
     "short_text_sync_crash": "health_short_text_sync_crash",
+    "job_stalled": "health_job_stalled",
+    "operator_hold_stale": "health_operator_hold_stale",
 }
 
 #: Kinds ``health sync-short-text`` owns end to end: it alone files, resolves and pushes them
@@ -62,11 +64,24 @@ UNATTENDED_AFTER_H = 26
 #: resumes across 9 SHAs with the alarm marked resolved).
 UNATTENDED_AFTER_FAILURES = 3
 
-#: Rule 14: the code root has pinned a ``gomoveshift-video`` version the render venv still lacks
-#: for this long. The staging sync defers the install while a run is live and every launch path
-#: refuses while it is pending (``heal.install_pending``), so the gap normally comes within hours;
-#: past this, something still holds the install back and a released fix is not rendering.
-INSTALL_DEFERRED_AFTER_H = 6
+#: Rule 14: the code root has pinned a ``gomoveshift-video`` version the ``.venv`` its services
+#: actually run (media-bridge and the crons call ``.venv/bin/python``) still lacks for this long.
+#: The clock starts when the pin landed (``pyproject.toml``'s mtime), not when a check first saw
+#: it, so the first hourly check past this alarms (owner, 2026-12-03: "alarm within 30 min"; the
+#: hourly cron is the remaining bound). Every launch path still refuses meanwhile.
+INSTALL_DEFERRED_AFTER_MIN = 30
+
+#: Rule 19: a job jobwatch marks ``stalled`` (no progress past its stall deadline, nanny alive) is
+#: raised at once and pushed. It is never killed and restarted from here: a stalled job may be a
+#: Phase D upload, and a kill between YouTube's insert and the receipt write uploads it twice
+#: (Galley Head, 2026-12-03). The incident resolves when the job moves again or ends.
+JOBWATCH_FILE = "jobwatch.json"
+_TERMINAL_JOB_STATES = ("succeeded", "failed", "failed-no-output", "cancelled")
+
+#: Rule 20: an operator hold (``no-auto-resume`` beside a drive's recipe, or the global
+#: ``publish-hold``) this old raises an incident: a hold meant for an hour must not keep a drive,
+#: or every publish, stopped for days with nobody told (it was a note only, ``failure_unattended``).
+HOLD_STALE_AFTER_H = 12
 
 _BACKFILL = ("resume_recipe", "log_path")
 #: Fields of an already-open grouped ``seo_feedback_stale`` row that follow the live finding.
@@ -167,11 +182,29 @@ def _line(row: Dict[str, Any]) -> str:
             f"(channel median {row['median_views']:g}): {runs}; causes are in the incident row."
         )
     if row["kind"] == "install_deferred":
+        pinned, running = row["pinned_version"], row.get("running_version")
+        if row["installed_version"] != pinned:
+            what = f"the published venv still has {row['installed_version']}"
+        else:
+            what = f"the .venv the services run ({row.get('venv')}) still has {running}"
         return (
-            f"The code root pins gomoveshift-video {row['pinned_version']} but the render venv "
-            f"still has {row['installed_version']} (since {row['pending_since']}): the staging "
-            "sync's deferred install has not landed, so no render or publish launches. Check the "
-            "PIN DEFERRED / VENV DEFERRED sync logs and what is keeping the service live."
+            f"The code root pins gomoveshift-video {pinned} but {what} (since "
+            f"{row['pending_since']}): the released fix is not what is running. Check the "
+            "VENV LEFT / DEFERRED sync logs and what is keeping the service live."
+        )
+    if row["kind"] == "job_stalled":
+        return (
+            f"Job {row['name']} ({row['run_id']}) has made no progress since "
+            f"{row['stalled_since']} (jobwatch: stalled) and is still running. Nothing restarts "
+            f"it automatically (a kill mid-upload can upload twice): look at {row['log']} and stop "
+            "it by hand if it is hung; health heal resumes it from its checkpoint once it fails."
+        )
+    if row["kind"] == "operator_hold_stale":
+        what = "every publish" if row.get("drive") is None else f"drive {row['drive']}"
+        return (
+            f"An operator hold has kept {what} stopped since {row['held_since']} (over "
+            f"{HOLD_STALE_AFTER_H} h): {row['marker']} says {row['note']!r}. Nothing resumes or "
+            "publishes it until that file is removed; remove it, or keep it on purpose."
         )
     if row["kind"] == "social_queue_gap":
         return (
@@ -747,22 +780,49 @@ def default_versions(code_root: Path) -> Tuple[Optional[str], Optional[str]]:
     return retry_policy.default_installed_version(python), heal.default_pinned_version(code_root)
 
 
+def default_running(code_root: Path) -> Tuple[Optional[str], Optional[str]]:
+    """``(version, interpreter)`` of the venv the services actually run
+    (``retry_policy.running_python``); ``(None, None)`` when there is none to read."""
+    from . import retry_policy  # noqa: PLC0415
+
+    python = retry_policy.running_python(code_root)
+    return (retry_policy.default_installed_version(python), python) if python else (None, None)
+
+
+def pinned_at(code_root: Path) -> Optional[datetime]:
+    """When the pin landed: the code root's ``pyproject.toml`` mtime, else ``None``."""
+    from . import heal  # noqa: PLC0415
+
+    try:
+        mtime = (Path(code_root) / heal.SERVICE_DIR / "pyproject.toml").stat().st_mtime
+    except OSError:
+        return None
+    return datetime.fromtimestamp(mtime, timezone.utc)
+
+
 def install_deferred_rows(
     versions: Tuple[Optional[str], Optional[str]],
     state_path: Path,
     now: datetime,
     now_iso: str,
     notes: List[str],
+    *,
+    since_pin: Optional[datetime] = None,
+    running: Tuple[Optional[str], Optional[str]] = (None, None),
 ) -> Optional[List[Dict[str, Any]]]:
     """Rule 14, or ``None`` (noted) when either version is unknown: that proves nothing, so an
-    open incident stays open. Equal versions clear the clock and close it."""
+    open incident stays open. The published venv (``installed``) AND the venv the services run
+    (``running``: ``(version, interpreter)``, ``.venv``; skipped when unknown) must both hold the
+    pin; then the clock clears and the row closes. The clock runs from the earlier of the first
+    check that saw the gap and ``since_pin`` (when the pin landed)."""
     installed, pinned = versions
+    running_version, venv = running
     if not installed or not pinned:
         notes.append(
             "rule 14 (install_deferred) not evaluated: installed or pinned version unknown"
         )
         return None
-    if installed == pinned:
+    if installed == pinned and running_version in (None, pinned):
         state_path.unlink(missing_ok=True)
         return []
     try:
@@ -773,15 +833,105 @@ def install_deferred_rows(
         since = now
         state_path.parent.mkdir(parents=True, exist_ok=True)
         state_path.write_text(json.dumps({"since": now_iso}) + "\n")
-    if now - since < timedelta(hours=INSTALL_DEFERRED_AFTER_H):
+    if since_pin is not None and since_pin < since:
+        since = since_pin
+    if now - since < timedelta(minutes=INSTALL_DEFERRED_AFTER_MIN):
         return []
     return [
         new_incident(
             "install_deferred", "install_deferred", "install_deferred.json", now_iso,
             installed_version=installed, pinned_version=pinned,
-            pending_since=utc_iso(since.timestamp()),
+            pending_since=utc_iso(since.timestamp()), running_version=running_version, venv=venv,
         )
     ]  # fmt: skip
+
+
+def stalled_job_rows(jobs_dir: Path, now_iso: str) -> List[Dict[str, Any]]:
+    """Rule 19: one ``job_stalled`` row per job whose ``jobwatch.json`` says ``stalled`` while its
+    own ``job.json`` records no end (a stale observation of a finished job is not a stall)."""
+    rows: List[Dict[str, Any]] = []
+    try:
+        dirs = sorted(p for p in Path(jobs_dir).iterdir() if p.is_dir())
+    except OSError:
+        return rows
+    for job_dir in dirs:
+        try:
+            seen = json.loads((job_dir / JOBWATCH_FILE).read_text())
+            record = json.loads((job_dir / "job.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if (
+            not isinstance(seen, dict)
+            or not isinstance(record, dict)
+            or seen.get("state") != "stalled"
+        ):
+            continue
+        if ((record.get("result") or {}).get("state")) in _TERMINAL_JOB_STATES:
+            continue
+        run_id = str(record.get("run_id") or job_dir.name)
+        changed = seen.get("progress_changed_at")
+        since = utc_iso(float(changed)) if isinstance(changed, (int, float)) else "unknown"
+        rows.append(
+            new_incident(
+                "job_stalled", f"job_stalled:{run_id}", f"job_stalled_{run_id}.json", now_iso,
+                run_id=run_id, name=str(record.get("name") or run_id), stalled_since=since,
+                log=str(job_dir / "output.log"),
+            )
+        )  # fmt: skip
+    return rows
+
+
+def hold_markers(stages_root: Optional[Path], recipes: List[str]) -> List[Path]:
+    """Every operator hold on file: the global ``publish-hold``, the ``no-auto-resume`` beside
+    each given recipe (the failed drives health knows), and every one at
+    ``<root>/<project>/[<project>/]_stages/`` under ``operator_hold.hold_roots`` (holds on drives
+    that never failed). Two depths, not ``**``: a stage tree holds many thousand files."""
+    from .. import operator_hold as ph  # noqa: PLC0415
+    from . import resume  # noqa: PLC0415
+
+    found: List[Path] = []
+
+    def add(path: Path) -> None:
+        if path.is_file() and path not in found:
+            found.append(path)
+
+    add(ph.global_hold_path())
+    for recipe in recipes:
+        add(Path(recipe).parent / resume.HOLD_NAME)
+    for root in ph.hold_roots(stages_root):
+        for pattern in (f"*/_stages/{resume.HOLD_NAME}", f"*/*/_stages/{resume.HOLD_NAME}"):
+            for marker in sorted(Path(root).glob(pattern)):
+                if resume.SUPERSEDED_DIR not in marker.relative_to(root).parts:
+                    add(marker)
+    return found
+
+
+def stale_hold_rows(markers: List[Path], now: datetime, now_iso: str) -> List[Dict[str, Any]]:
+    """Rule 20: one ``operator_hold_stale`` row per hold older than ``HOLD_STALE_AFTER_H``
+    (its mtime: when the operator, or backlog's give-up, wrote it)."""
+    from .. import operator_hold as ph  # noqa: PLC0415
+    from .store import safe_name  # noqa: PLC0415
+
+    rows: List[Dict[str, Any]] = []
+    for marker in markers:
+        try:
+            held_at = datetime.fromtimestamp(marker.stat().st_mtime, timezone.utc)
+            note = marker.read_text(encoding="utf-8", errors="replace").strip() or "(empty)"
+        except OSError:
+            continue
+        if now - held_at < timedelta(hours=HOLD_STALE_AFTER_H):
+            continue
+        is_global = marker == ph.global_hold_path()
+        drive = None if is_global else marker.parent.parent.name
+        rows.append(
+            new_incident(
+                "operator_hold_stale", f"operator_hold_stale:{marker}",
+                f"operator_hold_stale_{safe_name(str(marker))}.json", now_iso,
+                drive=drive, marker=str(marker), held_since=utc_iso(held_at.timestamp()),
+                note=note.splitlines()[0][:200],
+            )
+        )  # fmt: skip
+    return rows
 
 
 def _bad_run_rows(
@@ -893,7 +1043,9 @@ def run_check(
     notify_fn: Optional[Callable[[str, Dict[str, Any], str], bool]] = None,
     stamp_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
     versions_fn: Optional[Callable[[], Tuple[Optional[str], Optional[str]]]] = None,
+    running_fn: Optional[Callable[[], Tuple[Optional[str], Optional[str]]]] = None,
     youtube_fn: Optional[Callable[[], Any]] = None,
+    stages_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Returns ``{"incidents": open rows, "new": keys written, "pushed": keys pushed,
     "resolved": keys closed, "unreadable": int, "publish_reconciled": [claims closed], "notes": [str]}``. Never raises on bad input."""
@@ -920,8 +1072,10 @@ def run_check(
     try:
         versions = (versions_fn or (lambda: default_versions(code_root)))()
         deferred = install_deferred_rows(
-            versions, install_state_path(incidents_dir), now, now_iso, notes
-        )
+            versions, install_state_path(incidents_dir), now, now_iso, notes,
+            since_pin=pinned_at(code_root),
+            running=(running_fn or (lambda: default_running(code_root)))(),
+        )  # fmt: skip
     except Exception as exc:  # noqa: BLE001 -- a broken rule is reported, never fatal
         notes.append(f"rule 14 (install_deferred) not evaluated: {type(exc).__name__}: {exc}")
         deferred = None
@@ -962,6 +1116,14 @@ def run_check(
     seen = {r["key"] for r in open_drives}
     open_drives += [r for k, r in live_drives.items() if k not in seen and k not in by_key]
     found["failure_unattended"] = unattended_incidents(open_drives, now, now_iso, notes)
+    found["job_stalled"] = stalled_job_rows(jobs_dir, now_iso)
+    try:
+        recipes = [str(r["resume_recipe"]) for r in open_drives if r.get("resume_recipe")]
+        found["operator_hold_stale"] = stale_hold_rows(
+            hold_markers(stages_root, recipes), now, now_iso
+        )
+    except Exception as exc:  # noqa: BLE001 -- a broken rule is reported, never fatal
+        notes.append(f"rule 20 (operator_hold_stale) not evaluated: {type(exc).__name__}: {exc}")
 
     resolved: List[str] = []
     new: List[str] = []

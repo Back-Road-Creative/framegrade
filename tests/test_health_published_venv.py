@@ -67,6 +67,14 @@ def test_install_check_reads_the_published_venv(tmp_path, monkeypatch):
     assert installed == "0.3.177" and seen == [str(new)]
 
 
+def test_running_python_is_the_dot_venv_link_the_services_run(tmp_path):
+    # Rule 14 only: it alarms while ``.venv`` lags the pin; launches keep ``service_python``.
+    old, new = _layout(tmp_path)
+    assert retry_policy.running_python(tmp_path) == str(old)
+    assert retry_policy.service_python(tmp_path) == str(new)
+    assert retry_policy.running_python(tmp_path / "none") is None
+
+
 def test_no_health_module_joins_dot_venv_itself():
     """One helper picks the interpreter; a second ``.venv`` join would bring the lag back."""
     joins = re.compile(r"""["']\.venv["']""")

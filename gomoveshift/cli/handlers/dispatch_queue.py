@@ -25,7 +25,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ...config import ConfigError
 from ...console import notify
@@ -375,6 +375,13 @@ def _run_slot_refill(conn, config, repairs, *, apply: bool) -> None:
         print(f"QUEUE_SLOT skipped ({exc.__class__.__name__}: {exc})")
 
 
+def _hold_roots(config) -> List[Path]:
+    """The config's ``intermediate_folder``, where a drive run off a drvfs output stages (and so
+    where its ``no-auto-resume`` hold sits), for the drain's operator hold."""
+    folder = getattr(getattr(config, "paths", None), "intermediate_folder", "") or ""
+    return [Path(folder)] if folder else []
+
+
 def cmd_dispatch_queue(args, config) -> int:
     # A relative storage_path resolves against the CALLER's cwd, and
     # open_queue_db creates what it does not find -- so a drain started from
@@ -600,6 +607,7 @@ def cmd_dispatch_queue(args, config) -> int:
             privacy_attestations=privacy,
             held_scopes=held_scopes,
             place_label_problem=row_place_label_check(loader),
+            hold_roots=_hold_roots(config),
         )
 
         # (who, result) for each first-comment drain that ran: added up onto
@@ -751,6 +759,11 @@ def cmd_dispatch_queue(args, config) -> int:
             # was refused at the irreversible step. Printed only when
             # non-zero so it never becomes a field nobody reads.
             + (f" held_validate={result.held_validate}" if result.held_validate else "")
+            + (
+                f" held_operator={result.held_operator} Held: operator hold"
+                if result.held_operator
+                else ""
+            )
             + (
                 f" held_place_label={result.held_place_label} Held: place label not verified for the clip"
                 if result.held_place_label

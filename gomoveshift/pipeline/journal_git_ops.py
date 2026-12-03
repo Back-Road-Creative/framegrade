@@ -116,6 +116,13 @@ def commit_paths(
 
     pushed = False
     if push:
+        # The website is a publish surface: the operator's global ``publish-hold`` keeps the commit
+        # local (the next push after the hold is lifted carries it) and says so, loudly.
+        from ..operator_hold import publish_hold
+
+        held = publish_hold()
+        if held:
+            raise GitOpError(f"committed {sha[:7]} in {repo_root} but did not push: {held}")
         # Loud failure: let GitOpError bubble; the caller turns it into a
         # cron-visible non-zero exit. Pull-rebase is intentionally NOT done
         # here — silently rebasing journey commits onto unseen remote work
