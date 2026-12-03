@@ -226,54 +226,6 @@ def _probe_master_integrity(
     return True
 
 
-def _expected_shorts_for_master_drop(art, *, allow_short_count: bool) -> Optional[int]:
-    """Expected shorts count for ``drop_day_master``'s integrity gate.
-
-    SHORTS-CONTRACT: the count-match must
-    compare against the PLANNED target, not ``len(art.short_paths)`` —
-    produced-vs-produced let a 9-of-14 day pass "count-matched" by
-    construction, then delete the only source for the missing 5. With
-    ``--allow-short-count`` the operator accepted the shortfall → fall
-    back to the actual produced count (legacy behaviour).
-    """
-    planned = getattr(art, "planned_shorts_count", None)
-    if planned is not None and not allow_short_count:
-        return planned
-    art_shorts = getattr(art, "short_paths", None) or []
-    return len(art_shorts) if art_shorts else None
-
-
-def _maybe_drop_day_master(artifacts, state, stages_dir: Path) -> None:
-    """Drop this day's master right after its own bookkeeping lands
-    (~59 GB/day). Recovery callers pass ``master_path=None`` — gate on that
-    so a resume's shorts re-render is never forced into an ~8h re-encode."""
-    if getattr(artifacts, "master_path", None) is None or getattr(state, "keep_masters", None):
-        return
-    date = getattr(artifacts, "date", None)
-    if date is None:
-        return
-    from ..cleanup import drop_day_master
-
-    day_dir = stages_dir / f"day_{date}"
-    expected_shorts = _expected_shorts_for_master_drop(
-        artifacts, allow_short_count=bool(getattr(state, "allow_short_count", None))
-    )
-    sl_record = (getattr(state, "superlong_parts", None) or {}).get(date)
-    expected_superlong = sl_record.get("part_count") if isinstance(sl_record, dict) else None
-    try:
-        drop_day_master(
-            day_dir,
-            date=date,
-            expected_shorts_count=expected_shorts,
-            expected_short_names=[
-                Path(sp).name for sp in (getattr(artifacts, "short_paths", None) or [])
-            ],
-            expected_superlong_parts=expected_superlong,
-        )
-    except Exception as exc:  # noqa: BLE001 — cleanup never blocks
-        logger.warning("  day-first: master drop failed for %s: %s", date, exc)
-
-
 # Code-rule version for Phase B+C (LF assembly, master encode, shorts render).
 # Bumped whenever a rule change means a checkpointed phase_bc's on-disk renders
 # (masters/LFs/shorts) can no longer be trusted on resume — e.g. the
@@ -644,7 +596,8 @@ class PhaseBCDayFirst:
                         artifacts, st, self.config, span_location=make_span_location(geocoder)
                     )
                 _record_day_and_save(artifacts, st, state_save_fn)
-                _maybe_drop_day_master(artifacts, st, stages_dir)
+                # The day master stays: it is the only source for re-cut Shorts until every
+                # output is published; the receipt-gated stage release removes it.
 
             # Build per-date GPS (in day-master
             # timeline) and a geocoder-backed OST-text closure so the

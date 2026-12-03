@@ -1289,13 +1289,11 @@ class TestPerDayCompletedStateRoundTrip:
 
 
 class TestMasterDropAndFinalsResume:
-    """`day_*_master.mp4` is dropped after bookkeeping lands, and
-    resume reconstructs from ``lf_XX.mp4`` + ``short_XX.mp4`` finals alone.
+    """`day_*_master.mp4` is kept after bookkeeping lands; a master removed by an
+    older release resumes from ``lf_XX.mp4`` + ``short_XX.mp4`` finals alone.
 
     Gates that matter for safety:
-      * Master is dropped only when both LF and short finals exist with
-        non-zero size (otherwise the day is considered incomplete).
-      * `keep_masters=True` preserves masters (debug / forensic).
+      * The drive never deletes a master, `keep_masters` or not.
       * On resume, a per_day_completed entry with master-missing-but-
         finals-present takes a dedicated fast-path — NOT re-encode.
       * A day with no finals AND no master falls through to re-encode.
@@ -1354,11 +1352,6 @@ class TestMasterDropAndFinalsResume:
         geocoder.reverse_geocode.return_value = None
         cfg = Config()
         phase = PhaseBCDayFirst(cfg)
-        # drop_day_master now ffprobes shorts before dropping. The
-        # synthetic byte fixtures here are not real mp4s, so patch the
-        # integrity check to pass — these tests focus on the master-drop +
-        # resume contract, not on ffprobe behaviour (covered in
-        # test_pipeline_cleanup.py::TestVerifyShortsIntegrity).
         with (
             patch(
                 "gomoveshift.pipeline.gps_enrichment._build_shared_geocoder",
@@ -1368,17 +1361,6 @@ class TestMasterDropAndFinalsResume:
                 "gomoveshift.pipeline.drive_phases.phase_bc_day_first.run_all_days",
                 side_effect=run_all_days_impl,
             ) as m,
-            patch(
-                "gomoveshift.pipeline.cleanup.verify_shorts_integrity",
-                return_value={
-                    "ok": True,
-                    "reason": "",
-                    "missing": [],
-                    "bad": [],
-                    "count_actual": 1,
-                    "count_expected": 1,
-                },
-            ),
         ):
             phase.run(state, probe_duration_fn=lambda p: 100.0)
         return m
@@ -1394,7 +1376,9 @@ class TestMasterDropAndFinalsResume:
         (day_dir / "shorts" / "short_01.mp4").write_bytes(b"short" * 50)
         return day_dir, master
 
-    def test_fresh_run_drops_master_when_finals_present(self, tmp_path):
+    def test_fresh_run_keeps_master_after_finals(self, tmp_path):
+        """A finished day keeps its master: it is the only source for re-cut Shorts
+        until every output is published (Galley Head 2026-12-02 lost 74 GB here)."""
         state, output_base, stages_dir = self._base_state(tmp_path)
 
         def _fake_run_all_days(**kwargs):
@@ -1414,12 +1398,11 @@ class TestMasterDropAndFinalsResume:
 
         self._run_phase(state, _fake_run_all_days)
 
-        # Master file must be gone; per_day_completed records its path
         master = stages_dir / "day_2026-02-20" / "day_2026-02-20_master.mp4"
-        assert not master.exists(), "Master must be dropped after bookkeeping"
+        assert master.exists(), "the drive must never delete a day master"
         recorded = state.get("per_day_completed") or {}
         assert "2026-02-20" in recorded
-        assert recorded["2026-02-20"]["master_path"], "path recorded before drop"
+        assert recorded["2026-02-20"]["master_path"] == str(master)
         assert "master_sha" not in recorded["2026-02-20"]  # no whole-file hash
 
     def test_keep_masters_preserves_master(self, tmp_path):

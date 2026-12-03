@@ -14,7 +14,6 @@ Usage:
     cleanup.execute_plan(plan)
 """
 
-import functools
 import json
 import logging
 import os
@@ -23,7 +22,7 @@ import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Mapping, Optional, Sequence
+from typing import Callable, Dict, List, Mapping, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -439,8 +438,7 @@ class PipelineCleanup:
 
             # 1. _stages/ intermediates — gate: _FINAL.mp4 exists, non-zero,
             #    AND passes ffprobe. A truncated-but-nonzero final must not
-            #    trigger deletion of the only re-encode path (mirrors the
-            #    drop_day_master shorts-integrity guard).
+            #    trigger deletion of the only re-encode path.
             stages_dir = project_dir / "_stages"
 
             final_ok = final_video.exists() and final_video.stat().st_size > 0
@@ -720,9 +718,7 @@ def finalized_superlong_count(day_dir: Path) -> int:
     """Number of non-empty ``superlong/sl_NN.mp4`` finals in ``day_dir``.
 
     The single definition of "a superlong part is on disk", shared by
-    ``drop_day_master``'s retention gate and the resume-completeness predicate
-    in ``phase_bc_day_first`` — the two places that must agree on whether a
-    day's superlong work is finished.
+    the resume-completeness predicate in ``phase_bc_day_first``.
     """
     return len(_finalized_indices(Path(day_dir) / "superlong", _SUPERLONG_FINAL_RE))
 
@@ -909,264 +905,4 @@ def purge_day_intermediates(day_dir: Path) -> Dict[str, int]:
             summary["bytes_freed"] / (1024**3),
         )
 
-    return summary
-
-
-def verify_shorts_integrity(
-    day_dir: Path,
-    *,
-    expected_count: Optional[int] = None,
-    expected_names: Optional[Sequence[str]] = None,
-    ffprobe_fn: Optional[object] = None,
-) -> Dict[str, object]:
-    """Verify a day's shorts are publishable before letting the day master be dropped.
-
-    The day master is the only economical source for re-derived shorts (a
-    fresh encode is ~6h per day). Shorts once came out at 16:9 instead of
-    9:16 — unpublishable on Reels/Shorts/TikTok — after the master had already
-    been deleted. This check is the gate that blocks ``drop_day_master`` until every short on disk
-    is verified as a real, decodable file.
-
-    Three predicates, each must pass for ``ok=True``:
-
-    1. **Existence** — every expected short file (``shorts/short_NN.mp4``)
-       exists with non-zero size on disk.
-    2. **ffprobe integrity** — each short's container parses, has at least
-       one video stream, and reports ``duration > 0``.
-    3. **Count match** (only when ``expected_count`` is provided) — the number
-       of present shorts equals ``expected_count``. Useful when the caller
-       knows from state how many shorts the day was supposed to emit.
-
-    ``expected_names`` (the day's planned/shipped short file names) is the
-    existence reference when given: a day whose shorts were dropped and
-    refilled keeps gapped file numbers (``short_01..short_26`` with 21 files),
-    so a contiguous ``1..expected_count`` range would flag healthy shorts as
-    missing. Without names the legacy contiguous range is used.
-
-    On any failure, the result names the offending shorts so the operator can
-    investigate without grepping logs.
-
-    ``ffprobe_fn`` is injectable for tests. Default is
-    ``ffmpeg_runner.validate_video`` (lazy-imported so this module stays
-    cheap to import). The callable must accept a ``Path`` and return an
-    object with attributes ``valid: bool``, ``duration: Optional[float]``,
-    and ``reason: str`` (matching ``VideoValidation``).
-
-    Returns a dict with keys:
-      - ``ok`` (bool) — True iff all predicates passed.
-      - ``reason`` (str) — short human description; empty when ok.
-      - ``missing`` (list[str]) — short filenames expected but missing/empty.
-      - ``bad`` (list[dict]) — entries ``{"name": str, "reason": str}`` for
-        shorts that failed ffprobe.
-      - ``count_actual`` (int) — number of non-empty short files found.
-      - ``count_expected`` (Optional[int]) — passthrough of input.
-    """
-    summary: Dict[str, object] = {
-        "ok": False,
-        "reason": "",
-        "missing": [],
-        "bad": [],
-        "count_actual": 0,
-        "count_expected": expected_count,
-    }
-    day_dir = Path(day_dir)
-    shorts_dir = day_dir / "shorts"
-    if not shorts_dir.is_dir():
-        summary["reason"] = f"shorts dir missing: {shorts_dir}"
-        return summary
-
-    # Discover present shorts via the same regex used elsewhere.
-    present: list[Path] = []
-    for entry in sorted(shorts_dir.iterdir()):
-        match = _SHORT_FINAL_RE.match(entry.name)
-        if not match:
-            continue
-        try:
-            if entry.is_file() and entry.stat().st_size > 0:
-                present.append(entry)
-        except OSError:
-            continue
-    summary["count_actual"] = len(present)
-
-    # Existence: if expected_count given, identify gaps by index.
-    missing: list[str] = []
-    if expected_names:
-        present_names = {p.name for p in present}
-        missing = sorted({Path(n).name for n in expected_names} - present_names)
-    elif expected_count is not None and expected_count > 0:
-        present_indices = {
-            int(_SHORT_FINAL_RE.match(p.name).group(1))  # type: ignore[union-attr]
-            for p in present
-        }
-        for i in range(1, expected_count + 1):
-            if i not in present_indices:
-                missing.append(f"short_{i:02d}.mp4")
-    summary["missing"] = missing
-
-    # ffprobe each present short. Shorts carry no audio stream by design
-    # (`-an`, see the audio hard rules), so the default probe must not
-    # require one — pinning require_audio=False here rather than in
-    # validate_video's own default keeps every other caller unaffected.
-    if ffprobe_fn is None:
-        from .ffmpeg_runner import validate_video as _vv
-
-        ffprobe_fn = functools.partial(_vv, require_audio=False)
-
-    bad: list[Dict[str, str]] = []
-    for short in present:
-        try:
-            result = ffprobe_fn(short)  # type: ignore[misc]
-        except Exception as exc:  # noqa: BLE001 — any probe error is "bad"
-            bad.append({"name": short.name, "reason": f"probe raised: {exc}"})
-            continue
-        valid = bool(getattr(result, "valid", False))
-        duration = getattr(result, "duration", None)
-        if not valid:
-            bad.append(
-                {
-                    "name": short.name,
-                    "reason": getattr(result, "reason", "ffprobe invalid"),
-                }
-            )
-            continue
-        if duration is None or duration <= 0:
-            bad.append({"name": short.name, "reason": f"duration={duration}"})
-    summary["bad"] = bad
-
-    # Final verdict.
-    if missing:
-        summary["reason"] = (
-            f"missing {len(missing)} short(s) "
-            f"(expected {expected_count}, found {summary['count_actual']})"
-        )
-        return summary
-    if bad:
-        summary["reason"] = f"{len(bad)} short(s) failed ffprobe"
-        return summary
-    if expected_count is not None and summary["count_actual"] != expected_count:
-        # Caught by the missing-loop above, but defence in depth: also catches
-        # the case where MORE shorts exist than expected (treat as fail).
-        summary["reason"] = (
-            f"count mismatch: expected {expected_count}, found {summary['count_actual']}"
-        )
-        return summary
-    if expected_count is None and summary["count_actual"] == 0:
-        summary["reason"] = "no shorts on disk"
-        return summary
-
-    summary["ok"] = True
-    return summary
-
-
-def drop_day_master(
-    day_dir: Path,
-    *,
-    date: str,
-    expected_shorts_count: Optional[int] = None,
-    expected_short_names: Optional[Sequence[str]] = None,
-    ffprobe_fn: Optional[object] = None,
-    expected_superlong_parts: Optional[int] = None,
-) -> Dict[str, object]:
-    """Delete ``day_{date}_master.mp4`` once the day's finals are on disk.
-
-    ``expected_superlong_parts`` (opt-in): when set, the master ADDITIONALLY
-    survives until every planned ``superlong/sl_NN.mp4`` final is non-empty.
-
-    Called after ``phase_bc_day_first`` records the day in ``per_day_completed``.
-    The master is a working artifact: encode_day_master → extract LFs/shorts
-    → apply OST. By the time this function runs, every downstream consumer
-    is done with it. Resume still works because
-    ``_reconstruct_day_artifacts_from_disk`` can rebuild ``DayArtifacts``
-    from the final ``lf_XX.mp4`` and ``short_XX.mp4`` files alone.
-
-    Gate: at least one ``regular_lfs/lf_XX.mp4`` AND one ``shorts/short_XX.mp4``
-    must exist with non-zero size. A day that produced zero LFs or zero shorts
-    is treated as incomplete — master stays. Zero-byte finals (mid-write
-    stubs from a crashed writer) do not count.
-
-    Shorts-integrity gate: in addition to
-    the existence checks above, the day's shorts must pass
-    :func:`verify_shorts_integrity` (existence + ffprobe + optional count
-    match against ``expected_shorts_count``). On failure the master is
-    PRESERVED and an ERROR is logged with the master path so the operator
-    can recover without a 6h per-day re-encode. The check is silent
-    belt-and-suspenders when ``expected_shorts_count is None``: we still
-    ffprobe whatever shorts are present.
-
-    Never touches ``day_*_color_cache.json`` — the color cache is small and
-    survives to short-circuit colour re-analysis on resume.
-
-    Returns ``{"dropped": bool, "bytes_freed": int, "integrity": dict}``.
-    """
-    summary: Dict[str, object] = {
-        "dropped": False,
-        "bytes_freed": 0,
-        "integrity": {},
-    }
-    day_dir = Path(day_dir)
-    if not day_dir.is_dir():
-        return summary
-
-    master = day_dir / f"day_{date}_master.mp4"
-    if not master.is_file():
-        return summary
-
-    lf_dir = day_dir / "regular_lfs"
-    shorts_dir = day_dir / "shorts"
-    has_lf = bool(_finalized_indices(lf_dir, _LF_FINAL_RE))
-    has_short = bool(_finalized_indices(shorts_dir, _SHORT_FINAL_RE))
-    if not (has_lf and has_short):
-        logger.debug(
-            "  master-drop: day %s has_lf=%s has_short=%s — keeping master",
-            date,
-            has_lf,
-            has_short,
-        )
-        return summary
-
-    if expected_superlong_parts:
-        n_ready = finalized_superlong_count(day_dir)
-        if n_ready < expected_superlong_parts:
-            logger.debug(
-                "  master-drop: day %s superlong %d/%d", date, n_ready, expected_superlong_parts
-            )
-            return summary
-
-    # Shorts-integrity gate. Master stays on failure; ERROR identifies
-    # the master path so the operator can re-derive shorts without a 6h
-    # re-encode of the day.
-    integrity = verify_shorts_integrity(
-        day_dir,
-        expected_count=expected_shorts_count,
-        expected_names=expected_short_names,
-        ffprobe_fn=ffprobe_fn,
-    )
-    summary["integrity"] = integrity
-    if not integrity["ok"]:
-        logger.error(
-            "  master-drop: day %s shorts integrity FAILED (%s) — preserving "
-            "master at %s for recovery. missing=%s bad=%s",
-            date,
-            integrity["reason"],
-            master,
-            integrity["missing"],
-            [b["name"] for b in integrity["bad"]],  # type: ignore[index]
-        )
-        return summary
-
-    try:
-        size = master.stat().st_size
-        master.unlink()
-    except OSError as exc:
-        logger.warning("  master-drop: failed to delete %s: %s", master, exc)
-        return summary
-
-    summary["dropped"] = True
-    summary["bytes_freed"] = size
-    logger.info(
-        "  master-drop: day %s — removed %s (%.2f GB); resume will reconstruct from finals",
-        date,
-        master.name,
-        size / (1024**3),
-    )
     return summary

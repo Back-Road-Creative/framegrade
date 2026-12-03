@@ -394,8 +394,8 @@ its source container holds (Kerry-to-Cork: 306,385 vs 306,377), so the blur lags
 write, and Phase D raises `MaskFrameCountError` at the top of an upload run (an audit pass is not
 gated). Per `day_<date>` stage dir it compares `source_frame_count` in
 `day_<date>_blur_regions.json` with the frames of the container the detect pass read: ffprobe
-`nb_frames` of `day_<date>_raw.mp4`. The encode deletes the raw and cleanup's master-drop deletes the
-master once the finals exist, so a finished day is counted from the raw's inputs: the
+`nb_frames` of `day_<date>_raw.mp4`. The encode deletes the raw (and older releases deleted the
+master once the finals existed), so a finished day is counted from the raw's inputs: the
 `_stages/episode_*_<date>.mp4` files, summed, but only when their size:mtime fingerprints are the
 `source_fingerprints` that `day_<date>_color_cache.json` recorded at encode (the concat is a stream
 copy). `day_<date>_master.mp4` counts last, and only when its frame rate is within 1% of the

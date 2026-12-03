@@ -1039,10 +1039,9 @@ def _add_drive_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_const",
         const=True,
         default=None,
-        help="Retain `day_*_master.mp4` files (~59 GB each). Default is to "
-        "drop them after each day's finals are emitted and recorded — Phase "
-        "D and resume never need the master. Set this only for debug / "
-        "forensic re-extraction of non-emitted shorts.",
+        help="Accepted for saved recipes; day masters (`day_*_master.mp4`) are always "
+        "kept now. A master is the only source for re-cut Shorts, so it goes only when the "
+        "stage root is released after every output is published.",
     )
     p.add_argument(
         "--allow-short-count",

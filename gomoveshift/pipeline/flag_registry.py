@@ -82,7 +82,7 @@ FLAG_REGISTRY: tuple[FlagRule, ...] = (
     FlagRule("youtube_upload", "youtube_upload", Semantic.ALWAYS_CLI, "resolved by cmd_drive (--no-youtube-upload > --youtube-upload > --publish implies True) and coerced concrete pre-build — every invocation re-decides upload intent", Apply.ALWAYS),
     FlagRule("per_lf_locations", "per_lf_overrides", Semantic.SENTINEL_CLI_WINS, "operator per-LF labels; resume handled by preserve_per_lf_overrides_on_resume, which mirrors a non-empty CLI override onto every field in drive_state_model.PER_LF_OVERRIDE_MIRROR_FIELDS: non-empty CLI wins, empty/absent leaves saved", Apply.ALWAYS, coerce=lambda v: dict(v or {}), merge_capture=False),
     FlagRule("keep_intermediates", "keep_intermediates", Semantic.SENTINEL_CLI_WINS, "cleanup opt-out", coerce=bool),
-    FlagRule("keep_masters", "keep_masters", Semantic.SENTINEL_CLI_WINS, "day-master retention opt-out", coerce=bool),
+    FlagRule("keep_masters", "keep_masters", Semantic.SENTINEL_CLI_WINS, "day-master retention (always on; kept for saved recipes)", coerce=bool),
     FlagRule("force_sidecar_reset", "force_sidecar_reset", Semantic.SENTINEL_CLI_WINS, "operator sidecar reconciliation", coerce=bool),
     FlagRule("allow_seo_degraded", "allow_seo_degraded", Semantic.SENTINEL_CLI_WINS, "quality-gate escape hatch", coerce=bool),
     FlagRule("allow_short_count", "allow_short_count", Semantic.SENTINEL_CLI_WINS, "SHORTS-CONTRACT escape: accept a shorts shortfall and relax the master-drop gate", coerce=bool),
