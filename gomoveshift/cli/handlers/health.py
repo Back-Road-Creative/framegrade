@@ -43,6 +43,7 @@ def cmd_health(args, config) -> int:
         code_root=Path(args.code_root) if args.code_root else root,
         staging_sha=args.staging_sha,
         ledger_path=getattr(args, "ledger_path", None),
+        stages_root=getattr(args, "stages_root", None),
     )
     if args.json:
         print(json.dumps(result["incidents"], indent=2, sort_keys=True))

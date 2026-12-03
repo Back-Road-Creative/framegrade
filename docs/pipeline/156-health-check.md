@@ -190,12 +190,15 @@ A relative `seo.storage_path` skips rules 2, 4, 7, 8, 9, 10, 13 and 15 (it would
    decisions file is condition (a)'s finding only and holds nothing else. Detail:
    `docs/seo-feedback-stale.md`.
 14. **Pinned version not installed** (`install_deferred`). The code root's `pyproject.toml` pins one
-   `gomoveshift-video` version and its service venv has held another for over
-   `INSTALL_DEFERRED_AFTER_H` = 6 h. Every launch path refuses meanwhile (`heal.install_pending`,
-   below), so past that something still holds the staging sync's deferred install back. The
-   clock is one file beside the incidents dir (`<incidents dir>.install_pending.json`, `since`),
-   started the first tick the versions differ and removed when they match. One row (key and file
-   `install_deferred`; `installed_version`, `pinned_version`, `pending_since`), pushed once as
+   `gomoveshift-video` version and the `.venv` its services actually run (`check.running_python`:
+   `<code root>/.venv/bin/python` resolved, else heal's `service_python`; media-bridge and the crons
+   call `.venv`, which the staging sync can leave behind while `.venvs/current` moves) has held
+   another for over `INSTALL_DEFERRED_AFTER_MIN` = 30 min. Every launch path refuses meanwhile
+   (`heal.install_pending`, below). The clock is the earlier of `pyproject.toml`'s mtime (when the
+   pin landed) and one file beside the incidents dir (`<incidents dir>.install_pending.json`,
+   `since`, started the first tick the versions differ and removed when they match), so the first
+   hourly check past 30 min of the pin alarms. One row (key and file `install_deferred`;
+   `installed_version`, `pinned_version`, `pending_since`, `venv`), pushed once as
    `health_install_deferred`, resolved once the versions match. Either version unreadable is a
    note: an open row stays open.
 15. **Social queue runs dry** (`social_queue_gap`, `cadence.queue_gaps`). Rules 2 and 2b see 48 h
@@ -251,6 +254,35 @@ A relative `seo.storage_path` skips rules 2, 4, 7, 8, 9, 10, 13 and 15 (it would
    public). A YouTube read that fails, or a refused token, reports the rule as not evaluated and
    closes no open row. It never deletes, uploads, makes anything public or moves a video to
    another slot.
+19. **Job stalled** (`job_stalled`). A job under the jobs dir whose `jobwatch.json` (written by
+   the workspaces `jobwatch` timer every minute) says `stalled` -- nanny alive, no progress past
+   its stall deadline -- while its own `job.json` records no end. Key `job_stalled:<run_id>`
+   (`run_id`, `name`, `stalled_since`, `log`), pushed once as `health_job_stalled` the first tick it
+   is seen; resolves when the job moves again or ends. Nothing kills or restarts it from here: a
+   stalled job may be a Phase D upload, and a kill between YouTube's insert and the receipt write
+   uploads it twice (Galley Head, 2026-12-03). Once it fails, `health heal` resumes it as any
+   failed drive.
+20. **Operator hold left on** (`operator_hold_stale`). An operator hold older than
+   `HOLD_STALE_AFTER_H` = 12 h (the file's mtime): the global `publish-hold` in the GMS config
+   home, a `no-auto-resume` beside any open failed drive's recipe (backlog's own give-up hold
+   included), or one at `<root>/<project>/[<project>/]_stages/` under `operator_hold.hold_roots`
+   (`--stages-root`, else `$GMS_STAGES_ROOT`, the cache home and the `GMS_INTERMEDIATE_DIR` base;
+   never under `_superseded`). Key `operator_hold_stale:<marker>` (`drive`, null for the global
+   hold; `marker`, `held_since`, `note`: the file's first line), pushed once as
+   `health_operator_hold_stale`; resolves when the file is removed.
+
+### The operator hold (`gomoveshift/operator_hold.py`)
+
+One check every publish path asks first. `no-auto-resume` beside a drive's `resume.json` holds that
+drive; `publish-hold` in the GMS config home (where every publishing process reads its
+credentials) holds everything. Gates: `dispatch.drain_queue` (every queued social post; a held row
+stays queued, no lease, no attempt, `held_operator` on the summary line; past its slot it raises
+`delivery_held_past_slot`), `YouTubeUploader.upload_video` (every insert, global hold), Phase D's
+`_upload_lfs_to_youtube` (the drive's own hold too), `journal_git_ops.commit_paths` (the website
+push: the commit stays local and the run fails loudly), `day_reels.process_requests` and
+`health publish`. `tests/test_operator_hold_everywhere.py` fails when a gate loses its check, when a
+new module holds a publish call (YouTube insert, Meta post, TikTok init, `git push`), or when a
+publishing client is built anywhere new.
 
 ## Push and idempotency
 

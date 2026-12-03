@@ -1415,11 +1415,17 @@ def process_requests(
     state_dir = Path(state_dir)
     outcomes = []
     privacy: Optional[dict] = None
+    from ..operator_hold import publish_hold  # the operator's hold: nothing new goes out
+
+    operator_hold = publish_hold() if apply else None
     for name in drive.list_requests():
         ledger = state_dir / "requests" / f"{_key(name)}.json"
         if ledger.exists():
             prior = json.loads(ledger.read_text(encoding="utf-8"))
             outcomes.append(Outcome(name, "done", f"{prior.get('state')} earlier"))
+            continue
+        if operator_hold:
+            outcomes.append(Outcome(name, "held", operator_hold))
             continue
         try:
             request = parse_request(name, drive.read_request(name))

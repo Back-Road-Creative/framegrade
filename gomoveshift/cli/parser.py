@@ -2342,6 +2342,13 @@ def _add_health_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Content ledger JSON (default: the shared ledger).",
     )
+    c.add_argument(
+        "--stages-root",
+        type=Path,
+        default=None,
+        help="Stage roots parent `health backlog` uses (env GMS_STAGES_ROOT): where rule 20 "
+        "looks for operator holds on drives that never failed.",
+    )
     c.add_argument("--json", action="store_true", help="Print the open incidents as JSON.")
     h = sub.add_parser(
         "heal",

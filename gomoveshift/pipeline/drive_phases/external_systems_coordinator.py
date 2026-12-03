@@ -941,6 +941,14 @@ def _upload_lfs_to_youtube(
             logger.info("  D-upload-lfs: SKIPPED")
         return None, youtube_uploads
 
+    # The operator's hold on this drive (``no-auto-resume`` beside its recipe) or on everything
+    # refuses the whole upload before the first insert: an upload that landed with no receipt
+    # (Galley Head, 2026-12-03) would otherwise go up twice.
+    from ...operator_hold import refuse_if_held
+
+    own_stages = getattr(state, "stages_base", None) or (Path(output_base) / "_stages")
+    refuse_if_held(project_base, stages_dirs=[Path(own_stages)])
+
     # Every publish_at comes from the schedule Phase D built over seo_manager's slot
     # decisions. No lf_slots means Phase D did not run (or was skipped): stop rather
     # than invent a cadence here.

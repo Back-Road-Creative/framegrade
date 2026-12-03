@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from gomoveshift import run_origin
 from gomoveshift.health import cadence, run_check
 from gomoveshift.health import check as check_mod
 from gomoveshift.health.drives import parse_log
-from gomoveshift.health.store import load_all, new_incident, write_row
+from gomoveshift.health.store import load_all, new_incident, utc_iso, write_row
 from gomoveshift.publishing.queue import open_queue_db
 
 NOW = datetime(2026, 1, 10, 12, 0, tzinfo=timezone.utc)
@@ -901,7 +902,7 @@ def _deferred(out):
     return [r for r in out["incidents"] if r["kind"] == "install_deferred"]
 
 
-def test_a_pin_the_venv_lacks_for_6_hours_raises_install_deferred_once(tmp_path):
+def test_a_pin_the_venv_lacks_for_30_minutes_raises_install_deferred_once(tmp_path):
     sent = []
 
     def notify(event, payload, text):
@@ -910,22 +911,54 @@ def test_a_pin_the_venv_lacks_for_6_hours_raises_install_deferred_once(tmp_path)
 
     pending = ("0.3.163", "0.3.167")
     assert not _deferred(_check_at(tmp_path, notify, NOW, pending))
-    assert not _deferred(_check_at(tmp_path, notify, NOW + timedelta(hours=5, minutes=59), pending))
-    (row,) = _deferred(_check_at(tmp_path, notify, NOW + timedelta(hours=6), pending))
+    assert not _deferred(_check_at(tmp_path, notify, NOW + timedelta(minutes=29), pending))
+    (row,) = _deferred(_check_at(tmp_path, notify, NOW + timedelta(minutes=30), pending))
     assert row["installed_version"] == "0.3.163" and row["pinned_version"] == "0.3.167"
     assert row["pending_since"] == "2026-01-10T12:00:00+00:00"
     assert [e for e, _ in sent] == ["health_install_deferred"]
     assert "0.3.167" in sent[0][1] and "0.3.163" in sent[0][1]
-    assert _deferred(_check_at(tmp_path, notify, NOW + timedelta(hours=7), pending))
+    assert _deferred(_check_at(tmp_path, notify, NOW + timedelta(hours=1), pending))
     assert len(sent) == 1  # pushed once
     # an unreadable version proves nothing: the incident stays open
-    assert _deferred(_check_at(tmp_path, notify, NOW + timedelta(hours=8), (None, "0.3.167")))
-    out = _check_at(tmp_path, notify, NOW + timedelta(hours=9), ("0.3.167", "0.3.167"))
+    assert _deferred(_check_at(tmp_path, notify, NOW + timedelta(hours=2), (None, "0.3.167")))
+    out = _check_at(tmp_path, notify, NOW + timedelta(hours=3), ("0.3.167", "0.3.167"))
     assert not _deferred(out) and "install_deferred" in out["resolved"]
-    # the clock restarts: a later pending install waits its own 6 hours
-    later = NOW + timedelta(hours=10)
+    # the clock restarts: a later pending install waits its own 30 minutes
+    later = NOW + timedelta(hours=4)
     assert not _deferred(_check_at(tmp_path, notify, later, ("0.3.167", "0.3.168")))
     assert len(sent) == 1
+
+
+# 2026-12-03: rule 14 read ``.venvs/current`` (already moved) while media-bridge ran the old code
+# through ``.venv``, and waited 6 h from the first check that saw the gap.
+def _service_venv(root: Path, name: str) -> Path:
+    py = root / ".venvs" / name / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.write_text("")
+    return py
+
+
+def test_rule_14_reads_the_venv_the_services_run_not_venvs_current(tmp_path, monkeypatch):
+    from gomoveshift.health import retry_policy
+
+    old, new = _service_venv(tmp_path, "old"), _service_venv(tmp_path, "new")
+    (tmp_path / ".venvs" / "current").symlink_to(tmp_path / ".venvs" / "new")
+    (tmp_path / ".venv").symlink_to(tmp_path / ".venvs" / "old")  # left behind by the sync
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "0.3.211"\n')
+    have = {str(old.resolve()): "0.3.210", str(new.resolve()): "0.3.211"}
+    monkeypatch.setattr(retry_policy, "default_installed_version", lambda py: have.get(py))
+    assert check_mod.default_versions(tmp_path) == ("0.3.210", "0.3.211")
+
+
+def test_rule_14_starts_its_clock_when_the_pin_landed(tmp_path):
+    sent = []
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('[project]\nversion = "0.3.211"\n')
+    landed = (NOW - timedelta(minutes=31)).timestamp()
+    os.utime(pyproject, (landed, landed))
+    out = _check_at(tmp_path, lambda e, p, t: sent.append(e) or True, NOW, ("0.3.210", "0.3.211"))
+    (row,) = _deferred(out)  # the very first check past 30 min of the pin alarms
+    assert row["pending_since"] == utc_iso(landed) and sent == ["health_install_deferred"]
 
 
 def test_matching_or_unknown_versions_raise_no_install_deferred(tmp_path):
@@ -1020,3 +1053,71 @@ def test_the_queue_runway_looks_at_least_four_weeks_ahead():
     # a hole must alarm while Shorts can still be rendered, reviewed and enqueued for it
     assert cadence.QUEUE_RUNWAY_DAYS >= 28
     assert cadence.QUEUE_RUNWAY_DAYS * 24 > cadence.COVERAGE_HORIZON_H
+
+
+# 2026-12-03 (R20/R21): jobwatch marked a hung render ``stalled`` and only the digest and board
+# showed it; nothing restarted it and nothing alarmed.
+def _stalled_job(jobs: Path, run_id: str, *, state="stalled", result=None):
+    d = jobs / run_id
+    d.mkdir(parents=True)
+    rec = {"schema": "job/1", "run_id": run_id, "name": f"gms-backlog-{run_id}"}
+    if result:
+        rec["result"] = {"state": result}
+    (d / "job.json").write_text(json.dumps(rec))
+    (d / "jobwatch.json").write_text(
+        json.dumps({"state": state, "at": T0, "progress_snapshot": [1, None],
+                    "progress_changed_at": T0})
+    )  # fmt: skip
+
+
+def test_a_job_jobwatch_calls_stalled_is_an_incident_pushed_at_once(tmp_path):
+    sent = []
+    _stalled_job(tmp_path / "jobs", "r-hung")
+    _stalled_job(tmp_path / "jobs", "r-moving", state="running")
+    _stalled_job(tmp_path / "jobs", "r-ended", result="failed")  # stale observation of an end
+    out = _run(tmp_path, lambda e, p, t: sent.append((e, t)) or True)
+    (row,) = [r for r in out["incidents"] if r["kind"] == "job_stalled"]
+    assert row["key"] == "job_stalled:r-hung" and row["stalled_since"] == utc_iso(T0)
+    assert [e for e, _ in sent if e == "health_job_stalled"] == ["health_job_stalled"]
+    assert "gms-backlog-r-hung" in sent[-1][1] and "no progress" in sent[-1][1]
+    # it moves again: the incident closes
+    (tmp_path / "jobs" / "r-hung" / "jobwatch.json").write_text(json.dumps({"state": "running"}))
+    out = _run(tmp_path, lambda *a: True)
+    assert "job_stalled:r-hung" in out["resolved"]
+
+
+# 2026-12-03 (gap 10): a ``no-auto-resume`` hold was a note only (check.py ``failure_unattended``),
+# never an alarm, however long it held the drive.
+def _hold(path: Path, text: str, age_h: float) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text + "\n")
+    when = (NOW - timedelta(hours=age_h)).timestamp()
+    os.utime(path, (when, when))
+    return path
+
+
+def test_an_operator_hold_older_than_12_hours_raises_an_incident(tmp_path, monkeypatch):
+    monkeypatch.setenv("GMS_CONFIG_HOME", str(tmp_path / "cfg"))
+    stages = tmp_path / "stages"
+    old = _hold(stages / "galley" / "galley" / "_stages" / "no-auto-resume", "receipts first", 13)
+    _hold(stages / "fresh" / "_stages" / "no-auto-resume", "an hour's look", 2)
+    _hold(stages / "_superseded" / "x" / "_stages" / "no-auto-resume", "set aside", 99)
+    everything = _hold(tmp_path / "cfg" / "publish-hold", "stop all", 20)
+    sent = []
+    out = run_check(
+        SimpleNamespace(seo=SimpleNamespace(storage_path="relative/seo")),
+        incidents_dir=tmp_path / "inc", jobs_dir=tmp_path / "jobs", code_root=tmp_path,
+        staging_sha="abc", now=NOW, notify_fn=lambda e, p, t: sent.append((e, t)) or True,
+        stages_root=stages,
+    )  # fmt: skip
+    rows = sorted(
+        (r for r in out["incidents"] if r["kind"] == "operator_hold_stale"), key=lambda r: r["key"]
+    )
+    assert [r["marker"] for r in rows] == sorted([str(old), str(everything)])
+    by_marker = {r["marker"]: r for r in rows}
+    assert (
+        by_marker[str(old)]["drive"] == "galley" and by_marker[str(old)]["note"] == "receipts first"
+    )
+    assert by_marker[str(everything)]["drive"] is None
+    assert [e for e, _ in sent].count("health_operator_hold_stale") == 2
+    assert any("every publish" in t for _, t in sent)

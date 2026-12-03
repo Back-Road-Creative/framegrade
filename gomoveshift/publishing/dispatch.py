@@ -22,9 +22,10 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..console.settings import current_brand
+from ..operator_hold import publish_hold
 from .brand_policy import load_brand_policy
 from .ig_media_scan import SCAN_LIMIT, ScanUnprovableError, scan_for_post
 from .plan_title_sync import write_plan_slot
@@ -319,6 +320,10 @@ class DrainResult:
     #: country (``place_label_gate``). Same contract as the privacy hold; each
     #: raises one ``delivery_place_label_hold`` incident.
     held_place_label: int = 0
+    #: Due deliveries left untouched under an operator hold (``publish_hold``: the global
+    #: ``publish-hold`` file, or ``no-auto-resume`` on the row's drive). Same contract as the
+    #: privacy hold: no lease, no transition, no attempt charged.
+    held_operator: int = 0
     #: YouTube Shorts moved to the next free slot because another Short already
     #: held that clock hour (this pass or the queue).
     moved_same_hour: int = 0
@@ -1192,6 +1197,7 @@ def drain_queue(
     facebook_photo_reconciler: Optional[Callable[[Dict[str, Any]], None]] = None,
     incidents_dir: Optional[Path] = None,
     place_label_problem: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
+    hold_roots: Sequence[Path] = (),
 ) -> DrainResult:
     """One drain pass. Never raises on an empty queue, an unavailable lease,
     or a single handler's exception — all recorded on ``DrainResult`` so one
@@ -1234,6 +1240,11 @@ def drain_queue(
     persisted Page-photo kinds. It runs without current-draft validation or
     privacy loaders. If absent, those rows stay held instead of falling into
     legacy handlers. It must never start an upload or invoke fresh authority.
+
+    The operator's hold (``operator_hold.publish_hold``) is always armed, never injected: the
+    global ``publish-hold`` file holds every row, and a ``no-auto-resume`` marker on a row's
+    drive (searched under ``hold_roots`` -- the config's ``intermediate_folder`` -- and the
+    default roots) holds that drive's rows. Held like the privacy hold: no lease, no transition.
     """
     now = now or datetime.now(timezone.utc).isoformat()
     owner = owner or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
@@ -1272,6 +1283,7 @@ def drain_queue(
         result.errors.extend(f"youtube#{i}: held: near-identical text" for i in held)
     released_hours: set = set()
     sent_platforms: set = set()
+    operator_holds: Dict[str, Optional[str]] = {}  # one look per drive per pass
     unreadable: List[Dict[str, Any]] = []
     due = _select_due(conn, now, unreadable=unreadable)
     for row in unreadable:
@@ -1308,6 +1320,19 @@ def drain_queue(
             )
             logger.warning("dispatch: no handler registered for platform %r", platform)
             continue
+
+        # The operator's hold first: it outranks every other reason to hold a row.
+        if not photo_read:
+            project = row["project_name"]
+            if project not in operator_holds:
+                operator_holds[project] = publish_hold(project, extra_roots=hold_roots)
+            if operator_holds[project]:
+                result.held_operator += 1
+                reason = operator_holds[project]
+                result.errors.append(f"{platform}#{delivery_id}: {reason}")
+                logger.warning("dispatch: delivery %s held: %s", delivery_id, reason)
+                _raise_held_incident(row, now, reason, incidents_dir)
+                continue
 
         if not photo_read and held_scopes and (platform, row["project_name"]) in held_scopes:
             result.held_validate += 1
