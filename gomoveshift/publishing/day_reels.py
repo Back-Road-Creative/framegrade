@@ -73,6 +73,7 @@ _FIELDS = {
     "title_card",
     "place",
     "country",
+    "quote",
 }
 _JOURNAL_URL = re.compile(r"https://(?:www\.)?gomoveshift\.com/[^\s<>\"]{0,300}")
 _HASHTAG = re.compile(r"#(\w+)")
@@ -113,6 +114,8 @@ class DayReelRequest:
     #: with no flag here). None (a request from before this field) keeps the
     #: Irish flag those requests were made with.
     country: Optional[str] = None
+    #: A short line of words faded in after the title card; "" for none.
+    quote: str = ""
 
 
 @dataclass(frozen=True)
@@ -199,6 +202,14 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         not isinstance(country, str) or not country.strip() or len(country) > 60 or "\n" in country
     ):
         raise ValueError(f"{name}: country must be one line of at most 60 characters")
+    quote = doc.get("quote")
+    if quote is not None and (
+        not isinstance(quote, str)
+        or not quote.strip()
+        or len(quote) > MAX_QUOTE_CHARS
+        or "\n" in quote
+    ):
+        raise ValueError(f"{name}: quote must be one line of at most {MAX_QUOTE_CHARS} characters")
     title_card = doc.get("title_card")
     if title_card is False:
         title_card = ""
@@ -224,6 +235,7 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         title_card=title_card.strip() if title_card else title_card,
         place=place.strip() if place else "",
         country=country.strip() if country else None,
+        quote=" ".join(quote.split()) if quote else "",
     )
 
 
@@ -631,6 +643,7 @@ def drop_local_request(
     journal_url: str,
     title_card: Optional[str] = None,
     country: str = "",
+    quote: str = "",
 ) -> Path:
     """Put a reel and its request in the local inbox for the next ``day-reels``
     run. The request goes to every platform (Facebook, Instagram, YouTube). The
@@ -652,6 +665,8 @@ def drop_local_request(
         doc["title_card"] = title_card or False
     if country.strip():
         doc["country"] = country.strip()
+    if quote.strip():
+        doc["quote"] = quote.strip()
     name = f"{reel_id}.json"
     parse_request(name, json.dumps(doc))  # refuse here, not an hour from now
     inbox = Path(inbox)
@@ -731,6 +746,17 @@ _PLACE_FONT_SIZE = 0.045
 #: is drawn smaller rather than off the frame (about 0.6 em per character).
 _PLACE_MAX_WIDTH = 0.76
 _PLACE_EM_WIDTH = 0.6
+#: The quote (a request's ``"quote"``): faded in where the title card was, once
+#: it has gone, so the two never stack and the scenery is clear again after.
+MAX_QUOTE_CHARS = 90
+QUOTE_GAP_SECONDS = 0.5
+QUOTE_SECONDS = 5.0
+_QUOTE_FADE_SECONDS = 0.8
+#: One line up to this many characters; longer breaks in two near the middle.
+_QUOTE_ONE_LINE_CHARS = 28
+#: Widest a quote line may get: inside both side margins the site keeps clear
+#: of the like/comment/share column, so it is centred well away from it.
+_QUOTE_MAX_WIDTH = 0.64
 _DAY_ANCHOR = re.compile(r"#day-([1-9][0-9]{0,2})$")
 
 
@@ -794,11 +820,61 @@ def place_filter(place: str) -> str:
     )
 
 
-def site_text_filter(title: str = "", place: str = "", country: Optional[str] = None) -> str:
+def quote_lines(quote: str) -> Tuple[str, ...]:
+    """``quote`` as one line, or two broken at the space nearest its middle."""
+    words = quote.split()
+    text = " ".join(words)
+    if len(text) <= _QUOTE_ONE_LINE_CHARS or len(words) < 2:
+        return (text,)
+    best = min(
+        range(1, len(words)),
+        key=lambda i: abs(len(" ".join(words[:i])) - len(" ".join(words[i:]))),
+    )
+    return (" ".join(words[:best]), " ".join(words[best:]))
+
+
+def quote_font_size(quote: str) -> float:
+    """The quote's font size as a share of ``min(w, h)``: no bigger than the
+    place line, shrunk so its widest line stays within :data:`_QUOTE_MAX_WIDTH`."""
+    widest = max(len(line) for line in quote_lines(quote))
+    fit = _QUOTE_MAX_WIDTH / (max(widest, 1) * _PLACE_EM_WIDTH)
+    return math.floor(min(_PLACE_FONT_SIZE, fit) * 10000) / 10000
+
+
+def quote_filter(quote: str, after: float = TITLE_CARD_SECONDS) -> str:
+    """Drawtext filters that fade ``quote`` in :data:`QUOTE_GAP_SECONDS` after
+    ``after`` (the title card's end; 0 with no card), hold it, and fade it out
+    :data:`QUOTE_SECONDS` later. Centred, starting where the title card's flag
+    sat: below both platforms' top bars and far above their captions."""
+    start = after + QUOTE_GAP_SECONDS
+    end = start + QUOTE_SECONDS
+    fade = _QUOTE_FADE_SECONDS
+    alpha = (
+        f"if(lt(t,{start + fade:g}),(t-{start:g})/{fade:g},"
+        f"if(gt(t,{end - fade:g}),({end:g}-t)/{fade:g},1))"
+    )
+    size = quote_font_size(quote)
+    parts = []
+    for i, line in enumerate(quote_lines(quote)):
+        y = f"h*{_FLAG_TOP:g}" + (f"+min(w,h)*{size * 1.4 * i:.4f}" if i else "")
+        parts.append(
+            f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(line)}'"
+            f":fontsize='min(w,h)*{size}':fontcolor=white"
+            ":borderw=3:bordercolor=black@0.7:shadowcolor=black@0.5:shadowx=2:shadowy=2"
+            f":x='(w-text_w)/2':y='{y}'"
+            f":alpha='{alpha}':enable='between(t,{start:g},{end:g})'"
+        )
+    return ",".join(parts)
+
+
+def site_text_filter(
+    title: str = "", place: str = "", country: Optional[str] = None, quote: str = ""
+) -> str:
     """The drawtext filter that burns :data:`SITE_TEXT` for the whole reel:
     semi-transparent white with a dark edge, so it reads on sky and on grass.
     With a ``title``, the opening title card (:func:`title_card_filter`) first;
-    with a ``place``, its line (:func:`place_filter`) before the site."""
+    with a ``quote``, its lines (:func:`quote_filter`) after the card; with a
+    ``place``, its line (:func:`place_filter`) before the site."""
     site = (
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(SITE_TEXT)}'"
         f":fontsize='min(w,h)*{_SITE_FONT_SIZE}':fontcolor=white@0.85"
@@ -806,6 +882,8 @@ def site_text_filter(title: str = "", place: str = "", country: Optional[str] = 
         f":x='w-text_w-w*{_SITE_RIGHT_MARGIN}':y='h-text_h-h*{_SITE_BOTTOM_MARGIN:.4f}'"
     )
     parts = [title_card_filter(title, country)] if title else []
+    if quote:
+        parts.append(quote_filter(quote, after=TITLE_CARD_SECONDS if title else 0))
     if place:
         parts.append(place_filter(place))
     return ",".join([*parts, site])
@@ -818,6 +896,7 @@ def burn_site_text(
     audio_filter: Optional[str] = None,
     place: str = "",
     country: Optional[str] = None,
+    quote: str = "",
 ) -> Path:
     """Re-encode ``source`` with the site (and the title card, given a
     ``title``) burned in and all metadata stripped again. The sound is copied,
@@ -825,7 +904,7 @@ def burn_site_text(
     is given. Raises ``RuntimeError`` when ffmpeg fails, with nothing left at
     ``output``."""
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(source)]
-    cmd += ["-vf", site_text_filter(title, place, country), "-map", "0:v:0", "-map", "0:a?"]
+    cmd += ["-vf", site_text_filter(title, place, country, quote), "-map", "0:v:0", "-map", "0:a?"]
     if audio_filter:
         cmd += ["-af", audio_filter, "-c:a", "aac", "-b:a", REEL_AUDIO_BITRATE, "-ar", "48000"]
     else:
@@ -846,6 +925,7 @@ def _default_renderer(
     title: str = "",
     place: str = "",
     country: Optional[str] = None,
+    quote: str = "",
 ) -> dict:
     """The privacy render, then the site (and the title card) burned over it, so
     every route that renders a day reel -- the Drive requests and any direct
@@ -860,10 +940,14 @@ def _default_renderer(
     try:
         evidence = _render_private_video(source, blurred, mask)
         audio = plan_reel_audio(blurred)
-        burn_site_text(blurred, output, title, audio.audio_filter, place=place, country=country)
+        burn_site_text(
+            blurred, output, title, audio.audio_filter, place=place, country=country, quote=quote
+        )
     finally:
         blurred.unlink(missing_ok=True)
     shown = {"place": place} if place else {}
+    if quote:
+        shown["quote"] = quote
     return {
         **evidence,
         "site_text": SITE_TEXT,
@@ -1171,6 +1255,8 @@ def _process_one(
             shown = {"title": title_card_text(request, link)}
             if request.place:
                 shown["place"] = request.place
+            if request.quote:
+                shown["quote"] = request.quote
             if country is not None:
                 shown["country"] = country
             evidence = renderer(source, output, mask, **shown)
