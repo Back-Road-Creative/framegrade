@@ -14,6 +14,7 @@ from gomoveshift.config import Config
 from gomoveshift.pipeline.content_ledger import EST
 from gomoveshift.pipeline.drive_phases import external_systems_coordinator as esc
 
+from _lf_readback import real_readback
 from _state_helpers import make_state
 
 _STALE_PUBLISH_AT = "2020-01-01T11:00:00-05:00"  # long past — any real "now" overruns it
@@ -32,7 +33,7 @@ def _state(tmp_path):
     )
 
 
-def test_overrun_publish_at_is_rerechecked_and_rebooked(tmp_path):
+def test_overrun_publish_at_is_rerechecked_and_rebooked(tmp_path, monkeypatch):
     state = _state(tmp_path)
     config = Config()
     config.seo.storage_path = str(tmp_path)
@@ -42,6 +43,7 @@ def test_overrun_publish_at_is_rerechecked_and_rebooked(tmp_path):
         "publish_at": _STALE_PUBLISH_AT,
         "title": "Superlong Part",
     }
+    real_readback(monkeypatch, yt_mock, publish_at=_STALE_PUBLISH_AT)
 
     sidecar_uploads = esc._upload_superlong_parts_to_youtube(
         yt=yt_mock,

@@ -12,6 +12,7 @@ from gomoveshift.pipeline import youtube_sidecar
 from gomoveshift.pipeline.drive_phases import external_systems_coordinator as esc
 from gomoveshift.pipeline.schedule_constants import EST
 
+from _lf_readback import real_readback
 from _state_helpers import make_state
 
 
@@ -130,7 +131,7 @@ def test_orphan_playlist_recovers_on_resume(tmp_path):
     assert sidecar["2026-03-01:01"]["playlist_id"] == "PL_RECOVERED"
 
 
-def test_orphan_recovery_never_reruns_overrun_recheck(tmp_path):
+def test_orphan_recovery_never_reruns_overrun_recheck(tmp_path, monkeypatch):
     """Regression: an orphan whose publish_at has already passed is LIVE
     on YouTube (privacy flips at publish_at, independent of this run) —
     the overrun-recheck must not flip it back to private with a new
@@ -148,6 +149,7 @@ def test_orphan_recovery_never_reruns_overrun_recheck(tmp_path):
         "publish_at": past_publish_at,
         "playlist_id": "PL_RECOVERED",
     }
+    real_readback(monkeypatch, yt_mock, privacy="public")  # it went public at its slot
 
     _run(tmp_path, state, yt_mock=yt_mock)
 
@@ -156,10 +158,10 @@ def test_orphan_recovery_never_reruns_overrun_recheck(tmp_path):
     assert sidecar["2026-03-01:01"]["publish_at"] == past_publish_at
 
 
-def test_fresh_upload_overrun_recheck_still_runs(tmp_path):
+def test_fresh_upload_overrun_recheck_still_runs(tmp_path, monkeypatch):
     """Control: a genuine fresh upload (no prior sidecar record) that
-    overran its own slot must still get the overrun recheck — only
-    orphan-playlist recovery skips it."""
+    overran its own slot must still be moved to a fresh one; an orphan that
+    already went public is left alone (above)."""
     state = _state(tmp_path)
     past_publish_at = "2020-01-01T11:00:00-05:00"
     yt_mock = MagicMock()
@@ -168,6 +170,7 @@ def test_fresh_upload_overrun_recheck_still_runs(tmp_path):
         "publish_at": past_publish_at,
         "playlist_id": "PL_NEW",
     }
+    real_readback(monkeypatch, yt_mock, publish_at=past_publish_at)  # private, slot overrun
 
     _run(tmp_path, state, yt_mock=yt_mock)
 

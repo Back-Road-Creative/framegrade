@@ -337,6 +337,25 @@ def pin_lf_insert_clock(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def pass_lf_schedule_readback(request, monkeypatch):
+    """Let the long-form upload's schedule read-back pass through.
+
+    After every long-form upload, Phase D reads the video back from YouTube and
+    requires it private and scheduled for its slot (``lf_schedule_guard``).
+    Upload fixtures across the suite fake ``videos.insert`` with a MagicMock
+    service that knows nothing of a video's later state, so the read-back would
+    refuse every one of them. A module that sets ``REAL_LF_SCHEDULE_VERIFY =
+    True`` (``test_lf_schedule_guard``) runs the real read-back against a fake
+    YouTube that does keep state.
+    """
+    if not HAS_GOMOVESHIFT or getattr(request.module, "REAL_LF_SCHEDULE_VERIFY", False):
+        return
+    from gomoveshift.pipeline.drive_phases import external_systems_coordinator as esc
+
+    monkeypatch.setattr(esc, "_verify_lf_schedule", lambda yt, record, **kw: record)
+
+
+@pytest.fixture(autouse=True)
 def pin_blur_session_probe(monkeypatch):
     """Pin the blur preflight's real-session probe to "CUDA bound".
 

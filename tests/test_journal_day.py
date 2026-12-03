@@ -1464,3 +1464,48 @@ def test_capture_time_carries_the_cameras_utc_offset(tmp_path):
     assert taken.utcoffset() == timedelta(hours=-4) and taken.hour == 22
     plain = _save(tmp_path / "b.jpg", _scene(2), datetime(2026, 6, 3, 9, 0))
     assert ph.read_capture_time(plain) == datetime(2026, 6, 3, 9, 0)
+
+
+# --- the phone review file, exact diff, compound "foot" ---------------------------
+
+
+def test_foot_pedals_are_counted_not_measured():
+    text = "He had 4 foot pedals, two for each foot, and kept alternating."
+    assert checks.unit_problems(text) == []
+    assert checks.add_units(text) == text
+    assert checks.unit_problems("It was a 4 foot wall.") != [], "a length still needs both units"
+    assert checks.added_numbers(text, "He had 4 foot pedals.") == []
+
+
+def test_word_diff_marks_a_changed_capital_or_comma():
+    diff = checks.word_diff("Inside a man worked.", "Inside, a man worked.")
+    assert diff == [("-", "Inside"), ("+", "Inside,"), ("=", "a man worked.")]
+    assert checks.inserted_words("Inside a man worked.", "Inside, a man worked.") == []
+
+
+def test_picks_folder_carries_the_phone_review(day, tmp_path):
+    out = tmp_path / "o"
+    data = _model_json()
+    data["paragraphs"][1]["text"] = "Later the strong wind came up and we went back for tea."
+    result = build.run(
+        day.folder,
+        NOTES,
+        12,
+        out,
+        "ireland-2026-11",
+        backend="claude-cli",
+        gazetteer=day.gaz,
+        hints={"country": "Ireland", "region": "Cork", "area": "Sheep's Head"},
+        runner=_cli(data),
+    )
+    assert result.errors == [], result.errors
+    review = json.loads((out / "Day 12 post picks" / build.REVIEW_FILE).read_text())
+    assert review["schema"] == build.REVIEW_SCHEMA and review["day"] == 12
+    assert review["trip"] == "ireland-2026-11"
+    assert ["+", "strong"] in review["changes"]
+    assert any(op == "=" for op, _ in review["changes"])
+    assert review["suggested_facts"][0]["source_url"] == "https://example.org/pier"
+    assert review["place"]["hashtags"][0] == "#Ireland" and review["place"]["region"] == "Cork"
+    caps = json.loads((out / "captions.json").read_text())
+    assert review["alts"] == caps["alts"]
+    assert any(w.startswith("words not in your notes") for w in review["warnings"])

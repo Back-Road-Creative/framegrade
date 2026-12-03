@@ -6,7 +6,7 @@ from __future__ import annotations
 import socket
 import threading
 import time
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import httplib2
 import pytest
@@ -140,3 +140,61 @@ def test_a_chunk_body_send_is_bounded_as_a_whole_by_the_socket_timeout():
     http = httplib2.Http(timeout=0.3, proxy_info=None)
     with pytest.raises(TimeoutError):
         http.request(f"http://127.0.0.1:{srv.getsockname()[1]}/", "PUT", body=b"x" * body)
+
+
+class _Resp:
+    def __init__(self, code, body=None, rng=None):
+        self.status_code, self._body = code, body
+        self.headers = {"Range": rng} if rng else {}
+
+    def json(self):
+        return self._body
+
+
+def _landed_upload(responses):
+    """``_execute_resumable`` on a request whose chunk will not stop, with the session
+    status query answering ``responses`` in turn; returns (result or exception, puts)."""
+    from gomoveshift.pipeline.drive_phases import youtube_uploader as yu
+
+    puts = []
+
+    class Session:
+        def __init__(self, creds):
+            pass
+
+        def put(self, uri, headers, timeout):
+            puts.append((uri, headers["Content-Range"]))
+            return responses[len(puts) - 1]
+
+    def still_running(request):
+        raise ChunkStillRunningError("still running")
+
+    up = yu.YouTubeUploader.__new__(yu.YouTubeUploader)
+    up._credentials = object()
+    request = MagicMock(resumable_uri="https://upload/session")
+    request.resumable.size.return_value = 1000
+    with (
+        patch.object(yu.YouTubeUploader, "_next_chunk_with_timeout", staticmethod(still_running)),
+        patch.object(yu.time, "sleep"),
+        patch("google.auth.transport.requests.AuthorizedSession", Session),
+    ):
+        try:
+            return up._execute_resumable(request), puts
+        except ChunkStillRunningError as exc:
+            return exc, puts
+
+
+def test_a_last_chunk_that_landed_is_kept_from_youtubes_session_answer():
+    got, puts = _landed_upload([_Resp(308, rng="bytes=0-999"), _Resp(200, {"id": "VID"})])
+    assert got == "VID"
+    assert puts == [("https://upload/session", "bytes */1000")] * 2
+
+
+def test_a_session_missing_bytes_is_not_kept():
+    got, puts = _landed_upload([_Resp(308, rng="bytes=0-499")])
+    assert isinstance(got, ChunkStillRunningError) and len(puts) == 1
+
+
+def test_a_gone_session_is_not_kept():
+    got, _ = _landed_upload([_Resp(404)])
+    assert isinstance(got, ChunkStillRunningError)

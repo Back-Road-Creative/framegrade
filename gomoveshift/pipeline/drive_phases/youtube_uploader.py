@@ -94,6 +94,11 @@ MAX_UPLOAD_FILE_SIZE_BYTES = 256 * 1024 * 1024 * 1024
 MAX_RETRIES = 5
 INITIAL_BACKOFF_SEC = 2.0
 CHUNK_TIMEOUT_SEC = 600
+#: After a chunk that will not stop, YouTube's own answer for the upload session is
+#: asked for this long (``_session_result``): the last chunk of a 37 GB upload can
+#: land while YouTube is still assembling the file and not answer in time.
+SESSION_STATUS_WAIT_SEC = 900
+SESSION_STATUS_POLL_SEC = 30
 
 # HTTP status codes that should trigger a retry
 RETRIABLE_STATUS_CODES = {429, 500, 502, 503, 504}
@@ -593,7 +598,19 @@ class YouTubeUploader:
                     continue
                 raise
             except ChunkStillRunningError:
-                raise  # a retry would upload beside the chunk still sending
+                # A retry would upload beside the chunk still sending. Ask YouTube
+                # instead whether the session already holds the whole file: the
+                # last chunk of a long upload can land while YouTube is still
+                # assembling it (Galley Head, 2026-12-02: every byte landed, the
+                # upload was given up, nothing recorded the video).
+                landed = self._session_result(request)
+                if landed is None:
+                    raise
+                logger.warning(
+                    "YouTube upload session complete after its last chunk timed out — video %s",
+                    landed["id"],
+                )
+                response = landed
             except TimeoutError:
                 if attempt >= MAX_RETRIES:
                     logger.error("YouTube chunk upload timed out after %d attempts", attempt)
@@ -624,6 +641,54 @@ class YouTubeUploader:
         if not isinstance(response, dict) or "id" not in response:
             raise RuntimeError(f"YouTube upload returned no video id: {response!r}")
         return response["id"]
+
+    def _session_result(self, request: Any) -> Optional[dict]:
+        """YouTube's finished-upload response for ``request``'s resumable session, asked on a
+        fresh connection (the timed-out chunk's is shut down), or ``None`` when the session
+        does not hold the whole file or does not say within ``SESSION_STATUS_WAIT_SEC`` (asked every ``SESSION_STATUS_POLL_SEC``).
+
+        The resumable protocol's status query: an empty ``PUT`` with ``Content-Range:
+        bytes */<size>``. 200/201 carry the video resource; 308 with a ``Range`` short of the
+        size means bytes are missing (the upload did not land); 308 covering every byte, a
+        5xx or a network error means YouTube is still assembling it, so it is asked again."""
+        uri = getattr(request, "resumable_uri", None)
+        media = getattr(request, "resumable", None)
+        size = (
+            media.size() if media is not None and callable(getattr(media, "size", None)) else None
+        )
+        if not isinstance(uri, str) or not isinstance(size, int) or size <= 0:
+            return None
+        if self._credentials is None:
+            return None
+        from google.auth.transport.requests import AuthorizedSession
+
+        session = AuthorizedSession(self._credentials)
+        headers = {"Content-Range": f"bytes */{size}", "Content-Length": "0"}
+        for attempt in range(max(1, SESSION_STATUS_WAIT_SEC // SESSION_STATUS_POLL_SEC)):
+            if attempt:
+                time.sleep(SESSION_STATUS_POLL_SEC)
+            try:
+                resp = session.put(uri, headers=headers, timeout=60)
+                code = resp.status_code
+                if code in (200, 201):
+                    body = resp.json()
+                    if isinstance(body, dict) and body.get("id"):
+                        return body
+                elif code == 308:
+                    have = str(resp.headers.get("Range") or "")
+                    if not have.endswith(f"-{size - 1}"):
+                        logger.error(
+                            "YouTube upload session holds %s of %d bytes — the upload did not land",
+                            have or "none",
+                            size,
+                        )
+                        return None
+                elif code in (404, 410):
+                    return None  # the session is gone
+                logger.warning("YouTube upload session status HTTP %s — asking again", code)
+            except Exception as exc:  # noqa: BLE001 -- unknown is asked again until the deadline
+                logger.warning("YouTube upload session status not read (%s) — asking again", exc)
+        return None
 
     @staticmethod
     def _next_chunk_with_timeout(request: Any) -> tuple:
@@ -723,6 +788,36 @@ class YouTubeUploader:
                 when = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
                 when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
             return {"privacy": st.get("privacyStatus"), "publish_at": when}
+        return None
+
+    def video_upload_state(self, video_id: str) -> Optional[dict]:
+        """Live schedule and processing state of one video, or ``None`` when YouTube no longer
+        returns it: ``{"privacy", "publish_at", "upload_status", "rejection_reason",
+        "failure_reason", "processing_status"}`` (``publish_at`` an aware datetime or ``None``).
+        Read-only (``videos.list`` with ``status,processingDetails``, one quota unit); errors
+        propagate."""
+        resp = (
+            self._build_service()
+            .videos()
+            .list(part="status,processingDetails", id=video_id)
+            .execute()
+        )
+        for item in resp.get("items", []) or []:
+            if item.get("id", video_id) != video_id:
+                continue
+            st = item.get("status") or {}
+            raw, when = st.get("publishAt"), None
+            if raw:
+                when = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+                when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+            return {
+                "privacy": st.get("privacyStatus"),
+                "publish_at": when,
+                "upload_status": st.get("uploadStatus"),
+                "rejection_reason": st.get("rejectionReason"),
+                "failure_reason": st.get("failureReason"),
+                "processing_status": (item.get("processingDetails") or {}).get("processingStatus"),
+            }
         return None
 
     def add_to_playlist(self, video_id: str, playlist_id: str) -> None:

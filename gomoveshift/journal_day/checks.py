@@ -64,6 +64,13 @@ _PAIRS = {
     "celsius": "fahrenheit",
     "fahrenheit": "celsius",
 }
+# "4 foot pedals" counts pedals, not a length: a singular "foot" followed by one of
+# these words is a compound noun, so it is no measurement and needs no other unit.
+_FOOT_COMPOUNDS = frozenset(
+    """pedal pedals path paths bridge bridges traffic passenger passengers soldier
+    soldiers print prints pump pumps rest rests brake brakes spa spas massage""".split()
+)
+_NEXT_WORD = re.compile(r"\s*([A-Za-z]+)")
 _NUMBER = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?")
 _CONVERSIONS = (0.621371, 1.609344, 3.28084, 0.3048)
 _RANGE_START = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(?:to|-|–)\s*$")
@@ -109,7 +116,7 @@ def unit_problems(text: str) -> list[str]:
     """Sentences with a measurement in one system but not the other."""
     out = []
     for sentence in _sentences(_norm(text)):
-        families = {_unit_family(m.group(2)) for m in _UNIT.finditer(sentence)}
+        families = {_unit_family(m.group(2)) for m in _measurements(sentence)}
         families.discard("")
         for fam in sorted(families):
             if _PAIRS[fam] not in families:
@@ -122,13 +129,25 @@ def _unit_family(unit: str) -> str:
     return _FAMILY.get(re.sub(r"\s+", " ", unit.lower()).replace("° ", "°"), "")
 
 
+def _measurements(text: str) -> list[re.Match]:
+    """Number + unit matches that are measurements ("4 foot pedals" is not)."""
+    out = []
+    for m in _UNIT.finditer(text):
+        if m.group(2).lower() == "foot":
+            nxt = _NEXT_WORD.match(text, m.end())
+            if nxt and nxt.group(1).lower() in _FOOT_COMPOUNDS:
+                continue
+        out.append(m)
+    return out
+
+
 def added_numbers(text: str, notes: str) -> list[str]:
     """Numbers in the draft that are not in the notes. A number with a unit may
     also be the other-unit conversion of a notes number; a bare number may not."""
     text, sources = _norm(text), _numbers(_norm(notes))
     known = {round(v, 3) for v in sources}
     with_unit = set()
-    for m in _UNIT.finditer(text):
+    for m in _measurements(text):
         with_unit.add(m.start(1))
         low = _RANGE_START.search(text[: m.start()])
         if low:  # the "8" of "8 to 9°C" carries the same unit
@@ -176,7 +195,7 @@ def add_units(text: str) -> str:
     parts = re.split(r"((?<=[.!?])\s+|\n+)", text)
     for i in range(0, len(parts), 2):
         sentence = parts[i]
-        matches = list(_UNIT.finditer(sentence))
+        matches = _measurements(sentence)
         families = {_unit_family(m.group(2)) for m in matches} - {""}
         for m in reversed(matches):
             fam = _unit_family(m.group(2))
@@ -311,7 +330,9 @@ def _words(text: str) -> list[str]:
 
 def word_diff(notes: str, final: str) -> list[tuple[str, str]]:
     """``(op, words)`` runs from the notes to the final text, word by word:
-    op is ``=`` (kept), ``+`` (inserted) or ``-`` (removed)."""
+    op is ``=`` (kept), ``+`` (inserted) or ``-`` (removed). Words are matched
+    with case and punctuation aside, then any word whose exact form changed is
+    shown removed and inserted, so no edit goes unmarked."""
     a, b = _words(notes), _words(final)
     keys_a = [_bare_word(w) or w for w in a]  # case and punctuation aside
     keys_b = [_bare_word(w) or w for w in b]
@@ -323,8 +344,22 @@ def word_diff(notes: str, final: str) -> list[tuple[str, str]]:
         if tag in ("insert", "replace"):
             out.append(("+", " ".join(b[j1:j2])))
         if tag == "equal":
-            out.append(("=", " ".join(b[j1:j2])))
+            # Same word, but a changed spelling, capital or punctuation ("Inside" ->
+            # "Inside,") still shows, so the review marks every change exactly.
+            for i, j in zip(range(i1, i2), range(j1, j2)):
+                if a[i] == b[j]:
+                    _extend(out, "=", b[j])
+                else:
+                    _extend(out, "-", a[i])
+                    out.append(("+", b[j]))
     return out
+
+
+def _extend(out: list[tuple[str, str]], op: str, word: str) -> None:
+    if out and out[-1][0] == op:
+        out[-1] = (op, f"{out[-1][1]} {word}")
+    else:
+        out.append((op, word))
 
 
 def _bare_word(word: str) -> str:

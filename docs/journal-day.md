@@ -88,8 +88,12 @@ The reply also carries:
 
 - `Day N post picks/`: `01.jpg`... (2048 px, no EXIF, so no GPS leaves) and
   `post.txt` (`# Heading`, then each paragraph with its `[photo N]` lines before
-  the words that describe them). This is the folder the phone journal's
-  "Load from Drive" reads.
+  the words that describe them), and `review.json` (`journal-review/1`: the
+  word diff of the notes against the final text as `[op, words]` runs, the
+  warnings, the suggested facts, each photo's description by file name and the
+  day's `place`). This is the folder the phone journal's "Load from Drive"
+  reads: it shows the changes, warnings and suggested facts before a save and
+  fills in the descriptions and the place, so a phone save keeps them.
 - `instagram/`: the same photos with portrait ones cropped to 4:3, because a
   carousel takes one shape.
 - `captions.json`: Facebook caption and first comment (the day link), Instagram
@@ -103,7 +107,8 @@ The reply also carries:
   name.
 - `review.html`: every photo with its scores and what happened to it, the
   checks, a word-level diff of the notes against the final text (added words
-  marked, dropped words struck), the words that are in neither the notes nor
+  marked, dropped words struck; a word whose spelling, capital or punctuation
+  changed shows as both), the words that are in neither the notes nor
   the facts, the suggested facts, and the post text. Read it before publishing.
 - `run.json`: the same as data, plus the model's draft and usage, `facts_file`,
   `place_notes` and `inserted_words`.
@@ -116,20 +121,20 @@ The reply also carries:
 Without `--apply` nothing is published. The usual route from there:
 
 1. Put the `Day N post picks` folder in Drive.
-2. In the phone journal, **Load from Drive**, read it, **Save**.
+2. In the phone journal, **Load from Drive**, read what the AI changed, **Save**.
 3. The media bridge then starts the same posts as for a day saved by `--apply`
    (below): a Facebook and an Instagram draft with all the day's photos, each
    waiting for its phone approval.
 
 `--apply` instead saves the day straight to the website through the journal
-API, signed as the phone app signs it. The signing key is the Approval App's
+API, signed as the phone app signs it. The signing key is the phone journal's
 `JOURNAL_SECRET`: `GMS_JOURNAL_SECRET` if set, else the `journal_secret` entry
 of the SOPS file `journal_secret.json.enc` beside the Drive token
 (`GMS_JOURNAL_SECRET_ENC` overrides the path). Store it once with
 `gomoveshift journal-secret` (asks without echo, encrypts for the Drive token's
 age keys, never prints it); `journal-secret --check` says whether it is there.
-The key's readable copy is the Apps Script project **Approval App** (the live
-Trip journal; **Media Bridge Approval** has no `JOURNAL_SECRET`) →
+The key's readable copy is the Apps Script project **Media Bridge Approval**
+(the phone journal, `?journal=1`; the old Approval App was removed on 2026-12-02) →
 Project Settings → Script Properties → `JOURNAL_SECRET` (the Cloudflare Pages secret
 of the same name cannot be read back). From another Windows account, save that value
 in Notepad as `C:\Users\Public\journal-key.txt` and run

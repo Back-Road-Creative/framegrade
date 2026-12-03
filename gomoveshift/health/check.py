@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from . import cadence, drives
+from . import cadence, drives, lf_schedule
 from .store import code_sha, load_all, new_incident, utc_iso, write_row
 
 logger = logging.getLogger(__name__)
@@ -17,6 +17,7 @@ _EVENTS = {
     "drive_failed": "health_drive_failed",
     "lf_slot_unbooked": "health_lf_slot_unbooked",
     "lf_slot_uncovered": "health_lf_slot_uncovered",
+    "lf_slot_not_scheduled": "health_lf_slot_not_scheduled",
     "queue_stalled": "health_queue_stalled",
     "placeless_label_unverifiable": "health_placeless_label_unverifiable",
     "failure_unattended": "health_failure_unattended",
@@ -128,6 +129,8 @@ def _line(row: Dict[str, Any]) -> str:
         )
     if row["kind"] == "lf_slot_unbooked":
         return f"LF slot {row['slot']} ({row['region']}) is inside 48 h with nothing booked and a drive ready."
+    if row["kind"] == lf_schedule.KIND:
+        return lf_schedule.line(row)
     if row["kind"] == "lf_slot_uncovered":
         nxt = row.get("next_drive")
         todo = (
@@ -604,10 +607,64 @@ def _blackout(notes: List[str]) -> Tuple[Any, ...]:
         return ()
 
 
+def _default_youtube() -> Any:
+    from ..pipeline.drive_phases.youtube_uploader import YouTubeUploader  # noqa: PLC0415
+
+    return YouTubeUploader()
+
+
+def _lf_schedule_rows(
+    config: Any,
+    ledger_path: Optional[Path],
+    now: datetime,
+    now_iso: str,
+    notes: List[str],
+    youtube_fn: Optional[Callable[[], Any]],
+) -> Optional[List[Dict[str, Any]]]:
+    """Rule 18 (``lf_schedule``), or ``None`` (noted) when it could not run in full."""
+    try:
+        from ..pipeline.content_ledger import ContentLedger
+        from ..pipeline.drive_phases.youtube_uploader import youtube_auth_refused
+        from ..pipeline.seo_slots import Occupancy, waypost_cadence
+
+        bookings = Occupancy(ContentLedger.load(ledger_path), cadence=waypost_cadence(config))
+        bookings = bookings.bookings()
+    except Exception as exc:  # noqa: BLE001 -- a broken rule is reported, never fatal
+        notes.append(f"rule 18 not evaluated: {type(exc).__name__}: {exc}")
+        return None
+    try:
+        rows, _healed = lf_schedule.slot_rows(
+            bookings, _LazyYouTube(youtube_fn or _default_youtube), now, now_iso, notes
+        )
+    except Exception as exc:  # noqa: BLE001
+        why = "YouTube refused the access token" if youtube_auth_refused(exc) else str(exc)
+        notes.append(f"rule 18 not evaluated: {type(exc).__name__}: {why}")
+        return None
+    return rows
+
+
+class _LazyYouTube:
+    """Opens the YouTube client on first use, so a window with no booked video never
+    loads credentials."""
+
+    def __init__(self, factory: Callable[[], Any]):
+        self._factory, self._yt = factory, None
+
+    def __getattr__(self, name: str) -> Any:
+        if self._yt is None:
+            self._yt = self._factory()
+        return getattr(self._yt, name)
+
+
 def _cadence_rows(
-    config: Any, ledger_path: Optional[Path], now: datetime, now_iso: str, notes: List[str]
+    config: Any,
+    ledger_path: Optional[Path],
+    now: datetime,
+    now_iso: str,
+    notes: List[str],
+    youtube_fn: Optional[Callable[[], Any]] = None,
 ):
-    """Rules 2, 4, 7, 8, 15, 16 and 17. ``found`` maps kind -> rows, only for a rule that actually ran."""
+    """Rules 2, 4, 7, 8, 15, 16, 17 and 18. ``found`` maps kind -> rows, only for a rule that actually ran."""
     found: Dict[str, List[Dict[str, Any]]] = {}
     storage = Path(config.seo.storage_path)
     if not storage.is_absolute():
@@ -636,6 +693,9 @@ def _cadence_rows(
             notes.append("schedule.sqlite3 absent: no readiness signal, rule 2 not evaluated")
     except Exception as exc:  # noqa: BLE001 -- a broken rule is reported, never fatal to the others
         notes.append(f"rule 2 not evaluated: {type(exc).__name__}: {exc}")
+    scheduled = _lf_schedule_rows(config, ledger_path, now, now_iso, notes, youtube_fn)
+    if scheduled is not None:
+        found[lf_schedule.KIND] = scheduled
     db = storage / "social_queue.sqlite3"
     if db.exists():
         try:
@@ -833,6 +893,7 @@ def run_check(
     notify_fn: Optional[Callable[[str, Dict[str, Any], str], bool]] = None,
     stamp_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
     versions_fn: Optional[Callable[[], Tuple[Optional[str], Optional[str]]]] = None,
+    youtube_fn: Optional[Callable[[], Any]] = None,
 ) -> Dict[str, Any]:
     """Returns ``{"incidents": open rows, "new": keys written, "pushed": keys pushed,
     "resolved": keys closed, "unreadable": int, "publish_reconciled": [claims closed], "notes": [str]}``. Never raises on bad input."""
@@ -852,7 +913,10 @@ def run_check(
     for new_row in (r for r in drive_rows if r["key"] not in by_key):
         new_row["failure_fingerprint"] = (stamp_fn or _default_stamp(config, code_root))(new_row)
     reconciled = _reconcile_publishes(config, jobs_dir, notes)
-    found = {"drive_failed": drive_rows, **_cadence_rows(config, ledger_path, now, now_iso, notes)}
+    found = {
+        "drive_failed": drive_rows,
+        **_cadence_rows(config, ledger_path, now, now_iso, notes, youtube_fn),
+    }
     try:
         versions = (versions_fn or (lambda: default_versions(code_root)))()
         deferred = install_deferred_rows(
