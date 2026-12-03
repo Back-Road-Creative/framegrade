@@ -5,6 +5,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.210] - 2026-12-03
+
+### Added
+
+- A day reel request can name a `"quote"`: a short line faded in after the title card, centred where
+  the card's flag was, small and clear of every platform's buttons, top bars and captions.
+
 ## [0.3.209] - 2026-12-03
 
 ### Added
@@ -2332,7 +2339,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.209...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.210...HEAD
+[0.3.210]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.209...v0.3.210
 [0.3.209]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.208...v0.3.209
 [0.3.208]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.207...v0.3.208
 [0.3.207]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.206...v0.3.207
