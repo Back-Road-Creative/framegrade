@@ -994,10 +994,23 @@ The console's Publishing tab has a matching "Enqueue a standalone asset" form
 Facebook, Instagram and YouTube. The hourly dispatch cron runs it just before `dispatch-queue --apply`.
 The request is a JSON file in one private Drive folder: `{"schema": "gms.day_reel_request/v1",
 "video_file_id": "<Drive id>", "caption": "<verbatim on every platform>", "recording_date":
-"YYYY-MM-DD"}`, plus an optional `"at"` with a UTC offset (default: due now), an optional `"journal_url"` (must end in `#day-N`), an optional
+"YYYY-MM-DD"}`, plus an optional `"at"` with a UTC offset (the earliest it may post; it still
+waits for its slot), an optional `"journal_url"` (must end in `#day-N`), an optional
 `"title_card"`, an optional `"place"`, an optional `"country"` and an optional `"quote"`.
 A `"platforms"` list is no longer needed and is ignored if present (every reel goes to all
 three). Unknown fields or bad values refuse it.
+
+**When it posts (owner rules R11, R2).** About 3 h after its day's photo post went live, at a
+brand calendar slot, never "now" (`publishing/day_reel_schedule.py`). The photo post is published
+by the media bridge through its own social queue; `GMS_PHOTO_POST_QUEUE_DB` names that spool
+(`<media-bridge state>/framegrade-publication/social_queue.sqlite3`), read read-only: the
+Facebook row whose first comment carries the reel's journal day link (`#day-1` never matches
+`#day-12`) and has a `published_at`. The slot is the first of every region's `shorts_times` in
+`brand.yaml` `seo.cadence` (in that cadence's own `timezone`) at or after the latest of photo
+post + 3 h, the request's `"at"` and now. While the photo post is not live, the variable is unset,
+the spool can't be read or the cadence has no shorts hour, the reel is `held` before any download
+(`not booked yet (...)`); held over 24 h it raises one `day_reel_held_for_photo_post` incident,
+closed once the reel is queued. Its time is never guessed.
 
 **Caption (R15).** Every reel caption carries `Full story at the link in our bio.` (appended when
 missing). Over Instagram's 2200 characters the words before that line are cut, at a word with an
@@ -1061,9 +1074,13 @@ with nothing downloaded. Otherwise the reel is downloaded, blurred by `_render_p
 blurred file is spooled through `asset_plan.build_asset_sidecar(..., caption=...)`. A failed
 render or leftover location tag refuses it for good; the original is deleted after the render.
 A ledger under `<gms_data_home>/day_reels/requests/` makes each request file run once.
-The GPU lock is tried once, never waited on: while a render holds it the request is `held`
-(`shared GPU lock busy`) and stays pending for the next hour, so `dispatch-queue` in the same
-tick is never delayed behind it (note 191).
+The GPU lock is tried once (a share slot beside our own render included), never waited on.
+While a render still holds it, the reel does not wait (R19): its privacy render runs on the CPU
+in a child process (`day_reel_cpu`, with `CUDA_VISIBLE_DEVICES=""`, `REDACTCAM_ALLOW_CPU=1`,
+`REDACTCAM_DECODE=cv2`), so the backlog render keeps the card and keeps going. The outcome line
+says `rendered on the CPU`; the evidence has `render_device: cpu`. A CPU render that ran and failed
+refuses the reel as on the GPU; one that could not run or finish in 20 minutes holds it for the
+next hour.
 
 **Every day reel goes to Facebook, Instagram and YouTube**, whatever `platforms` lists: a
 request naming fewer platforms is not narrowed (owner rule, 2026-11-30). It is a YouTube Short

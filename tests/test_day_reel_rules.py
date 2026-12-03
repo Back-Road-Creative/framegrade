@@ -1,6 +1,9 @@
 """The owner's day-reel rules, each enforced in code (publishing/day_reels.py,
-journal_day/build.py):
+publishing/day_reel_schedule.py, journal_day/build.py):
 
+R11/R2  a reel posts about 3 h after its day's photo post went live, at a brand
+        calendar slot, never "now"; it waits while that time is unknown.
+R19     a reel never waits behind a backlog render's GPU lock (CPU route).
 R6      the place burned on a reel is checked against the clip's GPS (county default).
 R26     every reel opens with its Day N card; no card switch, no day-less link.
 R4      no country, no flag (never Ireland's by default).
@@ -10,19 +13,131 @@ R10     a request names no platforms: every reel goes to all three.
 
 from __future__ import annotations
 
+import importlib
 import json
 import subprocess
+from datetime import datetime, time, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from gomoveshift.publishing import day_reels
 from gomoveshift.publishing.dispatch import PRIVACY_REQUIRED_CLASSES
+from gomoveshift.publishing.queue import enqueue, open_queue_db
 
+
+class _OnUse:
+    """A module imported on first use, so each rule's test passes or fails on its own."""
+
+    def __init__(self, name):
+        self._name = name
+
+    def __getattr__(self, attr):
+        return getattr(importlib.import_module(self._name), attr)
+
+
+day_reel_schedule = _OnUse("gomoveshift.publishing.day_reel_schedule")
+day_reel_cpu = _OnUse("gomoveshift.publishing.day_reel_cpu")
 
 DAY_10 = "https://gomoveshift.com/journeys/ireland-2026-11/#day-10"
 DAY_1 = "https://gomoveshift.com/journeys/ireland-2026-11/#day-1"
 CAPTION = "Up on Peakeen Ridge. #Ireland #CountyCork"
+UTC = timezone.utc
+
+
+def _cadence(zone="Europe/Dublin", *regions):
+    regions = regions or ((time(8), time(12)), (time(12), time(18)))
+    return SimpleNamespace(
+        regions={f"r{i}": SimpleNamespace(shorts_times=hours) for i, hours in enumerate(regions)},
+        tz=ZoneInfo(zone),
+    )
+
+
+# --- R11 / R2: when the reel posts -------------------------------------------------
+
+
+def _photo_queue(tmp_path, rows):
+    """A media-bridge style spool: one Facebook photo post per (comment, status, published)."""
+    conn = open_queue_db(tmp_path)
+    for i, (comment, status, published) in enumerate(rows):
+        row = enqueue(
+            conn, f"media-bridge-{i}", 0, "facebook", f"{i:064x}", first_comment_text=comment
+        )
+        conn.execute(
+            "UPDATE deliveries SET status=?, published_at=? WHERE id=?", (status, published, row)
+        )
+    conn.commit()
+    conn.close()
+    return tmp_path / "social_queue.sqlite3"
+
+
+def test_the_photo_post_time_is_read_from_its_facebook_row_by_day_link(tmp_path):
+    db = _photo_queue(
+        tmp_path,
+        [
+            (DAY_1 + "0", "published", "2026-11-25T09:00:00+00:00"),  # #day-10 is not #day-1
+            (DAY_1, "pending", None),
+            (f"Day 1 in full: {DAY_1}", "published", "2026-11-25T14:05:00+00:00"),
+            (DAY_1, "published", "2026-11-25T14:00:00+00:00"),
+        ],
+    )
+    got = day_reel_schedule.photo_post_live_at(DAY_1, db)
+    assert got == datetime(2026, 11, 25, 14, 0, tzinfo=UTC)
+    assert day_reel_schedule.photo_post_live_at(DAY_10, db) == datetime(2026, 11, 25, 9, tzinfo=UTC)
+    other = "https://gomoveshift.com/journeys/ireland-2026-11/#day-2"
+    assert day_reel_schedule.photo_post_live_at(other, db) is None, "not live: the reel waits"
+
+
+def test_an_unconfigured_or_missing_photo_queue_is_never_guessed(tmp_path, monkeypatch):
+    monkeypatch.delenv(day_reel_schedule.PHOTO_POST_QUEUE_ENV, raising=False)
+    with pytest.raises(day_reel_schedule.PhotoPostUnknownError, match="not set"):
+        day_reel_schedule.photo_post_live_at(DAY_10)
+    monkeypatch.setenv(day_reel_schedule.PHOTO_POST_QUEUE_ENV, str(tmp_path / "absent.sqlite3"))
+    with pytest.raises(day_reel_schedule.PhotoPostUnknownError, match="does not exist"):
+        day_reel_schedule.photo_post_live_at(DAY_10)
+
+
+def test_the_slot_is_the_first_brand_shorts_hour_after_photo_post_plus_three_hours():
+    cadence = _cadence()
+    live = datetime(2026, 11, 25, 9, 30, tzinfo=UTC)  # Dublin is UTC in November
+    now = datetime(2026, 11, 25, 9, 31, tzinfo=UTC)
+    assert day_reel_schedule.reel_slot(live, now, cadence) == datetime(2026, 11, 25, 18, tzinfo=UTC)
+    live = datetime(2026, 11, 25, 9, 0, tzinfo=UTC)  # exactly 12:00: that slot
+    assert day_reel_schedule.reel_slot(live, now, cadence) == datetime(2026, 11, 25, 12, tzinfo=UTC)
+    late = datetime(2026, 11, 25, 19, 0, tzinfo=UTC)  # past the last slot: tomorrow 08:00
+    assert day_reel_schedule.reel_slot(live, late, cadence) == datetime(2026, 11, 26, 8, tzinfo=UTC)
+    asked = datetime(2026, 11, 27, 13, tzinfo=UTC)  # a later "at" is a floor, still slotted
+    assert day_reel_schedule.reel_slot(live, now, cadence, asked) == datetime(
+        2026, 11, 27, 18, tzinfo=UTC
+    )
+
+
+def test_the_slot_follows_the_cadence_zone_not_a_fixed_one():
+    live = datetime(2026, 7, 1, 0, 0, tzinfo=UTC)
+    now = datetime(2026, 7, 1, 0, 0, tzinfo=UTC)
+    ny = day_reel_schedule.reel_slot(live, now, _cadence("America/New_York", (time(8),)))
+    tokyo = day_reel_schedule.reel_slot(live, now, _cadence("Asia/Tokyo", (time(8),)))
+    assert ny == datetime(2026, 7, 1, 12, tzinfo=UTC)  # 08:00 EDT
+    assert tokyo == datetime(2026, 7, 1, 23, tzinfo=UTC)  # 08:00 JST on 2 July
+
+
+def test_the_packaged_brand_cadence_gives_slots_in_its_own_zone():
+    from seo_manager.core.profile import load_cadence
+
+    from gomoveshift.publishing.brand_policy import brand_dir
+
+    cadence = load_cadence(brand_dir("gomoveshift") / "brand.yaml")
+    hours, zone = day_reel_schedule.slot_hours(cadence)
+    assert hours and zone == cadence.tz
+    slot = day_reel_schedule.next_slot(datetime(2026, 11, 25, 12, tzinfo=UTC), cadence)
+    assert slot.astimezone(cadence.tz).time() in hours
+
+
+def test_a_cadence_with_no_shorts_hours_names_no_slot():
+    with pytest.raises(day_reel_schedule.NoReelSlotError):
+        day_reel_schedule.next_slot(datetime.now(UTC), _cadence("UTC", ()))
 
 
 def _verified(blur):
@@ -71,7 +186,7 @@ def probe(monkeypatch):
     monkeypatch.setattr(subprocess, "run", run)
 
 
-def _process(tmp_path, drive, *, now="2026-11-25T10:00:00+00:00", **over):
+def _process(tmp_path, drive, *, live, now="2026-11-25T10:00:00+00:00", **over):
     seen = []
 
     def render(source, output, mask, **shown):
@@ -90,10 +205,171 @@ def _process(tmp_path, drive, *, now="2026-11-25T10:00:00+00:00", **over):
         gpu_lock=day_reels.no_gpu_lock,
         journal_link=lambda d: DAY_10,
         trip_country_lookup=lambda link, d: "Ireland",
+        photo_post_live=live,
+        cadence=lambda: _cadence(),
         place_check=lambda source, place: (place, ""),
     )
     kwargs.update(over)
     return day_reels.process_requests(drive, **kwargs), seen
+
+
+def _scheduled(tmp_path):
+    conn = open_queue_db(tmp_path / "queue")
+    try:
+        return sorted({r[0] for r in conn.execute("SELECT scheduled_at FROM deliveries")})
+    finally:
+        conn.close()
+
+
+def test_a_reel_is_queued_at_a_slot_three_hours_after_its_photo_post_never_now(tmp_path, probe):
+    live = datetime(2026, 11, 25, 9, 30, tzinfo=UTC)
+    outcomes, _ = _process(tmp_path, _Drive(r=_request()), live=lambda link: live)
+    assert [o.state for o in outcomes] == ["enqueued"], outcomes[0].reason
+    assert _scheduled(tmp_path) == ["2026-11-25T18:00:00+00:00"]
+    assert "for 2026-11-25T18:00:00+00:00" in outcomes[0].reason
+
+
+def test_a_drive_request_at_is_only_a_floor_and_still_waits_for_its_slot(tmp_path, probe):
+    live = datetime(2026, 11, 25, 6, 0, tzinfo=UTC)
+    drive = _Drive(r=_request(at="2026-11-25T10:05:00+00:00"))
+    outcomes, _ = _process(tmp_path, drive, live=lambda link: live)
+    assert outcomes[0].state == "enqueued"
+    assert _scheduled(tmp_path) == ["2026-11-25T12:00:00+00:00"], "a slot, not the raw 'at'"
+
+
+@pytest.mark.parametrize(
+    "live, needle",
+    [
+        (lambda link: None, "no published photo post links"),
+        (
+            lambda link: (_ for _ in ()).throw(day_reel_schedule.PhotoPostUnknownError("not set")),
+            "not set",
+        ),
+    ],
+)
+def test_a_reel_waits_while_its_photo_post_time_is_unknown(tmp_path, probe, live, needle):
+    drive = _Drive(r=_request())
+    outcomes, seen = _process(tmp_path, drive, live=live)
+    assert [o.state for o in outcomes] == ["held"] and needle in outcomes[0].reason
+    assert drive.downloads == [] and seen == [] and _scheduled(tmp_path) == []
+    # Once it is live, the next run books the reel.
+    after, _ = _process(tmp_path, drive, live=lambda link: datetime(2026, 11, 25, 9, tzinfo=UTC))
+    assert after[0].state == "enqueued"
+    assert not list((tmp_path / "state" / "held_for_photo_post").glob("*.json"))
+
+
+def test_a_reel_held_a_day_for_its_photo_post_raises_one_incident(tmp_path, probe):
+    from gomoveshift.health.store import default_data_root, default_incidents_dir, load_all
+
+    drive = _Drive(r=_request())
+    _process(tmp_path, drive, live=lambda link: None, now="2026-11-25T10:00:00+00:00")
+    outcomes, _ = _process(tmp_path, drive, live=lambda link: None, now="2026-11-26T11:00:00+00:00")
+    assert "health incident raised" in outcomes[0].reason
+    rows = [
+        r
+        for r in load_all(default_incidents_dir(default_data_root()))[0]
+        if r.get("kind") == day_reels.PHOTO_HOLD_KIND
+    ]
+    assert len(rows) == 1 and not rows[0].get("resolved_at")
+    _process(tmp_path, drive, live=lambda link: datetime(2026, 11, 25, 9, tzinfo=UTC))
+    rows = [
+        r
+        for r in load_all(default_incidents_dir(default_data_root()))[0]
+        if r.get("kind") == day_reels.PHOTO_HOLD_KIND
+    ]
+    assert rows[0].get("resolved_at"), "closed once the reel is booked"
+
+
+def test_an_unreadable_cadence_holds_the_reel_rather_than_post_it_now(tmp_path, probe):
+    def broken():
+        raise RuntimeError("CADENCE_SOURCE_UNREADABLE")
+
+    live = datetime(2026, 11, 25, 6, tzinfo=UTC)
+    outcomes, _ = _process(tmp_path, _Drive(r=_request()), live=lambda link: live, cadence=broken)
+    assert outcomes[0].state == "held" and "no calendar slot" in outcomes[0].reason
+    assert _scheduled(tmp_path) == []
+
+
+# --- R19: never wait behind a backlog render's GPU lock ---------------------------
+
+
+def test_the_cpu_route_hides_the_gpu_from_its_child_and_returns_its_evidence(tmp_path, monkeypatch):
+    seen = {}
+
+    def run(argv, env=None, **kw):
+        seen.update(argv=argv, env=env, timeout=kw.get("timeout"))
+        job = json.loads(argv[-1])
+        Path(job["result"]).write_text(json.dumps({"evidence": {"masked_frames": 2}}))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    got = day_reels.render_on_cpu(
+        tmp_path / "in.mp4", tmp_path / "out.mp4", tmp_path / "m.mkv", title="Day 10"
+    )
+    assert got == {"masked_frames": 2, "render_device": "cpu"}
+    assert seen["argv"][1:3] == ["-m", "gomoveshift.publishing.day_reel_cpu"]
+    assert json.loads(seen["argv"][-1])["shown"] == {"title": "Day 10"}
+    assert seen["env"]["CUDA_VISIBLE_DEVICES"] == "" and seen["env"]["REDACTCAM_ALLOW_CPU"] == "1"
+    assert seen["timeout"] == day_reels.CPU_RENDER_TIMEOUT_S
+
+
+@pytest.mark.parametrize(
+    "rc, answer, held",
+    [(3, {"error": "ValueError: cabin coverage failed"}, False), (1, {}, True), (-9, {}, True)],
+)
+def test_a_cpu_render_that_failed_refuses_and_one_that_could_not_run_holds(
+    tmp_path, monkeypatch, rc, answer, held
+):
+    def run(argv, **kw):
+        Path(json.loads(argv[-1])["result"]).write_text(json.dumps(answer))
+        return subprocess.CompletedProcess(argv, rc, "", "Killed")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(RuntimeError) as caught:
+        day_reels.render_on_cpu(tmp_path / "in.mp4", tmp_path / "out.mp4", tmp_path / "m.mkv")
+    assert isinstance(caught.value, day_reels.CpuRouteError) == held
+
+
+def test_a_cpu_render_that_times_out_holds(tmp_path, monkeypatch):
+    def run(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, kw["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(day_reels.CpuRouteError, match="did not finish"):
+        day_reels.render_on_cpu(tmp_path / "in.mp4", tmp_path / "out.mp4", tmp_path / "m.mkv")
+
+
+def test_the_cpu_child_runs_the_default_renderer_and_reports(tmp_path, monkeypatch):
+    def render(source, output, mask, **shown):
+        if shown.get("title") == "boom":
+            raise ValueError("cabin coverage failed")
+        return {"title_card": shown["title"]}
+
+    monkeypatch.setattr(day_reels, "_default_renderer", render)
+    result = tmp_path / "r.json"
+    job = dict(source="s", output="o", mask="m", result=str(result))
+    assert day_reel_cpu.main(["x", json.dumps({**job, "shown": {"title": "Day 3"}})]) == 0
+    assert json.loads(result.read_text()) == {"evidence": {"title_card": "Day 3"}}
+    assert day_reel_cpu.main(["x", json.dumps({**job, "shown": {"title": "boom"}})]) == 3
+    assert "cabin" in json.loads(result.read_text())["error"]
+
+
+def test_a_busy_gpu_lock_never_holds_a_reel(tmp_path, probe):
+    def busy():
+        raise day_reels.GpuLockBusyError("held by the backlog render")
+
+    used = []
+
+    def cpu(source, output, mask, **shown):
+        used.append("cpu")
+        output.write_bytes(b"blurred on the cpu")
+        return {"render_device": "cpu"}
+
+    live = datetime(2026, 11, 25, 6, tzinfo=UTC)
+    outcomes, gpu_calls = _process(
+        tmp_path, _Drive(r=_request()), live=lambda link: live, gpu_lock=busy, cpu_renderer=cpu
+    )
+    assert [o.state for o in outcomes] == ["enqueued"] and used == ["cpu"] and gpu_calls == []
 
 
 # --- R6: the place on screen matches the clip ------------------------------------
@@ -151,13 +427,16 @@ def test_no_gps_or_no_county_burns_no_place_and_says_so():
 
 
 def test_the_checked_place_is_what_gets_burned_and_the_change_is_on_the_outcome(tmp_path, probe):
+    live = datetime(2026, 11, 25, 6, tzinfo=UTC)
     checks = []
 
     def check(source, place):
         checks.append(place)
         return "County Donegal", f"place {place!r} not at the clip; the county shown"
 
-    outcomes, seen = _process(tmp_path, _Drive(r=_request(place="Dungloe")), place_check=check)
+    outcomes, seen = _process(
+        tmp_path, _Drive(r=_request(place="Dungloe")), live=lambda link: live, place_check=check
+    )
     assert checks == ["Dungloe"] and seen[0]["place"] == "County Donegal"
     assert "not at the clip" in outcomes[0].reason
 
@@ -207,9 +486,11 @@ def test_a_local_drop_never_writes_a_card_switch(tmp_path):
 def test_a_reel_with_no_country_gets_no_flag(tmp_path, probe):
     assert day_reels.title_card_filter("Day 10").count("drawbox=") == 0
     assert day_reels.title_card_filter("Day 10", "Ireland").count("drawbox=") == 3
+    live = datetime(2026, 11, 25, 6, tzinfo=UTC)
     _, seen = _process(
         tmp_path,
         _Drive(r=_request()),
+        live=lambda link: live,
         trip_country_lookup=lambda link, d: None,
     )
     assert "country" not in seen[0]

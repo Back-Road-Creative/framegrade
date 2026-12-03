@@ -167,7 +167,9 @@ One command then does the rest, with nothing posted by hand:
    (`--reel-title "Day 15 Recap"` changes the words, which must name the day;
    the card can't be turned off), and queues it for all three with the day link
    as the Facebook and YouTube first comment. No route can queue a reel to fewer
-   than the three.
+   than the three. It is booked about 3 h after the day's photo post went live,
+   at the first brand shorts hour after that (never "now"), and waits until that
+   post is live.
 3. **Clips used once.** The reel's frames (one every 2 s) go into the
    used-photo ledger as `reel:<trip>/day-N`; a later reel made mostly of the same
    clips is refused.

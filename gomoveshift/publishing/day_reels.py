@@ -3,7 +3,10 @@
 Privacy is never self-attested: a reel is queued only when every required class's
 detector resolved, the blur render (cabin check included) finished, and the output
 has no location tags. Nor is a reel queued before its journal day is live: the
-website day goes up first and the post links to it, so a reel with no link is held. See ``docs/social-publishing-queue.md`` ("Day reels from Drive").
+website day goes up first and the post links to it, so a reel with no link is held.
+Nor before its day's photo post went live: the reel is booked about three hours after
+it, at a brand calendar slot (``day_reel_schedule``), never "now". See
+``docs/social-publishing-queue.md`` ("Day reels from Drive").
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.request
 from contextlib import contextmanager
@@ -28,6 +32,7 @@ from typing import Callable, Iterator, Mapping, Optional, Tuple
 
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
+from . import day_reel_schedule
 from .asset_plan import build_asset_sidecar, write_asset_bundle
 from .dispatch import PRIVACY_REQUIRED_CLASSES, PRIVACY_VERIFIED
 from .enqueue_from_plan import (
@@ -97,6 +102,8 @@ _THROTTLED = re.compile(r"rateLimitExceeded|RATE_LIMIT_EXCEEDED|Quota exceeded|R
 #: probably missing from the site's ``/journal-trips.json``, not just not built yet.
 LINK_HOLD_INCIDENT_AFTER = timedelta(hours=24)
 LINK_HOLD_KIND = "day_reel_held_for_link"
+#: A reel held this long for its day's photo post to go live raises one incident too.
+PHOTO_HOLD_KIND = "day_reel_held_for_photo_post"
 
 
 class DriveReadError(RuntimeError):
@@ -109,6 +116,7 @@ class DayReelRequest:
     video_file_id: str
     caption: str
     recording_date: str
+    #: The earliest the reel may post; it still waits for its slot (``day_reel_schedule``).
     at: Optional[str]
     journal_url: Optional[str] = None
     #: The opening title card's words; None for the default ("Day N"). The card
@@ -1273,6 +1281,55 @@ def audio_note(evidence: dict) -> str:
     return f"sound {describe(unfixed)}" if unfixed else ""
 
 
+#: The CPU route (R19): the privacy render in a child with no GPU visible, so a
+#: backlog render keeps the card and the reel never waits for it. Bounded inside
+#: the dispatch cron's day-reels budget; a route that can't finish holds the reel.
+CPU_RENDER_ENV = {"CUDA_VISIBLE_DEVICES": "", "REDACTCAM_ALLOW_CPU": "1", "REDACTCAM_DECODE": "cv2"}
+CPU_RENDER_TIMEOUT_S = 20 * 60
+#: The child's exit code for a privacy render that ran and failed (refused, as on the GPU).
+CPU_RENDER_FAILED = 3
+
+
+class CpuRouteError(RuntimeError):
+    """The CPU route could not run the render at all: the reel is held, not refused."""
+
+
+def render_on_cpu(source: Path, output: Path, mask: Path, **shown) -> dict:
+    """:func:`_default_renderer` on the CPU, in a child process (``day_reel_cpu``)
+    whose environment hides the GPU. A render that ran and failed raises
+    ``RuntimeError`` (refused, as on the GPU); a child that could not run or
+    finish raises :class:`CpuRouteError` (held for the next run)."""
+    with tempfile.TemporaryDirectory(prefix="day-reel-cpu-") as tmp:
+        result = Path(tmp) / "result.json"
+        job = {"source": str(source), "output": str(output), "mask": str(mask)}
+        job.update(shown=shown, result=str(result))
+        argv = [sys.executable, "-m", "gomoveshift.publishing.day_reel_cpu", json.dumps(job)]
+        try:
+            proc = subprocess.run(  # noqa: S603 - fixed argv, our own module
+                argv,
+                env={**os.environ, **CPU_RENDER_ENV},
+                capture_output=True,
+                text=True,
+                timeout=CPU_RENDER_TIMEOUT_S,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            Path(output).unlink(missing_ok=True)
+            raise CpuRouteError(f"GPU busy and the CPU render did not finish: {exc}") from None
+        try:
+            answer = json.loads(result.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            answer = {}
+    if proc.returncode == 0 and isinstance(answer.get("evidence"), dict):
+        return {**answer["evidence"], "render_device": "cpu"}
+    Path(output).unlink(missing_ok=True)
+    if proc.returncode == CPU_RENDER_FAILED and answer.get("error"):
+        raise RuntimeError(f"{answer['error']} (CPU route)")
+    tail = (proc.stderr or "").strip().splitlines()[-1:] or ["no output"]
+    raise CpuRouteError(
+        f"GPU busy and the CPU render could not run (exit {proc.returncode}): {tail[0]}"
+    )
+
+
 def _county_at(lat: float, lon: float) -> dict:
     """The county and state at a fix (the render's own shared reverse geocoder)."""
     from ..pipeline.gps_enrichment import _build_shared_geocoder
@@ -1390,17 +1447,30 @@ def _register_tracking_safely(register: Callable, project: str, short: dict) -> 
     return None
 
 
-def _held_path(state_dir: Path, name: str) -> Path:
-    """When a request was first held for its journal link. Not in ``requests/``:
-    a ledger file there means the request is finished."""
-    return state_dir / "held_for_link" / f"{_key(name)}.json"
+_HOLD_DIRS = {LINK_HOLD_KIND: "held_for_link", PHOTO_HOLD_KIND: "held_for_photo_post"}
 
 
-def _hold_for_link(state_dir: Path, request: DayReelRequest, now_utc: str, why: str) -> Outcome:
+def _held_path(state_dir: Path, name: str, kind: str = LINK_HOLD_KIND) -> Path:
+    """When a request was first held (for its journal link, or for its photo post).
+    Not in ``requests/``: a ledger file there means the request is finished."""
+    return state_dir / _HOLD_DIRS[kind] / f"{_key(name)}.json"
+
+
+def _hold_for_photo_post(
+    state_dir: Path, request: DayReelRequest, now_utc: str, why: str
+) -> Outcome:
+    """Hold a reel whose day's photo post is not live yet (or can't be read): the
+    reel goes out about three hours after it, never before and never guessed."""
+    return _hold_for_link(state_dir, request, now_utc, why, kind=PHOTO_HOLD_KIND)
+
+
+def _hold_for_link(
+    state_dir: Path, request: DayReelRequest, now_utc: str, why: str, kind: str = LINK_HOLD_KIND
+) -> Outcome:
     """Hold a reel whose journal day is not live yet. No ledger is written, so
     the next run looks again; past ``LINK_HOLD_INCIDENT_AFTER`` one health
     incident says so, so a trip missing from the site's list does not wait silently."""
-    path = _held_path(state_dir, request.name)
+    path = _held_path(state_dir, request.name, kind)
     now = datetime.fromisoformat(now_utc)
     try:
         first_held_at = json.loads(path.read_text(encoding="utf-8"))["first_held_at"]
@@ -1409,17 +1479,29 @@ def _hold_for_link(state_dir: Path, request: DayReelRequest, now_utc: str, why: 
         first_held_at, since = now_utc, now
         record = {"name": request.name, "recording_date": request.recording_date}
         _write_json(path, {**record, "first_held_at": first_held_at})
-    reason = (
-        f"no journal day link for {request.recording_date} yet ({why}): the journal day goes "
-        f"up first; held since {first_held_at}"
-    )
+    if kind == PHOTO_HOLD_KIND:
+        reason = (
+            f"not booked yet ({why}): the reel posts about {_gap_hours()} h after its day's "
+            f"photo post went live, at a calendar slot; held since {first_held_at}"
+        )
+    else:
+        reason = (
+            f"no journal day link for {request.recording_date} yet ({why}): the journal day "
+            f"goes up first; held since {first_held_at}"
+        )
     if now - since >= LINK_HOLD_INCIDENT_AFTER:
-        _raise_link_hold_incident(request, first_held_at, why)
+        _raise_link_hold_incident(request, first_held_at, why, kind)
         reason += "; health incident raised"
     return Outcome(request.name, "held", reason)
 
 
-def _raise_link_hold_incident(request: DayReelRequest, first_held_at: str, why: str) -> None:
+def _gap_hours() -> str:
+    return f"{day_reel_schedule.PHOTO_POST_GAP.total_seconds() / 3600:g}"
+
+
+def _raise_link_hold_incident(
+    request: DayReelRequest, first_held_at: str, why: str, kind: str = LINK_HOLD_KIND
+) -> None:
     """One open ``day_reel_held_for_link`` incident per request, deduped on its key the
     way ``enqueue_from_plan._raise_refusal_incident`` is: a new cause replaces the row.
     A failed write never stops the run."""
@@ -1432,7 +1514,20 @@ def _raise_link_hold_incident(request: DayReelRequest, first_held_at: str, why: 
         write_row,
     )
 
-    key = f"{LINK_HOLD_KIND}:{request.name}"
+    key = f"{kind}:{request.name}"
+    if kind == PHOTO_HOLD_KIND:
+        detail = (
+            f"Day reel {request.name} (filmed {request.recording_date}) has waited over 24 h "
+            f"for its post time: {why}. The reel posts about "
+            f"{_gap_hours()} h after that post; approve the day's photo post, or fix "
+            f"{day_reel_schedule.PHOTO_POST_QUEUE_ENV}."
+        )
+    else:
+        detail = (
+            f"Day reel {request.name} (filmed {request.recording_date}) has waited over "
+            f"24 h for its journal day link: {why}. Publish the journal day (and its trip "
+            "in gomoveshift.com/journal-trips.json), or give the request a journal_url."
+        )
     try:
         incidents_dir = default_incidents_dir(default_data_root())
         rows, _bad = load_all(incidents_dir)
@@ -1440,27 +1535,23 @@ def _raise_link_hold_incident(request: DayReelRequest, first_held_at: str, why: 
         if prior is not None and prior.get("cause") == why:
             return
         row = new_incident(
-            LINK_HOLD_KIND,
+            kind,
             key,
-            f"{LINK_HOLD_KIND}_{safe_name(request.name)}.json",
+            f"{kind}_{safe_name(request.name)}.json",
             first_held_at,
             request=request.name,
             recording_date=request.recording_date,
             video_file_id=request.video_file_id,
             cause=why,
-            detail=(
-                f"Day reel {request.name} (filmed {request.recording_date}) has waited over "
-                f"24 h for its journal day link: {why}. Publish the journal day (and its trip "
-                "in gomoveshift.com/journal-trips.json), or give the request a journal_url."
-            ),
+            detail=detail,
         )
         write_row(incidents_dir, row)
     except OSError as exc:
         logger.warning("could not record the held-for-link incident %s: %s", key, exc)
 
 
-def _resolve_link_hold_incident(name: str) -> None:
-    """The request is finished: close its open held-for-link incident, if any."""
+def _resolve_link_hold_incident(name: str, kind: str = LINK_HOLD_KIND) -> None:
+    """The request is finished: close its open held-for-link (or ``kind``) incident."""
     from ..health.store import (
         default_data_root,
         default_incidents_dir,
@@ -1469,7 +1560,7 @@ def _resolve_link_hold_incident(name: str) -> None:
         write_row,
     )
 
-    key = f"{LINK_HOLD_KIND}:{name}"
+    key = f"{kind}:{name}"
     try:
         incidents_dir = default_incidents_dir(default_data_root())
         for row in load_all(incidents_dir)[0]:
@@ -1493,6 +1584,9 @@ def process_requests(
     journal_link: Callable[[str], Optional[str]] = lookup_journal_link,
     register_tracking: Callable = _default_register_tracking,
     trip_country_lookup: Callable[[str, str], Optional[str]] = lookup_trip_country,
+    photo_post_live: Callable[[str], Optional[datetime]] = day_reel_schedule.photo_post_live_at,
+    cadence: Callable = day_reel_schedule.default_cadence,
+    cpu_renderer: Callable = None,
     place_check: Callable[[Path, str], Tuple[str, str]] = None,
 ) -> list:
     """Handle every request in the folder once. Returns one :class:`Outcome`
@@ -1501,8 +1595,12 @@ def process_requests(
     reel's journal day link, or None or ``JournalLinkMissingError`` (saying why) to hold it.
     ``trip_country_lookup`` gives the trip's country for a request that names
     none (a Drive request); any failure there is logged and the card has no flag.
-    ``place_check(source, place)`` gives the place to burn and a note
-    (:func:`checked_place`)."""
+    ``photo_post_live(link)`` is when the day's photo post went live (None, or
+    ``PhotoPostUnknownError`` saying why, holds the reel); ``cadence()`` is the brand
+    cadence its slot comes from. While ``gpu_lock`` is busy (a backlog render) the
+    reel renders through ``cpu_renderer`` instead of waiting. ``place_check(source,
+    place)`` gives the place to burn and a note (:func:`checked_place`)."""
+    cpu_renderer = cpu_renderer or render_on_cpu
     place_check = place_check or checked_place
     state_dir = Path(state_dir)
     outcomes = []
@@ -1550,6 +1648,10 @@ def process_requests(
         except ValueError as exc:
             outcomes.append(_refuse(ledger, request, f"not queued: {exc}"))
             continue
+        slot, why = _reel_slot(request, link, now_utc, photo_post_live, cadence)
+        if slot is None:
+            outcomes.append(_hold_for_photo_post(state_dir, request, now_utc, why))
+            continue
         country = request.country
         if country is None:
             country = _trip_country_or_none(trip_country_lookup, request, link)
@@ -1563,19 +1665,47 @@ def process_requests(
             link=link,
             register_tracking=register_tracking,
             country=country,
+            scheduled_at_utc=slot,
             place_check=place_check,
         )
         try:
             with gpu_lock():
                 outcome = _process_one(drive, request, renderer=renderer, **common)
         except GpuLockBusyError as exc:
-            outcome = Outcome(name, "held", f"shared GPU lock busy: {exc}")
-        held = _held_path(state_dir, name)
-        if ledger.exists() and held.exists():
-            held.unlink()
-            _resolve_link_hold_incident(name)
+            # R19: a day reel never waits behind a backlog render's GPU lock, and the
+            # render keeps the card: this reel's privacy pass runs on the CPU instead.
+            logger.info("day reel %s: GPU lock busy (%s); rendering on the CPU", name, exc)
+            outcome = _process_one(
+                drive, request, renderer=cpu_renderer, route="rendered on the CPU", **common
+            )
+        for kind in (LINK_HOLD_KIND, PHOTO_HOLD_KIND):
+            held = _held_path(state_dir, name, kind)
+            if ledger.exists() and held.exists():
+                held.unlink()
+                _resolve_link_hold_incident(name, kind)
         outcomes.append(outcome)
     return outcomes
+
+
+def _reel_slot(
+    request: DayReelRequest, link: str, now_utc: str, photo_post_live: Callable, cadence: Callable
+) -> Tuple[Optional[str], str]:
+    """``(slot UTC ISO, "")`` for the reel, or ``(None, why)`` to hold it: about three
+    hours after its photo post went live, at a brand slot, never "now" (R11, R2)."""
+    try:
+        live = photo_post_live(link)
+    except day_reel_schedule.PhotoPostUnknownError as exc:
+        return None, str(exc)
+    if live is None:
+        return None, f"no published photo post links {link} yet"
+    requested = datetime.fromisoformat(request.at) if request.at else None
+    try:
+        slot = day_reel_schedule.reel_slot(
+            live, datetime.fromisoformat(now_utc), cadence(), requested
+        )
+    except Exception as exc:  # noqa: BLE001 -- an unreadable cadence holds, never posts "now"
+        return None, f"no calendar slot for the reel: {exc}"
+    return slot.isoformat(), ""
 
 
 def _trip_country_or_none(lookup: Callable, request: DayReelRequest, link: str) -> Optional[str]:
@@ -1608,10 +1738,13 @@ def _process_one(
     link: str,
     register_tracking: Callable = _default_register_tracking,
     country: Optional[str] = None,
+    scheduled_at_utc: str,
     place_check: Optional[Callable[[Path, str], Tuple[str, str]]] = None,
+    route: str = "",
 ) -> Outcome:
-    """One reel: download, place check, privacy render, queue."""
-    notes = []
+    """One reel: download, place check, privacy render, queue at ``scheduled_at_utc``
+    (its calendar slot: there is no "now" default)."""
+    notes = [route] if route else []
     if work.exists():
         shutil.rmtree(work)
     incoming = work / "incoming"
@@ -1634,6 +1767,8 @@ def _process_one(
             if country is not None:
                 shown["country"] = country
             evidence = renderer(source, output, mask, **shown)
+        except CpuRouteError as exc:  # the CPU route itself did not run: retried next hour
+            return Outcome(request.name, "held", str(exc))
         except Exception as exc:  # any failed privacy pass refuses; nothing is queued
             return _refuse(ledger, request, f"privacy render failed: {exc}")
     finally:
@@ -1660,7 +1795,7 @@ def _process_one(
         tags=youtube_tags(request.caption),
         recording_date=request.recording_date,
         platforms=platforms,
-        scheduled_at_utc=request.at or now_utc,
+        scheduled_at_utc=scheduled_at_utc,
         project_name=f"day-reel-{request.video_file_id}",
         caption=request.caption,
         first_comment=journal_first_comment(platforms, link),
@@ -1692,7 +1827,10 @@ def _process_one(
         note = f"{note}; {tracking_note}" if note else tracking_note
     record = {"name": request.name, "state": "enqueued", "sidecar": str(sidecar_path)}
     record.update(video_file_id=request.video_file_id, delivery_ids=list(delivery_ids))
-    record.update(platforms=list(platforms))
+    record.update(platforms=list(platforms), scheduled_at=scheduled_at_utc)
     _write_json(ledger, record)
-    reason = f"{len(delivery_ids)} new, {present} already queued ({', '.join(platforms)})"
+    reason = (
+        f"{len(delivery_ids)} new, {present} already queued ({', '.join(platforms)}) "
+        f"for {scheduled_at_utc}"
+    )
     return Outcome(request.name, "enqueued", reason + (f"; {note}" if note else ""), delivery_ids)

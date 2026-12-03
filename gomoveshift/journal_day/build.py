@@ -5,7 +5,8 @@
 ``<out>/captions.json``      Facebook caption + first comment, Instagram caption
 ``<out>/review.html``        every photo, its scores, what was kept and why
 ``<out>/run.json``           the same as data, the checks, and the AI cost
-``<out>/day-reel-request.json``  only with a reel video id (always FB + IG + YouTube)
+``<out>/day-reel-request.json``  only with a reel video id (always FB + IG + YouTube;
+                                 it posts ~3 h after the photo post, at a slot)
 
 With a used-media ledger, photos already used anywhere are left out. The day's
 picks are recorded in it (``journal:<trip>/day-N``) only once ``--apply`` has
@@ -476,7 +477,8 @@ def run(
             when = recording_date or (dates[0].strftime("%Y-%m-%d") if dates else "")
             from ..publishing.day_reels import reel_caption
 
-            # No platforms: every reel goes to all three (R10).
+            # No "at" and no platforms: day-reels books it about 3 h after the day's
+            # photo post went live, at a calendar slot, on all three (R11, R2, R10).
             # Over Instagram's limit the body is cut, never the bio line (R15).
             reel = {
                 "schema": REEL_SCHEMA,

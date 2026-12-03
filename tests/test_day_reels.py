@@ -6,7 +6,10 @@ import base64
 import json
 import shutil
 import subprocess
+from datetime import datetime, time, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -22,6 +25,18 @@ CAPTION = "Up on Peakeen Ridge, Sheep's Head. #Ireland #CountyCork #WestCork #Sh
 #: What every platform gets: the caption with the bio line (R15).
 POSTED = CAPTION + "\n\n" + day_reels.BIO_LINE
 VIDEO_ID = "1-XmsePdmWUzVZ5EVTXZbzet"
+#: The day's photo post went live at 18:30 UTC; the reel may post from 21:30.
+PHOTO_LIVE = datetime(2026, 11, 25, 18, 30, tzinfo=timezone.utc)
+#: A brand cadence in a zone other than New York: nothing assumes one.
+CADENCE = SimpleNamespace(
+    regions={
+        "a": SimpleNamespace(shorts_times=(time(8, 0), time(12, 0))),
+        "b": SimpleNamespace(shorts_times=(time(12, 0), time(18, 0))),
+    },
+    tz=ZoneInfo("Europe/Dublin"),
+)
+#: 23:00 UTC is past 21:30 and the 18:00 slot, so the next slot is 08:00 Dublin.
+NEXT_SLOT = "2026-11-26T08:00:00+00:00"
 
 
 def _request(**over):
@@ -103,6 +118,7 @@ def _run(
     journal_link=lambda recording_date: DAY_10,
     now_utc="2026-11-25T23:00:00+00:00",
     trip_country=lambda journal_url, recording_date: None,
+    photo_post_live=lambda link: PHOTO_LIVE,
     place_check=lambda source, place: (place, ""),
     gpu_lock=day_reels.no_gpu_lock,
     **extra,
@@ -120,6 +136,8 @@ def _run(
         gpu_lock=gpu_lock,
         journal_link=journal_link,
         trip_country_lookup=trip_country,
+        photo_post_live=photo_post_live,
+        cadence=lambda: CADENCE,
         place_check=place_check,
         **extra,
     )
@@ -185,7 +203,7 @@ def test_verified_render_enqueues_blurred_reel_with_exact_caption(tmp_path):
     rows = _rows(tmp_path)
     assert [r[0] for r in rows] == ["facebook", "instagram", "youtube"]
     assert {r[1] for r in rows} == {f"day-reel-{VIDEO_ID}"}
-    assert rows[0][2].startswith("2026-11-25T23:00:00")
+    assert rows[0][2] == NEXT_SLOT, "a calendar slot after the photo post, never 'now'"
 
     sidecar = json.loads(Path(rows[0][3]).read_text())
     record = sidecar["shorts"][0]
@@ -261,27 +279,36 @@ def test_dry_run_reads_requests_but_downloads_and_writes_nothing(tmp_path):
     assert not (tmp_path / "state").exists()
 
 
-def test_busy_gpu_leaves_the_request_pending(tmp_path):
-    def busy():
-        raise day_reels.GpuLockBusyError("held by night render")
+def _busy():
+    raise day_reels.GpuLockBusyError("held by the backlog render")
+
+
+def test_a_busy_gpu_renders_the_reel_on_the_cpu_instead_of_waiting(tmp_path):
+    gpu, cpu = [], []
+    drive = FakeDrive({"day10.json": _request()})
+    outcomes, _ = _run(
+        tmp_path,
+        drive,
+        renderer=_renderer(gpu),
+        gpu_lock=_busy,
+        cpu_renderer=_renderer(cpu),
+    )
+    assert [o.state for o in outcomes] == ["enqueued"], outcomes[0].reason
+    assert "rendered on the CPU" in outcomes[0].reason
+    assert gpu == [] and len(cpu) == 1, "the backlog render keeps the GPU"
+    assert [r[0] for r in _rows(tmp_path)] == ["facebook", "instagram", "youtube"]
+
+
+def test_a_cpu_route_that_cannot_run_holds_the_reel_for_the_next_run(tmp_path):
+    def broken(source, output, mask, **shown):
+        raise day_reels.CpuRouteError("GPU busy and the CPU render did not finish")
 
     drive = FakeDrive({"day10.json": _request()})
-    outcomes = day_reels.process_requests(
-        drive,
-        state_dir=tmp_path / "state",
-        storage_path=tmp_path / "queue",
-        apply=True,
-        now_utc="2026-11-25T23:00:00+00:00",
-        privacy_reporter=_verified(),
-        renderer=_renderer([]),
-        location_check=lambda path: True,
-        gpu_lock=busy,
-        journal_link=lambda recording_date: DAY_10,
-        trip_country_lookup=lambda journal_url, recording_date: None,
-    )
-    assert [o.state for o in outcomes] == ["held"]
-    assert "GPU" in outcomes[0].reason
-    assert drive.downloads == []
+    outcomes, _ = _run(tmp_path, drive, gpu_lock=_busy, cpu_renderer=broken)
+    assert [o.state for o in outcomes] == ["held"] and "CPU" in outcomes[0].reason
+    assert _rows(tmp_path) == []
+    again, calls = _run(tmp_path, drive)
+    assert [o.state for o in again] == ["enqueued"] and len(calls) == 1
 
 
 # --- rclone reader -----------------------------------------------------------
@@ -778,6 +805,8 @@ def test_a_tracking_failure_never_undoes_a_queued_reel(tmp_path):
         journal_link=lambda recording_date: DAY_10,
         register_tracking=broken,
         trip_country_lookup=lambda journal_url, recording_date: None,
+        photo_post_live=lambda link: PHOTO_LIVE,
+        cadence=lambda: CADENCE,
         place_check=lambda source, place: (place, ""),
     )
     assert [o.state for o in outcomes] == ["enqueued"]

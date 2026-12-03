@@ -442,7 +442,7 @@ def test_dry_run_without_ai_writes_a_ready_day(day, tmp_path):
     assert "Full story at the link in our bio." in ig and ig.endswith("#SheepsHead")
     assert caps["facebook"]["first_comment"].endswith("/journeys/ireland-2026-11/#day-12")
     reel = json.loads((out / "day-reel-request.json").read_text())
-    # No platforms: every reel goes to all three (R10).
+    # No platforms (always all three) and no time: day-reels books it after the photo post.
     assert "platforms" not in reel and "at" not in reel
     assert reel["recording_date"] == "2025-09-20" and reel["caption"] == ig
     record = json.loads((out / "run.json").read_text())
