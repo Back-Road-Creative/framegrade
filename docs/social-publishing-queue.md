@@ -993,10 +993,15 @@ The console's Publishing tab has a matching "Enqueue a standalone asset" form
 `gomoveshift day-reels --apply` (`publishing/day_reels.py`) queues an owner's phone reel for
 Facebook, Instagram and YouTube. The hourly dispatch cron runs it just before `dispatch-queue --apply`.
 The request is a JSON file in one private Drive folder: `{"schema": "gms.day_reel_request/v1",
-"video_file_id": "<Drive id>", "caption": "<verbatim on both platforms>", "recording_date":
-"YYYY-MM-DD", "platforms": ["facebook", "instagram"]}`, plus an optional `"at"` with a UTC offset
-(default: due now), an optional `"title_card"`, an optional `"place"`, an optional
-`"country"` and an optional `"quote"`. Unknown fields or bad values refuse it.
+"video_file_id": "<Drive id>", "caption": "<verbatim on every platform>", "recording_date":
+"YYYY-MM-DD"}`, plus an optional `"at"` with a UTC offset (default: due now), an optional `"journal_url"` (must end in `#day-N`), an optional
+`"title_card"`, an optional `"place"`, an optional `"country"` and an optional `"quote"`.
+A `"platforms"` list is no longer needed and is ignored if present (every reel goes to all
+three). Unknown fields or bad values refuse it.
+
+**Caption (R15).** Every reel caption carries `Full story at the link in our bio.` (appended when
+missing). Over Instagram's 2200 characters the words before that line are cut, at a word with an
+ellipsis; the line and anything after it (the hashtags) are kept whole.
 
 **Two inboxes, same rules.** Requests come from the Drive folder (when signed in) and from a
 local inbox, `<gms_data_home>/day_reels/inbox/`, read first. `journal-day --apply --reel-video
@@ -1005,20 +1010,25 @@ request written atomically, and a second drop for the same reel is refused), so 
 on this machine posts without Drive and without hand scheduling. Local request names carry a
 `local:` prefix in the ledger and outcome lines.
 
-**Title card.** Every day reel opens with a 3 s card: the country's flag and `Day N` (from the
-journal link), burned with the site name. `"country"` (one line, at most 60 characters) picks the
+**Title card (R26, R4).** Every day reel opens with a 3 s card: the country's flag and `Day N` (from the
+journal link), burned with the site name. It can't be turned off, and a link with no `#day-N`
+is refused. `"country"` (one line, at most 60 characters) picks the
 flag: `"Ireland"` draws three bands of the Irish flag, any other country draws none and the title
 sits alone. A request with no `"country"` (a Drive request) takes its trip's `country` from
 `/journal-trips.json`: the trip its journal link names, else the one whose posting window covers
-the recording date. Only when no country is found, including a failed lookup (logged; the render
-goes on), does it keep the Irish flag, so current Ireland reels look the same.
+the recording date. When no country is found, including a failed lookup (logged; the render
+goes on), the card has no flag, never another country's.
 `journal-day --apply --reel-video` writes the journey's country. `"title_card": "Day 15
-Recap"` changes the words (one line, at most 40 characters); `false` turns it off.
+Recap"` changes the words (one line, at most 40 characters); they must name the link's day, or
+the request is refused.
 
-**Place line.** `"place": "County Donegal"` burns that place for the whole reel, one line
-above the site name and sharing its right edge (one line, at most 40 characters; a long name is
-drawn smaller to fit), and records it in the render evidence.
-It must name what the clip shows; no request place, no line.
+**Place line (R6).** The place is burned for the whole reel, one line above the site name and
+sharing its right edge (one line, at most 40 characters; a long name is drawn smaller to fit),
+and recorded in the render evidence. It is checked against the clip's own GPS (its location
+tag, read before the blur strips it) by the Shorts' rule (`settlement_trace_problem`, #730/#733):
+a named town stands only within 0.5 km of the fix, the clip's own county stands, a bare country
+never does. Anything else, or no `"place"` at all, burns the clip's county (reverse geocoded);
+with no GPS or no county found, no line. Any change is named on the outcome line.
 
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
 most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),

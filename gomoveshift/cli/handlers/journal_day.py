@@ -263,7 +263,7 @@ def _hand_over_reel(build, args, out) -> int:
             local_inbox_dir(),
             Path(args.reel_video),
             reel_id=f"{args.trip}-day{args.day}",
-            caption=caps["instagram"]["caption"][: day_reels.MAX_CAPTION_CHARS],
+            caption=day_reels.reel_caption(caps["instagram"]["caption"]),
             recording_date=when,
             journal_url=build.journal_url(args.trip, args.day),
             title_card=args.reel_title,

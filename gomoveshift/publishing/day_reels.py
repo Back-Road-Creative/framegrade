@@ -23,6 +23,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, Iterator, Mapping, Optional, Tuple
 
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
@@ -41,6 +42,7 @@ from .queue import open_queue_db
 logger = logging.getLogger(__name__)
 
 REQUEST_SCHEMA = "gms.day_reel_request/v1"
+#: Every day reel goes to all three (owner, R10/R16); a request names no platforms.
 PLATFORMS = ("facebook", "instagram", "youtube")
 #: Every day reel also goes to YouTube as a Short, whether or not the request
 #: lists it (owner, 2026-11-25). A reel YouTube would not treat as a Short
@@ -61,12 +63,16 @@ MAX_YOUTUBE_TAG_CHARS = 450
 RENDER_NAME = "short_01.mp4"
 #: Instagram's caption limit; Facebook's is far larger.
 MAX_CAPTION_CHARS = 2200
+#: Every day reel's caption carries this line (owner, R15): Instagram links in
+#: captions are not clickable, so the journal day is reached from the bio.
+BIO_LINE = "Full story at the link in our bio."
 REMOTE = "gmsdayreels"
 _FIELDS = {
     "schema",
     "video_file_id",
     "caption",
     "recording_date",
+    # Accepted and ignored: every reel goes to Facebook, Instagram and YouTube (R10).
     "platforms",
     "at",
     "journal_url",
@@ -103,16 +109,16 @@ class DayReelRequest:
     video_file_id: str
     caption: str
     recording_date: str
-    platforms: Tuple[str, ...]
     at: Optional[str]
     journal_url: Optional[str] = None
-    #: The opening title card's words; None for the default ("Day N"), "" for none.
+    #: The opening title card's words; None for the default ("Day N"). The card
+    #: is never off, and its words always name the day (R26).
     title_card: Optional[str] = None
-    #: The place the reel shows, burned on screen for the whole reel; "" for none.
+    #: The place the request names. What is burned is checked against the
+    #: clip's GPS first (:func:`checked_place`); with none named, the county.
     place: str = ""
     #: The journey's country: picks the title card's flag (none for a country
-    #: with no flag here). None (a request from before this field) keeps the
-    #: Irish flag those requests were made with.
+    #: with no flag here, or no country at all: never another country's, R4).
     country: Optional[str] = None
     #: A short line of words faded in after the title card; "" for none.
     quote: str = ""
@@ -153,6 +159,10 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         raise ValueError(f"{name}: caption is required")
     if len(caption) > MAX_CAPTION_CHARS:
         raise ValueError(f"{name}: caption is over {MAX_CAPTION_CHARS} characters")
+    try:
+        caption = reel_caption(caption)
+    except ValueError as exc:
+        raise ValueError(f"{name}: {exc}") from None
 
     recording_date = doc.get("recording_date")
     try:
@@ -161,15 +171,6 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         date.fromisoformat(recording_date)
     except ValueError:
         raise ValueError(f"{name}: recording_date must be YYYY-MM-DD") from None
-
-    platforms = doc.get("platforms")
-    if (
-        not isinstance(platforms, list)
-        or not platforms
-        or len(set(platforms)) != len(platforms)
-        or not set(platforms) <= set(PLATFORMS)
-    ):
-        raise ValueError(f"{name}: platforms must be a non-empty subset of {list(PLATFORMS)}")
 
     at = doc.get("at")
     if at is not None:
@@ -186,6 +187,8 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         not isinstance(journal_url, str) or not _JOURNAL_URL.fullmatch(journal_url)
     ):
         raise ValueError(f"{name}: journal_url must be an https://gomoveshift.com/ page")
+    if journal_url is not None and not _DAY_ANCHOR.search(journal_url):
+        raise ValueError(f"{name}: journal_url must name its day (end in #day-N)")
 
     place = doc.get("place")
     if place is not None and (
@@ -216,9 +219,7 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         except ValueError as exc:
             raise ValueError(f"{name}: {exc}") from None
     title_card = doc.get("title_card")
-    if title_card is False:
-        title_card = ""
-    elif title_card is not None and (
+    if title_card is not None and (
         not isinstance(title_card, str)
         or not title_card.strip()
         or len(title_card) > MAX_TITLE_CARD_CHARS
@@ -226,7 +227,7 @@ def parse_request(name: str, text: str) -> DayReelRequest:
     ):
         raise ValueError(
             f"{name}: title_card must be one line of at most {MAX_TITLE_CARD_CHARS} "
-            "characters, or false for none"
+            "characters naming the day; every day reel opens with its Day N card"
         )
 
     return DayReelRequest(
@@ -234,14 +235,36 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         video_file_id=video_file_id,
         caption=caption,
         recording_date=recording_date,
-        platforms=tuple(platforms),
         at=at,
         journal_url=journal_url,
-        title_card=title_card.strip() if title_card else title_card,
+        title_card=title_card.strip() if title_card else None,
         place=place.strip() if place else "",
         country=country.strip() if country else None,
         quote=" ".join(quote.split()) if quote else "",
     )
+
+
+def reel_caption(caption: str) -> str:
+    """``caption`` carrying :data:`BIO_LINE` (appended when missing) within
+    :data:`MAX_CAPTION_CHARS`. Over the limit, the words BEFORE the bio line are
+    cut (at a word, with an ellipsis); the bio line and anything after it (the
+    hashtags) are kept whole. Raises ``ValueError`` when even those do not fit."""
+    text = caption.strip()
+    at = text.find(BIO_LINE)
+    if at < 0:
+        body, tail = text, BIO_LINE
+    else:
+        body, tail = text[:at].rstrip(), text[at:]
+    joined = f"{body}\n\n{tail}" if body else tail
+    if len(joined) <= MAX_CAPTION_CHARS:
+        return joined
+    room = MAX_CAPTION_CHARS - len(tail) - 3  # "\n\n" and the ellipsis
+    if room < 1:
+        raise ValueError(f"the bio line and hashtags alone are over {MAX_CAPTION_CHARS} characters")
+    cut = body[:room]
+    if " " in cut.strip():
+        cut = cut.rsplit(" ", 1)[0]
+    return f"{cut.rstrip(' ,;:-')}\u2026\n\n{tail}"
 
 
 def youtube_title(caption: str, recording_date: str) -> str:
@@ -651,7 +674,8 @@ def drop_local_request(
     quote: str = "",
 ) -> Path:
     """Put a reel and its request in the local inbox for the next ``day-reels``
-    run. The request goes to every platform (Facebook, Instagram, YouTube). The
+    run. It goes to every platform (Facebook, Instagram, YouTube) and opens
+    with its Day N card; ``title_card`` only changes the words. The
     video is copied first and the request written last, atomically, so a run
     never sees a request without its whole reel. Returns the request's path.
     Raises ``ValueError`` for a request ``parse_request`` would refuse."""
@@ -663,11 +687,10 @@ def drop_local_request(
         "video_file_id": reel_id,
         "caption": caption,
         "recording_date": recording_date,
-        "platforms": list(PLATFORMS),
         "journal_url": journal_url,
     }
     if title_card is not None:
-        doc["title_card"] = title_card or False
+        doc["title_card"] = title_card
     if country.strip():
         doc["country"] = country.strip()
     if quote.strip():
@@ -735,7 +758,7 @@ _SITE_FONT_SIZE = 0.032
 
 
 #: The opening title card: the journey's flag over the day's title, for the
-#: first seconds of every day reel unless its request says ``"title_card": false``.
+#: first seconds of every day reel. It can't be turned off (owner, R26).
 TITLE_CARD_SECONDS = 3.0
 MAX_TITLE_CARD_CHARS = 40
 _TRICOLOUR = ("0x169B62", "white", "0xFF883E")  # green, white, orange
@@ -794,12 +817,19 @@ _DAY_ANCHOR = re.compile(r"#day-([1-9][0-9]{0,2})$")
 
 
 def title_card_text(request: "DayReelRequest", link: str) -> str:
-    """The title card's words: the request's own, none when it says false, else
-    ``Day N`` from the journal day link's ``#day-N``."""
-    if request.title_card is not None:
-        return request.title_card
+    """The title card's words: ``Day N`` from the journal day link's ``#day-N``,
+    or the request's own words when they name that same day ("Day 15 Recap").
+    Raises ``ValueError`` for a link with no day, or words that don't name it:
+    every day reel opens with its Day N card (owner, R26)."""
     match = _DAY_ANCHOR.search(link or "")
-    return f"Day {match[1]}" if match else ""
+    if not match:
+        raise ValueError(f"the journal link {link!r} names no day (#day-N)")
+    day = f"Day {match[1]}"
+    if request.title_card is None:
+        return day
+    if not re.search(rf"\b{day}(?![0-9])", request.title_card, re.IGNORECASE):
+        raise ValueError(f"title_card {request.title_card!r} does not name {day}")
+    return request.title_card
 
 
 # The reel's sound when the render re-encodes it (reel_audio fix): AAC at the
@@ -809,12 +839,12 @@ REEL_AUDIO_BITRATE = "192k"
 
 def title_card_filter(title: str, country: Optional[str] = None) -> str:
     """Drawbox/drawtext filters that show the country's flag (:data:`FLAGS`;
-    none for a country not there, the tricolour for a request with no country)
+    none for a country not there or no country at all, never another country's)
     and ``title`` for :data:`TITLE_CARD_SECONDS`, centred in the upper third,
     clear of both platforms' top bars."""
     on = f"enable='lt(t,{TITLE_CARD_SECONDS:g})'"
     left = f"(iw-iw*{3 * _FLAG_BAND_W:g})/2"
-    bands = _TRICOLOUR if country is None else FLAGS.get(country.strip(), ())
+    bands = FLAGS.get(country.strip(), ()) if country else ()
     parts = [
         f"drawbox=x='{left}+iw*{i * _FLAG_BAND_W:g}':y='ih*{_FLAG_TOP:g}'"
         f":w='iw*{_FLAG_BAND_W:g}':h='iw*{2 * _FLAG_BAND_W:g}':color={colour}:t=fill:{on}"
@@ -1243,6 +1273,65 @@ def audio_note(evidence: dict) -> str:
     return f"sound {describe(unfixed)}" if unfixed else ""
 
 
+def _county_at(lat: float, lon: float) -> dict:
+    """The county and state at a fix (the render's own shared reverse geocoder)."""
+    from ..pipeline.gps_enrichment import _build_shared_geocoder
+
+    geocoder = _build_shared_geocoder()
+    if geocoder is None:
+        raise RuntimeError("no reverse geocoder available")
+    return geocoder.reverse_geocode_detailed(lat, lon) or {}
+
+
+def checked_place(
+    source: Path,
+    place: str,
+    *,
+    locate: Optional[Callable[[Path], Optional[Tuple[float, float]]]] = None,
+    county_of: Optional[Callable[[float, float], dict]] = None,
+    places_fn: Optional[Callable[[str], list]] = None,
+) -> Tuple[str, str]:
+    """``(place to burn, note)`` for a reel, from the clip's own GPS (R6), by the
+    rule the Shorts' place gate uses (``gps_enrichment.settlement_trace_problem``,
+    #730/#733): a named town stands only within ``SHORT_PLACE_KM`` of the clip's
+    fix; a county the fix is in stands; a bare country never does. Anything else,
+    or no place named, burns the clip's county. With no GPS or no county found,
+    nothing is burned. The note (``""`` when the named place stands) says what
+    changed and why; it goes on the outcome line, never silently."""
+    from ..pipeline.gopro_gps import extract_location_coords
+    from ..pipeline.gps_enrichment import settlement_trace_problem
+    from ..pipeline.validation.content_gates import _place_name_key, bare_country_problem
+
+    named = f"place {place!r}" if place else "no place named"
+    fix = (locate or extract_location_coords)(Path(source))
+    if fix is None:
+        return "", f"{named}; none shown: the clip has no GPS to check a place against"
+    lat, lon = float(fix[0]), float(fix[1])
+    try:
+        where = (county_of or _county_at)(lat, lon) or {}
+    except Exception as exc:  # noqa: BLE001 -- fail closed: no county, no line
+        logger.warning("day reel place: reverse geocode failed at %.5f,%.5f: %s", lat, lon, exc)
+        where = {}
+    county = str(where.get("county") or "").strip()
+    state = str(where.get("state") or "").strip()
+    instead = f"the clip's county {county!r} shown" if county else "none shown (no county found)"
+    if not place:
+        return county, f"{named}; {instead}"
+    if county and _place_name_key(place) == _place_name_key(county):
+        return place, ""
+    if bare_country_problem(place):
+        return county, f"{named} names only a country; {instead}"
+    if places_fn is None:
+        from ..pipeline.forward_geocode import forward_geocode_place_hits as places_fn
+    # A phone clip's location tag is one fix: the clip stood there for its length.
+    points = [{"time": 0.0, "lat": lat, "lon": lon}, {"time": 1.0, "lat": lat, "lon": lon}]
+    dom = SimpleNamespace(name=place, county=county, state=state)
+    problem = settlement_trace_problem(dom, points, places_fn, rank="day reel")
+    if problem is None:
+        return place, ""
+    return county, f"{named} not at the clip ({problem}); {instead}"
+
+
 def _default_location_check(path: Path) -> bool:
     from ..pipeline.photos.night_private_video import _location_metadata_absent
 
@@ -1404,14 +1493,17 @@ def process_requests(
     journal_link: Callable[[str], Optional[str]] = lookup_journal_link,
     register_tracking: Callable = _default_register_tracking,
     trip_country_lookup: Callable[[str, str], Optional[str]] = lookup_trip_country,
+    place_check: Callable[[Path, str], Tuple[str, str]] = None,
 ) -> list:
     """Handle every request in the folder once. Returns one :class:`Outcome`
     per request. A dry run (``apply=False``) reads and validates requests
     only: no download, no render, no file written. ``journal_link`` returns the
     reel's journal day link, or None or ``JournalLinkMissingError`` (saying why) to hold it.
     ``trip_country_lookup`` gives the trip's country for a request that names
-    none (a Drive request); any failure there is logged and the request keeps
-    the legacy title card."""
+    none (a Drive request); any failure there is logged and the card has no flag.
+    ``place_check(source, place)`` gives the place to burn and a note
+    (:func:`checked_place`)."""
+    place_check = place_check or checked_place
     state_dir = Path(state_dir)
     outcomes = []
     privacy: Optional[dict] = None
@@ -1432,7 +1524,7 @@ def process_requests(
             continue
         if not apply:
             outcomes.append(
-                Outcome(name, "would-process", f"{request.video_file_id} -> {request.platforms}")
+                Outcome(name, "would-process", f"{request.video_file_id} -> {list(PLATFORMS)}")
             )
             continue
 
@@ -1453,25 +1545,29 @@ def process_requests(
         if not link:
             outcomes.append(_hold_for_link(state_dir, request, now_utc, why))
             continue
+        try:
+            title_card_text(request, link)
+        except ValueError as exc:
+            outcomes.append(_refuse(ledger, request, f"not queued: {exc}"))
+            continue
         country = request.country
         if country is None:
             country = _trip_country_or_none(trip_country_lookup, request, link)
+        common = dict(
+            ledger=ledger,
+            work=state_dir / "reels" / _key(name),
+            storage_path=Path(storage_path),
+            now_utc=now_utc,
+            privacy=privacy,
+            location_check=location_check,
+            link=link,
+            register_tracking=register_tracking,
+            country=country,
+            place_check=place_check,
+        )
         try:
             with gpu_lock():
-                outcome = _process_one(
-                    drive,
-                    request,
-                    ledger=ledger,
-                    work=state_dir / "reels" / _key(name),
-                    storage_path=Path(storage_path),
-                    now_utc=now_utc,
-                    privacy=privacy,
-                    renderer=renderer,
-                    location_check=location_check,
-                    link=link,
-                    register_tracking=register_tracking,
-                    country=country,
-                )
+                outcome = _process_one(drive, request, renderer=renderer, **common)
         except GpuLockBusyError as exc:
             outcome = Outcome(name, "held", f"shared GPU lock busy: {exc}")
         held = _held_path(state_dir, name)
@@ -1483,8 +1579,8 @@ def process_requests(
 
 
 def _trip_country_or_none(lookup: Callable, request: DayReelRequest, link: str) -> Optional[str]:
-    """The trip's country for the title card, or None (the legacy flag): the
-    flag is cosmetic, so a failed lookup is logged and never fails the render."""
+    """The trip's country for the title card, or None (no flag): the flag is
+    cosmetic, so a failed lookup is logged and never fails the render."""
     try:
         return lookup(link, request.recording_date)
     except Exception as exc:
@@ -1512,7 +1608,10 @@ def _process_one(
     link: str,
     register_tracking: Callable = _default_register_tracking,
     country: Optional[str] = None,
+    place_check: Optional[Callable[[Path, str], Tuple[str, str]]] = None,
 ) -> Outcome:
+    """One reel: download, place check, privacy render, queue."""
+    notes = []
     if work.exists():
         shutil.rmtree(work)
     incoming = work / "incoming"
@@ -1523,10 +1622,13 @@ def _process_one(
             source = drive.download(request.video_file_id, incoming)
         except DriveReadError as exc:
             return Outcome(request.name, "held", str(exc))
+        place, place_note = (place_check or checked_place)(source, request.place)
+        if place_note:
+            notes.append(place_note)
         try:
             shown = {"title": title_card_text(request, link)}
-            if request.place:
-                shown["place"] = request.place
+            if place:
+                shown["place"] = place
             if request.quote:
                 shown["quote"] = request.quote
             if country is not None:
@@ -1546,7 +1648,9 @@ def _process_one(
     platforms, refusal = _short_platforms(request, fingerprint_media(output))
     if refusal:
         return _refuse(ledger, request, refusal)
-    note = audio_note(evidence)
+    if audio_note(evidence):
+        notes.append(audio_note(evidence))
+    note = "; ".join(notes)
     if note:
         logger.warning("day reel %s: %s", request.name, note)
     doc = build_asset_sidecar(

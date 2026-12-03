@@ -164,9 +164,10 @@ One command then does the rest, with nothing posted by hand:
    `--reel-video <file>`, `--apply` leaves the reel in the day-reels local inbox
    (`$GMS_DATA_HOME/day_reels/inbox`). The next hourly `day-reels --apply` blurs
    faces and plates, burns the site name and a 3 s `Day N` title card
-   (`--reel-title "Day 15 Recap"` changes the words), and queues it
-   for all three with the day link as the Facebook and YouTube first comment. No
-   route can queue a reel to fewer than the three.
+   (`--reel-title "Day 15 Recap"` changes the words, which must name the day;
+   the card can't be turned off), and queues it for all three with the day link
+   as the Facebook and YouTube first comment. No route can queue a reel to fewer
+   than the three.
 3. **Clips used once.** The reel's frames (one every 2 s) go into the
    used-photo ledger as `reel:<trip>/day-N`; a later reel made mostly of the same
    clips is refused.
@@ -175,5 +176,5 @@ One command then does the rest, with nothing posted by hand:
    Ireland, none for any other country. A request with no country (from Drive,
    or written before the field existed) takes its trip's `country` from the
    site's trip list (the trip its journal link names, else the one whose window
-   covers the recording date); only when no country can be found, including a
-   failed lookup, does it keep the Irish flag.
+   covers the recording date); when no country can be found, including a failed
+   lookup, the card has no flag (never another country's).

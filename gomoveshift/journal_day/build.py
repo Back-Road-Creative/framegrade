@@ -5,7 +5,7 @@
 ``<out>/captions.json``      Facebook caption + first comment, Instagram caption
 ``<out>/review.html``        every photo, its scores, what was kept and why
 ``<out>/run.json``           the same as data, the checks, and the AI cost
-``<out>/day-reel-request.json``  only with a reel video id (FB + IG + YouTube)
+``<out>/day-reel-request.json``  only with a reel video id (always FB + IG + YouTube)
 
 With a used-media ledger, photos already used anywhere are left out. The day's
 picks are recorded in it (``journal:<trip>/day-N``) only once ``--apply`` has
@@ -37,7 +37,6 @@ from . import used_media as um
 
 PUBLISH_DIM = 2048
 REEL_SCHEMA = "gms.day_reel_request/v1"
-REEL_PLATFORMS = ["facebook", "instagram", "youtube"]  # every reel, every time
 SITE = "https://gomoveshift.com"
 
 
@@ -475,12 +474,15 @@ def run(
         if reel_video_id:
             dates = sorted(p.taken for p in measured if p.taken)
             when = recording_date or (dates[0].strftime("%Y-%m-%d") if dates else "")
+            from ..publishing.day_reels import reel_caption
+
+            # No platforms: every reel goes to all three (R10).
+            # Over Instagram's limit the body is cut, never the bio line (R15).
             reel = {
                 "schema": REEL_SCHEMA,
                 "video_file_id": reel_video_id,
-                "caption": caps["instagram"]["caption"][:2200],
+                "caption": reel_caption(caps["instagram"]["caption"]),
                 "recording_date": when,
-                "platforms": REEL_PLATFORMS,
                 "journal_url": journal_url(trip, day),
             }
             (out / "day-reel-request.json").write_text(

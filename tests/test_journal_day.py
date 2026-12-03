@@ -442,10 +442,9 @@ def test_dry_run_without_ai_writes_a_ready_day(day, tmp_path):
     assert "Full story at the link in our bio." in ig and ig.endswith("#SheepsHead")
     assert caps["facebook"]["first_comment"].endswith("/journeys/ireland-2026-11/#day-12")
     reel = json.loads((out / "day-reel-request.json").read_text())
-    assert (
-        reel["platforms"] == ["facebook", "instagram", "youtube"]
-        and reel["recording_date"] == "2025-09-20"
-    )
+    # No platforms: every reel goes to all three (R10).
+    assert "platforms" not in reel and "at" not in reel
+    assert reel["recording_date"] == "2025-09-20" and reel["caption"] == ig
     record = json.loads((out / "run.json").read_text())
     assert next(p for p in record["photos"] if p["id"] == "IMG_0.jpg")["place"] == "Kilcrohane"
     assert (out / "review.html").exists()
@@ -837,7 +836,7 @@ def test_apply_hands_the_reel_to_day_reels_for_all_three(tmp_path, monkeypatch, 
     )
     assert jd._hand_over_reel(build, args, out) == 0
     doc = json.loads((inbox / "ireland-2026-11-day15.json").read_text())
-    assert doc["platforms"] == ["facebook", "instagram", "youtube"]
+    assert "platforms" not in doc
     assert doc["title_card"] == "Day 15 Recap" and doc["recording_date"] == "2026-11-30"
     assert doc["journal_url"].endswith("#day-15")
     assert (inbox / "ireland-2026-11-day15.mp4").read_bytes() == b"reel"
@@ -1387,7 +1386,7 @@ def test_the_reel_hand_over_passes_the_journeys_country(tmp_path, monkeypatch):
         trip="usa-2026-06",
         day=3,
         reel_video=video,
-        reel_title="",
+        reel_title=None,
         recording_date="2026-06-03",
         no_used_ledger=True,
     )

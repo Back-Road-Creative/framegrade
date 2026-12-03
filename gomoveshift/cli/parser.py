@@ -1762,7 +1762,8 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--reel-title",
         default=None,
-        help="The reel's opening title card (default 'Day N'); '' for none.",
+        help="The words of the reel's opening title card (default 'Day N'); they must "
+        "name the day ('Day N Recap'). Every day reel opens with its Day N card.",
     )
     p.add_argument(
         "--recording-date",
