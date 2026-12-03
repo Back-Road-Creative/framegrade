@@ -995,8 +995,8 @@ Facebook, Instagram and YouTube. The hourly dispatch cron runs it just before `d
 The request is a JSON file in one private Drive folder: `{"schema": "gms.day_reel_request/v1",
 "video_file_id": "<Drive id>", "caption": "<verbatim on both platforms>", "recording_date":
 "YYYY-MM-DD", "platforms": ["facebook", "instagram"]}`, plus an optional `"at"` with a UTC offset
-(default: due now), an optional `"title_card"`, an optional `"place"` and an optional
-`"country"`. Unknown fields or bad values refuse it.
+(default: due now), an optional `"title_card"`, an optional `"place"`, an optional
+`"country"` and an optional `"quote"`. Unknown fields or bad values refuse it.
 
 **Two inboxes, same rules.** Requests come from the Drive folder (when signed in) and from a
 local inbox, `<gms_data_home>/day_reels/inbox/`, read first. `journal-day --apply --reel-video
@@ -1019,6 +1019,14 @@ Recap"` changes the words (one line, at most 40 characters); `false` turns it of
 above the site name and sharing its right edge (one line, at most 40 characters; a long name is
 drawn smaller to fit), and records it in the render evidence.
 It must name what the clip shows; no request place, no line.
+
+**Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
+most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),
+holds and fades out 5 s later. It sits where the card's flag was, centred, in the same font and
+dark edge, smaller than the place line; a quote over 28 characters breaks into two lines near its
+middle, and each line is drawn small enough to stay within the middle 64% of the width, clear of
+the right-hand button column, the top bars and the caption band. `journal-day` does not write one;
+the request names it. The render evidence records it.
 
 **First comment.** On Facebook and YouTube the first comment is `Day N in full: <journal day
 link>` when the link names a day (`#day-N`); a link without a day anchor is posted bare.

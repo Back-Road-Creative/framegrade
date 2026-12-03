@@ -1065,6 +1065,112 @@ def test_place_filter_renders_with_ffmpeg(tmp_path, monkeypatch):
     assert out.stat().st_size > 0
 
 
+# --- the quote shown on screen ------------------------------------------------
+
+QUOTE = "Solitude is an invitation for the soul to come alive."
+
+
+def _quoted(tmp_path, **over):
+    seen = []
+
+    def render(source, output, mask, title="", **kw):
+        seen.append(kw.get("quote", ""))
+        output.write_bytes(b"blurred reel")
+        return {"masked_frames": 12}
+
+    _run(tmp_path, FakeDrive({"day10.json": _request(**over)}), renderer=render)
+    return seen
+
+
+def test_a_request_can_name_a_quote_for_its_reel(tmp_path):
+    assert _quoted(tmp_path / "a", quote=QUOTE) == [QUOTE]
+    assert _quoted(tmp_path / "b") == [""], "no quote unless the request names one"
+
+
+@pytest.mark.parametrize("bad", ["", "  ", "x" * 91, "two\nlines", 3, True, False])
+def test_a_bad_quote_is_refused(bad):
+    with pytest.raises(ValueError, match="quote"):
+        day_reels.parse_request("r.json", _request(quote=bad))
+
+
+def test_a_long_quote_breaks_into_two_lines_near_its_middle():
+    assert day_reels.quote_lines(QUOTE) == (
+        "Solitude is an invitation",
+        "for the soul to come alive.",
+    )
+    assert day_reels.quote_lines("Go west.") == ("Go west.",)
+
+
+def test_quote_filter_fades_in_after_the_title_card_in_the_space_it_leaves():
+    vf = day_reels.quote_filter(QUOTE, after=day_reels.TITLE_CARD_SECONDS)
+    lines = vf.split(",drawtext=")
+    assert len(lines) == 2, "one drawtext per line"
+    start = day_reels.TITLE_CARD_SECONDS + day_reels.QUOTE_GAP_SECONDS
+    end = start + day_reels.QUOTE_SECONDS
+    for line in lines:
+        assert f"enable='between(t,{start:g},{end:g})'" in line
+        assert "alpha='" in line, "fades in and out"
+        assert ":x='(w-text_w)/2'" in line, "centred, clear of both side margins"
+    # Top line where the title card's flag sat: below every platform's top bar.
+    assert f":y='h*{day_reels._FLAG_TOP:g}'" in lines[0]
+    size = day_reels.quote_font_size(QUOTE)
+    widest = max(len(line) for line in day_reels.quote_lines(QUOTE))
+    assert size <= day_reels._PLACE_FONT_SIZE, "no bigger than the place line"
+    assert widest * size * day_reels._PLACE_EM_WIDTH <= day_reels._QUOTE_MAX_WIDTH
+    assert day_reels._QUOTE_MAX_WIDTH <= 1 - 2 * day_reels._SITE_RIGHT_MARGIN
+
+
+def test_with_no_title_card_the_quote_opens_the_reel():
+    vf = day_reels.quote_filter(QUOTE, after=0)
+    assert f"between(t,{day_reels.QUOTE_GAP_SECONDS:g}," in vf
+
+
+def test_site_text_filter_adds_the_quote_only_when_asked():
+    vf = day_reels.site_text_filter("Day 18 Recap", place="Dooey Beach, Donegal", quote=QUOTE)
+    assert "Solitude is an invitation" in vf and "for the soul to come alive." in vf
+    assert vf.endswith(day_reels.site_text_filter()), "the site still runs the whole reel"
+    assert "Solitude" not in day_reels.site_text_filter("Day 18 Recap", place="Dooey Beach")
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+def test_quote_filter_renders_with_ffmpeg(tmp_path, monkeypatch):
+    monkeypatch.setattr(subprocess, "run", _REAL_RUN)
+    src, out = tmp_path / "in.mp4", tmp_path / "out.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=gray:s=360x640:d=10",
+            "-pix_fmt",
+            "yuv420p",
+            str(src),
+        ],
+        check=True,
+    )
+    day_reels.burn_site_text(src, out, "Day 18 Recap", place="Dooey Beach", quote=QUOTE)
+    assert out.stat().st_size > 0
+
+
+def test_drop_local_request_carries_the_quote(tmp_path):
+    reel = tmp_path / "reel.mp4"
+    reel.write_bytes(b"reel")
+    request = day_reels.drop_local_request(
+        tmp_path / "inbox",
+        reel,
+        reel_id="day18-reel",
+        caption=CAPTION,
+        recording_date="2026-12-03",
+        journal_url="https://gomoveshift.com/journeys/ireland-2026-11/#day-18",
+        quote=QUOTE,
+    )
+    assert json.loads(request.read_text())["quote"] == QUOTE
+
+
 # --- reels left on this machine -----------------------------------------------
 
 
