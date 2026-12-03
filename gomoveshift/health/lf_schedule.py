@@ -23,7 +23,6 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Tuple
 
-from ..pipeline.drive_phases import lf_schedule_guard as guard
 from .store import new_incident, safe_name
 
 logger = logging.getLogger(__name__)
@@ -79,6 +78,9 @@ def slot_rows(
 
     A YouTube read that fails raises, so the caller reports the rule as not evaluated and
     no open row is closed on a guess."""
+    # Lazy: ``drive_phases`` imports most of the pipeline, which imports ``health``.
+    from ..pipeline.drive_phases import lf_schedule_guard as guard  # noqa: PLC0415
+
     now = _aware(now)
     rows: List[Dict[str, Any]] = []
     healed: List[str] = []

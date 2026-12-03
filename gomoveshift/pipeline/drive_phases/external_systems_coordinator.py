@@ -351,7 +351,7 @@ def _upload_superlong_parts_to_youtube(
             record_out = _verify_lf_schedule(
                 yt,
                 record_out,
-                now=_utc_now(),
+                now=datetime.now(EST),
                 resolve=lambda now, title=record.get("title") or "": (
                     ledger.reload(),
                     next_free_superlong_slot(

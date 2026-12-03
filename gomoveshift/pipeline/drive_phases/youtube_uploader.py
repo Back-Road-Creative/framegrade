@@ -645,7 +645,7 @@ class YouTubeUploader:
     def _session_result(self, request: Any) -> Optional[dict]:
         """YouTube's finished-upload response for ``request``'s resumable session, asked on a
         fresh connection (the timed-out chunk's is shut down), or ``None`` when the session
-        does not hold the whole file or does not say within ``SESSION_STATUS_WAIT_SEC``.
+        does not hold the whole file or does not say within ``SESSION_STATUS_WAIT_SEC`` (asked every ``SESSION_STATUS_POLL_SEC``).
 
         The resumable protocol's status query: an empty ``PUT`` with ``Content-Range:
         bytes */<size>``. 200/201 carry the video resource; 308 with a ``Range`` short of the
@@ -656,14 +656,17 @@ class YouTubeUploader:
         size = (
             media.size() if media is not None and callable(getattr(media, "size", None)) else None
         )
-        if not uri or not size or self._credentials is None:
+        if not isinstance(uri, str) or not isinstance(size, int) or size <= 0:
+            return None
+        if self._credentials is None:
             return None
         from google.auth.transport.requests import AuthorizedSession
 
         session = AuthorizedSession(self._credentials)
         headers = {"Content-Range": f"bytes */{size}", "Content-Length": "0"}
-        deadline = time.monotonic() + SESSION_STATUS_WAIT_SEC
-        while True:
+        for attempt in range(max(1, SESSION_STATUS_WAIT_SEC // SESSION_STATUS_POLL_SEC)):
+            if attempt:
+                time.sleep(SESSION_STATUS_POLL_SEC)
             try:
                 resp = session.put(uri, headers=headers, timeout=60)
                 code = resp.status_code
@@ -685,9 +688,7 @@ class YouTubeUploader:
                 logger.warning("YouTube upload session status HTTP %s — asking again", code)
             except Exception as exc:  # noqa: BLE001 -- unknown is asked again until the deadline
                 logger.warning("YouTube upload session status not read (%s) — asking again", exc)
-            if time.monotonic() >= deadline:
-                return None
-            time.sleep(SESSION_STATUS_POLL_SEC)
+        return None
 
     @staticmethod
     def _next_chunk_with_timeout(request: Any) -> tuple:
