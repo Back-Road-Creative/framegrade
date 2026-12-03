@@ -5,6 +5,15 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.208] - 2026-12-03
+
+### Fixed
+
+- A large 4K reel's Facebook upload no longer times out on slow sends and starts again from byte 0. Each 16 KB block now gets a minute to go out instead of the 10 s connect bound ("The write operation timed out": one reel took 109 hourly drains, and the Day 17 reel failed three on 2026-12-02). When a send still breaks off, the upload reads how many bytes Facebook holds and carries on from there, up to five times, as long as each try gains bytes. An unreadable or impossible byte count fails the upload as before. (#758)
+- A Facebook reel that still reads "processing" right after finish is read again, up to six times 20 s apart, before it is left to the next hourly drain. Seven reels between 2026-11-27 and 2026-12-02 read "processing" once and so waited an hour to be marked published, with their first comment held back as long. A failed or missing reel is not read again.
+- `health heal --recipe <resume.json>` now resumes from the recipe it names. A drive first registered from another stage root kept that old path, so Galley Head's resume ran the `~/.cache` recipe without the `--shorts-target 7` the C: recipe carried (2026-12-02). The row keeps its attempt history.
+- A drive no longer deletes a day's master (`day_<date>_master.mp4`) when the day finishes. The master is the only source for re-cut Shorts (a new Shorts count, a corrected place label) until every output is published; Galley Head's 74 GB master was deleted right after its day finished, so its 14-Short re-run needed a multi-hour re-encode. The master now goes only when the whole stage folder is released after the upload receipt and the social queue show everything published. `--keep-masters` is still accepted for saved recipes and changes nothing. A test fails if any code deletes a day master again.
+
 ## [0.3.207] - 2026-12-02
 
 ### Added
@@ -2309,7 +2318,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.207...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.208...HEAD
+[0.3.208]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.207...v0.3.208
 [0.3.207]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.206...v0.3.207
 [0.3.206]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.205...v0.3.206
 [0.3.205]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.204...v0.3.205

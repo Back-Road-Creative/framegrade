@@ -1,3 +1,0 @@
-### Fixed
-
-- A drive no longer deletes a day's master (`day_<date>_master.mp4`) when the day finishes. The master is the only source for re-cut Shorts (a new Shorts count, a corrected place label) until every output is published; Galley Head's 74 GB master was deleted right after its day finished, so its 14-Short re-run needed a multi-hour re-encode. The master now goes only when the whole stage folder is released after the upload receipt and the social queue show everything published. `--keep-masters` is still accepted for saved recipes and changes nothing. A test fails if any code deletes a day master again.
