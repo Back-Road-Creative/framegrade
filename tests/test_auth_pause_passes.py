@@ -383,6 +383,10 @@ _NO_TOKEN_CATCH = {
     "publishing/day_reels.py:_trip_country_or_none": (
         "the site's own public trip list, for the title card's flag; no platform token"
     ),
+    "publishing/day_reels.py:checked_place": (
+        "the reverse geocoder, for the county a reel's place is checked against; no platform "
+        "token (a failed lookup burns no place)"
+    ),
     "publishing/dispatch.py:drain_queue": (
         "local privacy-attestation and place-label reads; every handler is wrapped in "
         "_pause_on_auth"
