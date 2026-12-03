@@ -256,3 +256,27 @@ class TestDriveScheduleAnchorsToUploadedLfs:
         schedule = self._run(tmp_path, start_date=None, youtube_uploads=uploads)
         assert schedule.lf_slots[0].date == "2026-06-21"
         assert len(calls) == 1
+
+
+# The cadence is set in New York time, so a Sunday slot stays 2 PM New York across
+# both countries' clock changes. In the weeks when US and Irish clocks are out of
+# step (2027-03-14, 2027-03-21 and 2027-10-31) it lands at 6 PM Dublin, not 7 PM.
+@pytest.mark.parametrize(
+    "after, utc_hour, dublin_hour",
+    [
+        (datetime(2027, 3, 2, 9, 0, tzinfo=EST), 19, 19),  # 03-07: both on winter time
+        (datetime(2027, 3, 9, 9, 0, tzinfo=EST), 18, 18),  # 03-14: US moved, Ireland not
+        (datetime(2027, 3, 16, 9, 0, tzinfo=EST), 18, 18),  # 03-21: still out of step
+        (datetime(2027, 3, 23, 9, 0, tzinfo=EST), 18, 19),  # 03-28: Ireland moved too
+        (datetime(2027, 10, 26, 9, 0, tzinfo=EST), 18, 18),  # 10-31: Ireland back, US not
+        (datetime(2027, 11, 2, 9, 0, tzinfo=EST), 19, 19),  # 11-07: both on winter time
+    ],
+)
+def test_ireland_slot_stays_2pm_new_york_across_clock_changes(after, utc_hour, dublin_hour):
+    from datetime import timezone
+    from zoneinfo import ZoneInfo
+
+    slot = next_free_slot(ContentLedger(), _ireland_sunday_config(), "ireland", after=after)
+    assert slot.astimezone(EST).time() == dt_time(14, 0) and slot.weekday() == 6
+    assert slot.astimezone(timezone.utc).hour == utc_hour
+    assert slot.astimezone(ZoneInfo("Europe/Dublin")).hour == dublin_hour

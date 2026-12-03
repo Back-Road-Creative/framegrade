@@ -101,9 +101,6 @@ def _run(tmp_path, fake_creds_dict, state):  # noqa: F811
     with (
         patch.object(youtube_uploader_module, "MediaFileUpload", return_value=object()),
         patch.object(esc, "datetime", _FrozenDatetime),
-        patch.object(
-            esc, "_recheck_publish_at_after_upload", side_effect=lambda **kw: kw["record"]
-        ),
         patch.object(esc, "_book_lf_upload_in_ledger"),
     ):
         esc._upload_superlong_parts_to_youtube(
