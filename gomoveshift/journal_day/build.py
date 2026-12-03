@@ -326,6 +326,28 @@ ins{{background:#d8f5d8;text-decoration:underline}}del{{background:#f8d8d8;color
     )
 
 
+# Beside post.txt in "Day N post picks": what the phone journal page shows before a
+# save (the AI's changes, the warnings, the suggested facts) and fills in (each
+# photo's description and the day's place), so the phone sees what review.html shows.
+REVIEW_FILE = "review.json"
+REVIEW_SCHEMA = "journal-review/1"
+
+
+def phone_review(notes: str, draft: ai.Draft, caps: dict, warnings, day: int, trip: str) -> dict:
+    return {
+        "schema": REVIEW_SCHEMA,
+        "trip": trip,
+        "day": day,
+        "changes": [[op, words] for op, words in checks.word_diff(notes, _final_text(draft))]
+        if notes.strip()
+        else [],
+        "warnings": list(warnings),
+        "suggested_facts": [dict(f) for f in draft.suggested_facts],
+        "alts": dict(caps.get("alts") or {}),
+        "place": dict(caps.get("place") or {}),
+    }
+
+
 def _final_text(draft: ai.Draft) -> str:
     return "\n\n".join([draft.heading, *(p["text"] for p in draft.paragraphs if p["text"])])
 
@@ -438,6 +460,14 @@ def run(
             _crop_4_3(target, insta / target.name)
             result.picked.append(by_id[pid])
         (picks / "post.txt").write_text(post_text(draft, numbering), encoding="utf-8")
+        (picks / REVIEW_FILE).write_text(
+            json.dumps(
+                phone_review(notes, draft, caps, result.warnings, day, trip),
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
         (out / "captions.json").write_text(
             json.dumps(caps, indent=2, ensure_ascii=False), encoding="utf-8"
         )
