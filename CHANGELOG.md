@@ -5,6 +5,20 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.209] - 2026-12-03
+
+### Added
+
+- Journal day: `Day N post picks/review.json` carries the word diff, warnings, suggested facts, photo descriptions and the day's place for the phone journal's Load from Drive.
+- `health check` rule 18 (`lf_slot_not_scheduled`): every booked long-form slot in the next 28 days is checked on YouTube each hour with the same test. A missing or wrong `publishAt` is set in place; a video that cannot go out at its slot, one YouTube is still processing 72 h before its slot, one still not public an hour after its slot, or a claim with no upload within 72 h of its slot files one incident and pushes once.
+
+### Fixed
+
+- Journal day: "4 foot pedals" (and other "foot" compounds such as foot path or foot bridge) no longer counts as a length, so it no longer blocks a day for lacking metres.
+- Journal day: the word diff now marks a word whose spelling, capital or punctuation changed, so every edit to the notes shows.
+- A long-form upload counts as done only once YouTube shows it private and scheduled for its slot. Phase D reads every long-form upload back (regular LFs and superlong parts) before booking it: a missing or wrong `publishAt` is set and read again, a slot the upload overran moves to the next free one, and a video that is gone, rejected, failed processing or already public stops the run with `LF_SCHEDULE_UNVERIFIED` and is not booked. A pending LF with no slot in the drive schedule is refused before `videos.insert` (`LF_NO_SLOT`).
+- A YouTube upload whose last chunk will not stop is no longer given up while YouTube holds the whole file. The uploader asks the upload session for its result on a fresh connection for up to 15 minutes and keeps the video when YouTube answers with it; a session missing bytes still fails as before (#764).
+
 ## [0.3.208] - 2026-12-03
 
 ### Fixed
@@ -2318,7 +2332,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.208...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.209...HEAD
+[0.3.209]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.208...v0.3.209
 [0.3.208]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.207...v0.3.208
 [0.3.207]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.206...v0.3.207
 [0.3.206]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.205...v0.3.206
