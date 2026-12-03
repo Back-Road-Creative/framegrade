@@ -377,8 +377,15 @@ def test_every_per_row_catch_in_a_publishing_pass_routes_a_refused_token():
 _NO_TOKEN_CATCH = {
     "publishing/anti_spam_gate.py:queued_youtube_records": "local plan sidecars",
     "publishing/anti_spam_gate.py:recent_text_entries": "local plan sidecars",
+    "publishing/day_reel_cpu.py:main": (
+        "the local privacy render in the CPU child; its error goes back to day_reels, "
+        "which refuses the reel"
+    ),
     "publishing/day_reels.py:_fetch_trips": "the site's own public trip list; no platform token",
     "publishing/day_reels.py:_process_one": "the local privacy render",
+    "publishing/day_reels.py:_reel_slot": (
+        "the local brand cadence (brand.yaml seo.cadence); an unreadable one holds the reel"
+    ),
     "publishing/day_reels.py:_register_tracking_safely": "local tracking files",
     "publishing/day_reels.py:_trip_country_or_none": (
         "the site's own public trip list, for the title card's flag; no platform token"
