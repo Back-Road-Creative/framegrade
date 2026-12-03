@@ -210,6 +210,11 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         or "\n" in quote
     ):
         raise ValueError(f"{name}: quote must be one line of at most {MAX_QUOTE_CHARS} characters")
+    if isinstance(quote, str):
+        try:
+            quote_lines(quote)
+        except ValueError as exc:
+            raise ValueError(f"{name}: {exc}") from None
     title_card = doc.get("title_card")
     if title_card is False:
         title_card = ""
@@ -752,11 +757,24 @@ MAX_QUOTE_CHARS = 90
 QUOTE_GAP_SECONDS = 0.5
 QUOTE_SECONDS = 5.0
 _QUOTE_FADE_SECONDS = 0.8
-#: One line up to this many characters; longer breaks in two near the middle.
-_QUOTE_ONE_LINE_CHARS = 28
-#: Widest a quote line may get: inside both side margins the site keeps clear
-#: of the like/comment/share column, so it is centred well away from it.
-_QUOTE_MAX_WIDTH = 0.64
+#: The quote is never drawn smaller than this share of ``min(w, h)`` (the place
+#: line is 0.045); a quote that cannot fit at it is refused, never shrunk.
+_QUOTE_MIN_FONT_SIZE = 0.05
+#: Widest a quote line may get, centred: inside both side margins the site keeps
+#: clear of the like/comment/share column.
+_QUOTE_MAX_WIDTH = 0.68
+_QUOTE_MAX_LINES = 5
+#: Line pitch (in font sizes): taller than a padded box, so the boxes never overlap.
+_QUOTE_LINE_PITCH = 1.75
+#: Scrim behind the quote: black at the smallest opacity from the floor up that
+#: gives white text :data:`_QUOTE_MIN_CONTRAST` over the measured background.
+_QUOTE_SCRIM_FLOOR = 0.45
+_QUOTE_SCRIM_CAP = 0.85
+_QUOTE_MIN_CONTRAST = 4.5  # WCAG AA, normal text
+#: Share of the quote-region pixels the background luma is read at (a bright
+#: patch counts, not just the average), and frames sampled per second.
+_QUOTE_LUMA_PERCENTILE = 95
+_QUOTE_LUMA_FPS = 2
 _DAY_ANCHOR = re.compile(r"#day-([1-9][0-9]{0,2})$")
 
 
@@ -820,47 +838,174 @@ def place_filter(place: str) -> str:
     )
 
 
+def _quote_line_chars() -> int:
+    """Most characters a quote line may hold at the minimum size."""
+    return int(_QUOTE_MAX_WIDTH / (_QUOTE_MIN_FONT_SIZE * _PLACE_EM_WIDTH))
+
+
 def quote_lines(quote: str) -> Tuple[str, ...]:
-    """``quote`` as one line, or two broken at the space nearest its middle."""
+    """``quote`` wrapped into as few, evenly filled lines as keep every line
+    within :data:`_QUOTE_MAX_WIDTH` at the minimum size. Raises ``ValueError``
+    (quote refused) when a word is wider than a line or it needs more than
+    :data:`_QUOTE_MAX_LINES` lines: it is never shrunk to fit."""
     words = quote.split()
-    text = " ".join(words)
-    if len(text) <= _QUOTE_ONE_LINE_CHARS or len(words) < 2:
-        return (text,)
-    best = min(
-        range(1, len(words)),
-        key=lambda i: abs(len(" ".join(words[:i])) - len(" ".join(words[i:]))),
-    )
-    return (" ".join(words[:best]), " ".join(words[best:]))
+    limit = _quote_line_chars()
+    if any(len(word) > limit for word in words):
+        raise ValueError(f"quote has a word too long to fit a line ({limit} characters)")
+
+    def wrap(width: int) -> list:
+        lines: list = []
+        for word in words:
+            if lines and len(lines[-1]) + 1 + len(word) <= width:
+                lines[-1] += " " + word
+            else:
+                lines.append(word)
+        return lines
+
+    # The narrowest width that still needs only the fewest lines: balanced lines.
+    fewest = len(wrap(limit))
+    width = next(w for w in range(1, limit + 1) if len(wrap(w)) <= fewest)
+    if fewest > _QUOTE_MAX_LINES:
+        raise ValueError(
+            f"quote needs {fewest} lines at the minimum size; at most {_QUOTE_MAX_LINES}"
+        )
+    return tuple(wrap(width))
 
 
 def quote_font_size(quote: str) -> float:
-    """The quote's font size as a share of ``min(w, h)``: no bigger than the
-    place line, shrunk so its widest line stays within :data:`_QUOTE_MAX_WIDTH`."""
-    widest = max(len(line) for line in quote_lines(quote))
-    fit = _QUOTE_MAX_WIDTH / (max(widest, 1) * _PLACE_EM_WIDTH)
-    return math.floor(min(_PLACE_FONT_SIZE, fit) * 10000) / 10000
+    """The quote's font size as a share of ``min(w, h)``: always
+    :data:`_QUOTE_MIN_FONT_SIZE`. Refuses (``ValueError``) a quote that cannot
+    fit its lines at that size, never draws it smaller."""
+    quote_lines(quote)
+    return _QUOTE_MIN_FONT_SIZE
 
 
-def quote_filter(quote: str, after: float = TITLE_CARD_SECONDS) -> str:
+def quote_style_px(width: int, height: int) -> dict:
+    """The quote's outline, shadow and box padding in pixels for a frame this
+    size (drawtext takes these as integers, not expressions)."""
+    size = min(width, height) * _QUOTE_MIN_FONT_SIZE
+    return {
+        "border": max(2, round(size * 0.07)),
+        "shadow": max(2, round(size * 0.05)),
+        "pad": round(size * 0.2),
+    }
+
+
+def _linear(code: float) -> float:
+    return code / 12.92 if code <= 0.04045 else ((code + 0.055) / 1.055) ** 2.4
+
+
+def text_contrast(background: float, opacity: float) -> float:
+    """WCAG contrast of white text over a ``background`` (luma, 0-1) darkened by
+    a black scrim at ``opacity`` (composited on the video's own luma values)."""
+    return 1.05 / (_linear(background * (1 - opacity)) + 0.05)
+
+
+def scrim_opacity(
+    background: float,
+    floor: float = _QUOTE_SCRIM_FLOOR,
+    cap: float = _QUOTE_SCRIM_CAP,
+    minimum: float = _QUOTE_MIN_CONTRAST,
+) -> float:
+    """The smallest scrim opacity (0.01 steps) from ``floor`` up that gives white
+    text ``minimum`` contrast over ``background``. Raises ``ValueError`` when
+    even ``cap`` cannot: the reel is never rendered unreadable."""
+    for percent in range(round(floor * 100), round(cap * 100) + 1):
+        if text_contrast(background, percent / 100) >= minimum:
+            return percent / 100
+    raise ValueError(
+        f"quote unreadable: contrast {text_contrast(background, cap):.2f}:1 at the "
+        f"{cap:g} scrim cap, need {minimum:g}:1 (background luma {background:.2f})"
+    )
+
+
+def quote_region(width: int, height: int, lines: int) -> Tuple[int, int, int, int]:
+    """``(w, h, x, y)`` in pixels of the box the quote's lines and scrim cover."""
+    pad = quote_style_px(width, height)["pad"]
+    size = min(width, height) * _QUOTE_MIN_FONT_SIZE
+    region_w = min(width, round(width * _QUOTE_MAX_WIDTH + 2 * pad))
+    region_h = min(height, round(size * _QUOTE_LINE_PITCH * lines + 2 * pad))
+    top = max(0, round(height * _FLAG_TOP - pad))
+    return region_w, min(region_h, height - top), (width - region_w) // 2, top
+
+
+def measure_quote_luma(
+    source: Path, width: int, height: int, lines: int, start: float, duration: float
+) -> float:
+    """Luma (0-1) at the :data:`_QUOTE_LUMA_PERCENTILE`th percentile of the
+    quote's screen region over its time window, from frames sampled at
+    :data:`_QUOTE_LUMA_FPS`. Raises ``RuntimeError`` when it cannot be read."""
+    rw, rh, rx, ry = quote_region(width, height, lines)
+    vf = (
+        f"fps={_QUOTE_LUMA_FPS},crop={rw}:{rh}:{rx}:{ry},"
+        "scale=96:-2:in_range=auto:out_range=full,format=gray"
+    )
+    cmd = ["ffmpeg", "-nostats", "-loglevel", "error", "-ss", f"{start:g}", "-t", f"{duration:g}"]
+    cmd += ["-i", str(source), "-an", "-vf", vf, "-f", "rawvideo", "-"]
+    proc = subprocess.run(cmd, capture_output=True)  # noqa: S603 - fixed argv
+    if proc.returncode != 0 or not proc.stdout:
+        err = proc.stderr.decode("utf-8", "replace")[-400:]
+        raise RuntimeError(f"could not measure the quote background (rc={proc.returncode}): {err}")
+    values = sorted(proc.stdout)
+    index = min(len(values) - 1, math.ceil(len(values) * _QUOTE_LUMA_PERCENTILE / 100) - 1)
+    return values[index] / 255
+
+
+def _frame_size(source: Path) -> Tuple[int, int]:
+    """``(width, height)`` of ``source`` as ffmpeg's filters see it: a phone
+    clip's rotation tag is applied (ffmpeg autorotates), so its sides swap."""
+    cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-of", "json"]
+    cmd += ["-show_entries", "stream=width,height:stream_side_data=rotation", str(source)]
+    proc = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603 - fixed argv
+    try:
+        stream = json.loads(proc.stdout)["streams"][0]
+        w, h = int(stream["width"]), int(stream["height"])
+        rotation = next(
+            (int(d["rotation"]) for d in stream.get("side_data_list", []) if "rotation" in d), 0
+        )
+    except (ValueError, KeyError, IndexError):
+        raise RuntimeError(
+            f"could not read the frame size of {source}: {proc.stderr[-300:]}"
+        ) from None
+    return (h, w) if rotation % 180 == 90 else (w, h)
+
+
+def quote_window(after: float = TITLE_CARD_SECONDS) -> Tuple[float, float]:
+    """``(start, end)`` seconds the quote is shown, ``after`` the title card."""
+    start = after + QUOTE_GAP_SECONDS
+    return start, start + QUOTE_SECONDS
+
+
+def quote_filter(
+    quote: str,
+    after: float = TITLE_CARD_SECONDS,
+    width: int = 1080,
+    height: int = 1920,
+    opacity: float = _QUOTE_SCRIM_FLOOR,
+) -> str:
     """Drawtext filters that fade ``quote`` in :data:`QUOTE_GAP_SECONDS` after
     ``after`` (the title card's end; 0 with no card), hold it, and fade it out
     :data:`QUOTE_SECONDS` later. Centred, starting where the title card's flag
-    sat: below both platforms' top bars and far above their captions."""
-    start = after + QUOTE_GAP_SECONDS
-    end = start + QUOTE_SECONDS
+    sat: below both platforms' top bars and far above their captions. Each line
+    sits on a black box at ``opacity`` that fades with it; outline, shadow and
+    box padding are in pixels for a ``width`` x ``height`` frame."""
+    start, end = quote_window(after)
     fade = _QUOTE_FADE_SECONDS
     alpha = (
         f"if(lt(t,{start + fade:g}),(t-{start:g})/{fade:g},"
         f"if(gt(t,{end - fade:g}),({end:g}-t)/{fade:g},1))"
     )
     size = quote_font_size(quote)
+    px = quote_style_px(width, height)
     parts = []
     for i, line in enumerate(quote_lines(quote)):
-        y = f"h*{_FLAG_TOP:g}" + (f"+min(w,h)*{size * 1.4 * i:.4f}" if i else "")
+        y = f"h*{_FLAG_TOP:g}" + (f"+min(w,h)*{size * _QUOTE_LINE_PITCH * i:.4f}" if i else "")
         parts.append(
             f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(line)}'"
             f":fontsize='min(w,h)*{size}':fontcolor=white"
-            ":borderw=3:bordercolor=black@0.7:shadowcolor=black@0.5:shadowx=2:shadowy=2"
+            f":borderw={px['border']}:bordercolor=black@0.7"
+            f":shadowcolor=black@0.5:shadowx={px['shadow']}:shadowy={px['shadow']}"
+            f":box=1:boxcolor=black@{opacity:g}:boxborderw={px['pad']}"
             f":x='(w-text_w)/2':y='{y}'"
             f":alpha='{alpha}':enable='between(t,{start:g},{end:g})'"
         )
@@ -868,7 +1013,12 @@ def quote_filter(quote: str, after: float = TITLE_CARD_SECONDS) -> str:
 
 
 def site_text_filter(
-    title: str = "", place: str = "", country: Optional[str] = None, quote: str = ""
+    title: str = "",
+    place: str = "",
+    country: Optional[str] = None,
+    quote: str = "",
+    quote_opacity: float = _QUOTE_SCRIM_FLOOR,
+    frame: Tuple[int, int] = (1080, 1920),
 ) -> str:
     """The drawtext filter that burns :data:`SITE_TEXT` for the whole reel:
     semi-transparent white with a dark edge, so it reads on sky and on grass.
@@ -883,7 +1033,8 @@ def site_text_filter(
     )
     parts = [title_card_filter(title, country)] if title else []
     if quote:
-        parts.append(quote_filter(quote, after=TITLE_CARD_SECONDS if title else 0))
+        after = TITLE_CARD_SECONDS if title else 0
+        parts.append(quote_filter(quote, after, frame[0], frame[1], quote_opacity))
     if place:
         parts.append(place_filter(place))
     return ",".join([*parts, site])
@@ -903,8 +1054,20 @@ def burn_site_text(
     or re-encoded through ``audio_filter`` (``reel_audio.fix_filter``) when one
     is given. Raises ``RuntimeError`` when ffmpeg fails, with nothing left at
     ``output``."""
+    frame, opacity = (1080, 1920), _QUOTE_SCRIM_FLOOR
+    if quote:
+        # Checked against the real background before anything is encoded: the
+        # scrim is the weakest that makes the quote readable, or the render fails.
+        frame = _frame_size(source)
+        start, end = quote_window(TITLE_CARD_SECONDS if title else 0)
+        luma = measure_quote_luma(source, *frame, len(quote_lines(quote)), start, end - start)
+        try:
+            opacity = scrim_opacity(luma)
+        except ValueError as exc:
+            raise RuntimeError(f"site text burn refused: {exc}") from None
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(source)]
-    cmd += ["-vf", site_text_filter(title, place, country, quote), "-map", "0:v:0", "-map", "0:a?"]
+    vf = site_text_filter(title, place, country, quote, quote_opacity=opacity, frame=frame)
+    cmd += ["-vf", vf, "-map", "0:v:0", "-map", "0:a?"]
     if audio_filter:
         cmd += ["-af", audio_filter, "-c:a", "aac", "-b:a", REEL_AUDIO_BITRATE, "-ar", "48000"]
     else:

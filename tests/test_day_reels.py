@@ -1093,10 +1093,13 @@ def test_a_bad_quote_is_refused(bad):
         day_reels.parse_request("r.json", _request(quote=bad))
 
 
-def test_a_long_quote_breaks_into_two_lines_near_its_middle():
+def test_a_long_quote_breaks_into_balanced_lines():
+    # Intentionally changed (quote readability): the larger minimum size means a
+    # 56-character quote needs three lines to stay inside the width limit.
     assert day_reels.quote_lines(QUOTE) == (
-        "Solitude is an invitation",
-        "for the soul to come alive.",
+        "Solitude is an",
+        "invitation for the",
+        "soul to come alive.",
     )
     assert day_reels.quote_lines("Go west.") == ("Go west.",)
 
@@ -1104,7 +1107,7 @@ def test_a_long_quote_breaks_into_two_lines_near_its_middle():
 def test_quote_filter_fades_in_after_the_title_card_in_the_space_it_leaves():
     vf = day_reels.quote_filter(QUOTE, after=day_reels.TITLE_CARD_SECONDS)
     lines = vf.split(",drawtext=")
-    assert len(lines) == 2, "one drawtext per line"
+    assert len(lines) == len(day_reels.quote_lines(QUOTE)), "one drawtext per line"
     start = day_reels.TITLE_CARD_SECONDS + day_reels.QUOTE_GAP_SECONDS
     end = start + day_reels.QUOTE_SECONDS
     for line in lines:
@@ -1115,9 +1118,11 @@ def test_quote_filter_fades_in_after_the_title_card_in_the_space_it_leaves():
     assert f":y='h*{day_reels._FLAG_TOP:g}'" in lines[0]
     size = day_reels.quote_font_size(QUOTE)
     widest = max(len(line) for line in day_reels.quote_lines(QUOTE))
-    assert size <= day_reels._PLACE_FONT_SIZE, "no bigger than the place line"
+    assert size >= day_reels._QUOTE_MIN_FONT_SIZE, "never below the readable floor"
     assert widest * size * day_reels._PLACE_EM_WIDTH <= day_reels._QUOTE_MAX_WIDTH
-    assert day_reels._QUOTE_MAX_WIDTH <= 1 - 2 * day_reels._SITE_RIGHT_MARGIN
+    # Intentionally changed: the readable minimum size needs 0.68 of the width (owner's
+    # cap), not the old 0.64; 0.16 each side still clears the like/comment/share column.
+    assert day_reels._QUOTE_MAX_WIDTH <= 0.68
 
 
 def test_with_no_title_card_the_quote_opens_the_reel():
@@ -1127,7 +1132,7 @@ def test_with_no_title_card_the_quote_opens_the_reel():
 
 def test_site_text_filter_adds_the_quote_only_when_asked():
     vf = day_reels.site_text_filter("Day 18 Recap", place="Dooey Beach, Donegal", quote=QUOTE)
-    assert "Solitude is an invitation" in vf and "for the soul to come alive." in vf
+    assert "Solitude is an" in vf and "soul to come alive." in vf
     assert vf.endswith(day_reels.site_text_filter()), "the site still runs the whole reel"
     assert "Solitude" not in day_reels.site_text_filter("Day 18 Recap", place="Dooey Beach")
 
@@ -1154,6 +1159,134 @@ def test_quote_filter_renders_with_ffmpeg(tmp_path, monkeypatch):
     )
     day_reels.burn_site_text(src, out, "Day 18 Recap", place="Dooey Beach", quote=QUOTE)
     assert out.stat().st_size > 0
+
+
+# --- the quote must be readable on any background ----------------------------
+
+
+def test_quote_is_drawn_no_smaller_than_the_floor_and_larger_than_before():
+    assert day_reels.quote_font_size(QUOTE) == day_reels._QUOTE_MIN_FONT_SIZE >= 0.05
+    assert day_reels.quote_font_size("Go west.") >= 0.05
+    assert day_reels.quote_font_size(QUOTE) > 0.041, "clearly larger than the old shrunk size"
+    vf = day_reels.quote_filter(QUOTE, width=1080, height=1920)
+    assert "fontsize='min(w,h)*0.05'" in vf
+
+
+def test_quote_wraps_to_as_many_lines_as_needed_within_the_width_limit():
+    lines = day_reels.quote_lines(QUOTE)
+    assert " ".join(lines) == QUOTE
+    assert len(lines) == 3
+    size = day_reels.quote_font_size(QUOTE)
+    for line in lines:
+        assert len(line) * size * day_reels._PLACE_EM_WIDTH <= day_reels._QUOTE_MAX_WIDTH
+    assert day_reels._QUOTE_MAX_WIDTH <= 0.68
+    assert day_reels.quote_lines("Go west.") == ("Go west.",)
+
+
+def test_a_quote_that_cannot_fit_at_the_minimum_size_is_refused_not_shrunk():
+    with pytest.raises(ValueError, match="quote"):
+        day_reels.quote_lines("Supercalifragilisticexpialidocious")
+    with pytest.raises(ValueError, match="quote"):
+        day_reels.parse_request("r.json", _request(quote="x" * 40))
+    day_reels.parse_request("r.json", _request(quote=QUOTE))
+
+
+def test_outline_shadow_and_box_scale_with_the_frame():
+    small = day_reels.quote_style_px(1080, 1920)
+    big = day_reels.quote_style_px(2160, 3840)
+    assert big["border"] >= 2 * small["border"] - 1
+    assert big["shadow"] >= 2 * small["shadow"] - 1
+    assert big["pad"] == 2 * small["pad"]
+    assert big["border"] > 3, "no longer a fixed 3 px on a 4K-tall frame"
+    vf = day_reels.quote_filter(QUOTE, width=2160, height=3840, opacity=0.6)
+    assert f"borderw={big['border']}" in vf
+    assert f"shadowx={big['shadow']}:shadowy={big['shadow']}" in vf
+    assert f"boxborderw={big['pad']}" in vf
+
+
+def test_quote_filter_has_a_translucent_box_that_fades_with_the_text():
+    vf = day_reels.quote_filter(QUOTE, width=1080, height=1920, opacity=0.62)
+    for part in vf.split(",drawtext="):
+        assert "box=1:boxcolor=black@0.62" in part
+        assert "alpha='" in part
+
+
+def test_scrim_opacity_dark_mid_and_white_backgrounds():
+    assert day_reels.scrim_opacity(0.0) == day_reels._QUOTE_SCRIM_FLOOR
+    assert day_reels.scrim_opacity(0.05) == day_reels._QUOTE_SCRIM_FLOOR
+    mid = day_reels.scrim_opacity(0.5)
+    white = day_reels.scrim_opacity(1.0)
+    assert day_reels._QUOTE_SCRIM_FLOOR <= mid <= white <= day_reels._QUOTE_SCRIM_CAP
+    assert white > mid
+    for luma, opacity in ((0.0, day_reels._QUOTE_SCRIM_FLOOR), (0.5, mid), (1.0, white)):
+        assert day_reels.text_contrast(luma, opacity) >= 4.5
+
+
+def test_scrim_opacity_is_the_smallest_that_reaches_the_contrast():
+    for luma in (0.55, 0.8, 1.0):
+        opacity = day_reels.scrim_opacity(luma)
+        if opacity > day_reels._QUOTE_SCRIM_FLOOR:
+            assert day_reels.text_contrast(luma, opacity - 0.01) < 4.5
+
+
+def test_scrim_opacity_fails_when_the_cap_cannot_reach_the_contrast():
+    with pytest.raises(ValueError, match="contrast"):
+        day_reels.scrim_opacity(1.0, cap=0.5)
+    assert day_reels.scrim_opacity(1.0, cap=0.85) <= 0.85
+
+
+def _solid(path, colour, size="360x640"):
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+            "-i", f"color=c={colour}:s={size}:d=10", "-pix_fmt", "yuv420p", str(path),
+        ],
+        check=True,
+        capture_output=True,
+    )  # fmt: skip
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+def test_frame_size_follows_a_phone_clips_rotation_tag(tmp_path, monkeypatch):
+    monkeypatch.setattr(subprocess, "run", _REAL_RUN)
+    flat, tagged = tmp_path / "flat.mp4", tmp_path / "tagged.mp4"
+    _solid(flat, "gray", size="640x360")
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-display_rotation", "90", "-i", str(flat)]
+        + ["-c", "copy", str(tagged)],
+        check=True,
+        capture_output=True,
+    )
+    assert day_reels._frame_size(flat) == (640, 360)
+    assert day_reels._frame_size(tagged) == (360, 640), "displayed upright, as filters see it"
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+def test_background_luma_is_measured_from_the_video_in_the_quote_region(tmp_path, monkeypatch):
+    monkeypatch.setattr(subprocess, "run", _REAL_RUN)
+    white, black = tmp_path / "w.mp4", tmp_path / "b.mp4"
+    _solid(white, "white")
+    _solid(black, "black")
+    assert day_reels.measure_quote_luma(white, 360, 640, 3, 8, 3) > 0.9
+    assert day_reels.measure_quote_luma(black, 360, 640, 3, 8, 3) < 0.05
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+def test_burning_a_quote_over_white_picks_a_stronger_scrim_than_over_black(tmp_path, monkeypatch):
+    monkeypatch.setattr(subprocess, "run", _REAL_RUN)
+    seen = []
+    real = day_reels.site_text_filter
+
+    def spy(*a, **kw):
+        seen.append(kw.get("quote_opacity"))
+        return real(*a, **kw)
+
+    monkeypatch.setattr(day_reels, "site_text_filter", spy)
+    for name in ("white", "black"):
+        src = tmp_path / f"{name}.mp4"
+        _solid(src, name)
+        day_reels.burn_site_text(src, tmp_path / f"{name}-out.mp4", "Day 1", quote=QUOTE)
+    assert seen[0] > seen[1] == day_reels._QUOTE_SCRIM_FLOOR
 
 
 def test_drop_local_request_carries_the_quote(tmp_path):
