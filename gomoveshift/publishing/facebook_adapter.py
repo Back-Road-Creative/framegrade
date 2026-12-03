@@ -3,6 +3,7 @@ structure, error classes, and host-allowlist approach."""
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
@@ -32,6 +33,23 @@ from gomoveshift.publishing.queue import (
 
 #: Exact-host allowlist for any upload URL, checked before any bytes are sent.
 ALLOWED_UPLOAD_HOSTS = frozenset({"rupload.facebook.com", "graph.facebook.com"})
+#: ``(connect, read)`` bound for a reel's byte upload. While the body is sent
+#: urllib3 applies the connect bound to each 16 KB block, and GRAPH_TIMEOUT's
+#: 10 s cut 4K reels off again and again ("The write operation timed out":
+#: one reel took 109 hourly drains, Day 17 on 2026-12-02 failed three). A
+#: minute per block still catches a dead connection.
+UPLOAD_TIMEOUT = (60, 300)
+#: How many times one byte upload carries on from the bytes Facebook holds
+#: after its send breaks off; each must have gained bytes since the last.
+UPLOAD_RESUMES = 5
+#: Reads of a reel that is still processing after finish, ``READBACK_WAIT_S``
+#: apart, before it is left to the next drain. Seven reels (2026-11-27 to
+#: 2026-12-02) read "processing" once, right after finish, and so waited a
+#: whole hourly drain to be marked published, with their first comment held
+#: back as long. A failed or missing reel is never read again.
+READBACK_TRIES = 6
+READBACK_WAIT_S = 20
+_sleep = time.sleep  # the wait between reads; tests replace it
 #: Graph returns ``permalink_url`` RELATIVE ("/reel/<video id>/"); the web
 #: origin that makes it clickable is not part of the API response.
 WEB_ORIGIN = "https://www.facebook.com"
@@ -236,15 +254,47 @@ class FacebookReelsAdapter:
             raise UnsafeUploadHostError(
                 f"refusing upload to {parsed.scheme}://{parsed.hostname}: not an allowlisted host"
             )
-        self._post(
-            upload_url,
-            headers={
-                "Authorization": f"OAuth {self._access_token}",
-                "offset": "0",
-                "file_size": str(len(video_bytes)),
-            },
-            data=video_bytes,
-        )
+        size = len(video_bytes)
+        video_id = parsed.path.rstrip("/").rsplit("/", 1)[-1]
+        offset, resumes = 0, 0
+        while True:
+            try:
+                self._post(
+                    upload_url,
+                    headers={
+                        "Authorization": f"OAuth {self._access_token}",
+                        "offset": str(offset),
+                        "file_size": str(size),
+                    },
+                    data=memoryview(video_bytes)[offset:],
+                    timeout=UPLOAD_TIMEOUT,
+                )
+                return
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+                # Facebook keeps the bytes it took before the send broke off:
+                # carry on from there (Meta's documented resume) rather than
+                # leave the next drain to start the whole reel again (#758).
+                held = self._bytes_held(video_id) if video_id.isdigit() else None
+                if held == size:
+                    return
+                if held is None or not offset < held < size or resumes >= UPLOAD_RESUMES:
+                    raise
+                offset, resumes = held, resumes + 1
+
+    def _bytes_held(self, video_id: str) -> int | None:
+        """How many bytes of ``video_id``'s upload Facebook holds, or ``None``
+        when that can't be read or makes no sense."""
+        try:
+            body = self._get(
+                f"{self._base}/{video_id}",
+                params={"fields": "status", "access_token": self._access_token},
+            )
+        except (FacebookPublishError, requests.exceptions.RequestException):
+            return None
+        status = body.get("status") if isinstance(body.get("status"), dict) else {}
+        uploading = status.get("uploading_phase")
+        held = uploading.get("bytes_transferred") if isinstance(uploading, dict) else None
+        return held if type(held) is int and held >= 0 else None
 
     def finish_upload(
         self,
@@ -501,8 +551,21 @@ class FacebookShortsAdapter:
         # published stays the unknown outcome ``_reconcile`` keeps reading,
         # never a published receipt. A scheduled reel only has to exist and
         # not have failed: it publishes at its slot.
+        # A read that raises (a missing reel) ends the reads: only a reel
+        # found still processing is read again.
         try:
-            state = self._reels.check_video_status(video_id)
+            for read in range(READBACK_TRIES):
+                if read:
+                    _sleep(READBACK_WAIT_S)
+                state = self._reels.check_video_status(video_id)
+                still_processing = (
+                    isinstance(state, dict)
+                    and not state.get("processing_failed")
+                    and not scheduled
+                    and state.get("published") is not True
+                )
+                if not still_processing:
+                    break
         except FacebookAuthBlockedError:
             raise  # a dead token: the handler pauses Facebook; the row stays unknown
         except Exception:

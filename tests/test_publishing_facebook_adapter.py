@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
 import pytest
+import requests
 from test_publishing_models import _record
 
 from gomoveshift.publishing.facebook_adapter import (
@@ -15,6 +16,8 @@ from gomoveshift.publishing.facebook_adapter import (
     FacebookPermanentError,
     FacebookReelsAdapter,
     FacebookRetryableError,
+    READBACK_TRIES,
+    READBACK_WAIT_S,
     FacebookShortsAdapter,
     ScheduleWindowError,
     UnsafeUploadHostError,
@@ -470,8 +473,16 @@ def test_finish_success_is_not_a_published_receipt_until_the_reel_reads_back_liv
     assert row["platform_post_id"] is None and row["published_at"] is None
 
 
+@pytest.fixture(autouse=True)
+def no_readback_wait(monkeypatch):
+    waits = []
+    monkeypatch.setattr("gomoveshift.publishing.facebook_adapter._sleep", waits.append)
+    return waits
+
+
 def test_a_reel_still_processing_is_published_by_the_next_read(queue_conn):
-    session = _finish_ok_session(_resp(200, PROCESSING_BODY), _resp(200, LIVE_STATUS_BODY))
+    still = [_resp(200, PROCESSING_BODY)] * READBACK_TRIES
+    session = _finish_ok_session(*still, _resp(200, LIVE_STATUS_BODY))
     adapter = FacebookShortsAdapter(FacebookReelsAdapter(CREDS, session=session))
     record = _record()
     delivery_id = enqueue(queue_conn, record.project_name, record.short_index, "facebook", "h1")
@@ -484,3 +495,154 @@ def test_a_reel_still_processing_is_published_by_the_next_read(queue_conn):
     assert row["status"] == "published" and row["platform_post_id"] == "v-1"
     assert row["published_at_source"] == PLATFORM  # confirmed by the read, not the finish
     assert session.post.call_count == 3  # never a second start or finish
+
+
+# --- Byte upload: a long send bound, and resume from what Facebook holds (#758) ---
+
+RUPLOAD_URL = "https://rupload.facebook.com/video-upload/v21.0/1234567890"
+WRITE_TIMEOUT = requests.exceptions.ConnectionError(
+    "('Connection aborted.', TimeoutError('The write operation timed out'))"
+)
+
+
+def _uploading(bytes_transferred, status="in_progress"):
+    return _resp(
+        200,
+        {"status": {"uploading_phase": {"status": status, "bytes_transferred": bytes_transferred}}},
+    )
+
+
+def _sent(call):
+    _, kwargs = call
+    return kwargs["headers"], kwargs["data"].read(), kwargs["timeout"]
+
+
+def test_byte_upload_gives_each_sent_block_a_long_bound():
+    # 2 Dec 2026, Day 17 reel (323 MB): three drains failed "The write
+    # operation timed out" because each 16 KB block had only the 10 s
+    # connect bound of GRAPH_TIMEOUT while the body was sent.
+    session = Mock(post=Mock(return_value=_resp(200, {"success": True})))
+    FacebookReelsAdapter(CREDS, session=session).upload_video(RUPLOAD_URL, b"bytes")
+    headers, data, timeout = _sent(session.post.call_args)
+    assert timeout[0] >= 60
+    assert headers["offset"] == "0" and headers["file_size"] == "5" and data == b"bytes"
+
+
+def test_a_broken_off_upload_resumes_from_the_bytes_facebook_holds():
+    session = Mock(
+        post=Mock(side_effect=[WRITE_TIMEOUT, _resp(200, {"success": True})]),
+        get=Mock(return_value=_uploading(3)),
+    )
+    FacebookReelsAdapter(CREDS, session=session).upload_video(RUPLOAD_URL, b"abcdefgh")
+    first, second = session.post.call_args_list
+    assert _sent(first)[0]["offset"] == "0"
+    headers, data, _ = _sent(second)
+    assert headers["offset"] == "3" and headers["file_size"] == "8" and data == b"defgh"
+    assert session.get.call_args.args[0].endswith("/1234567890")
+
+
+def test_an_upload_facebook_already_holds_whole_is_not_sent_again():
+    session = Mock(
+        post=Mock(side_effect=[WRITE_TIMEOUT]),
+        get=Mock(return_value=_uploading(8, status="complete")),
+    )
+    FacebookReelsAdapter(CREDS, session=session).upload_video(RUPLOAD_URL, b"abcdefgh")
+    assert session.post.call_count == 1
+
+
+def test_a_resume_that_makes_no_progress_gives_up_with_the_send_error():
+    session = Mock(
+        post=Mock(side_effect=[WRITE_TIMEOUT] * 10),
+        get=Mock(return_value=_uploading(3)),
+    )
+    adapter = FacebookReelsAdapter(CREDS, session=session)
+    with pytest.raises(type(WRITE_TIMEOUT)):
+        adapter.upload_video(RUPLOAD_URL, b"abcdefgh")
+    assert session.post.call_count == 2  # the first send, one resume, then no progress
+
+
+def test_resumes_stop_after_a_bounded_number_of_tries():
+    progress = iter(range(1, 100))
+    session = Mock(
+        post=Mock(side_effect=lambda *a, **k: (_ for _ in ()).throw(WRITE_TIMEOUT)),
+        get=Mock(side_effect=lambda *a, **k: _uploading(next(progress))),
+    )
+    adapter = FacebookReelsAdapter(CREDS, session=session)
+    with pytest.raises(type(WRITE_TIMEOUT)):
+        adapter.upload_video(RUPLOAD_URL, b"x" * 1000)
+    assert 2 <= session.post.call_count <= 8
+
+
+def test_an_unreadable_upload_status_raises_the_send_error():
+    session = Mock(
+        post=Mock(side_effect=[WRITE_TIMEOUT]),
+        get=Mock(return_value=_resp(500, {"error": {"code": 2, "message": "down"}})),
+    )
+    with pytest.raises(type(WRITE_TIMEOUT)):
+        FacebookReelsAdapter(CREDS, session=session).upload_video(RUPLOAD_URL, b"abcdefgh")
+    assert session.post.call_count == 1
+
+
+@pytest.mark.parametrize("held", [-1, 9, "3", None])
+def test_an_impossible_held_byte_count_is_never_resumed_from(held):
+    session = Mock(post=Mock(side_effect=[WRITE_TIMEOUT]), get=Mock(return_value=_uploading(held)))
+    with pytest.raises(type(WRITE_TIMEOUT)):
+        FacebookReelsAdapter(CREDS, session=session).upload_video(RUPLOAD_URL, b"abcdefgh")
+    assert session.post.call_count == 1
+
+
+def test_an_upload_url_without_a_video_id_is_not_resumed():
+    session = Mock(post=Mock(side_effect=[WRITE_TIMEOUT]), get=Mock())
+    with pytest.raises(type(WRITE_TIMEOUT)):
+        FacebookReelsAdapter(CREDS, session=session).upload_video(
+            "https://rupload.facebook.com/x", b"abcdefgh"
+        )
+    session.get.assert_not_called()
+
+
+# --- Read-back: a reel still processing is read again before the hour's wait ---
+
+
+def _publish_once(queue_conn, session):
+    adapter = FacebookShortsAdapter(FacebookReelsAdapter(CREDS, session=session))
+    record = _record()
+    delivery_id = enqueue(queue_conn, record.project_name, record.short_index, "facebook", "h1")
+    adapter.publish(record, conn=queue_conn, delivery_id=delivery_id, video_bytes=b"x")
+    return find_delivery(queue_conn, record.project_name, record.short_index, "facebook")
+
+
+def test_a_reel_still_processing_after_finish_is_published_in_the_same_drain(
+    queue_conn, no_readback_wait
+):
+    # 27 Nov - 2 Dec 2026: seven reels (rows 286-397) read "processing" right
+    # after finish and so waited a whole hourly drain to be marked published,
+    # with their first comment held back that long.
+    session = _finish_ok_session(
+        _resp(200, PROCESSING_BODY), _resp(200, PROCESSING_BODY), _resp(200, LIVE_STATUS_BODY)
+    )
+    row = _publish_once(queue_conn, session)
+    assert row["status"] == "published" and row["platform_post_id"] == "v-1"
+    assert no_readback_wait == [READBACK_WAIT_S, READBACK_WAIT_S]
+    assert session.post.call_count == 3
+
+
+def test_read_back_stops_after_a_bounded_number_of_reads(queue_conn, no_readback_wait):
+    session = _finish_ok_session(*[_resp(200, PROCESSING_BODY)] * (READBACK_TRIES + 3))
+    with pytest.raises(FacebookFinishUnknownError, match="does not read back published"):
+        _publish_once(queue_conn, session)
+    assert session.get.call_count == READBACK_TRIES
+    assert READBACK_TRIES * READBACK_WAIT_S <= 180  # a drain is never held for long
+
+
+@pytest.mark.parametrize(
+    "read_back",
+    [
+        _resp(200, FAILED_BODY),
+        _resp(400, {"error": {"code": 100, "message": "Unsupported get request"}}),
+    ],
+)
+def test_a_failed_or_missing_reel_is_not_read_again(queue_conn, no_readback_wait, read_back):
+    session = _finish_ok_session(read_back, _resp(200, LIVE_STATUS_BODY))
+    with pytest.raises(FacebookFinishUnknownError):
+        _publish_once(queue_conn, session)
+    assert session.get.call_count == 1 and no_readback_wait == []
