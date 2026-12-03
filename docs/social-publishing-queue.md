@@ -1012,9 +1012,11 @@ the spool can't be read or the cadence has no shorts hour, the reel is `held` be
 (`not booked yet (...)`); held over 24 h it raises one `day_reel_held_for_photo_post` incident,
 closed once the reel is queued. Its time is never guessed.
 
-**Caption (R15).** Every reel caption carries `Full story at the link in our bio.` (appended when
-missing). Over Instagram's 2200 characters the words before that line are cut, at a word with an
-ellipsis; the line and anything after it (the hashtags) are kept whole.
+**Caption (R15).** The Instagram caption carries `Full story at the link in our bio.` (appended
+when missing). Over Instagram's 2200 characters the words before that line are cut, at a word with
+an ellipsis; the line and anything after it (the hashtags) are kept whole. Facebook (whose first
+comment is the journal day link) and YouTube (whose description links the day) get the same words
+without that line, uncut (`without_bio`).
 
 **Two inboxes, same rules.** Requests come from the Drive folder (when signed in) and from a
 local inbox, `<gms_data_home>/day_reels/inbox/`, read first. `journal-day --apply --reel-video

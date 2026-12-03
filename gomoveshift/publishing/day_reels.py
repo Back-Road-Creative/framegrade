@@ -68,8 +68,10 @@ MAX_YOUTUBE_TAG_CHARS = 450
 RENDER_NAME = "short_01.mp4"
 #: Instagram's caption limit; Facebook's is far larger.
 MAX_CAPTION_CHARS = 2200
-#: Every day reel's caption carries this line (owner, R15): Instagram links in
-#: captions are not clickable, so the journal day is reached from the bio.
+#: Every day reel's Instagram caption carries this line (owner, R15): Instagram
+#: links in captions are not clickable, so the journal day is reached from the bio.
+#: Instagram only: Facebook carries the journal link as its first comment and
+#: YouTube in its description; neither has a bio link (:func:`without_bio`).
 BIO_LINE = "Full story at the link in our bio."
 REMOTE = "gmsdayreels"
 _FIELDS = {
@@ -168,7 +170,7 @@ def parse_request(name: str, text: str) -> DayReelRequest:
     if len(caption) > MAX_CAPTION_CHARS:
         raise ValueError(f"{name}: caption is over {MAX_CAPTION_CHARS} characters")
     try:
-        caption = reel_caption(caption)
+        reel_caption(caption)  # the Instagram caption, bio line included, must fit
     except ValueError as exc:
         raise ValueError(f"{name}: {exc}") from None
 
@@ -252,11 +254,23 @@ def parse_request(name: str, text: str) -> DayReelRequest:
     )
 
 
+def without_bio(caption: str) -> str:
+    """``caption`` without :data:`BIO_LINE`: the Facebook and YouTube text (R15).
+    What stood before and after the line (the hashtags) is kept, a blank line apart."""
+    text = caption.strip()
+    at = text.find(BIO_LINE)
+    if at < 0:
+        return text
+    before, after = text[:at].rstrip(), text[at + len(BIO_LINE) :].strip()
+    return "\n\n".join(part for part in (before, after) if part)
+
+
 def reel_caption(caption: str) -> str:
-    """``caption`` carrying :data:`BIO_LINE` (appended when missing) within
-    :data:`MAX_CAPTION_CHARS`. Over the limit, the words BEFORE the bio line are
-    cut (at a word, with an ellipsis); the bio line and anything after it (the
-    hashtags) are kept whole. Raises ``ValueError`` when even those do not fit."""
+    """The Instagram caption: ``caption`` carrying :data:`BIO_LINE` (appended
+    when missing) within :data:`MAX_CAPTION_CHARS`. Over the limit, the words
+    BEFORE the bio line are cut (at a word, with an ellipsis); the bio line and
+    anything after it (the hashtags) are kept whole. Raises ``ValueError`` when
+    even those do not fit. Facebook and YouTube get :func:`without_bio`."""
     text = caption.strip()
     at = text.find(BIO_LINE)
     if at < 0:
@@ -1788,16 +1802,19 @@ def _process_one(
     note = "; ".join(notes)
     if note:
         logger.warning("day reel %s: %s", request.name, note)
+    # R15: the bio line is Instagram's alone; Facebook and YouTube get the words without it.
+    plain = without_bio(request.caption)
     doc = build_asset_sidecar(
         output,
-        title=youtube_title(request.caption, request.recording_date),
-        description=youtube_description(request.caption, link),
-        tags=youtube_tags(request.caption),
+        title=youtube_title(plain, request.recording_date),
+        description=youtube_description(plain, link),
+        tags=youtube_tags(plain),
         recording_date=request.recording_date,
         platforms=platforms,
         scheduled_at_utc=scheduled_at_utc,
         project_name=f"day-reel-{request.video_file_id}",
-        caption=request.caption,
+        caption=reel_caption(request.caption),
+        facebook_caption=plain,
         first_comment=journal_first_comment(platforms, link),
     )
     sidecar_path, _ = write_asset_bundle(work, doc, {"classes": privacy})

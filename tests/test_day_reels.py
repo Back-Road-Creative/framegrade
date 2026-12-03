@@ -22,7 +22,8 @@ from gomoveshift.publishing.queue import open_queue_db
 _REAL_RUN = subprocess.run
 
 CAPTION = "Up on Peakeen Ridge, Sheep's Head. #Ireland #CountyCork #WestCork #SheepsHead"
-#: What every platform gets: the caption with the bio line (R15).
+#: What Instagram gets: the caption with the bio line (R15). Facebook and YouTube
+#: get the caption alone.
 POSTED = CAPTION + "\n\n" + day_reels.BIO_LINE
 VIDEO_ID = "1-XmsePdmWUzVZ5EVTXZbzet"
 #: The day's photo post went live at 18:30 UTC; the reel may post from 21:30.
@@ -161,7 +162,7 @@ def _rows(tmp_path):
 def test_parse_request_accepts_a_valid_request():
     request = day_reels.parse_request("day10.json", _request())
     assert request.video_file_id == VIDEO_ID
-    assert request.caption == POSTED
+    assert request.caption == CAPTION
     assert request.at is None
 
 
@@ -208,7 +209,7 @@ def test_verified_render_enqueues_blurred_reel_with_exact_caption(tmp_path):
     sidecar = json.loads(Path(rows[0][3]).read_text())
     record = sidecar["shorts"][0]
     assert record["payloads"]["instagram"] == {"caption": POSTED}
-    assert record["payloads"]["facebook"] == {"description": POSTED}
+    assert record["payloads"]["facebook"] == {"description": CAPTION}
     # The queued media is the blurred render, never the downloaded original.
     assert Path(record["media"]["path"]) == calls[0][1]
     assert Path(record["media"]["path"]).read_bytes() == b"blurred reel"
@@ -391,14 +392,14 @@ def test_every_reel_also_goes_to_youtube_as_a_short(tmp_path):
     assert "youtube" in outcomes[0].reason
     youtube = _record(tmp_path)["payloads"]["youtube"]
     assert youtube["title"] == "Up on Peakeen Ridge, Sheep's Head."
-    assert youtube["description"] == (POSTED + f"\n\nRead the full day: {DAY_10}\n\n#Shorts")
+    assert youtube["description"] == (CAPTION + f"\n\nRead the full day: {DAY_10}\n\n#Shorts")
     assert youtube["tags"] == ["Ireland", "CountyCork", "WestCork", "SheepsHead"]
     # The YouTube upload guard admits only canonical short names.
     assert calls[0][1].name == "short_01.mp4"
-    # Facebook and Instagram keep the caption byte for byte.
+    # Facebook keeps the caption byte for byte; Instagram adds the bio line.
     record = _record(tmp_path)
     assert record["payloads"]["instagram"] == {"caption": POSTED}
-    assert record["payloads"]["facebook"] == {"description": POSTED}
+    assert record["payloads"]["facebook"] == {"description": CAPTION}
 
 
 @pytest.mark.parametrize(
@@ -563,7 +564,7 @@ def test_a_short_without_a_journal_url_links_its_journal_day(tmp_path):
     assert asked == ["2026-11-25"]
     youtube = _record(tmp_path)["payloads"]["youtube"]
     assert f"Read the full day: {DAY_10}" in youtube["description"]
-    # The Facebook and Instagram caption stays the owner's words and the bio line.
+    # Instagram's caption is the owner's words and the bio line (Facebook's has no bio line).
     assert _record(tmp_path)["payloads"]["instagram"] == {"caption": POSTED}
 
 

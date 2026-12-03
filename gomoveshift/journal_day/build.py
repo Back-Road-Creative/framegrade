@@ -479,7 +479,8 @@ def run(
 
             # No "at" and no platforms: day-reels books it about 3 h after the day's
             # photo post went live, at a calendar slot, on all three (R11, R2, R10).
-            # Over Instagram's limit the body is cut, never the bio line (R15).
+            # Over Instagram's limit the body is cut, never the bio line; day-reels
+            # gives Facebook and YouTube the words without that line (R15).
             reel = {
                 "schema": REEL_SCHEMA,
                 "video_file_id": reel_video_id,

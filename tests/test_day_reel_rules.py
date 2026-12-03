@@ -7,7 +7,8 @@ R19     a reel never waits behind a backlog render's GPU lock (CPU route).
 R6      the place burned on a reel is checked against the clip's GPS (county default).
 R26     every reel opens with its Day N card; no card switch, no day-less link.
 R4      no country, no flag (never Ireland's by default).
-R15     the caption carries the bio line; a long caption loses body, never that line.
+R15     the Instagram caption carries the bio line (Facebook and YouTube never do); a
+        long caption loses body, never that line.
 R10     a request names no platforms: every reel goes to all three.
 """
 
@@ -496,14 +497,53 @@ def test_a_reel_with_no_country_gets_no_flag(tmp_path, probe):
     assert "country" not in seen[0]
 
 
-# --- R15: the bio line on every reel caption ------------------------------------
+# --- R15: the bio line on every Instagram reel caption, and only there -----------
 
 
 def test_the_bio_line_is_added_when_missing_and_kept_where_it_is():
     assert day_reels.reel_caption(CAPTION) == f"{CAPTION}\n\n{day_reels.BIO_LINE}"
     journal = f"Body.\n\n{day_reels.BIO_LINE}\n\n#Ireland"
     assert day_reels.reel_caption(journal) == journal
-    assert day_reels.parse_request("r.json", _request()).caption.endswith(day_reels.BIO_LINE)
+    assert day_reels.parse_request("r.json", _request()).caption == CAPTION, "owner's words"
+
+
+def _payloads(tmp_path):
+    (ledger,) = (tmp_path / "state" / "requests").glob("*.json")
+    sidecar = json.loads(ledger.read_text())["sidecar"]
+    return json.loads(Path(sidecar).read_text())["shorts"][0]["payloads"]
+
+
+@pytest.mark.parametrize(
+    "caption",
+    [CAPTION, "Body of the day.\n\nFull story at the link in our bio.\n\n#Ireland #CountyCork"],
+)
+def test_only_instagram_gets_the_bio_line(tmp_path, probe, caption):
+    """R15: Facebook has the journal link as its first comment and YouTube has no bio
+    link, so neither text may carry the line; Instagram's always does."""
+    live = datetime(2026, 11, 25, 6, tzinfo=UTC)
+    outcomes, _ = _process(tmp_path, _Drive(r=_request(caption=caption)), live=lambda link: live)
+    assert [o.state for o in outcomes] == ["enqueued"], outcomes[0].reason
+    payloads = _payloads(tmp_path)
+    assert day_reels.BIO_LINE in payloads["instagram"]["caption"]
+    assert "#Ireland" in payloads["instagram"]["caption"]
+    for text in (payloads["facebook"]["description"], payloads["youtube"]["description"]):
+        assert day_reels.BIO_LINE not in text and "link in our bio" not in text
+        assert "#Ireland" in text, "only the bio line goes, never the words or hashtags"
+    assert payloads["facebook"]["description"] == day_reels.without_bio(caption)
+
+
+def test_a_long_caption_is_cut_for_instagram_only(tmp_path, probe):
+    caption = ("word " * 438).strip()
+    assert len(caption) <= day_reels.MAX_CAPTION_CHARS
+    assert len(f"{caption}\n\n{day_reels.BIO_LINE}") > day_reels.MAX_CAPTION_CHARS
+    live = datetime(2026, 11, 25, 6, tzinfo=UTC)
+    _process(tmp_path, _Drive(r=_request(caption=caption)), live=lambda link: live)
+    payloads = _payloads(tmp_path)
+    instagram = payloads["instagram"]["caption"]
+    assert len(instagram) <= day_reels.MAX_CAPTION_CHARS
+    assert instagram.endswith(f"\u2026\n\n{day_reels.BIO_LINE}"), "body cut, bio line whole"
+    assert payloads["facebook"]["description"] == caption, "Facebook keeps every word"
+    assert payloads["youtube"]["description"].startswith(caption)
 
 
 def test_a_long_caption_loses_body_words_never_the_bio_line_or_hashtags():
