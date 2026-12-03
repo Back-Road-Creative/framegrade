@@ -231,7 +231,8 @@ def register_recipe(
     """Register one drive's ``resume.json`` as a ``drive_failed`` row so ``run_heal`` can target
     it (``only_key``) -- for a drive no ``health check`` saw fail, e.g. an evidence run launched
     outside the job runner, or a passed audit ``health publish`` refuses as stale. Re-registering keeps the row and its attempt history, and reopens a
-    resolved row (``reopened_at``): an operator's ``--recipe`` is never a silent no-op. ``None``
+    resolved row (``reopened_at``): an operator's ``--recipe`` is never a silent no-op, and a row
+    first registered from another stage root now resumes from the recipe named. ``None``
     when the recipe is unreadable."""
     recipe_path = Path(recipe_path).resolve()
     recipe = resume.read_recipe(recipe_path)
@@ -242,8 +243,16 @@ def register_recipe(
     rows, _bad = load_all(incidents_dir)
     prior = next((r for r in rows if r.get("key") == key), None)
     if prior is not None:
+        changed = False
         if prior.get("resolved_at"):
             prior.update(resolved_at=None, reopened_at=now_iso)
+            changed = True
+        if prior.get("resume_recipe") != str(recipe_path):
+            # The operator named THIS recipe: a row registered from another stage root keeps its
+            # attempt history but resumes from the recipe named now.
+            prior["resume_recipe"] = str(recipe_path)
+            changed = True
+        if changed:
             write_row(incidents_dir, prior)
         return key
     write_row(
