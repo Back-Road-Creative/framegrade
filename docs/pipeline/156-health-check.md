@@ -190,17 +190,18 @@ A relative `seo.storage_path` skips rules 2, 4, 7, 8, 9, 10, 13 and 15 (it would
    decisions file is condition (a)'s finding only and holds nothing else. Detail:
    `docs/seo-feedback-stale.md`.
 14. **Pinned version not installed** (`install_deferred`). The code root's `pyproject.toml` pins one
-   `gomoveshift-video` version and the `.venv` its services actually run (`check.running_python`:
-   `<code root>/.venv/bin/python` resolved, else heal's `service_python`; media-bridge and the crons
-   call `.venv`, which the staging sync can leave behind while `.venvs/current` moves) has held
-   another for over `INSTALL_DEFERRED_AFTER_MIN` = 30 min. Every launch path refuses meanwhile
-   (`heal.install_pending`, below). The clock is the earlier of `pyproject.toml`'s mtime (when the
-   pin landed) and one file beside the incidents dir (`<incidents dir>.install_pending.json`,
-   `since`, started the first tick the versions differ and removed when they match), so the first
-   hourly check past 30 min of the pin alarms. One row (key and file `install_deferred`;
-   `installed_version`, `pinned_version`, `pending_since`, `venv`), pushed once as
-   `health_install_deferred`, resolved once the versions match. Either version unreadable is a
-   note: an open row stays open.
+   `gomoveshift-video` version and either its published venv (`retry_policy.service_python`, the
+   one launches use) or the `.venv` its services actually run (`retry_policy.running_python`:
+   media-bridge and the crons call `.venv`, which the staging sync can leave behind while
+   `.venvs/current` moves; skipped when there is none) has held another for over
+   `INSTALL_DEFERRED_AFTER_MIN` = 30 min. Every launch path refuses meanwhile on the published
+   venv alone (`heal.install_pending`, below). The clock is the earlier of `pyproject.toml`'s mtime
+   (when the pin landed) and one file beside the incidents dir (`<incidents dir>.install_pending.json`,
+   `since`, started the first tick a venv differs and removed when both match), so the first hourly
+   check past 30 min of the pin alarms. One row (key and file `install_deferred`;
+   `installed_version`, `running_version`, `venv`, `pinned_version`, `pending_since`), pushed once
+   as `health_install_deferred`, resolved once both match. The published or pinned version
+   unreadable is a note: an open row stays open.
 15. **Social queue runs dry** (`social_queue_gap`, `cadence.queue_gaps`). Rules 2 and 2b see 48 h
    and a week ahead, too late to render and enqueue Shorts for a hole. For each posting platform
    (one with a non-shadow delivery slotted no earlier than `QUEUE_ACTIVE_LOOKBACK_DAYS` = 28 days

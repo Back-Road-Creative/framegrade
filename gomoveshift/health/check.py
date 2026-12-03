@@ -182,13 +182,15 @@ def _line(row: Dict[str, Any]) -> str:
             f"(channel median {row['median_views']:g}): {runs}; causes are in the incident row."
         )
     if row["kind"] == "install_deferred":
-        where = f" ({row['venv']})" if row.get("venv") else ""
+        pinned, running = row["pinned_version"], row.get("running_version")
+        if row["installed_version"] != pinned:
+            what = f"the published venv still has {row['installed_version']}"
+        else:
+            what = f"the .venv the services run ({row.get('venv')}) still has {running}"
         return (
-            f"The code root pins gomoveshift-video {row['pinned_version']} but the .venv the "
-            f"services run{where} still has {row['installed_version']} (since "
-            f"{row['pending_since']}): the released fix is not what is running, and no render or "
-            "publish launches. Check the VENV LEFT / DEFERRED sync logs and what is keeping the "
-            "service live."
+            f"The code root pins gomoveshift-video {pinned} but {what} (since "
+            f"{row['pending_since']}): the released fix is not what is running. Check the "
+            "VENV LEFT / DEFERRED sync logs and what is keeping the service live."
         )
     if row["kind"] == "job_stalled":
         return (
@@ -769,25 +771,22 @@ def install_state_path(incidents_dir: Path) -> Path:
     return incidents_dir.parent / f"{incidents_dir.name}.install_pending.json"
 
 
-def running_python(code_root: Path) -> str:
-    """The interpreter the code root's services actually run: ``.venv/bin/python`` (media-bridge
-    and the crons call it by that path; ``.venvs/current`` moves first and ``.venv`` can be left
-    behind while something runs through it), else heal's ``service_python``."""
-    from . import retry_policy  # noqa: PLC0415
-
-    venv_python = Path(code_root) / ".venv" / "bin" / "python"
-    if venv_python.is_file():
-        return str(venv_python.resolve())
-    return retry_policy.service_python(code_root)
-
-
 def default_versions(code_root: Path) -> Tuple[Optional[str], Optional[str]]:
-    """``(installed, pinned)``: the version in the venv the services run (:func:`running_python`)
-    and the one the code root's ``pyproject.toml`` pins, each ``None`` when unreadable."""
+    """``(installed, pinned)``: the version in the code root's service venv and the one its
+    ``pyproject.toml`` pins, each ``None`` when it cannot be read (heal's own probes)."""
     from . import heal, retry_policy  # noqa: PLC0415
 
-    python = running_python(code_root)
+    python = retry_policy.service_python(code_root)
     return retry_policy.default_installed_version(python), heal.default_pinned_version(code_root)
+
+
+def default_running(code_root: Path) -> Tuple[Optional[str], Optional[str]]:
+    """``(version, interpreter)`` of the venv the services actually run
+    (``retry_policy.running_python``); ``(None, None)`` when there is none to read."""
+    from . import retry_policy  # noqa: PLC0415
+
+    python = retry_policy.running_python(code_root)
+    return (retry_policy.default_installed_version(python), python) if python else (None, None)
 
 
 def pinned_at(code_root: Path) -> Optional[datetime]:
@@ -809,18 +808,21 @@ def install_deferred_rows(
     notes: List[str],
     *,
     since_pin: Optional[datetime] = None,
-    venv: Optional[str] = None,
+    running: Tuple[Optional[str], Optional[str]] = (None, None),
 ) -> Optional[List[Dict[str, Any]]]:
     """Rule 14, or ``None`` (noted) when either version is unknown: that proves nothing, so an
-    open incident stays open. Equal versions clear the clock and close it. The clock runs from
-    the earlier of the first check that saw the gap and ``since_pin`` (when the pin landed)."""
+    open incident stays open. The published venv (``installed``) AND the venv the services run
+    (``running``: ``(version, interpreter)``, ``.venv``; skipped when unknown) must both hold the
+    pin; then the clock clears and the row closes. The clock runs from the earlier of the first
+    check that saw the gap and ``since_pin`` (when the pin landed)."""
     installed, pinned = versions
+    running_version, venv = running
     if not installed or not pinned:
         notes.append(
             "rule 14 (install_deferred) not evaluated: installed or pinned version unknown"
         )
         return None
-    if installed == pinned:
+    if installed == pinned and running_version in (None, pinned):
         state_path.unlink(missing_ok=True)
         return []
     try:
@@ -839,7 +841,7 @@ def install_deferred_rows(
         new_incident(
             "install_deferred", "install_deferred", "install_deferred.json", now_iso,
             installed_version=installed, pinned_version=pinned,
-            pending_since=utc_iso(since.timestamp()), venv=venv,
+            pending_since=utc_iso(since.timestamp()), running_version=running_version, venv=venv,
         )
     ]  # fmt: skip
 
@@ -1041,6 +1043,7 @@ def run_check(
     notify_fn: Optional[Callable[[str, Dict[str, Any], str], bool]] = None,
     stamp_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
     versions_fn: Optional[Callable[[], Tuple[Optional[str], Optional[str]]]] = None,
+    running_fn: Optional[Callable[[], Tuple[Optional[str], Optional[str]]]] = None,
     youtube_fn: Optional[Callable[[], Any]] = None,
     stages_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
@@ -1071,7 +1074,7 @@ def run_check(
         deferred = install_deferred_rows(
             versions, install_state_path(incidents_dir), now, now_iso, notes,
             since_pin=pinned_at(code_root),
-            venv=None if versions_fn else running_python(code_root),
+            running=(running_fn or (lambda: default_running(code_root)))(),
         )  # fmt: skip
     except Exception as exc:  # noqa: BLE001 -- a broken rule is reported, never fatal
         notes.append(f"rule 14 (install_deferred) not evaluated: {type(exc).__name__}: {exc}")

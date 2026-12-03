@@ -929,25 +929,29 @@ def test_a_pin_the_venv_lacks_for_30_minutes_raises_install_deferred_once(tmp_pa
     assert len(sent) == 1
 
 
-# 2026-12-03: rule 14 read ``.venvs/current`` (already moved) while media-bridge ran the old code
-# through ``.venv``, and waited 6 h from the first check that saw the gap.
-def _service_venv(root: Path, name: str) -> Path:
-    py = root / ".venvs" / name / "bin" / "python"
-    py.parent.mkdir(parents=True)
-    py.write_text("")
-    return py
+# 2026-12-03: rule 14 read only ``.venvs/current`` (already moved) while media-bridge ran the old
+# code through ``.venv``, and waited 6 h from the first check that saw the gap.
+def test_rule_14_alarms_while_the_venv_the_services_run_lags_the_pin(tmp_path):
+    sent = []
+    cfg = SimpleNamespace(seo=SimpleNamespace(storage_path="relative/seo"))
 
+    def check(when, running):
+        return run_check(
+            cfg, incidents_dir=tmp_path / "inc", jobs_dir=tmp_path / "jobs", code_root=tmp_path,
+            staging_sha="abc", now=when, notify_fn=lambda e, p, t: sent.append(t) or True,
+            versions_fn=lambda: ("0.3.211", "0.3.211"), running_fn=lambda: running,
+        )  # fmt: skip
 
-def test_rule_14_reads_the_venv_the_services_run_not_venvs_current(tmp_path, monkeypatch):
-    from gomoveshift.health import retry_policy
-
-    old, new = _service_venv(tmp_path, "old"), _service_venv(tmp_path, "new")
-    (tmp_path / ".venvs" / "current").symlink_to(tmp_path / ".venvs" / "new")
-    (tmp_path / ".venv").symlink_to(tmp_path / ".venvs" / "old")  # left behind by the sync
-    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "0.3.211"\n')
-    have = {str(old.resolve()): "0.3.210", str(new.resolve()): "0.3.211"}
-    monkeypatch.setattr(retry_policy, "default_installed_version", lambda py: have.get(py))
-    assert check_mod.default_versions(tmp_path) == ("0.3.210", "0.3.211")
+    left = ("0.3.210", "/svc/.venvs/old/bin/python")
+    assert not _deferred(check(NOW, left))
+    (row,) = _deferred(check(NOW + timedelta(minutes=30), left))
+    assert row["installed_version"] == "0.3.211" and row["running_version"] == "0.3.210"
+    assert row["venv"] == "/svc/.venvs/old/bin/python"
+    assert "/svc/.venvs/old/bin/python" in sent[-1] and "0.3.210" in sent[-1]
+    out = check(NOW + timedelta(hours=1), ("0.3.211", "/svc/.venvs/new/bin/python"))
+    assert not _deferred(out) and "install_deferred" in out["resolved"]
+    # no .venv to read: the published venv alone decides, as before
+    assert not _deferred(check(NOW + timedelta(hours=2), (None, None)))
 
 
 def test_rule_14_starts_its_clock_when_the_pin_landed(tmp_path):

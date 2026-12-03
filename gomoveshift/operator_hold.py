@@ -66,7 +66,7 @@ def drive_hold(
     from .health import resume
 
     for stages in stages_dirs:
-        if stages and (Path(stages) / resume.HOLD_NAME).is_file():
+        if stages and os.path.isfile(Path(stages) / resume.HOLD_NAME):
             return Path(stages) / resume.HOLD_NAME
     if not project:
         return None
@@ -89,7 +89,7 @@ def publish_hold(
     unreadable root is no hold (it is not a file an operator wrote)."""
     try:
         everything = global_hold_path()
-        if everything.is_file():
+        if os.path.isfile(everything):  # os.stat directly: a test's Path.stat patch can't fool it
             return f"operator hold: {everything}"
         marker = drive_hold(
             project or "", stages_root=stages_root, stages_dirs=stages_dirs,
