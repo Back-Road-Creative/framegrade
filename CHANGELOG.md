@@ -5,6 +5,21 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.211] - 2026-12-03
+
+### Fixed
+
+- The day reel quote is readable on any background: drawn no smaller than 0.05 of the frame's short
+  side (a quote that cannot fit is refused, never shrunk), wrapped within 0.68 of the width, on a
+  translucent black box whose opacity (0.45 to 0.85) is chosen from the measured brightness of the
+  video under the quote so white text reaches a 4.5:1 contrast, with outline and shadow scaled to
+  the frame. If the cap cannot reach 4.5:1 the render fails.
+- The day reel quote is placed from the footage, not at a fixed height: the render scans the quote's
+  window for scene detail (Sobel edges, busiest row of each candidate box, worst frame) over every
+  position inside the platform safe zone and takes the quietest, the higher on a tie. It never
+  covers the mountains, horizon or surf; if no position is quiet enough the render fails with
+  "quote would cover the scene". Contrast and scrim opacity are then measured at the chosen spot.
+
 ## [0.3.210] - 2026-12-03
 
 ### Added
@@ -2339,7 +2354,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.210...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.211...HEAD
+[0.3.211]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.210...v0.3.211
 [0.3.210]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.209...v0.3.210
 [0.3.209]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.208...v0.3.209
 [0.3.208]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.207...v0.3.208
