@@ -234,6 +234,22 @@ A relative `seo.storage_path` skips rules 2, 4, 7, 8, 9, 10, 13 and 15 (it would
    releases outside this repo (workspaces `bin/gms-stage-release.sh`, `_ops/host-cleanup.sh`
    rule 7) do not consult it.
 
+18. **Booked LF slot not scheduled on YouTube** (`lf_slot_not_scheduled`, `health/lf_schedule.py`).
+   Rule 2 counts any booking as filled; this rule asks YouTube. Every booking in
+   `seo_slots.Occupancy` (ledger plus `schedule.sqlite3`) from 48 h back to `HORIZON_DAYS` = 28 days
+   ahead is read with `videos.list` (`status,processingDetails`) and judged by the same test the
+   upload's read-back uses (`drive_phases/lf_schedule_guard.py`). A booked video whose slot is ahead
+   but whose `publishAt` is missing or wrong is set in place (`update_privacy` to private with the
+   slot, then read back) and noted, not filed. One incident is filed for: a booked video that is
+   gone, rejected, failed processing, already public ahead of its slot, or will not take the slot;
+   a booked video still not public `PUBLIC_GRACE` = 1 h after its slot; a claim with no video
+   within `CLAIM_DUE_H` = 72 h of its slot. Key `lf_slot_not_scheduled:<region>:<slot>:<video id
+   or claim>` (`region`, `slot`, `project`, `video_id`, `why`), pushed once
+   (`health_lf_slot_not_scheduled`); resolves when the slot reads scheduled (or the video went
+   public). A YouTube read that fails, or a refused token, reports the rule as not evaluated and
+   closes no open row. It never deletes, uploads, makes anything public or moves a video to
+   another slot.
+
 ## Push and idempotency
 
 Each row carries a stable `key` and `pushed`. A push that returns `False` (attempted, failed) leaves

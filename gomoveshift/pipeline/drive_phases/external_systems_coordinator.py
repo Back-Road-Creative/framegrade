@@ -20,6 +20,7 @@ from ..title_decision import (
     decide_title,
     shipped_title_snapshot,
 )
+from . import lf_schedule_guard
 
 # Logger keeps phase_d's name so caplog assertions still flow.
 logger = logging.getLogger("gomoveshift.pipeline.drive_phases.phase_d")
@@ -251,15 +252,6 @@ def _upload_superlong_parts_to_youtube(
         # playlist assignment.
         if existing and existing.get("video_id") and existing.get("playlist_id"):
             continue
-        # Captured before the fall-through below: an orphan (video_id
-        # present, playlist_id missing) reaches upload_if_needed's
-        # playlist-only recovery, never a real upload — its returned
-        # publish_at is the ORIGINAL slot, not one this iteration could
-        # have overrun. _recheck_publish_at_after_upload's overrun logic
-        # only applies to an upload THIS run performed; running it on a
-        # recovered orphan would flip an already-published (or
-        # correctly-scheduled) video back to private.
-        recovered_orphan = bool(existing and existing.get("video_id"))
         ledger.reload()
         # project_base/record["title"] are this part's real per-video identity
         # (record.get("title") already carries the "— Part N of M" suffix
@@ -351,16 +343,24 @@ def _upload_superlong_parts_to_youtube(
             logger.error("  superlong part %s: upload error: %s", part_key, e)
             record_out = None
         if record_out is not None:
-            if not recovered_orphan:
-                record_out = _recheck_publish_at_after_upload(
-                    yt=yt,
-                    record=record_out,
-                    ledger=ledger,
-                    config=config,
-                    region=region,
-                    project_name=project_base,
-                )
             sidecar_uploads[part_key] = record_out  # explicit write-through
+            youtube_sidecar.save_superlong_sidecar(output_base, sidecar_uploads, state=state)
+            # The same read-back as a regular LF. An overrun slot is re-resolved
+            # through the superlong resolver; a recovered orphan that already
+            # went public at its slot is left alone.
+            record_out = _verify_lf_schedule(
+                yt,
+                record_out,
+                now=_utc_now(),
+                resolve=lambda now, title=record.get("title") or "": (
+                    ledger.reload(),
+                    next_free_superlong_slot(
+                        ledger, config, region, after=now.astimezone(EST),
+                        project_name=project_base, title=title,
+                    ),
+                )[1],
+            )  # fmt: skip
+            sidecar_uploads[part_key] = record_out
         youtube_sidecar.save_superlong_sidecar(output_base, sidecar_uploads, state=state)
         if record_out is None:
             continue
@@ -370,50 +370,6 @@ def _upload_superlong_parts_to_youtube(
         if save_state is not None:
             save_state(state)
     return sidecar_uploads
-
-
-def _recheck_publish_at_after_upload(
-    *, yt, record: dict, ledger, config: Config, region, project_name: str | None = None
-) -> dict:
-    """Re-check ``record["publish_at"]`` AFTER the (possibly multi-hour,
-    tens-of-GB) upload that produced ``record`` has completed. The slot was
-    resolved BEFORE that upload began (``next_free_superlong_slot`` above),
-    so a slow upload can overrun it — the video would go private with a
-    ``publishAt`` already in the past. If overrun, re-resolve a fresh slot
-    and push it to YouTube via ``update_privacy`` (the upload already sent
-    the stale value) before the ledger ever sees it.
-
-    ``project_name``/``record["title"]`` are threaded through so a re-resolve
-    honours the same rules 3/4 precedence as the original booking above,
-    rather than silently dropping back to the flat default.
-    """
-    from ..content_ledger import EST, next_free_superlong_slot
-
-    publish_at = record.get("publish_at")
-    video_id = record.get("video_id")
-    if not (publish_at and video_id):
-        return record
-    now = datetime.now(EST)
-    if datetime.fromisoformat(publish_at).astimezone(EST) > now:
-        return record
-    ledger.reload()
-    new_slot = next_free_superlong_slot(
-        ledger,
-        config,
-        region,
-        after=now,
-        project_name=project_name,
-        title=record.get("title") or "",
-    )
-    yt.update_privacy(video_id, privacy="private", publish_at=new_slot)
-    logger.warning(
-        "  superlong part video_id=%s: publish_at %s was overrun by the upload — re-resolved to %s",
-        video_id,
-        publish_at,
-        new_slot.isoformat(),
-    )
-    record["publish_at"] = new_slot.isoformat()
-    return record
 
 
 def _book_lf_upload_in_ledger(
@@ -825,6 +781,29 @@ def _lf_publish_times(drive_schedule) -> list:
     ]
 
 
+def _verify_lf_schedule(yt, record, *, now, resolve=None):
+    """The upload's read-back: ``record`` (with ``video_id`` and ``publish_at``) is private
+    and scheduled for its slot on YouTube, or ``LfScheduleUnverifiedError`` is raised. See
+    ``lf_schedule_guard``."""
+    return lf_schedule_guard.verify_record(yt, record, now=now, resolve=resolve)
+
+
+def _lf_slot_resolver(reschedule, i):
+    """``resolve(now)`` for LF position ``i``: the slot Phase D's re-resolve gives it, or
+    ``None`` when there is no resolver or it declines."""
+    if reschedule is None:
+        return None
+
+    def _resolve(now):
+        fresh = reschedule(now)
+        if fresh is None:
+            return None
+        times = _lf_publish_times(fresh)
+        return times[i] if i < len(times) else None
+
+    return _resolve
+
+
 def _replace_advance(yt, *, lf, old, plan_dir, state, config, save_state, project_base, now, metadata=None):  # fmt: skip
     return replace_scheduled.advance(
         yt, lf=lf, old=old, plan_dir=plan_dir, state=state, save_state=save_state, now=now,
@@ -1075,7 +1054,14 @@ def _upload_lfs_to_youtube(
         description = meta.get("description", "")
         tags = meta.get("tags", [])
         publish_at = schedule_dates[i] if i < len(schedule_dates) else None
-        if publish_at is not None and not (youtube_uploads.get(lf.index) or {}).get("video_id"):
+        pending = not (youtube_uploads.get(lf.index) or {}).get("video_id")
+        if publish_at is None and pending:
+            raise RuntimeError(
+                f"LF_NO_SLOT lf={lf.index} — the drive schedule has {len(schedule_dates)} "
+                f"long-form slot(s) for {len(drive_plan.regular_lfs)} LF(s); refusing "
+                "videos.insert without a publish time. Nothing was uploaded for this LF."
+            )
+        if publish_at is not None and pending:
             # A past ``publishAt`` cannot be taken back once inserted: check the
             # slot against the clock here, as late as the loop allows.
             now = (clock or _utc_now)()
@@ -1152,6 +1138,10 @@ def _upload_lfs_to_youtube(
             # it from the persisted record, never from the None return.
             orphan = youtube_uploads.get(lf.index)
             if orphan and orphan.get("video_id"):
+                _verify_lf_schedule(
+                    yt, orphan, now=(clock or _utc_now)(), resolve=_lf_slot_resolver(reschedule, i)
+                )
+                save_state(state)
                 _book_lf_upload_in_ledger(
                     record=orphan,
                     state=state,
@@ -1162,6 +1152,14 @@ def _upload_lfs_to_youtube(
             continue
         youtube_uploads[lf.index] = record
         state.youtube_uploads = youtube_uploads
+        save_state(state)
+        # The upload counts as done only once YouTube shows it private and
+        # scheduled for its slot (read back, set if missing or wrong, a fresh
+        # slot if the upload overran it). LfScheduleUnverifiedError stops the run
+        # before the booking; the record stays on state so a resume re-checks.
+        _verify_lf_schedule(
+            yt, record, now=(clock or _utc_now)(), resolve=_lf_slot_resolver(reschedule, i)
+        )
         save_state(state)
         # Transactional booking: ledger entry only AFTER the upload is
         # confirmed (record in hand). Best-effort + video_id-deduped inside.

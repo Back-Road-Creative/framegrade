@@ -725,6 +725,36 @@ class YouTubeUploader:
             return {"privacy": st.get("privacyStatus"), "publish_at": when}
         return None
 
+    def video_upload_state(self, video_id: str) -> Optional[dict]:
+        """Live schedule and processing state of one video, or ``None`` when YouTube no longer
+        returns it: ``{"privacy", "publish_at", "upload_status", "rejection_reason",
+        "failure_reason", "processing_status"}`` (``publish_at`` an aware datetime or ``None``).
+        Read-only (``videos.list`` with ``status,processingDetails``, one quota unit); errors
+        propagate."""
+        resp = (
+            self._build_service()
+            .videos()
+            .list(part="status,processingDetails", id=video_id)
+            .execute()
+        )
+        for item in resp.get("items", []) or []:
+            if item.get("id", video_id) != video_id:
+                continue
+            st = item.get("status") or {}
+            raw, when = st.get("publishAt"), None
+            if raw:
+                when = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+                when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+            return {
+                "privacy": st.get("privacyStatus"),
+                "publish_at": when,
+                "upload_status": st.get("uploadStatus"),
+                "rejection_reason": st.get("rejectionReason"),
+                "failure_reason": st.get("failureReason"),
+                "processing_status": (item.get("processingDetails") or {}).get("processingStatus"),
+            }
+        return None
+
     def add_to_playlist(self, video_id: str, playlist_id: str) -> None:
         """File ``video_id`` in the NAMED playlist (no resolution): a replacement keeps the old
         video's playlist. Idempotent: a video already in it is not filed again (a crash can fall
