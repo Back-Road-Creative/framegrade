@@ -621,8 +621,7 @@ class PipelineState:
     # flags themselves stay per-invocation, a resume is refused if they differ. Bookkeeping.
     insert_request: Optional[dict] = None
     _per_day_skip_indices: Optional[set] = None
-    # ``{date: {"part_count": int, "records": [...]}}``; gates
-    # ``cleanup.drop_day_master`` and skips already-final parts on resume.
+    # ``{date: {"part_count": int, "records": [...]}}``; skips already-final parts on resume.
     # A record may carry ``"lower_thirds": [{"label", "time_sec"}, ...]`` —
     # the reviewable burned text, derived from that part's OWN
     # ``record["chapters"]`` via ``chapter_town_events``: the canonical,
