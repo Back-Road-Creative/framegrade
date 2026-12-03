@@ -1022,10 +1022,16 @@ It must name what the clip shows; no request place, no line.
 
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
 most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),
-holds and fades out 5 s later. It sits where the card's flag was, centred, in the same font and
-dark edge, smaller than the place line; a quote over 28 characters breaks into two lines near its
-middle, and each line is drawn small enough to stay within the middle 64% of the width, clear of
-the right-hand button column, the top bars and the caption band. `journal-day` does not write one;
+holds and fades out 5 s later. It sits where the card's flag was, centred, in the same font on a
+translucent black box that fades with it. It is never drawn below 0.05 of the frame's short side
+(the place line is 0.045): the quote wraps into as many lines as it needs (at most 5), each within
+0.68 of the width, clear of the right-hand button column, the top bars and the caption band. A
+quote that cannot fit at that size (a word wider than a line, or more than 5 lines) is refused when
+the request is read, never shrunk. Outline, shadow and box padding scale with the frame size. Before
+the encode, the render measures the video's brightness (95th percentile of luma) under the quote
+over its time window and uses the weakest box opacity, from 0.45 up to 0.85, that gives the white
+text a 4.5:1 WCAG contrast; if even 0.85 cannot, the render fails rather than ship an unreadable
+reel. `journal-day` does not write one;
 the request names it. The render evidence records it.
 
 **First comment.** On Facebook and YouTube the first comment is `Day N in full: <journal day
