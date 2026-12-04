@@ -145,16 +145,38 @@ def _queue_action(args, config, now: str) -> int:
     conn = open_queue_db(Path(config.seo.storage_path))
     try:
         if args.action == "pending":
-            reels = day_reel_gate.pending(conn)
+            from ...publishing import queue_time
+
+            queue_time.ensure_schema(conn)
+            reels = day_reel_gate.pending(conn, now=now)
+            # Additive to v1: slot_at / hold_reason / slot_missed / approval_source per
+            # reel, and the day reels' live alerts, newest first.
+            alerts = [
+                {k: a[k] for k in ("kind", "project", "day_link", "slot_at", "reason", "at")}
+                for a in queue_time.alerts(
+                    conn,
+                    now=now,
+                    kinds=(queue_time.QUEUED_UNAPPROVED, queue_time.SLOT_MISSED),
+                    prefix=day_reel_gate.PROJECT_PREFIX,
+                )
+            ]
             if getattr(args, "json", False):
-                print(json.dumps({"schema": "gms.day_reels_pending/v1", "reels": reels}))
+                print(
+                    json.dumps(
+                        {"schema": "gms.day_reels_pending/v1", "reels": reels, "alerts": alerts}
+                    )
+                )
                 return 0
+            for alert in alerts:
+                print(f"DAY_REEL_ALERT {alert['kind']} {alert['project']}: {alert['reason']}")
             if not reels:
                 print("DAY_REELS nothing waiting")
             for reel in reels:
                 platforms = ",".join(f"{k}={v}" for k, v in sorted(reel["platforms"].items()))
-                hold = f"; held: {reel['hold']}" if reel.get("hold") else ""
-                print(f"DAY_REEL {reel['state']} {reel['project']}: {platforms}{hold}")
+                hold = f"; held: {reel['hold_reason']}" if reel.get("hold_reason") else ""
+                source = reel.get("approval_source")
+                approved = f" (approved: {source})" if source else ""
+                print(f"DAY_REEL {reel['state']}{approved} {reel['project']}: {platforms}{hold}")
             return 0
         project = getattr(args, "project", None) or ""
         try:
@@ -165,7 +187,7 @@ def _queue_action(args, config, now: str) -> int:
             elif args.action == "record-approval":
                 from ...publishing.day_reel_schedule import late_slot_finder
 
-                evidence = day_reel_gate.page_evidence(getattr(args, "evidence", None) or "")
+                evidence = day_reel_gate.approval_evidence(getattr(args, "evidence", None) or "")
                 try:
                     moved = day_reel_gate.approve(
                         conn, project, media_sha256=getattr(args, "sha256", None) or "",
@@ -175,14 +197,16 @@ def _queue_action(args, config, now: str) -> int:
                     raise
                 except Exception as exc:  # noqa: BLE001 -- approval kept; dispatch moves it
                     print(
-                        f"DAY_REEL approved {project}, after its slot; its new slot can't be set "
+                        f"DAY_REEL approved {project} ({day_reel_gate.approval_source(evidence)}: "
+                        f"{evidence}), after its slot; its new slot can't be set "
                         f"yet ({exc}), so it holds until dispatch can move it"
                     )
                     return 0
                 when = f", moved to {moved[1]} (approved after its slot)" if moved else ""
+                source = day_reel_gate.approval_source(evidence)
                 print(
-                    f"DAY_REEL approved {project}: posts to Facebook, Instagram and YouTube"
-                    f" in its slot{when}"
+                    f"DAY_REEL approved {project} ({source}: {evidence}): posts to Facebook, "
+                    f"Instagram and YouTube in its slot{when}"
                 )
             else:
                 day_reel_gate.mark_already_live(
