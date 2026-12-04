@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from gomoveshift.pipeline import reel_audio
+from gomoveshift import reel_safe_zone
 from gomoveshift.publishing import day_reels
 from gomoveshift.publishing.dispatch import PRIVACY_REQUIRED_CLASSES
 from gomoveshift.publishing.queue import open_queue_db
@@ -976,7 +977,9 @@ def test_site_text_is_small_bottom_right_and_clear_of_the_button_column(
     ys, xs = lit[:, 0] / height, lit[:, 1] / width
     assert len(lit), "the site text is drawn"
     assert xs.min() > 0.3 and xs.max() < 0.822, "right half, left of the button column"
-    assert ys.min() > 0.55 and ys.max() < 0.65, "bottom edge of the app safe zone, above the caption"
+    assert ys.min() > 0.55 and ys.max() < 0.65, (
+        "bottom edge of the app safe zone, above the caption"
+    )
     assert ys.max() - ys.min() < 0.03, "small: one short line"
 
 
@@ -1098,15 +1101,22 @@ def test_place_filter_shows_the_place_for_the_whole_reel_beside_the_site():
     assert "County Donegal" not in day_reels.site_text_filter("Day 17 Recap")
 
 
-def test_place_line_sits_above_the_site_and_a_long_name_shrinks_to_fit():
+def test_place_line_sits_above_the_site_and_a_long_name_goes_on_two_lines():
+    # Intentionally changed (owner, 2026-12-04): the low lines end left of Meta's
+    # bottom-right icon column (x 853 at 1080 wide), not at the zone's right edge;
+    # a long name goes on two lines instead of shrinking past the readable floor.
     vf = day_reels.place_filter("County Donegal")
-    assert ":x='878-text_w'" in vf, "right edge shared with the site (zone right 888 - pad)"
+    assert ":x='838-text_w'" in vf, "right edge: icon column 853 - box, outline, shadow"
     site_y = day_reels.site_box()[1]
     place_y = day_reels.place_box("County Donegal")
     assert place_y[1] + place_y[3] < site_y, "stacked above the site's box"
     assert day_reels.place_font_size("County Donegal") == 0.045
-    longest = day_reels.place_font_size("x" * 40)
-    assert longest < 0.045 and longest * 40 * 0.6 <= 0.76
+    size, lines = day_reels.place_lines("Glenveagh National Park, County Donegal")
+    assert lines == ("Glenveagh National Park,", "County Donegal")
+    assert size >= reel_safe_zone.TEXT_MIN
+    assert day_reels.place_filter("Glenveagh National Park, County Donegal").count("drawtext") == 2
+    with pytest.raises(ValueError, match="too long to read"):
+        day_reels.place_lines("x" * 40)
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")

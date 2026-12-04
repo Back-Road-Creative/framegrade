@@ -31,6 +31,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, Iterable, Iterator, Mapping, Optional, Tuple
 
+from .. import reel_safe_zone
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
 from . import day_reel_schedule
@@ -211,6 +212,11 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         raise ValueError(
             f"{name}: place must be one line of at most {MAX_TITLE_CARD_CHARS} characters"
         )
+    if place is not None:
+        try:
+            place_lines(place)
+        except ValueError as exc:
+            raise ValueError(f"{name}: {exc}") from None
     country = doc.get("country")
     if country is not None and (
         not isinstance(country, str) or not country.strip() or len(country) > 60 or "\n" in country
@@ -240,6 +246,11 @@ def parse_request(name: str, text: str) -> DayReelRequest:
             f"{name}: title_card must be one line of at most {MAX_TITLE_CARD_CHARS} "
             "characters naming the day; every day reel opens with its Day N card"
         )
+    if title_card is not None:
+        try:
+            title_font_size(title_card.strip())
+        except ValueError as exc:
+            raise ValueError(f"{name}: {exc}") from None
 
     return DayReelRequest(
         name=name,
@@ -854,21 +865,22 @@ def _default_privacy_reporter(*, blur: bool) -> dict:
 
 #: The site, burned small at the bottom right of every day reel for its whole length.
 SITE_TEXT = WEBSITE_TEXT
-#: Platform safe zone for burned text: the stricter of YouTube's published sheet
-#: (1080x1920: top 288, bottom 672, left 48, right 192 px) and Meta's Reels guide
-#: (top 14%, bottom 35%, sides 6%), as shares of the frame. At 1080x1920 that is
-#: x 65..888, y 288..1248. Every burned element (title card, flag, place, site,
-#: quote) is placed from these and checked by :func:`check_text_boxes`.
-_SAFE_LEFT = 0.06
-_SAFE_RIGHT = 1 - 0.178
-_SAFE_TOP = 0.15
-_SAFE_BOTTOM = 1 - 0.35
+#: Platform safe zone for burned text: ``reel_safe_zone.ZONE``, the stricter of
+#: YouTube's published sheet (1080x1920: top 288, bottom 672, left 48, right 192 px)
+#: and Meta's Reels guide (top 14%, bottom 35%, sides 6%; its icon column 21% wide
+#: up to 40% from the bottom). At 1080x1920 that is x 65..888, y 288..1248, and
+#: x up to 853 below y 1152. Every burned element (title card, flag, place, site,
+#: quote) is placed from it and checked by :func:`check_text_boxes`, and the whole
+#: filter graph by ``reel_safe_zone.check_filter_graph``, before any encode.
 #: Place and site lines: same size (the site is never smaller than the place line),
 #: each on the quote's black backing box, the site on the zone's bottom edge with
 #: the place line stacked just above it, both right-aligned to the zone.
 _SITE_FONT_SIZE = 0.045
-_LINE_HEIGHT_EM = 1.3  # conservative height of one drawtext line, in font sizes
 _BOX_PAD_EM = 0.2  # backing-box padding, in font sizes (the quote's)
+#: Outline and shadow (pixels) of the site, the place line and the title card.
+_SITE_OUTLINE, _PLACE_OUTLINE, _TITLE_OUTLINE = (2, 2), (3, 2), (4, 3)
+#: Under this size (share of ``min(w, h)``) a long place goes on two lines.
+_PLACE_ONE_LINE_MIN = 0.04
 _STACK_GAP_PX = 8 / 1920  # gap between the stacked boxes, share of the height
 
 
@@ -886,15 +898,10 @@ _FLAG_W = 0.24  # the flag's width, as a fraction of the frame width
 _FLAG_TOP = 0.26  # flag's top edge, as a fraction of the frame height
 _SAFE_FILTER_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 _TITLE_FONT_SIZE = 0.085
-#: Widest the title may get, as a share of the frame width (centred, inside the safe
-#: zone's narrower right side); a long title is drawn smaller, never off the zone.
-_TITLE_MAX_WIDTH = 0.62
 #: The place line (a request's ``"place"``): one line above the site, sharing its
 #: right edge, so it grows leftward and never runs into it.
 _PLACE_FONT_SIZE = 0.045
-#: Widest the place line may get, as a share of the frame width; a long name
-#: is drawn smaller rather than off the frame (about 0.6 em per character).
-_PLACE_MAX_WIDTH = 0.7
+#: About 0.6 em per character: the quote's line-length estimate.
 _PLACE_EM_WIDTH = 0.6
 #: The quote (a request's ``"quote"``): faded in where the title card was, once
 #: it has gone, so the two never stack and the scenery is clear again after.
@@ -922,7 +929,6 @@ _QUOTE_LUMA_PERCENTILE = 95
 _QUOTE_LUMA_FPS = 2
 #: Where the quote may sit: its box starts no higher than this share of the frame
 #: (below both platforms' top bars) and ends above the place line and the site.
-_QUOTE_SAFE_TOP = _SAFE_TOP
 #: Candidate boxes slide down the safe zone in steps of this share of the height.
 _QUOTE_TOP_STEP = 0.005
 #: Scene detail is read on a frame scaled to this many columns by rows.
@@ -1052,11 +1058,78 @@ def draw_flag(country: Optional[str], directory: Path) -> Optional[Path]:
     return path
 
 
-def title_font_size(title: str) -> float:
+def _text_width(text: str, px: float) -> float:
+    """``text``'s width in pixels at ``px`` in the burn's own font, as the safe-zone
+    guard measures it (a little wide, never narrow)."""
+    try:
+        return reel_safe_zone._pillow_measure(FONT_PATH, px, text)[0]
+    except reel_safe_zone.SafeZoneError:  # no font to measure with: about 0.75 em a character
+        return 0.75 * px * max(len(text), 1)
+
+
+def _text_height(px: float) -> float:
+    """One line's height in pixels at ``px``, as the safe-zone guard measures it."""
+    try:
+        return reel_safe_zone._pillow_measure(FONT_PATH, px, "")[1]
+    except reel_safe_zone.SafeZoneError:
+        return px * 1.2
+
+
+def _fit(text: str, largest: float, room_px: float, frame: Tuple[int, int]) -> float:
+    """The largest size (share of ``min(w, h)``, 4 decimals, at most ``largest``)
+    at which ``text`` measures no wider than ``room_px``."""
+    per_px = _text_width(text, 1000) / 1000
+    fit = room_px / (max(per_px, 1e-6) * min(frame))
+    return math.floor(min(largest, fit) * 10000) / 10000
+
+
+def _margin(size: float, frame: Tuple[int, int], outline: Tuple[int, int]) -> Tuple[int, int]:
+    """``(box padding, ink past the text box)`` in pixels for a line at ``size``:
+    its backing box's padding, then that plus its outline and shadow."""
+    pad = max(2, round(min(frame) * size * _BOX_PAD_EM))
+    return pad, pad + outline[0] + outline[1]
+
+
+def _backing(size: float, frame: Tuple[int, int], outline: Tuple[int, int]) -> str:
+    """A line's outline, shadow and black backing box (the quote's floor opacity)."""
+    border, shadow = outline
+    return (
+        f":borderw={border}:bordercolor=black@0.7"
+        f":shadowcolor=black@0.5:shadowx={shadow}:shadowy={shadow}"
+        f":box=1:boxcolor=black@{_QUOTE_SCRIM_FLOOR:g}:boxborderw={_margin(size, frame, outline)[0]}"
+    )
+
+
+def _ink_box(x, y, text_w, size, frame, outline) -> Tuple[int, int, int, int]:
+    """``(x, y, w, h)`` a line drawn at ``x, y`` covers: as the guard measures it."""
+    pad, _ = _margin(size, frame, outline)
+    grow = pad + outline[0]
+    h = _text_height(min(frame) * size)
+    return (
+        math.floor(x - grow),
+        math.floor(y - grow),
+        math.ceil(text_w + 2 * grow + outline[1]),
+        math.ceil(h + 2 * grow + outline[1]),
+    )
+
+
+def title_font_size(title: str, frame: Tuple[int, int] = (1080, 1920)) -> float:
     """The title's font size as a share of ``min(w, h)``: :data:`_TITLE_FONT_SIZE`,
-    shrunk for a long title so it stays within :data:`_TITLE_MAX_WIDTH`."""
-    fit = _TITLE_MAX_WIDTH / (max(len(title), 1) * _PLACE_EM_WIDTH)
-    return math.floor(min(_TITLE_FONT_SIZE, fit) * 10000) / 10000
+    shrunk for a long title so it stays within the safe zone's width. Raises
+    ``ValueError`` when that would be under ``reel_safe_zone.TEXT_MIN`` (unreadable)."""
+    area = reel_safe_zone.zone(*frame)
+    room = area.inner_width - 2 * _margin(_TITLE_FONT_SIZE, frame, _TITLE_OUTLINE)[1]
+    size = _fit(title, _TITLE_FONT_SIZE, room, frame)
+    if size < reel_safe_zone.TEXT_MIN:
+        raise ValueError(f"title card {title!r} is too long to read on the reel; shorten it")
+    return size
+
+
+def _title_x(title: str, frame: Tuple[int, int]) -> int:
+    """The title's left edge: centred in the safe zone, measured in the burn's font."""
+    area = reel_safe_zone.zone(*frame)
+    width = _text_width(title, min(frame) * title_font_size(title, frame))
+    return round(area.left + (area.inner_width - width) / 2)
 
 
 def title_card_filter(
@@ -1082,88 +1155,133 @@ def title_card_filter(
             f"[in][gmsflag]overlay=x='(W-w)/2':y='H*{_FLAG_TOP:g}':{on}"
         )
         title_y = f"h*{_FLAG_TOP:g}+{flag_h}+h*0.025"
+    size = title_font_size(title, frame)
     parts.append(
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(title)}'"
-        f":fontsize='min(w,h)*{title_font_size(title)}':fontcolor=white"
-        ":borderw=4:bordercolor=black@0.7:shadowcolor=black@0.5:shadowx=3:shadowy=3"
-        f":x='(w-text_w)/2':y='{title_y}':{on}"
+        f":fontsize='min(w,h)*{size}':fontcolor=white"
+        + _backing(size, frame, _TITLE_OUTLINE)
+        + f":x='{_title_x(title, frame)}':y='{title_y}':{on}"
     )
     return ",".join(parts)
 
 
-def place_font_size(place: str) -> float:
-    """The place line's font size as a share of ``min(w, h)``: larger than the
-    site, shrunk for a long name so it stays within :data:`_PLACE_MAX_WIDTH`."""
-    fit = _PLACE_MAX_WIDTH / (max(len(place), 1) * _PLACE_EM_WIDTH)
-    return math.floor(min(_PLACE_FONT_SIZE, fit) * 10000) / 10000
+def _low_right(frame: Tuple[int, int]) -> int:
+    """The right edge of the low lines (place, site): left of the button column
+    and of Meta's bottom-right icon column, which they sit beside."""
+    area = reel_safe_zone.zone(*frame)
+    return min(area.right, area.corner_left)
+
+
+def place_lines(place: str, frame: Tuple[int, int] = (1080, 1920)) -> Tuple[float, Tuple[str, ...]]:
+    """``(size, lines)`` the place is drawn with: one line at up to
+    :data:`_PLACE_FONT_SIZE` (share of ``min(w, h)``), or two split at a word
+    (after a comma when there is one) when one line would be under
+    :data:`_PLACE_ONE_LINE_MIN`. Raises ``ValueError`` when even two lines would
+    be under ``reel_safe_zone.TEXT_MIN``: the reel is never burned unreadable."""
+    area = reel_safe_zone.zone(*frame)
+    room = _low_right(frame) - area.left - 2 * _margin(_PLACE_FONT_SIZE, frame, _PLACE_OUTLINE)[1]
+    place = " ".join(place.split())
+
+    def fit(lines: Tuple[str, ...]) -> float:
+        return min(_fit(line, _PLACE_FONT_SIZE, room, frame) for line in lines)
+
+    best = (fit((place,)), (place,))
+    if best[0] < _PLACE_ONE_LINE_MIN:
+        words = place.split(" ")
+        for cut in range(1, len(words)):
+            lines = (" ".join(words[:cut]), " ".join(words[cut:]))
+            # A comma break reads as two names (a site, its county): preferred at a near size.
+            score = fit(lines) + (0.002 if lines[0].endswith(",") else 0)
+            if score > best[0]:
+                best = (score, lines)
+    size, lines = min(fit(best[1]), _PLACE_FONT_SIZE), best[1]
+    if size < reel_safe_zone.TEXT_MIN:
+        raise ValueError(f"place {place!r} is too long to read on the reel, even on two lines")
+    return size, lines
+
+
+def place_font_size(place: str, frame: Tuple[int, int] = (1080, 1920)) -> float:
+    """The place line's font size as a share of ``min(w, h)`` (:func:`place_lines`)."""
+    return place_lines(place, frame)[0]
 
 
 def safe_zone(width: int, height: int) -> Tuple[int, int, int, int]:
-    """``(left, top, right, bottom)`` pixels burned text must stay inside."""
-    return (
-        round(width * _SAFE_LEFT),
-        round(height * _SAFE_TOP),
-        round(width * _SAFE_RIGHT),
-        round(height * _SAFE_BOTTOM),
-    )
+    """``(left, top, right, bottom)`` pixels burned text must stay inside
+    (``reel_safe_zone.zone``; the low lines also keep left of its icon column)."""
+    area = reel_safe_zone.zone(width, height)
+    return area.left, area.top, area.right, area.bottom
 
 
 def check_text_boxes(
     boxes: Mapping[str, Tuple[int, int, int, int]], frame: Tuple[int, int]
 ) -> None:
     """Raise ``ValueError`` (naming the element) when any ``(x, y, w, h)`` box
-    crosses :func:`safe_zone`. Run before anything is encoded."""
+    crosses the safe zone (:func:`safe_zone` and Meta's bottom-right icon column).
+    Run before anything is encoded."""
     left, top, right, bottom = safe_zone(*frame)
+    area = reel_safe_zone.zone(*frame)
     for name, (x, y, w, h) in boxes.items():
-        if x < left or y < top or x + w > right or y + h > bottom:
+        if not area.contains((x, y, x + w, y + h)):
             raise ValueError(
                 f"{name} box x {x}..{x + w}, y {y}..{y + h} crosses the safe zone "
-                f"x {left}..{right}, y {top}..{bottom}"
+                f"x {left}..{right}, y {top}..{bottom} (x up to {area.corner_left} "
+                f"below y {area.corner_top})"
             )
 
 
-def _line_px(frame: Tuple[int, int], size: float) -> Tuple[float, int, float]:
-    """``(font px, box padding px, box height px)`` of one line at ``size`` (share of min side)."""
-    px = min(frame) * size
-    pad = round(px * _BOX_PAD_EM)
-    return px, pad, px * _LINE_HEIGHT_EM + 2 * pad
+def _site_xy(frame: Tuple[int, int]) -> Tuple[int, int]:
+    """Where the site's text box ends (right, bottom): its ink on the zone's edges."""
+    ink = _margin(_SITE_FONT_SIZE, frame, _SITE_OUTLINE)[1]
+    return _low_right(frame) - ink, reel_safe_zone.zone(*frame).bottom - ink
 
 
 def site_box(frame: Tuple[int, int] = (1080, 1920)) -> Tuple[int, int, int, int]:
-    """``(x, y, w, h)`` of the site line's backing box: on the zone's bottom edge."""
-    right, bottom = safe_zone(*frame)[2:]
-    px, pad, height = _line_px(frame, _SITE_FONT_SIZE)
-    width = round(len(SITE_TEXT) * _PLACE_EM_WIDTH * px + 2 * pad)
-    return right - width, bottom - round(height), width, round(height)
+    """``(x, y, w, h)`` the site line covers (box, outline, shadow): on the zone's
+    bottom edge, left of the icon column."""
+    right, bottom = _site_xy(frame)
+    px = min(frame) * _SITE_FONT_SIZE
+    width = _text_width(SITE_TEXT, px)
+    return _ink_box(right - width, bottom - _text_height(px), width, _SITE_FONT_SIZE, frame,
+                    _SITE_OUTLINE)  # fmt: skip
+
+
+def _place_rows(place: str, frame: Tuple[int, int]) -> list:
+    """``[(line, right, bottom)]`` of each place line's text box, top line first."""
+    size, lines = place_lines(place, frame)
+    px = min(frame) * size
+    pad, ink = _margin(size, frame, _PLACE_OUTLINE)
+    pitch = math.ceil(_text_height(px) + 2 * (pad + _PLACE_OUTLINE[0]) + _PLACE_OUTLINE[1])
+    bottom = site_box(frame)[1] - round(frame[1] * _STACK_GAP_PX) - ink
+    right = _low_right(frame) - ink
+    rows = [(line, right, bottom - row * pitch) for row, line in enumerate(reversed(lines))]
+    return list(reversed(rows))
 
 
 def place_box(place: str, frame: Tuple[int, int] = (1080, 1920)) -> Tuple[int, int, int, int]:
-    """``(x, y, w, h)`` of the place line's backing box: just above the site's."""
-    right = safe_zone(*frame)[2]
-    px, pad, height = _line_px(frame, place_font_size(place))
-    width = round(len(place) * _PLACE_EM_WIDTH * px + 2 * pad)
-    site_top = site_box(frame)[1]
-    return (
-        right - width,
-        site_top - round(frame[1] * _STACK_GAP_PX) - round(height),
-        width,
-        round(height),
-    )
+    """``(x, y, w, h)`` the place lines cover together: just above the site's box."""
+    size = place_font_size(place, frame)
+    px = min(frame) * size
+    boxes = [
+        _ink_box(right - _text_width(line, px), bottom - _text_height(px),
+                 _text_width(line, px), size, frame, _PLACE_OUTLINE)
+        for line, right, bottom in _place_rows(place, frame)
+    ]  # fmt: skip
+    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    x1, y1 = max(b[0] + b[2] for b in boxes), max(b[1] + b[3] for b in boxes)
+    return x0, y0, x1 - x0, y1 - y0
 
 
 def place_filter(place: str, frame: Tuple[int, int] = (1080, 1920)) -> str:
-    """The drawtext filter that burns the request's ``place`` for the whole reel:
-    one line stacked above the site, on the quote's black backing box, right edge
-    on the safe zone's."""
-    size = place_font_size(place)
-    _, pad, _ = _line_px(frame, size)
-    _, y, _, height = place_box(place, frame)
-    return (
-        f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(place)}'"
+    """The drawtext filter(s) that burn the request's ``place`` for the whole reel:
+    one line (two for a long name, :func:`place_lines`) stacked above the site, on
+    the quote's black backing box, right edge shared with the site's."""
+    size = place_font_size(place, frame)
+    return ",".join(
+        f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(line)}'"
         f":fontsize='min(w,h)*{size}':fontcolor=white"
-        ":borderw=3:bordercolor=black@0.7:shadowcolor=black@0.5:shadowx=2:shadowy=2"
-        f":box=1:boxcolor=black@{_QUOTE_SCRIM_FLOOR:g}:boxborderw={pad}"
-        f":x='{safe_zone(*frame)[2] - pad}-text_w':y='{y + height - pad}-text_h'"
+        + _backing(size, frame, _PLACE_OUTLINE)
+        + f":x='{right}-text_w':y='{bottom}-text_h'"
+        for line, right, bottom in _place_rows(place, frame)
     )
 
 
@@ -1182,13 +1300,15 @@ def text_boxes(
     if place:
         boxes["place"] = place_box(place, frame)
     if title:
-        px = min(frame) * title_font_size(title)
-        tw, th = round(len(title) * _PLACE_EM_WIDTH * px), round(px * _LINE_HEIGHT_EM)
+        size = title_font_size(title, frame)
+        px = min(frame) * size
         top = round(height * _FLAG_TOP)
         if flag is not None:
             boxes["flag"] = ((width - flag[0]) // 2, top, flag[0], flag[1])
             top += flag[1] + round(height * 0.025)
-        boxes["title"] = ((width - tw) // 2, top, tw, th)
+        boxes["title"] = _ink_box(
+            _title_x(title, frame), top, _text_width(title, px), size, frame, _TITLE_OUTLINE
+        )
     if quote:
         w, h, x, y = quote_region(width, height, len(quote_lines(quote)), quote_top)
         boxes["quote"] = (x, y, w, h)
@@ -1291,17 +1411,21 @@ def quote_region(
     return region_w, min(region_h, height - top), (width - region_w) // 2, top
 
 
-def _quote_safe_zone(width: int, height: int) -> Tuple[int, int]:
+def _quote_safe_zone(width: int, height: int, place: str = "x") -> Tuple[int, int]:
     """``(top, bottom)`` in pixels the quote's box must stay inside: below the
     platforms' top bars, above the place line and the site (which sit above the
     caption band and the progress bar)."""
-    lowest = place_box("x", (width, height))[1] - round(height * _STACK_GAP_PX)
-    return round(height * _QUOTE_SAFE_TOP), int(lowest)
+    px = quote_style_px(width, height)
+    lowest = place_box(place or "x", (width, height))[1] - round(height * _STACK_GAP_PX)
+    lowest = min(lowest, reel_safe_zone.zone(width, height).corner_top)
+    # The outline and shadow drawn round the box stay inside the zone too.
+    top = reel_safe_zone.zone(width, height).top + px["border"]
+    return top, int(lowest) - px["border"] - px["shadow"]
 
 
-def quote_candidate_tops(width: int, height: int, lines: int) -> Tuple[int, ...]:
+def quote_candidate_tops(width: int, height: int, lines: int, place: str = "x") -> Tuple[int, ...]:
     """Every box top (pixels) a quote of ``lines`` lines may take inside the safe zone."""
-    low, high = _quote_safe_zone(width, height)
+    low, high = _quote_safe_zone(width, height, place)
     block = quote_region(width, height, lines, 0)[1]
     step = max(1, round(height * _QUOTE_TOP_STEP))
     return tuple(range(low, high - block + 1, step))
@@ -1312,6 +1436,7 @@ def choose_quote_top(
     block_height: int,
     frame: Tuple[int, int],
     limit: float = _QUOTE_MAX_DETAIL,
+    place: str = "x",
 ) -> int:
     """The box top (pixels) with the least scene detail. ``scores`` maps a
     candidate top to its detail score; a candidate outside the platform safe
@@ -1319,7 +1444,7 @@ def choose_quote_top(
     to whole numbers and a tie goes to the higher band (sky first). Raises
     ``ValueError`` when no candidate is at or under ``limit``: the quote would
     cover the scene, so it is never placed."""
-    low, high = _quote_safe_zone(*frame)
+    low, high = _quote_safe_zone(*frame, place)
     usable = {t: round(v) for t, v in scores.items() if low <= t and t + block_height <= high}
     if not usable:
         raise ValueError("quote would cover the scene: no band inside the safe zone was scored")
@@ -1343,7 +1468,13 @@ def _run_ffmpeg_raw(source: Path, start: float, duration: float, vf: str, what: 
 
 
 def measure_quote_detail(
-    source: Path, width: int, height: int, lines: int, start: float, duration: float
+    source: Path,
+    width: int,
+    height: int,
+    lines: int,
+    start: float,
+    duration: float,
+    place: str = "x",
 ) -> dict:
     """Scene detail under each candidate box top (see :func:`quote_candidate_tops`)
     over the quote's time window: frames sampled at :data:`_QUOTE_LUMA_FPS`, edges
@@ -1363,7 +1494,7 @@ def measure_quote_detail(
     for offset in range(0, len(raw) - frame_bytes + 1, frame_bytes):
         frame = raw[offset : offset + frame_bytes]
         row = [sum(frame[r * cols : (r + 1) * cols]) / cols for r in range(rows)]
-        for top in quote_candidate_tops(width, height, lines):
+        for top in quote_candidate_tops(width, height, lines, place):
             first = top * rows // height
             last = min(rows, -(-(top + block) * rows // height))
             worst[top] = max(worst.get(top, 0.0), max(row[first:last]))
@@ -1470,14 +1601,12 @@ def site_text_filter(
     ``flag`` over it when given) first;
     with a ``quote``, its lines (:func:`quote_filter`) after the card; with a
     ``place``, its line (:func:`place_filter`) before the site."""
-    _, pad, _ = _line_px(frame, _SITE_FONT_SIZE)
-    _, y, _, height = site_box(frame)
+    right, bottom = _site_xy(frame)
     site = (
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(SITE_TEXT)}'"
         f":fontsize='min(w,h)*{_SITE_FONT_SIZE}':fontcolor=white"
-        ":borderw=2:bordercolor=black@0.6:shadowcolor=black@0.5:shadowx=2:shadowy=2"
-        f":box=1:boxcolor=black@{_QUOTE_SCRIM_FLOOR:g}:boxborderw={pad}"
-        f":x='{safe_zone(*frame)[2] - pad}-text_w':y='{y + height - pad}-text_h'"
+        + _backing(_SITE_FONT_SIZE, frame, _SITE_OUTLINE)
+        + f":x='{right}-text_w':y='{bottom}-text_h'"
     )
     flag_size = None
     if flag is not None:
@@ -1534,8 +1663,10 @@ def _burn_site_text(
         start, end = quote_window(TITLE_CARD_SECONDS if title else 0)
         lines = len(quote_lines(quote))
         try:
-            scores = measure_quote_detail(source, *frame, lines, start, end - start)
-            top = choose_quote_top(scores, quote_region(*frame, lines, 0)[1], frame)
+            # Above the place line(s) actually burned (two for a long name).
+            scores = measure_quote_detail(source, *frame, lines, start, end - start, place)
+            block = quote_region(*frame, lines, 0)[1]
+            top = choose_quote_top(scores, block, frame, place=place)
             luma = measure_quote_luma(source, *frame, lines, start, end - start, top)
             opacity = scrim_opacity(luma)
         except ValueError as exc:
@@ -1545,7 +1676,10 @@ def _burn_site_text(
         vf = site_text_filter(
             title, place, flag, quote, quote_opacity=opacity, frame=frame, quote_top=top
         )
-    except ValueError as exc:  # a box crosses the safe zone: refused before any encode
+        # The guard: every drawtext and overlay in the graph, whoever added it, sits
+        # inside the safe zone on a dark backing box at a readable size.
+        reel_safe_zone.check_filter_graph(vf, *frame)
+    except ValueError as exc:  # refused before any encode (SafeZoneError is a ValueError)
         raise RuntimeError(f"site text burn refused: {exc}") from None
     cmd += ["-vf", vf, "-map", "0:v:0", "-map", "0:a?"]
     if audio_filter:
