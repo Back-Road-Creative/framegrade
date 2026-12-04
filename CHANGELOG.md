@@ -5,6 +5,14 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.213] - 2026-12-04
+
+### Added
+
+- `journal-day --reel-quote`: the reel's one-line quote goes into the day-reel
+  request (with `--reel-video` or `--reel-video-id`) instead of being added by
+  hand, and a quote `day-reels` would refuse is an error before anything is queued.
+
 ## [0.3.212] - 2026-12-04
 
 ### Added
@@ -2400,7 +2408,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.212...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.213...HEAD
+[0.3.213]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.212...v0.3.213
 [0.3.212]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.211...v0.3.212
 [0.3.211]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.210...v0.3.211
 [0.3.210]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.209...v0.3.210
