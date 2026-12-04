@@ -146,7 +146,10 @@ EMPTY = {"data": []}
 
 
 def test_one_feed_post_on_each_platform_one_ig_story_and_one_facebook_card(tmp_path, monkeypatch):
-    conn, session, _ = _world(tmp_path, lambda live: [_card(live)], lambda _: [EMPTY, EMPTY])
+    # Intentionally changed: the posted story is read back once (third read), so the
+    # fake now shows it there; recorded verified, the second drain sends nothing.
+    seen = {"data": [{"id": "1799"}]}
+    conn, session, _ = _world(tmp_path, lambda live: [_card(live)], lambda _: [EMPTY, EMPTY, seen])
     alerts = []
     result = _drain(conn, session, monkeypatch, alerts)
     assert result.posted == 1 and result.already_live == 1 and not alerts and not result.held
@@ -163,6 +166,7 @@ def test_one_feed_post_on_each_platform_one_ig_story_and_one_facebook_card(tmp_p
         ("facebook_story", "auto_verified", "111_5"),
         ("instagram_story", "live", "1799"),
     ]
+    assert ms.recorded(conn, "day-reel-abc", "instagram_story")["source"] == ms.VERIFIED
 
     before = list(session.sent)
     again = _drain(conn, session, monkeypatch, alerts)

@@ -33,6 +33,7 @@ from .instagram_photo_client import (
     is_https_url,
 )
 from .meta_status import NO_STATUS, status_of, with_status
+from .meta_surfaces import story_after_publish
 from .photo_alt import alt_for, snapshot_alts
 from .queue import PUBLISHED_AT_PLATFORM_RECONCILED, _now_iso, acquire_lease, is_auth_blocked
 
@@ -266,8 +267,11 @@ class InstagramPhotoDelivery:
         worker_id: str = "adapter",
         clock: Callable[[], datetime] | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        story: Callable[..., object] | None = None,
     ):
+        """``story``: ``meta_surfaces.photo_story_step``, run once the post is confirmed."""
         self._conn, self._client, self._authorize = conn, client, authorize
+        self._story = story
         self._fetch, self._sleep, self._worker = fetch, sleep, worker_id
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         init_instagram_photo_ledger(conn)
@@ -501,6 +505,9 @@ class InstagramPhotoDelivery:
                     self._conn, row["id"], media.media_id, media.account_id, media.permalink
                 )
             ):
+                story_after_publish(
+                    self._story, self._row(row["id"]), attempt["request"], media.media_id
+                )
                 return
         error = (InstagramAuthBlockedError if refused else InstagramPendingError)(
             "Instagram publication unconfirmed; retain identity and read only"
