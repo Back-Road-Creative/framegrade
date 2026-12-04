@@ -112,6 +112,12 @@ MEDIA_STALL_KIND = "delivery_media_stalled"
 #: with no alert. Every uncounted branch goes through ``_uncounted_retry``.
 UNCOUNTED_RETRY_BOUND = timedelta(hours=24)
 NEEDS_OPERATOR_KIND = "delivery_needs_operator"
+#: A due delivery whose last this-many passes each ended in a retry (counted or not)
+#: raises ``delivery_retry_stuck`` (pushed by the health tick), long before
+#: ``max_attempts`` or ``UNCOUNTED_RETRY_BOUND`` would: a post failing at its slot pass
+#: after pass is the owner's to know about the same morning (rehearsal, 2026-12-04).
+RETRY_STUCK_PASSES = 3
+RETRY_STUCK_KIND = "delivery_retry_stuck"
 
 #: A throttled delivery waits this long regardless of `attempt_count`.
 #: Six hours is well inside the daily publishing cadence (slots are
@@ -1084,18 +1090,26 @@ def sync_media_stall_incidents(conn, now: str, incidents_dir: Optional[Path] = N
         stuck = conn.execute(
             "SELECT id, platform, project_name, short_index, attempt_count, error_detail, "  # noqa: S608
             "error_class, "
-            "CASE WHEN status = ? OR uncounted_since <= ? THEN ? ELSE ? END AS kind "
+            "CASE WHEN status = ? OR uncounted_since <= ? THEN ? "
+            "WHEN error_class = 'TransientMediaError' AND attempt_count >= ? THEN ? "
+            "ELSE ? END AS kind "
             "FROM deliveries WHERE (status = ? OR uncounted_since <= ? OR "
-            "(error_class = 'TransientMediaError' AND attempt_count >= ?)) "
+            "(error_class = 'TransientMediaError' AND attempt_count >= ?) OR "
+            "(COALESCE(error_class, '') NOT IN ('', 'TransientMediaError') "
+            "AND attempt_count >= ? AND scheduled_at <= ?)) "
             f"AND status NOT IN ({terminal})",
             (
                 STATUS_NEEDS_OPERATOR,
                 cutoff,
                 NEEDS_OPERATOR_KIND,
+                MEDIA_STALL_ATTEMPTS,
                 MEDIA_STALL_KIND,
+                RETRY_STUCK_KIND,
                 STATUS_NEEDS_OPERATOR,
                 cutoff,
                 MEDIA_STALL_ATTEMPTS,
+                RETRY_STUCK_PASSES,
+                now,
                 *TERMINAL_STATUSES,
             ),
         ).fetchall()
@@ -1105,7 +1119,9 @@ def sync_media_stall_incidents(conn, now: str, incidents_dir: Optional[Path] = N
         open_keys = set()
         for row in rows:
             kind = row.get("kind")
-            if kind not in (MEDIA_STALL_KIND, NEEDS_OPERATOR_KIND) or row.get("resolved_at"):
+            if kind not in (MEDIA_STALL_KIND, NEEDS_OPERATOR_KIND, RETRY_STUCK_KIND) or row.get(
+                "resolved_at"
+            ):
                 continue
             if (row.get("delivery_id"), kind) in live:
                 open_keys.add((row.get("delivery_id"), kind))
@@ -1119,6 +1135,11 @@ def sync_media_stall_incidents(conn, now: str, incidents_dir: Optional[Path] = N
                 what = (
                     f"media unreadable for {r['attempt_count']} attempts "
                     "(backoff at its ceiling); still retrying"
+                )
+            elif r["kind"] == RETRY_STUCK_KIND:
+                what = (
+                    f"due and still failing after {r['attempt_count']} passes "
+                    f"({r['error_class']}); not posted, the drain keeps retrying"
                 )
             elif r["error_class"] == NEAR_DUPLICATE_HOLD:
                 what = "held before upload: its text is near-identical to another post"
