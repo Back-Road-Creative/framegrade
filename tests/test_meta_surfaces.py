@@ -327,8 +327,9 @@ def test_the_reel_facebook_story_waits_while_facebook_may_still_make_it(conn):
     assert result.waiting == 1 and ms.recorded(conn, "day-reel-abc", "facebook_story") is None
 
 
-@pytest.mark.parametrize("count", [0, 2])
-def test_no_or_two_facebook_reel_stories_are_pushed_once(conn, count):
+# No card at all is no longer pushed: the pipeline posts it (test_reel_stories_hand_closed.py).
+@pytest.mark.parametrize("count", [2])
+def test_two_facebook_reel_stories_are_pushed_once(conn, count):
     cards = [dict(id=f"fbcard{i}", created=LIVE + timedelta(minutes=i)) for i in range(count)]
     alerts = []
     _reel(conn, cards, at=LIVE + timedelta(minutes=20), alerts=alerts)
