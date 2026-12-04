@@ -387,6 +387,9 @@ _NO_TOKEN_CATCH = {
     ),
     "publishing/enqueue_from_plan.py:_plan_record": "the local plan sidecar being queued",
     "publishing/queue_time.py:_day_link": "the local plan sidecar, for an alert's day link",
+    "publishing/queue_time.py:_classify": (
+        "the local plan sidecar and queue, to say why a slot was missed"
+    ),
     "publishing/queue_time.py:dry_run": (
         "queue check --dry-run: the local queue database and plan sidecars, read-only"
     ),

@@ -7,8 +7,8 @@ asset bundle): its rows and its queue-time check in one transaction. Without
 written. A failed check exits 2 with the reason and the step that clears it.
 
 ``queue alerts [--json]``: every live queue alert, every kind of item
-(``publishing/queue_time.py``): an item queued before its approval, or one that failed
-a queue-time check. Newest first.
+(``publishing/queue_time.py``): an item queued before its approval, one that failed
+a queue-time check, one that missed its slot. Newest first.
 
 ``queue check --dry-run [--json]``: every queue-time check against every open item in
 the real queue database, opened read-only, with one verdict per item. Proof on the box

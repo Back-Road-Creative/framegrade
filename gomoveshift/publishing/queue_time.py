@@ -19,6 +19,15 @@ refuses. What can only be known at the slot (the journal day being public, the r
 already being live, the operator's hold, a paused platform) is not judged here; it
 comes back as a note.
 
+Missed slots (:func:`before_drain` / :func:`after_drain`): an item that has not gone
+out :data:`SLOT_MISSED_GRACE` after its slot -- or that the drain holds at or after
+its slot -- records one :data:`SLOT_MISSED` alert per item per slot with its cause,
+pushed to the phone at once. An item whose approval is on record and whose cause is
+not an approval or content problem (a transient platform error waiting out its
+backoff, a drain that did not run) is retried through the ordinary drain in the same
+pass, with no new approval; the drain's own gates (the day reel's, the already-live
+look) still decide, so nothing unapproved posts and nothing posts twice.
+
 Alerts live in ``queue_alerts`` until the item is posted everywhere, discarded or
 cancelled, or :data:`ALERT_TTL` old (:func:`alerts`).
 """
@@ -26,16 +35,28 @@ cancelled, or :data:`ALERT_TTL` old (:func:`alerts`).
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from . import day_reel_gate
 
 #: How long past its slot an item may still be on its way before it counts as missed.
 SLOT_MISSED_GRACE = timedelta(minutes=5)
+#: How often the drain runs is read from its own recorded passes (:func:`drain_period`:
+#: the longest of the recent gaps between passes), never assumed. This is the period
+#: used only until two passes are on record. The first pass at or after a slot is the
+#: item's first chance, on time however late after the slot it runs; an item with no
+#: pass at all within the period plus :data:`SLOT_MISSED_GRACE` of its slot is late
+#: (the drain did not run). See :func:`is_late`.
+DRAIN_PERIOD = timedelta(hours=1)
+#: The recent passes :func:`drain_period` reads, and the longest period it believes (a
+#: longer gap is a drain that stopped, not its cadence).
+DRAIN_PERIOD_PASSES = 6
+DRAIN_PERIOD_MAX = timedelta(hours=6)
 #: How long an alert is kept when its item never finishes.
 ALERT_TTL = timedelta(days=7)
 
@@ -43,6 +64,10 @@ QUEUED_UNAPPROVED = "queued_unapproved"
 SLOT_MISSED = "slot_missed"
 QUEUE_CHECK_FAILED = "queue_check_failed"
 ALERT_KINDS = (QUEUED_UNAPPROVED, SLOT_MISSED, QUEUE_CHECK_FAILED)
+#: Kinds pushed to the phone the pass they are recorded. A reel waiting only for its
+#: approval is the day page's to show (:data:`QUEUED_UNAPPROVED`), and a re-slot already
+#: goes out as the reel's hold push (``day_reel_gate.note_hold``).
+PUSH_KINDS = (SLOT_MISSED,)
 
 HAND = "hand"
 PIPELINE = "pipeline"
@@ -51,6 +76,9 @@ ROUTES = (HAND, PIPELINE)
 #: ``approval_source`` of an item that is not a day reel: it reached the queue only
 #: through a publish plan whose review hash was confirmed (enqueue-plan / enqueue-asset).
 PLAN_REVIEW = "plan_review"
+
+#: Causes of a missed slot that a retry cannot fix: the owner or the content must change.
+_NO_RETRY_CAUSES = ("approval", "content")
 
 _ENQUEUE_STEP = (
     "approve it on the day page, or pass --await-approval to queue it and wait for the approval"
@@ -71,6 +99,9 @@ CREATE TABLE IF NOT EXISTS queue_alerts (
     at TEXT NOT NULL,
     pushed_at TEXT,
     UNIQUE (kind, project_name, short_index, slot_at)
+);
+CREATE TABLE IF NOT EXISTS queue_drain_passes (
+    at TEXT PRIMARY KEY
 );
 """
 
@@ -350,6 +381,309 @@ def check_item(
     return outcome
 
 
+# --- missed slots ----------------------------------------------------------------
+
+
+@dataclass
+class Overdue:
+    """One item past its slot plus the grace, not out everywhere: its open rows, its
+    cause (``approval``/``content``/``hold``/``error``/``lease``/``waiting``/``not_run``)
+    and the reason in words. ``paused`` is a platform pause, with its recorded reason."""
+
+    project: str
+    short_index: int
+    slot_at: str
+    rows: List[Dict[str, Any]]
+    cause: str
+    reason: str
+    approval_source: Optional[str]
+    #: Set by :func:`before_drain` when it cleared this item's backoff for this pass.
+    retried: bool = False
+
+    @property
+    def retryable(self) -> bool:
+        return self.approval_source is not None and self.cause not in _NO_RETRY_CAUSES
+
+
+def _reason_from_hold(text: str) -> str:
+    return re.sub(r"^held:\s*", "", text)
+
+
+def _is_hold(text: str) -> bool:
+    """The drain's words for a hold (``held: ...``, ``operator hold: ...``, ``privacy hold:
+    ...``, ``place label hold: ...``, ``validate hold: ...``), as against a failure."""
+    return text.startswith("held") or re.search(r"\bhold\b", text, re.I) is not None
+
+
+def _classify(conn, project: str, rows: Sequence[Mapping[str, Any]], now: datetime, seen):
+    """``(cause, reason)`` for one late item: what this pass's drain said about its rows
+    first (``seen``: delivery id -> the drain's own words), else what the queue shows."""
+    from .dispatch import _PARKED_STATUSES, _WAITING_STATUSES
+
+    if project.startswith(day_reel_gate.PROJECT_PREFIX):
+        try:
+            owner = day_reel_gate.owner_problem(conn, project)
+        except Exception as exc:  # noqa: BLE001 -- unreadable is a content problem
+            owner = ("content", str(exc))
+        if owner is not None:
+            code, reason = owner
+            return ("approval" if code in day_reel_gate.OWNER_CODES else "content"), reason
+    paused = _paused(conn)
+    stopped = sorted({r["platform"] for r in rows if r["platform"] in paused})
+    if stopped:
+        return "paused", "; ".join(
+            f"{p} is paused ({paused[p]}); it posts once {p} is resumed" for p in stopped
+        )
+    for row in rows:
+        said = seen.get(row["id"])
+        if said:
+            lowered = said.lower()
+            if "privacy" in lowered or "place label" in lowered or "near-identical" in lowered:
+                return "content", _reason_from_hold(said)
+            if _is_hold(said):
+                return "hold", _reason_from_hold(said)
+            return "error", said
+    if project.startswith(day_reel_gate.PROJECT_PREFIX):
+        held = conn.execute(
+            "SELECT reason FROM day_reel_holds WHERE project_name=?", (project,)
+        ).fetchone()
+        if held:
+            return "hold", held[0]
+    for row in rows:
+        if (
+            row["lease_owner"]
+            and row["lease_expires_at"]
+            and row["lease_expires_at"] > now.isoformat()
+        ):
+            return "lease", (
+                f"{row['platform']}#{row['id']} is leased by {row['lease_owner']} until "
+                f"{row['lease_expires_at']}"
+            )
+    for row in rows:
+        if row["status"] in _WAITING_STATUSES or row["status"] in _PARKED_STATUSES:
+            return "waiting", f"{row['platform']}#{row['id']} is {row['status']}"
+    for row in rows:
+        if row["error_class"] and row["next_attempt_at"]:
+            return "error", (
+                f"{row['platform']}#{row['id']} failed ({row['error_class']}: "
+                f"{row['error_detail'] or 'no detail'}); next try {row['next_attempt_at']}"
+            )
+    return "not_run", "no drain pass took it since its slot (the drain did not run, or was full)"
+
+
+def record_pass(conn, now: str) -> None:
+    """Note that a drain pass ran at ``now`` (:func:`before_drain` does, once per pass);
+    passes older than :data:`ALERT_TTL` are forgotten."""
+    ensure_schema(conn)
+    with conn:
+        conn.execute("INSERT OR IGNORE INTO queue_drain_passes (at) VALUES (?)", (now,))
+        cutoff = (_when(now) - ALERT_TTL).isoformat()
+        conn.execute("DELETE FROM queue_drain_passes WHERE at < ?", (cutoff,))
+
+
+def _passes(conn) -> List[datetime]:
+    try:
+        return [_when(r[0]) for r in conn.execute("SELECT at FROM queue_drain_passes")]
+    except sqlite3.OperationalError:  # no pass recorded yet
+        return []
+
+
+def drain_period(conn, now: Optional[str] = None) -> timedelta:
+    """How often the drain actually runs: the longest gap between its last
+    :data:`DRAIN_PERIOD_PASSES` recorded passes (before ``now``), so one slow pass never
+    makes a slot look missed; :data:`DRAIN_PERIOD` until two passes are on record. A gap
+    longer than :data:`DRAIN_PERIOD_MAX` is a stopped drain, not its cadence."""
+    moment = _when(now) if now else None
+    passes = sorted(p for p in _passes(conn) if moment is None or p <= moment)
+    recent = passes[-DRAIN_PERIOD_PASSES:]
+    gaps = [b - a for a, b in zip(recent, recent[1:]) if b - a <= DRAIN_PERIOD_MAX]
+    return max(gaps) if gaps else DRAIN_PERIOD
+
+
+def is_late(conn, slot_at: Any, now: str, *, this_pass: bool = False) -> bool:
+    """Whether an item still not out at ``now`` has missed its ``slot_at``: the slot
+    plus :data:`SLOT_MISSED_GRACE` has passed, and either a drain pass ran at or after
+    the slot and did not send it, or no pass could have (``now`` is past the slot by
+    :func:`drain_period` plus the grace: the drain did not run). The first pass at or
+    after a slot is the item's first chance, so an hourly drain at :05 is on time.
+    ``this_pass`` counts a pass at ``now`` itself (after the drain), else only passes
+    before it (before the drain, or at the release)."""
+    try:
+        slot = _when(day_reel_gate.slot_iso(slot_at) or slot_at)
+    except (TypeError, ValueError):
+        return False  # an unreadable slot is held and journaled by the drain itself
+    moment = _when(now)
+    if moment - slot < SLOT_MISSED_GRACE:
+        return False
+    passes = _passes(conn)
+    if any(slot <= p and (p < moment or (this_pass and p <= moment)) for p in passes):
+        return True
+    return moment - slot >= drain_period(conn, now) + SLOT_MISSED_GRACE
+
+
+def _paused(conn) -> Dict[str, str]:
+    """platform -> why it is paused (``platform_pauses``)."""
+    try:
+        rows = conn.execute("SELECT platform, reason FROM platform_pauses").fetchall()
+    except sqlite3.OperationalError:  # a queue from before pause reasons were kept
+        rows = [(r[0], None) for r in conn.execute("SELECT platform FROM platform_pauses")]
+    return {r[0]: (r[1] or "no reason recorded") for r in rows}
+
+
+def overdue(
+    conn, now: str, *, seen: Optional[Mapping[int, str]] = None, this_pass: bool = False
+) -> List[Overdue]:
+    """Every item with an open row that missed its slot (:func:`is_late`; slots older
+    than :data:`ALERT_TTL` are left alone), on every platform, a paused one included
+    (its cause says the pause)."""
+    from .queue import TERMINAL_STATUSES
+
+    moment = _when(now)
+    placeholders = ",".join("?" for _ in TERMINAL_STATUSES)
+    rows = [
+        dict(r)
+        for r in conn.execute(
+            f"SELECT * FROM deliveries WHERE shadow=0 AND status NOT IN ({placeholders}) "  # noqa: S608
+            "AND scheduled_at IS NOT NULL ORDER BY id",
+            TERMINAL_STATUSES,
+        )
+    ]
+    items: Dict[Tuple[str, int], List[Dict[str, Any]]] = {}
+    from .dispatch import _STATUS_AWAITING_MANUAL_PUBLISH
+
+    for row in rows:
+        if row["status"] == _STATUS_AWAITING_MANUAL_PUBLISH:
+            continue  # a person posts it by design (TikTok inbox / Studio); told already
+        items.setdefault((row["project_name"], row["short_index"]), []).append(row)
+    out = []
+    for (project, short_index), open_rows in items.items():
+        slot = _slot_of(open_rows)
+        if slot is None or moment - _when(slot) > ALERT_TTL:
+            continue
+        if not is_late(conn, slot, now, this_pass=this_pass):
+            continue
+        cause, reason = _classify(conn, project, open_rows, moment, seen or {})
+        out.append(
+            Overdue(
+                project, short_index, slot, open_rows, cause, reason, approval_of(conn, project)
+            )
+        )
+    return out
+
+
+def before_drain(conn, now: str) -> List[Overdue]:
+    """Before the drain: every late item, and for each one whose approval is on record
+    and whose cause a retry can fix (an ordinary failure waiting out its backoff), its
+    backoff cleared ONCE per slot -- before its slot-missed alert exists -- so this very
+    pass sends it through the ordinary drain (its gates still decide). A platform
+    throttle, a parked row and a row another worker holds a live lease on are never
+    touched: those waits are the platform's or a person's, and an expired lease is the
+    drain's own reconcile."""
+    from .queue import NEXT_ATTEMPT_RETRY_BACKOFF
+
+    ensure_schema(conn)
+    late = overdue(conn, now)
+    with conn:
+        for item in late:
+            if not item.retryable or item.cause != "error":
+                continue
+            if conn.execute(
+                "SELECT 1 FROM queue_alerts WHERE kind=? AND project_name=? AND short_index=? "
+                "AND slot_at=?",
+                (SLOT_MISSED, item.project, item.short_index, item.slot_at),
+            ).fetchone():
+                continue  # retried once already for this slot; its backoff governs now
+            for row in item.rows:
+                cur = conn.execute(
+                    "UPDATE deliveries SET next_attempt_at=NULL, updated_at=? "
+                    "WHERE id=? AND status=? AND next_attempt_reason=? "
+                    "AND (lease_expires_at IS NULL OR lease_expires_at<=?)",
+                    (now, row["id"], row["status"], NEXT_ATTEMPT_RETRY_BACKOFF, now),
+                )
+                item.retried = item.retried or bool(cur.rowcount)
+    record_pass(conn, now)
+    return late
+
+
+_ERROR_LINE = re.compile(r"^(?P<platform>[a-z]+)#(?P<id>[0-9]+): (?P<said>.*)$", re.S)
+
+
+def drain_said(errors: Iterable[str]) -> Dict[int, str]:
+    """delivery id -> what the drain's result said about it this pass."""
+    said: Dict[int, str] = {}
+    for line in errors:
+        found = _ERROR_LINE.match(str(line))
+        if found:
+            said.setdefault(int(found["id"]), found["said"])
+    return said
+
+
+def after_drain(
+    conn,
+    now: str,
+    *,
+    before: Sequence[Overdue],
+    errors: Iterable[str] = (),
+    journal: Optional[Callable[[Dict[str, Any], str], None]] = None,
+) -> List[Dict[str, Any]]:
+    """After the drain: one :data:`SLOT_MISSED` alert per item per slot for every item
+    that is still not out, that the drain held at or after its slot, or that went out
+    only now on a retry (late is late). Returns the alerts recorded now; ``journal(row,
+    text)`` writes each one down (an incident) as it is recorded."""
+    ensure_schema(conn)
+    moment = _when(now)
+    said = drain_said(errors)
+    recorded: List[Dict[str, Any]] = []
+    candidates: Dict[Tuple[str, int], Tuple[str, str, Optional[str]]] = {}
+    for item in overdue(conn, now, seen=said, this_pass=True):
+        candidates[(item.project, item.short_index)] = (item.cause, item.reason, item.slot_at)
+    # Held this pass at or after its slot: missed now, not in five minutes.
+    for delivery_id, text in said.items():
+        row = conn.execute("SELECT * FROM deliveries WHERE id=?", (delivery_id,)).fetchone()
+        if row is None or not _is_hold(text):
+            continue
+        slot = day_reel_gate.slot_iso(row["scheduled_at"])
+        if slot is None or _when(slot) > moment:
+            continue
+        key = (row["project_name"], row["short_index"])
+        if key not in candidates:
+            rows = _open(_item_rows(conn, *key))
+            cause, reason = _classify(conn, key[0], rows, moment, said)
+            candidates[key] = (cause, reason, _slot_of(rows) or slot)
+    # Late before this pass (never merely due at it: :func:`is_late`), and out now.
+    for item in before:
+        key = (item.project, item.short_index)
+        if key in candidates:
+            continue
+        rows = _item_rows(conn, *key)
+        if rows and all(r["status"] in ("published", "cancelled") for r in rows):
+            how = "retried" if item.retried else "sent"
+            candidates[key] = (
+                item.cause,
+                f"{item.reason}; {how} at {now} and posted, late",
+                item.slot_at,
+            )
+    with conn:
+        for (project, short_index), (cause, reason, slot_at) in candidates.items():
+            rows = _item_rows(conn, project, short_index)
+            alert_id = _record_alert(
+                conn, SLOT_MISSED, project, short_index, rows, reason,
+                now=now, cause=cause, slot_at=slot_at,
+            )  # fmt: skip
+            if alert_id is not None:
+                recorded.append(_alert_dict(_alert_row(conn, alert_id)))
+    for alert in recorded:
+        if journal is not None:
+            rows = _item_rows(conn, alert["project"], alert["short_index"])
+            if rows:
+                text = (
+                    f"{alert['project']} short {alert['short_index']} missed its "
+                    f"{alert['slot_at']} slot ({alert['cause']}): {alert['reason']}"
+                )
+                journal(rows[0], text)
+    return recorded
+
+
 # --- the feed ----------------------------------------------------------------------
 
 
@@ -419,6 +753,72 @@ def alerts(
         with conn:
             conn.executemany("DELETE FROM queue_alerts WHERE id=?", [(i,) for i in gone])
     return keep
+
+
+def to_push(conn) -> List[Dict[str, Any]]:
+    """Alerts the phone has not had (:data:`PUSH_KINDS`): each alert is its own push,
+    never folded into an earlier push of the same hold reason."""
+    ensure_schema(conn)
+    return [
+        _alert_dict(r)
+        for r in conn.execute("SELECT * FROM queue_alerts WHERE pushed_at IS NULL ORDER BY id")
+        if r["kind"] in PUSH_KINDS
+    ]
+
+
+def record_alert(
+    conn,
+    kind: str,
+    project: str,
+    reason: str,
+    *,
+    cause: str,
+    now: str,
+    short_index: int = 0,
+    slot_at: Optional[str] = None,
+    replace: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Record one alert outside an enqueue (its own transaction), once per kind, item
+    and slot (``replace`` drops the item's earlier alerts of that kind first: each new
+    event is its own alert). Returns it as :func:`alerts` shows it, or None when
+    already on record."""
+    if kind not in ALERT_KINDS:
+        raise ValueError(f"unknown alert kind {kind!r}")
+    ensure_schema(conn)
+    with conn:
+        if replace:
+            conn.execute(
+                "DELETE FROM queue_alerts WHERE kind=? AND project_name=? AND short_index=?",
+                (kind, project, short_index),
+            )
+        rows = _item_rows(conn, project, short_index)
+        alert_id = _record_alert(
+            conn, kind, project, short_index, rows, reason, now=now, cause=cause,
+            slot_at=slot_at if slot_at is not None else (_slot_of(rows) or ""),
+        )  # fmt: skip
+    return _alert_dict(_alert_row(conn, alert_id)) if alert_id is not None else None
+
+
+def mark_pushed(conn, alert_id: int, now: Optional[str] = None) -> None:
+    with conn:
+        conn.execute(
+            "UPDATE queue_alerts SET pushed_at=? WHERE id=? AND pushed_at IS NULL",
+            (now or _now(), alert_id),
+        )
+
+
+def push_alerts(conn, send: Callable[[Dict[str, Any]], bool], now: Optional[str] = None) -> int:
+    """Push every unpushed alert :func:`to_push` names through ``send(alert) -> delivered``; an
+    alert that did not go out stays due for the next pass. Returns how many went out."""
+    sent = 0
+    for alert in to_push(conn):
+        if send(alert):
+            mark_pushed(conn, alert["id"], now)
+            if alert["project"].startswith(day_reel_gate.PROJECT_PREFIX):
+                # The reel's hold of this pass is what the alert said: one push per cause.
+                day_reel_gate.mark_hold_said(conn, alert["project"])
+            sent += 1
+    return sent
 
 
 # --- the dry run ---------------------------------------------------------------------

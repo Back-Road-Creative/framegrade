@@ -1241,10 +1241,38 @@ discarded or cancelled, or `ALERT_TTL` (7 days) old.
 `queue.enqueue` / `queue.enqueue_row`, a call of `enqueue_from_plan_sidecar` that does not pass
 `route=`, or a second caller of `day_reel_gate.queue_time_problem` fails it.
 
+**Missed slots, every kind.** Each `dispatch-queue` pass: before the drain,
+`queue_time.before_drain` finds every item not out `SLOT_MISSED_GRACE` (5 minutes) after its slot
+(slots older than `ALERT_TTL`, 7 days, are left alone; a paused platform's item is alerted too, its
+cause the pause) and, for one whose approval is on record (a day reel's `day_page` approval, or
+`plan_review` for every other item) and whose cause a retry can fix (an ordinary failure waiting out
+its `retry_backoff`), clears that backoff once per slot so this very pass sends it through the
+ordinary drain, its gates and the already-live look included: nothing unapproved posts and nothing
+posts twice. A platform throttle, a parked row and a row another worker holds a live lease on are
+never touched; a TikTok draft waiting for its manual post is not a missed slot (a person posts it by
+design). After the drain, `after_drain` (`record_and_push_missed_slots`) records one `slot_missed`
+alert per item per slot with its cause (`approval`, `content`, `hold`, `error`, `lease`, `waiting`,
+`paused`, `not_run`): for an item still not out, for one the drain held at or after its slot (at
+once, not five minutes later), and for one that went out only now on the retry ("posted, late").
+Each is journaled as a `delivery_slot_missed` incident and pushed to the phone at once as its own
+push (`queue_slot_missed`, its own outbox key), never folded into an earlier push of the same hold;
+a day reel's hold that its missed-slot push said is not pushed again as `day_reel_held`.
+
+**When a slot is missed.** The drain records each pass (`queue_drain_passes`). An item is late when
+the slot plus the grace has passed and a pass ran since the slot without sending it, or when no pass
+ran within the drain's own period plus the grace. The first pass at or after a slot is the item's
+first chance, so an hourly drain at :05 is on time. The period is read from the recorded passes
+(`queue_time.drain_period`: the longest of the recent gaps, `DRAIN_PERIOD` one hour until two passes
+exist, a gap over six hours read as a stopped drain), never assumed.
+
 **Feeds.** `gomoveshift queue alerts [--json] [--kind K]` prints `{"schema": "gms.queue_alerts/v1",
 "alerts": [{kind, project, short_index, day_link, slot_at, reason, cause, at, platforms,
-approval_source}]}`, newest first; `slot_at` and `at` are ISO-8601 UTC, `approval_source` is
-`day_page` / `plan_review` / null.
+approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
+`queue_check_failed`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
+`plan_review` / null. `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each
+reel adds `slot_at` (ISO-8601 UTC or null), `hold_reason` (the gate's owner reason now, else the
+drain's last hold, or null), `slot_missed` (bool) and `approval_source`, and the document adds
+`alerts`: the day reels' live alerts as `{kind, project, day_link, slot_at, reason, at}`.
 
 **Proof on the box.** `gomoveshift queue check --dry-run [--json]` opens the real queue database
 read-only and runs every queue-time check against every open item, one verdict each: `ok`,

@@ -2084,14 +2084,14 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
     qa = actions.add_parser(
         "alerts",
         help="Every live queue alert, every kind of item, newest first: queued before its "
-        "approval (queued_unapproved), failed a queue-time check (queue_check_failed). "
-        "Read-only",
+        "approval (queued_unapproved), failed a queue-time check (queue_check_failed), "
+        "missed its slot (slot_missed). Read-only",
     )
     qa.add_argument("--json", action="store_true", help="One gms.queue_alerts/v1 document.")
     qa.add_argument(
         "--kind",
         action="append",
-        choices=("queued_unapproved", "queue_check_failed"),
+        choices=("queued_unapproved", "slot_missed", "queue_check_failed"),
         default=None,
         help="Only this kind; repeatable.",
     )

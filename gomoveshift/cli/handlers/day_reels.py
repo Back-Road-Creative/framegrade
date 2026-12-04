@@ -145,16 +145,37 @@ def _queue_action(args, config, now: str) -> int:
     conn = open_queue_db(Path(config.seo.storage_path))
     try:
         if args.action == "pending":
-            reels = day_reel_gate.pending(conn)
+            from ...publishing import queue_time
+
+            queue_time.ensure_schema(conn)
+            reels = day_reel_gate.pending(conn, now=now)
+            # Additive to v1: slot_at / hold_reason / slot_missed / approval_source per
+            # reel, and the day reels' live alerts (every kind), newest first.
+            alerts = [
+                {k: a[k] for k in ("kind", "project", "day_link", "slot_at", "reason", "at")}
+                for a in queue_time.alerts(conn, now=now, prefix=day_reel_gate.PROJECT_PREFIX)
+            ]
             if getattr(args, "json", False):
-                print(json.dumps({"schema": "gms.day_reels_pending/v1", "reels": reels}))
+                print(
+                    json.dumps(
+                        {
+                            "schema": "gms.day_reels_pending/v1",
+                            "reels": reels,
+                            "alerts": alerts,
+                        }
+                    )
+                )
                 return 0
+            for alert in alerts:
+                print(f"DAY_REEL_ALERT {alert['kind']} {alert['project']}: {alert['reason']}")
             if not reels:
                 print("DAY_REELS nothing waiting")
             for reel in reels:
                 platforms = ",".join(f"{k}={v}" for k, v in sorted(reel["platforms"].items()))
-                hold = f"; held: {reel['hold']}" if reel.get("hold") else ""
-                print(f"DAY_REEL {reel['state']} {reel['project']}: {platforms}{hold}")
+                hold = f"; held: {reel['hold_reason']}" if reel.get("hold_reason") else ""
+                source = reel.get("approval_source")
+                approved = f" (approved: {source})" if source else ""
+                print(f"DAY_REEL {reel['state']}{approved} {reel['project']}: {platforms}{hold}")
             return 0
         project = getattr(args, "project", None) or ""
         try:

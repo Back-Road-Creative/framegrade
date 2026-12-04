@@ -573,6 +573,16 @@ def mark_pushed(conn, project: str, reason: str) -> None:
         )
 
 
+def mark_hold_said(conn, project: str) -> None:
+    """The reel's current hold reached the phone inside a queue alert (a missed slot, its
+    cause the hold): never pushed a second time as a hold."""
+    ensure_schema(conn)
+    with conn:
+        conn.execute(
+            "UPDATE day_reel_holds SET pushed_reason=reason WHERE project_name=?", (project,)
+        )
+
+
 # --- what is waiting for the owner ----------------------------------------------
 
 
@@ -586,10 +596,19 @@ def slot_iso(value: Any) -> Optional[str]:
         return None
 
 
-def pending(conn) -> List[Dict[str, Any]]:
+def pending(conn, now: Optional[str] = None) -> List[Dict[str, Any]]:
     """Every day reel not yet finished, for the day page and ``day-reels pending``:
-    its render, its words on each platform, its slot, its state and any hold."""
+    its render, its words on each platform, its slot, its state and any hold.
+
+    ``slot_at`` is the reel's slot in UTC (null when none can be read), ``hold_reason``
+    the gate's reason now -- an owner reason (``owner_problem``) first, else the last
+    hold the drain noted -- or null, ``slot_missed`` true once the slot plus
+    ``queue_time.SLOT_MISSED_GRACE`` has passed with the reel not out everywhere, and
+    ``approval_source`` where its approval came from (``"day_page"``/null)."""
+    from .queue_time import SLOT_MISSED_GRACE
+
     ensure_schema(conn)
+    moment = _when(now) if now else datetime.now(timezone.utc)
     projects = [
         r[0]
         for r in conn.execute(
@@ -614,6 +633,22 @@ def pending(conn) -> List[Dict[str, Any]]:
             platforms=statuses,
             scheduled_at=min((r["scheduled_at"] or "" for r in rows), default=""),
             hold=hold[0] if hold else "",
+        )
+        open_rows = [r for r in rows if r["status"] not in ("published", "cancelled")]
+        slot_at = slot_iso(min((r["scheduled_at"] or "" for r in open_rows), default=""))
+        try:
+            owner = owner_problem(conn, project)
+        except Exception as exc:  # noqa: BLE001 -- listed, never approvable unread
+            owner = ("content", f"day reel {project}: {exc}")
+        entry.update(
+            slot_at=slot_at,
+            hold_reason=owner[1] if owner else (hold[0] if hold else None),
+            slot_missed=bool(
+                slot_at and open_rows and _when(slot_at) + SLOT_MISSED_GRACE <= moment
+            ),
+            approval_source=approval_source(decision.get("evidence"))
+            if decision.get("state") == APPROVED
+            else None,
         )
         try:
             record = _record(rows[0])
