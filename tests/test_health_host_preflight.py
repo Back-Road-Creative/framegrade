@@ -1,7 +1,7 @@
 """A missing host setting alarms instead of silently stopping posts (2026-12-04).
 
-Before: a ``brand.yaml`` with no ``seo: cadence: timezone:`` made slot seeding refuse, and a host
-without the colour emoji font (or Pillow without raqm) held every day reel with a flag, and
+Before: a ``brand.yaml`` with no ``seo: cadence: timezone:`` made slot seeding refuse, and a reels
+interpreter that could not draw the flag held every day reel with a flag, and
 ``health check`` said nothing about either: posts just stopped. Now rule 21
 (``brand_time_zone_missing``) and rule 22 (``reel_flag_cannot_render``) raise an incident and push
 it the first tick they are seen, naming the file or what is missing, and close once it is fixed.
@@ -9,7 +9,6 @@ it the first tick they are seen, naming the file or what is missing, and close o
 
 from __future__ import annotations
 
-import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -95,16 +94,10 @@ def _reels_venv(code_root: Path, answer: str) -> Path:
 def test_a_host_that_cannot_draw_a_flag_is_an_incident_naming_what_is_missing(
     tmp_path, monkeypatch
 ):
-    """The real probe, run in a real reels venv (this runner's, under the code root's .venv)."""
-    import sys
-
-    from gomoveshift.publishing import day_reels
-
     monkeypatch.setattr(check_mod, "flag_problem", _REAL_FLAG_PROBLEM)
-    monkeypatch.setenv(day_reels.EMOJI_FONT_ENV, str(tmp_path / "no-such-font.ttf"))
     root = tmp_path / "code"
     root.mkdir()
-    (root / ".venv").symlink_to(Path(sys.prefix))
+    python = _reels_venv(root, '{"why": "the stored flag pictures are missing (/x/flags)"}')
     sent = []
     out = run_check(
         SimpleNamespace(seo=SimpleNamespace(storage_path="relative/seo")),
@@ -112,44 +105,41 @@ def test_a_host_that_cannot_draw_a_flag_is_an_incident_naming_what_is_missing(
         staging_sha="abc", now=NOW, notify_fn=lambda e, p, t: sent.append((e, t)) or True,
     )  # fmt: skip
     (row,) = [r for r in out["incidents"] if r["kind"] == "reel_flag_cannot_render"]
-    assert "no colour emoji font" in row["why"] and "no-such-font.ttf" in row["why"]
-    assert row["python"] == str(Path(sys.prefix).resolve() / "bin" / "python")
-    assert row["python_from"] == ".venv"
+    assert "stored flag pictures are missing" in row["why"]
+    assert row["python"] == str(python.resolve()) and row["python_from"] == ".venv"
     assert [e for e, _ in sent].count("health_reel_flag_cannot_render") == 1
     text = next(t for e, t in sent if e == "health_reel_flag_cannot_render")
-    assert "fonts-noto-color-emoji" in text and "held" in text and row["python"] in text
+    assert "stored flag pictures" in text and "held" in text and row["python"] in text
     # fixed: the incident closes
     monkeypatch.setattr(check_mod, "flag_problem", lambda python, code_root: None)
     assert "reel_flag_cannot_render" in _run(tmp_path, [])["resolved"]
 
 
-# 2026-12-04 follow-up: rule 22 probed the interpreter running ``health check``, which need not
-# be the one that draws reels. It now runs the probe in the code root's ``.venv`` (what the
-# dispatch cron's ``day-reels`` runs) and records which interpreter it checked.
-def test_rule_22_checks_the_reels_venv_not_the_checks_own_interpreter(tmp_path, monkeypatch):
+def test_the_real_probe_draws_a_flag_with_no_emoji_font(tmp_path, monkeypatch):
+    """The real probe, run in a real reels venv (this runner's, under the code root's .venv),
+    with the old font setting pointing nowhere: the flag is stored with the code, so no
+    incident (the Day 19 regression, 2026-12-04)."""
+    import sys
+
     monkeypatch.setattr(check_mod, "flag_problem", _REAL_FLAG_PROBLEM)
+    monkeypatch.setenv("GMS_EMOJI_FONT", str(tmp_path / "no-such-font.ttf"))
     root = tmp_path / "code"
     root.mkdir()
-    python = _reels_venv(root, '{"why": "reels venv: no colour emoji font"}')
-    sent = []
+    (root / ".venv").symlink_to(Path(sys.prefix))
     out = run_check(
         SimpleNamespace(seo=SimpleNamespace(storage_path="relative/seo")),
         incidents_dir=tmp_path / "inc", jobs_dir=tmp_path / "jobs", code_root=root,
-        staging_sha="abc", now=NOW, notify_fn=lambda e, p, t: sent.append((e, t)) or True,
+        staging_sha="abc", now=NOW, notify_fn=lambda e, p, t: True,
     )  # fmt: skip
-    (row,) = [r for r in out["incidents"] if r["kind"] == "reel_flag_cannot_render"]
-    assert row["why"] == "reels venv: no colour emoji font"
-    assert row["python"] == str(python.resolve()) and row["python_from"] == ".venv"
-    text = next(t for e, t in sent if e == "health_reel_flag_cannot_render")
-    assert str(python.resolve()) in text
+    assert not [r for r in out["incidents"] if r["kind"] == "reel_flag_cannot_render"]
 
 
 def test_a_reels_venv_that_can_draw_raises_nothing(tmp_path, monkeypatch):
     from gomoveshift.publishing import day_reels
 
     monkeypatch.setattr(check_mod, "flag_problem", _REAL_FLAG_PROBLEM)
-    # The check's own interpreter cannot draw (no font), the reels venv can: no incident.
-    monkeypatch.setenv(day_reels.EMOJI_FONT_ENV, str(tmp_path / "no-such-font.ttf"))
+    # The check's own interpreter cannot draw (no stored flags), the reels venv can: no incident.
+    monkeypatch.setattr(day_reels, "FLAGS_DIR", tmp_path / "no-flags")
     root = tmp_path / "code"
     root.mkdir()
     _reels_venv(root, '{"why": null}')
@@ -199,28 +189,15 @@ def test_published_venvs_current_is_the_fallback(tmp_path):
     assert python_from == ".venvs/current"
 
 
-def test_the_probe_names_every_missing_piece(tmp_path, monkeypatch):
-    from PIL import features
-
+def test_the_probe_names_what_is_missing(tmp_path, monkeypatch):
     from gomoveshift.publishing import day_reels
 
-    monkeypatch.setenv(day_reels.EMOJI_FONT_ENV, str(tmp_path / "gone.ttf"))
-    monkeypatch.setattr(features, "check", lambda name: False if name == "raqm" else True)
+    monkeypatch.setattr(day_reels, "FLAGS_DIR", tmp_path / "gone")
     why = day_reels.flag_render_problem()
-    assert "raqm" in why and "no colour emoji font" in why
+    assert "stored flag pictures are missing" in why and str(tmp_path / "gone") in why
 
 
-@pytest.mark.skipif(
-    not any(os.path.isfile(p) for p in
-            ("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",)),
-    reason="no colour emoji font on this runner",
-)  # fmt: skip
-def test_a_host_with_the_font_and_raqm_draws_a_flag(monkeypatch):
-    from PIL import features
-
+def test_this_install_draws_a_flag():
     from gomoveshift.publishing import day_reels
 
-    if not features.check("raqm"):
-        pytest.skip("Pillow without raqm on this runner")
-    monkeypatch.delenv(day_reels.EMOJI_FONT_ENV, raising=False)
     assert day_reels.flag_render_problem() is None

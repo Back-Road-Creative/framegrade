@@ -89,7 +89,7 @@ HOLD_STALE_AFTER_H = 12
 #: the Waypost cadence and every schedule refuse such a brand rather than guess a zone, so no slot
 #: is planned and nothing new is scheduled: raised and pushed the first tick it is seen.
 #: Rule 22: the interpreter that draws day reels (the code root's ``.venv``, not the one running
-#: the check) cannot draw a flag (no colour emoji font, or Pillow without raqm text shaping).
+#: the check) cannot draw a flag (its stored flag pictures missing or unreadable, or no Pillow).
 #: Every day reel whose country has a flag is held until it can: raised and pushed the first
 #: tick it is seen, naming what is missing and the interpreter it checked.
 
@@ -993,7 +993,7 @@ def reels_python(code_root: Path) -> Tuple[str, str]:
 
 def flag_problem(python: str, code_root: Path) -> Optional[str]:
     """What stops ``python`` drawing a day reel's flag, or None: ``day_reels.flag_render_problem``
-    run IN that interpreter, from the code root, since its Pillow and fonts may not be those of
+    run IN that interpreter, from the code root, since its Pillow and install may not be those of
     the interpreter running the check. A probe that cannot start, fails, times out or answers
     nothing readable is the problem too: a reel could not draw its card there either."""
     import subprocess  # noqa: PLC0415

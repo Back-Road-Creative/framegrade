@@ -28,7 +28,7 @@ _REAL_CHECK_FLAG = day_reels.check_flag
 
 @pytest.fixture(autouse=True)
 def flag_without_a_font(monkeypatch):
-    """The plumbing tests need no colour emoji font: the flag is the country's code. A test that
+    """The plumbing tests need no flag picture: the flag is the country's code. A test that
     draws a real flag puts :func:`day_reels.check_flag` back."""
     monkeypatch.setattr(day_reels, "check_flag", day_reels.flag_code)
 

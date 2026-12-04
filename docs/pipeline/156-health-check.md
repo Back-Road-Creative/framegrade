@@ -281,9 +281,9 @@ A relative `seo.storage_path` skips rules 2, 4, 7, 8, 9, 10, 13 and 15 (it would
    runs in the interpreter that draws day reels, not the one running the check: the code root's
    `.venv` (the hourly dispatch cron runs `day-reels` with it, and a render's child is the same
    interpreter; the venv directory is resolved, never its `bin/python` symlink), else
-   `.venvs/current`, else the check's own interpreter, said so in the row. It draws the emoji
-   font's "unknown flag" (no country named) and names every missing piece: Pillow, raqm text
-   shaping, the colour emoji font (`$GMS_EMOJI_FONT`, else `fonts-noto-color-emoji`'s path). A probe
+   `.venvs/current`, else the check's own interpreter, said so in the row. It opens one of the
+   flag pictures stored with the code (`gomoveshift/publishing/flags/`, no country named; no font
+   or text shaping is needed) and names what is missing: Pillow, or the stored pictures. A probe
    that cannot start, fails or times out (60 s) is the same incident. Every day reel whose country
    has a flag is held while this is so. Key `reel_flag_cannot_render` (`why`, `python` the
    interpreter checked, `python_from`), pushed once as `health_reel_flag_cannot_render` the first
