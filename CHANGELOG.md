@@ -5,6 +5,16 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.216] - 2026-12-04
+
+### Removed
+
+- `$GMS_EMOJI_FONT`: no font is used for the flag.
+
+### Fixed
+
+- Day reels: the title card flag is drawn from flag pictures stored with the code (`gomoveshift/publishing/flags/`), so a host with no colour emoji font or no raqm still draws it. Since 0.3.212 the flag needed the Noto Color Emoji font on the host, and a posting machine without it held the reel. A test now fails if the flag ever reaches for a font again.
+
 ## [0.3.215] - 2026-12-04
 
 ### Added
@@ -2430,7 +2440,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.215...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.216...HEAD
+[0.3.216]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.215...v0.3.216
 [0.3.215]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.214...v0.3.215
 [0.3.214]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.213...v0.3.214
 [0.3.213]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.212...v0.3.213
