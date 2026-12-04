@@ -7,6 +7,8 @@
 ``<out>/run.json``           the same as data, the checks, and the AI cost
 ``<out>/picks.json``         every photo by sha256: picked or not, and the rule why
 ``<out>/gps.json``           every photo's GPS and its source (exif, map pin, none)
+``<out>/reel-plan.json``     only with reel stills: the photo reel, fixed before the
+                             Approve, beside ``reel-stills/NN.png`` (what renders it)
 ``<out>/day-reel-request.json``  only with a reel video id (always FB + IG + YouTube;
                                  it posts ~3 h after the photo post, at a slot)
 
@@ -43,6 +45,10 @@ PUBLISH_DIM = 2048
 REEL_SCHEMA = "gms.day_reel_request/v1"
 PICKS_NAME = "picks.json"
 PICKS_SCHEMA = "gms.day_picks/v1"
+REEL_STILLS_DIR = "reel-stills"
+#: ``pipeline.photos.reel_plan.PLAN_NAME``, repeated so a day without a reel never
+#: imports the video pipeline.
+REEL_PLAN_NAME = "reel-plan.json"
 SITE = "https://gomoveshift.com"
 
 
@@ -418,6 +424,25 @@ def pick_record(measured, skipped, candidates, numbering, draft, limit) -> dict:
     }
 
 
+def _reel_stills(folder: Path, names, by_name: dict, keep_order: bool) -> tuple[list, list[str]]:
+    """The reel's stills as measured photos of the day's folder: in capture-time order
+    (then file name), or as given with ``keep_order``. Returns (photos, errors)."""
+    errors, chosen = [], []
+    for name in names:
+        bare = Path(name).name
+        photo = by_name.get(bare)
+        if photo is None or Path(name).parent not in (Path("."), Path(folder)):
+            errors.append(f"reel still {name}: not one of the day's readable photos in {folder}")
+            continue
+        if photo in chosen:
+            errors.append(f"reel still {bare} is listed twice")
+            continue
+        chosen.append(photo)
+    if not keep_order:
+        chosen.sort(key=lambda p: (p.taken is None, p.taken or datetime.max, p.id))
+    return chosen, errors
+
+
 def run(
     folder: Path,
     notes: str,
@@ -441,9 +466,15 @@ def run(
     facts_file: str = "",
     gps_sidecar: Path | None = None,
     gps_bounds: tuple | None = None,
+    reel_stills=(),
+    reel_focus: dict | None = None,
+    reel_seconds: float | None = None,
+    reel_keep_order: bool = False,
 ) -> Result:
     out.mkdir(parents=True, exist_ok=True)
     result = Result(out=out)
+    # A plan from an earlier run never stands for this one.
+    (out / REEL_PLAN_NAME).unlink(missing_ok=True)
     measured, skipped = [], []
     for path in ph.list_photos(folder):
         try:
@@ -561,6 +592,12 @@ def run(
             ]
 
     by_id = {p.id: p for p in measured}
+    reel_plan = None
+    if reel_stills and draft and not result.errors:
+        reel_plan = _plan_reel(
+            result, folder, out, reel_stills, by_id, gps_records, reel_focus, reel_seconds,
+            reel_keep_order, reel_quote,
+        )  # fmt: skip
     if draft and not result.errors:
         picks = out / f"Day {day} post picks"
         insta = out / "instagram"
@@ -586,6 +623,10 @@ def run(
             json.dumps(caps, indent=2, ensure_ascii=False), encoding="utf-8"
         )
         result.picks = picks
+        if reel_plan is not None:
+            from ..pipeline.photos.reel_plan import write_plan
+
+            write_plan(reel_plan, out / REEL_PLAN_NAME)
         if reel_video_id:
             dates = sorted(p.taken for p in measured if p.taken)
             when = recording_date or (dates[0].strftime("%Y-%m-%d") if dates else "")
@@ -682,3 +723,51 @@ def run(
     )
     return result
 
+
+def _plan_reel(
+    result, folder, out, names, by_id, gps_records, focus, seconds, keep_order, quote
+) -> dict | None:
+    """Plan the photo reel before the Approve, or add the error that blocks the day.
+    The developed stills it uses are kept in ``<out>/reel-stills/``."""
+    from ..pipeline.photos.reel import REEL_SECONDS_PER_STILL, ReelError
+    from ..pipeline.photos.reel_plan import make_plan
+
+    stills, errors = _reel_stills(folder, names, by_id, keep_order)
+    if errors:
+        result.errors += errors
+        return None
+    if focus and not keep_order:
+        result.errors.append(
+            "reel focus numbers the stills as given: pass --reel-keep-order with --reel-focus"
+        )
+        return None
+    no_gps = [p.id for p in stills if not p.gps]
+    if no_gps:
+        result.warnings.append(
+            f"reel: no GPS for {len(no_gps)} photo(s): time order and county used ("
+            + gp.missing_note(no_gps)
+            + ")"
+        )
+    gps = {}
+    for p in stills:
+        rec = gps_records.get(p.id) or {}
+        if p.gps:
+            gps[p.id] = {
+                "lat": p.gps[0],
+                "lon": p.gps[1],
+                "source": p.gps_source,
+                "read_at": rec.get("read_at"),
+            }
+    try:
+        return make_plan(
+            [p.path for p in stills],
+            out / REEL_STILLS_DIR,
+            seconds=seconds or REEL_SECONDS_PER_STILL,
+            focus=focus,
+            quote=quote,
+            gps=gps,
+            order_rule="as given" if keep_order else "capture time",
+        )
+    except ReelError as exc:
+        result.errors.append(f"reel plan: {exc}")
+        return None

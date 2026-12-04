@@ -1812,6 +1812,35 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "published row for the day; the reel's outcome says the time was owner-stated.",
     )
     p.add_argument(
+        "--reel-stills",
+        nargs="+",
+        default=None,
+        metavar="PHOTO",
+        help="Make the day's reel from these photos of the folder (file names): journal-day "
+        "plans it now, before the Approve, and writes reel-plan.json beside the developed "
+        "stills it keeps (reel-stills/); with --apply, day-reels later renders exactly that "
+        "plan. Capture-time order unless --reel-keep-order. Not with --reel-video.",
+    )
+    p.add_argument(
+        "--reel-keep-order",
+        action="store_true",
+        help="Keep the --reel-stills in the order given instead of capture-time order.",
+    )
+    p.add_argument(
+        "--reel-focus",
+        action="append",
+        default=None,
+        metavar="N=X,Y",
+        help="Still N's subject (1-based, fractions of its frame), as 'photos reel --focus'; "
+        "needs --reel-keep-order. Repeat for more stills.",
+    )
+    p.add_argument(
+        "--reel-seconds",
+        type=float,
+        default=None,
+        help="Base seconds per reel still before its move scales it (default as 'photos reel').",
+    )
+    p.add_argument(
         "--gps-sidecar",
         type=Path,
         default=None,

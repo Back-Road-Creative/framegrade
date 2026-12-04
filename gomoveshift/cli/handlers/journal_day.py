@@ -161,11 +161,31 @@ def cmd_journal_day(args, config=None) -> int:
 
 
 def _build_options(args) -> dict:
-    """The GPS step's options for ``build.run``. Raises ``ValueError`` naming a bad flag."""
+    """The photo reel's and the GPS step's options for ``build.run``. Raises
+    ``ValueError`` naming a bad flag."""
+    import math
+
     from ...journal_day import gps
 
+    stills = list(getattr(args, "reel_stills", None) or [])
+    if stills and getattr(args, "reel_video", None):
+        raise ValueError("--reel-stills and --reel-video: give one reel, not two")
+    if stills and getattr(args, "reel_video_id", None):
+        raise ValueError("--reel-stills and --reel-video-id: give one reel, not two")
+    focus = {}
+    if getattr(args, "reel_focus", None):
+        from .photos import _parse_reel_focus
+
+        focus = _parse_reel_focus(args.reel_focus, len(stills))
+    seconds = getattr(args, "reel_seconds", None)
+    if seconds is not None and not (math.isfinite(seconds) and seconds > 0):
+        raise ValueError(f"--reel-seconds must be a positive number (got {seconds})")
     bounds = getattr(args, "gps_bounds", None)
     return {
+        "reel_stills": stills,
+        "reel_focus": focus,
+        "reel_seconds": seconds,
+        "reel_keep_order": bool(getattr(args, "reel_keep_order", False)),
         "gps_sidecar": getattr(args, "gps_sidecar", None),
         "gps_bounds": gps.parse_bounds(bounds) if bounds else None,
     }
@@ -280,7 +300,7 @@ def _report(build, site, args, out, result, ledger=None) -> int:
             "photo post: the media bridge drafts it for Facebook and Instagram from the "
             "saved day; approve both on the phone"
         )
-    if args.reel_video:
+    if args.reel_video or getattr(args, "reel_stills", None):
         reel = _hand_over_reel(build, args, out, day_public=not done.get("draft"))
         return reel or handed
     return handed
@@ -356,35 +376,49 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
     from ...journal_day import used_media as um
 
     use = f"{um.REEL_PREFIX}{args.trip}/day-{args.day}"
-    ledger = None if getattr(args, "no_used_ledger", False) else um.UsedMedia(args.used_ledger)
-    try:
-        hashes = um.video_frame_hashes(Path(args.reel_video)) if ledger else []
-        earlier = um.reused_reel(ledger, hashes, use) if ledger else ""
-        if earlier:
-            print(f"ERROR: reel not handed over: its clips already went out in {earlier}")
+    common = dict(
+        reel_id=f"{args.trip}-day{args.day}",
+        caption=day_reels.reel_caption(caps["instagram"]["caption"]),
+        recording_date=when,
+        journal_url=build.journal_url(args.trip, args.day),
+        title_card=args.reel_title,
+        country=country,
+        quote=getattr(args, "reel_quote", None) or "",
+        place=getattr(args, "reel_place", None) or "",
+        at=getattr(args, "reel_at", None),
+        photo_post_at=getattr(args, "reel_photo_post_at", None),
+    )
+    if not args.reel_video:
+        # A photo reel: its plan and the developed stills it renders from, both
+        # written before the Approve. day-reels renders that plan and nothing else.
+        try:
+            request = day_reels.drop_local_photo_reel(
+                local_inbox_dir(), out / build.REEL_PLAN_NAME, out / build.REEL_STILLS_DIR,
+                **common,
+            )  # fmt: skip
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: reel not handed over: {exc}")
             return 4
-        request = day_reels.drop_local_request(
-            local_inbox_dir(),
-            Path(args.reel_video),
-            reel_id=f"{args.trip}-day{args.day}",
-            caption=day_reels.reel_caption(caps["instagram"]["caption"]),
-            recording_date=when,
-            journal_url=build.journal_url(args.trip, args.day),
-            title_card=args.reel_title,
-            country=country,
-            quote=getattr(args, "reel_quote", None) or "",
-            place=getattr(args, "reel_place", None) or "",
-            at=getattr(args, "reel_at", None),
-            photo_post_at=getattr(args, "reel_photo_post_at", None),
-        )
-        for h in hashes:
-            ledger.record(h, use, Path(args.reel_video).name)
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-        print(f"ERROR: reel not handed over: {exc}")
-        return 4
-    finally:
-        if ledger is not None:
-            ledger.close()
+        print(f"reel: plan {build.REEL_PLAN_NAME} fixed before the Approve; day-reels renders it")
+    else:
+        ledger = None if getattr(args, "no_used_ledger", False) else um.UsedMedia(args.used_ledger)
+        try:
+            hashes = um.video_frame_hashes(Path(args.reel_video)) if ledger else []
+            earlier = um.reused_reel(ledger, hashes, use) if ledger else ""
+            if earlier:
+                print(f"ERROR: reel not handed over: its clips already went out in {earlier}")
+                return 4
+            request = day_reels.drop_local_request(
+                local_inbox_dir(), Path(args.reel_video), **common
+            )
+            for h in hashes:
+                ledger.record(h, use, Path(args.reel_video).name)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            print(f"ERROR: reel not handed over: {exc}")
+            return 4
+        finally:
+            if ledger is not None:
+                ledger.close()
     if day_public:
         print(
             f"reel: handed to day-reels ({request.name}); it goes to Facebook, Instagram and "

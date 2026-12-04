@@ -90,7 +90,10 @@ _FIELDS = {
     "country",
     "quote",
     "photo_post_at",
+    # A photo reel: the sha256 of its reel-plan.json (journal-day, before the Approve).
+    "reel_plan_sha256",
 }
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 _JOURNAL_URL = re.compile(r"https://(?:www\.)?gomoveshift\.com/[^\s<>\"]{0,300}")
 _HASHTAG = re.compile(r"#(\w+)")
 _DRIVE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{9,127}")
@@ -109,6 +112,12 @@ LINK_HOLD_INCIDENT_AFTER = timedelta(hours=24)
 LINK_HOLD_KIND = "day_reel_held_for_link"
 #: A reel held this long for its day's photo post to go live raises one incident too.
 PHOTO_HOLD_KIND = "day_reel_held_for_photo_post"
+#: A photo reel whose plan is missing, changed or does not match its stills: refused,
+#: never re-planned, with one health incident so it does not go quiet.
+PLAN_REFUSED_KIND = "day_reel_plan_refused"
+#: A photo reel's folder in the local inbox: ``<reel id>.photo-reel/`` holding
+#: ``reel-plan.json`` and the developed stills it names.
+PHOTO_REEL_SUFFIX = ".photo-reel"
 
 
 class DriveReadError(RuntimeError):
@@ -140,6 +149,9 @@ class DayReelRequest:
     #: has no published row for the day (:func:`_reel_slot`). A value that is not a
     #: time with a UTC offset is kept as given and holds the reel, saying why.
     photo_post_at: Optional[str] = None
+    #: A photo reel: the sha256 of the reel-plan.json it must be rendered from
+    #: (:func:`drop_local_photo_reel`); "" for a reel video.
+    reel_plan_sha256: str = ""
 
 
 @dataclass(frozen=True)
@@ -257,6 +269,12 @@ def parse_request(name: str, text: str) -> DayReelRequest:
             if not isinstance(photo_post_at, str):
                 photo_post_at = f"{photo_post_at!r} (not a string)"
 
+    reel_plan_sha256 = doc.get("reel_plan_sha256")
+    if reel_plan_sha256 is not None and (
+        not isinstance(reel_plan_sha256, str) or not _SHA256.fullmatch(reel_plan_sha256)
+    ):
+        raise ValueError(f"{name}: reel_plan_sha256 must be 64 lower-case hex digits")
+
     return DayReelRequest(
         name=name,
         video_file_id=video_file_id,
@@ -269,6 +287,7 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         country=country.strip() if country else None,
         quote=" ".join(quote.split()) if quote else "",
         photo_post_at=photo_post_at,
+        reel_plan_sha256=reel_plan_sha256 or "",
     )
 
 
@@ -784,10 +803,27 @@ class LocalInbox:
                 return target
         raise DriveReadError(f"local reel {file_id} is not in {self._folder}")
 
+    def fetch_photo_reel(self, file_id: str, dest_dir: Path) -> Path:
+        """Copy a photo reel's folder (its plan and developed stills) into
+        ``dest_dir`` and return the copy. Raises ``ReelPlanError`` when it is not there."""
+        from ..pipeline.photos.reel_plan import ReelPlanError
 
-def drop_local_request(
-    inbox: Path,
-    video: Path,
+        if not _DRIVE_ID.fullmatch(file_id):
+            raise ReelPlanError(f"local reel id {file_id!r} is malformed")
+        source = self._folder / f"{file_id}{PHOTO_REEL_SUFFIX}"
+        if not source.is_dir():
+            raise ReelPlanError(
+                f"photo reel {file_id} has no plan folder in {self._folder}: a photo reel renders "
+                "only from the reel-plan.json journal-day wrote before the Approve"
+            )
+        target = Path(dest_dir) / source.name
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(source, target)
+        return target
+
+
+def _local_request_doc(
     *,
     reel_id: str,
     caption: str,
@@ -799,19 +835,7 @@ def drop_local_request(
     place: str = "",
     at: Optional[str] = None,
     photo_post_at: Optional[str] = None,
-) -> Path:
-    """Put a reel and its request in the local inbox for the next ``day-reels``
-    run. It goes to every platform (Facebook, Instagram, YouTube) and opens
-    with its Day N card; ``title_card`` only changes the words. ``place``,
-    ``at`` and ``photo_post_at`` (the owner's word on when the day's photo post
-    went live, for one posted from a browser) go into the request as given. The
-    video is copied first and the request written last, atomically, so a run
-    never sees a request without its whole reel. Returns the request's path.
-    Raises ``ValueError`` for a request ``parse_request`` would refuse, or a
-    ``photo_post_at`` that is not a time with a UTC offset."""
-    video = Path(video)
-    if video.suffix.lower() not in _LOCAL_VIDEO_SUFFIXES or not video.is_file():
-        raise ValueError(f"{video}: not a reel video file (.mp4, .mov or .m4v)")
+) -> dict:
     doc = {
         "schema": REQUEST_SCHEMA,
         "video_file_id": reel_id,
@@ -835,6 +859,23 @@ def drop_local_request(
         except ValueError as exc:
             raise ValueError(f"{reel_id}.json: photo_post_at {exc}") from None
         doc["photo_post_at"] = photo_post_at
+    return doc
+
+
+def drop_local_request(inbox: Path, video: Path, *, reel_id: str, **fields) -> Path:
+    """Put a reel and its request in the local inbox for the next ``day-reels``
+    run. It goes to every platform (Facebook, Instagram, YouTube) and opens
+    with its Day N card; ``title_card`` only changes the words. ``place``,
+    ``at`` and ``photo_post_at`` (the owner's word on when the day's photo post
+    went live, for one posted from a browser) go into the request as given. The
+    video is copied first and the request written last, atomically, so a run
+    never sees a request without its whole reel. Returns the request's path.
+    Raises ``ValueError`` for a request ``parse_request`` would refuse, or a
+    ``photo_post_at`` that is not a time with a UTC offset."""
+    video = Path(video)
+    if video.suffix.lower() not in _LOCAL_VIDEO_SUFFIXES or not video.is_file():
+        raise ValueError(f"{video}: not a reel video file (.mp4, .mov or .m4v)")
+    doc = _local_request_doc(reel_id=reel_id, **fields)
     name = f"{reel_id}.json"
     parse_request(name, json.dumps(doc))  # refuse here, not an hour from now
     inbox = Path(inbox)
@@ -843,6 +884,57 @@ def drop_local_request(
     if request.exists():
         raise ValueError(f"{request} already exists: that reel was already handed over")
     shutil.copyfile(video, inbox / f"{reel_id}{video.suffix.lower()}")
+    _write_json(request, doc)
+    return request
+
+
+def drop_local_photo_reel(
+    inbox: Path, plan: Path, stills_dir: Path, *, reel_id: str, **fields
+) -> Path:
+    """Put a photo reel's plan and the developed stills it names in the local inbox
+    (``<reel id>.photo-reel/``), then its request, which pins the plan by sha256
+    (``reel_plan_sha256``). The plan is checked first (its stills present and
+    matching), so a bad plan is refused here, before the Approve, not an hour after
+    it. The plan's quote is the request's quote. Same fields and refusals as
+    :func:`drop_local_request`. Returns the request's path."""
+    from ..pipeline.photos.reel_plan import (
+        PLAN_NAME,
+        ReelPlanError,
+        load_plan,
+        sha256_file,
+        verify_stills,
+    )
+
+    try:
+        doc_plan = load_plan(plan)
+        verify_stills(doc_plan, stills_dir)
+    except ReelPlanError as exc:
+        raise ValueError(str(exc)) from None
+    if " ".join((fields.get("quote") or "").split()) != doc_plan["quote"]:
+        raise ValueError(
+            f"the reel's quote {fields.get('quote')!r} is not the plan's {doc_plan['quote']!r}"
+        )
+    doc = _local_request_doc(reel_id=reel_id, **fields)
+    doc["reel_plan_sha256"] = sha256_file(plan)
+    name = f"{reel_id}.json"
+    parse_request(name, json.dumps(doc))
+    inbox = Path(inbox)
+    inbox.mkdir(parents=True, exist_ok=True)
+    request = inbox / name
+    if request.exists():
+        raise ValueError(f"{request} already exists: that reel was already handed over")
+    folder = inbox / f"{reel_id}{PHOTO_REEL_SUFFIX}"
+    staging = Path(tempfile.mkdtemp(prefix=f".{folder.name}.", dir=inbox))
+    try:
+        shutil.copyfile(plan, staging / PLAN_NAME)
+        for entry in doc_plan["stills"]:
+            shutil.copyfile(Path(stills_dir) / entry["file"], staging / entry["file"])
+        if folder.exists():
+            shutil.rmtree(folder)
+        os.replace(staging, folder)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     _write_json(request, doc)
     return request
 
@@ -1667,6 +1759,16 @@ def _place_without_gps(
     return "", f"{named}; none shown: {no_gps}, and a town needs it ({why})"
 
 
+def _place_of_photo_reel(stills_gps: list, place: str) -> Tuple[str, str]:
+    """``(place to burn, note)`` for a photo reel: as a clip with no GPS fix
+    (:func:`_place_without_gps`): its stills' fixes are not checked here."""
+    named = f"place {place!r}" if place else "no place named"
+    burned, note = _place_without_gps(place, named, None)
+    return burned, note.replace(
+        "the clip has no GPS", "the photo reel's place is not checked on GPS"
+    )
+
+
 def names_county_or_broader(
     place: str, places_fn: Optional[Callable[[str], list]] = None
 ) -> Tuple[bool, str]:
@@ -1906,6 +2008,8 @@ def process_requests(
     cpu_renderer: Callable = None,
     place_check: Callable[[Path, str], Tuple[str, str]] = None,
     day_public: Callable[[str], bool] = None,
+    photo_reel_renderer: Callable[[Path, Path, Path], Path] = None,
+    stills_place_check: Callable[[list, str], Tuple[str, str]] = None,
 ) -> list:
     """Handle every request in the folder once. Returns one :class:`Outcome`
     per request. A dry run (``apply=False``) reads and validates requests
@@ -1920,7 +2024,11 @@ def process_requests(
     place)`` gives the place to burn and a note (:func:`checked_place`).
     ``day_public(link)`` says whether the reel's journal day is public on the site
     (:func:`journal_day_public`); a draft day, or one that can't be read, holds the
-    reel, so its link never goes out before the page it points at."""
+    reel, so its link never goes out before the page it points at. A photo reel
+    (``reel_plan_sha256``) is rendered by ``photo_reel_renderer(plan, stills_dir,
+    output)`` (``reel_plan.render_from_plan``) from the plan journal-day wrote before
+    the Approve, and nothing else; its place line is checked against its stills' GPS
+    by ``stills_place_check(gps records, place)`` (:func:`_place_of_photo_reel`)."""
     cpu_renderer = cpu_renderer or render_on_cpu
     day_public = day_public or journal_day_public
     place_check = place_check or checked_place
@@ -2003,6 +2111,8 @@ def process_requests(
             country=country,
             scheduled_at_utc=slot,
             place_check=place_check,
+            photo_reel_renderer=photo_reel_renderer,
+            stills_place_check=stills_place_check,
             slot_note=why,
             slot_basis={
                 "basis": "owner_stated" if why else "spool",
@@ -2126,6 +2236,87 @@ def _refuse(ledger: Path, request: DayReelRequest, reason: str) -> Outcome:
     return Outcome(request.name, "refused", reason)
 
 
+def _render_photo_reel(drive, request: DayReelRequest, incoming: Path, renderer=None):
+    """``(video, plan)``: the photo reel rendered from the plan the request pins, and
+    nothing else. Raises ``ReelPlanError`` when the source keeps no plan, the plan is
+    missing or changed since journal-day wrote it (its sha256), its quote is not the
+    request's, or a still does not match; never re-plans to get past any of them."""
+    from ..pipeline.photos.reel_plan import (
+        PLAN_NAME,
+        ReelPlanError,
+        load_plan,
+        render_from_plan,
+        sha256_file,
+    )
+
+    fetch = getattr(drive, "fetch_photo_reel", None)
+    if fetch is None:
+        raise ReelPlanError(
+            f"{request.name} names a reel plan, but this source keeps none: a photo reel comes "
+            "only from journal-day's local inbox, with the plan it wrote before the Approve"
+        )
+    incoming.mkdir(parents=True, exist_ok=True)
+    folder = fetch(request.video_file_id, incoming)
+    plan_path = Path(folder) / PLAN_NAME
+    if not plan_path.is_file():
+        raise ReelPlanError(f"{request.name}: no {PLAN_NAME} in {folder}")
+    got = sha256_file(plan_path)
+    if got != request.reel_plan_sha256:
+        raise ReelPlanError(
+            f"{request.name}: {PLAN_NAME} sha256 {got[:12]}... is not the "
+            f"{request.reel_plan_sha256[:12]}... journal-day wrote: the plan changed after it"
+        )
+    plan = load_plan(plan_path)
+    if plan["quote"] != request.quote:
+        raise ReelPlanError(
+            f"{request.name}: the request's quote {request.quote!r} is not the plan's "
+            f"{plan['quote']!r}"
+        )
+    video = (renderer or render_from_plan)(plan_path, Path(folder), incoming / "photo-reel.mp4")
+    return Path(video), plan
+
+
+def _refuse_plan(ledger: Path, request: DayReelRequest, why: str, now_utc: str) -> Outcome:
+    """Refuse a photo reel whose plan can't be rendered as written, and raise one
+    health incident: after the Approve it is never re-planned, so a person must look."""
+    reason = f"photo reel not rendered: {why}"
+    outcome = _refuse(ledger, request, reason)
+    _raise_plan_incident(request, why, now_utc)
+    return Outcome(outcome.name, outcome.state, outcome.reason + "; health incident raised")
+
+
+def _raise_plan_incident(request: DayReelRequest, why: str, now_utc: str) -> None:
+    from ..health.store import (
+        default_data_root,
+        default_incidents_dir,
+        new_incident,
+        safe_name,
+        write_row,
+    )
+
+    key = f"{PLAN_REFUSED_KIND}:{request.name}"
+    detail = (
+        f"Photo reel {request.name} (day {request.recording_date}) was refused: {why}. It "
+        "renders only from the reel-plan.json journal-day wrote before the Approve and is never "
+        "re-planned after it; run journal-day again for the day to make a new plan."
+    )
+    try:
+        row = new_incident(
+            PLAN_REFUSED_KIND,
+            key,
+            f"{PLAN_REFUSED_KIND}_{safe_name(request.name)}.json",
+            now_utc,
+            request=request.name,
+            recording_date=request.recording_date,
+            video_file_id=request.video_file_id,
+            cause=why,
+            detail=detail,
+        )
+        write_row(default_incidents_dir(default_data_root()), row)
+    except OSError as exc:
+        logger.warning("could not record the reel plan incident %s: %s", key, exc)
+
+
 def _process_one(
     drive,
     request: DayReelRequest,
@@ -2145,6 +2336,8 @@ def _process_one(
     route: str = "",
     slot_note: str = "",
     slot_basis: Optional[dict] = None,
+    photo_reel_renderer: Optional[Callable[[Path, Path, Path], Path]] = None,
+    stills_place_check: Optional[Callable[[list, str], Tuple[str, str]]] = None,
 ) -> Outcome:
     """One reel: download, place check, privacy render, queue at ``scheduled_at_utc``
     (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
@@ -2162,11 +2355,26 @@ def _process_one(
             check_flag(country)  # before the download: a flag this host can't draw holds the reel
         except FlagUnavailableError as exc:
             return Outcome(request.name, "held", f"title card flag for {country}: {exc}")
-        try:
-            source = drive.download(request.video_file_id, incoming)
-        except DriveReadError as exc:
-            return Outcome(request.name, "held", str(exc))
-        place, place_note = (place_check or checked_place)(source, request.place)
+        if request.reel_plan_sha256:
+            from ..pipeline.photos.reel import ReelError
+            from ..pipeline.photos.reel_plan import ReelPlanError
+
+            try:
+                source, plan = _render_photo_reel(drive, request, incoming, photo_reel_renderer)
+            except ReelPlanError as exc:
+                return _refuse_plan(ledger, request, str(exc), now_utc)
+            except ReelError as exc:  # the render itself failed: same plan, next hour
+                return Outcome(request.name, "held", f"photo reel render failed: {exc}")
+            stills_gps = [entry.get("gps") for entry in plan["stills"]]
+            place, place_note = (stills_place_check or _place_of_photo_reel)(
+                stills_gps, request.place
+            )
+        else:
+            try:
+                source = drive.download(request.video_file_id, incoming)
+            except DriveReadError as exc:
+                return Outcome(request.name, "held", str(exc))
+            place, place_note = (place_check or checked_place)(source, request.place)
         if place_note:
             notes.append(place_note)
         try:

@@ -1067,6 +1067,17 @@ request written atomically, and a second drop for the same reel is refused), so 
 on this machine posts without Drive and without hand scheduling. Local request names carry a
 `local:` prefix in the ledger and outcome lines.
 
+**Photo reels render from their plan (pre-Approve rule).** `journal-day --reel-stills ... --apply`
+drops `<reel id>.photo-reel/` (its `reel-plan.json` and the developed stills it names) and then a
+request carrying `"reel_plan_sha256"`. `day-reels` renders such a reel with
+`reel_plan.render_from_plan` only: each still's sha256 is checked, each moves exactly as the plan
+says, and the output's frame count must be the plan's. Nothing on the publishing side analyses or
+plans stills (a test guards it). A plan that is missing (or a request from Drive, which keeps no
+plan), changed after journal-day pinned it, quoting other words than the request, or whose stills
+do not match is refused with a `day_reel_plan_refused` health incident: never re-planned after the
+Approve. A failed render of a good plan is held and retried. The reel then goes through the same
+privacy render, title card, quote and queue as any other.
+
 **Title card (R26, R4).** Every day reel opens with a 3 s card: the country's flag and `Day N` (from the
 journal link), burned with the site name. It can't be turned off, and a link with no `#day-N`
 is refused. `"country"` (one line, at most 60 characters) picks the
