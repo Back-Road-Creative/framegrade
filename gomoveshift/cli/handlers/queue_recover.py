@@ -701,6 +701,14 @@ def _cmd_restore_cancelled(args, config) -> int:
 
 
 def cmd_queue(args, config) -> int:
+    from .queue_receipt import RECEIPT_ACTIONS, cmd_queue_receipt
+
+    if args.queue_action in RECEIPT_ACTIONS:
+        if not Path(config.seo.storage_path).is_absolute():
+            print("Error: seo.storage_path is relative; refusing to read a queue that may not be "
+                  "the real one.", file=sys.stderr)  # fmt: skip
+            return 1
+        return cmd_queue_receipt(args, config)
     if args.queue_action not in (
         "recover-terminal",
         "mark-missing-remote",

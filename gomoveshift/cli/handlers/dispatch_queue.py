@@ -680,6 +680,11 @@ def cmd_dispatch_queue(args, config) -> int:
         # post there is live (meta_surfaces: never twice on any surface).
         _post_reel_stories(conn, config, routed)
 
+        # The proof receipt of every item that has finished posting, on every route
+        # (publishing/post_receipt_store.py): read back from each platform's API,
+        # written beside the queue, and each red one alerted at once. Never fails the pass.
+        receipts = _run_post_receipts(conn, config)
+
         # This is the ONLY drain path that actually runs in production
         # (a scheduled drain invokes this command hourly) -- `check_missed_slots`
         # previously fired only from the console's in-process Ticker, which
@@ -713,6 +718,10 @@ def cmd_dispatch_queue(args, config) -> int:
         # Per-delivery errors print ABOVE the summary: the scheduled drain logs
         # `tail -1`, so anything after the summary line displaces it.
         for err in result.errors:
+            print(f"  error: {err}")
+        for line in receipts.lines:
+            print(f"  {line.splitlines()[0]}")
+        for err in receipts.errors:
             print(f"  error: {err}")
         fc_posted = sum(r.posted for _, r in comment_results)
         fc_failed = sum(r.failed for _, r in comment_results)
@@ -759,6 +768,10 @@ def cmd_dispatch_queue(args, config) -> int:
             + (f" first_comment_stale={fc_stale}" if fc_stale else "")
             + (f" first_comment_corrected={fc_corrected}" if fc_corrected else "")
             + (f" first_comment_correction_capped={fc_capped}" if fc_capped else "")
+            # The proof receipts: a red one is the line the owner must hear about.
+            + (f" receipts_written={receipts.written}" if receipts.written else "")
+            + (f" receipts_red={receipts.red}" if receipts.red else "")
+            + (f" receipt_errors={len(receipts.errors)}" if receipts.errors else "")
             # TikTok pack sweep: its own lines never reach the cron log, so a
             # drive that is offline would read like a healthy idle hour.
             + (f" tiktok_packed={pack_counts['packed']}" if pack_counts["packed"] else "")
@@ -816,6 +829,19 @@ class _LazyYouTubeService:
         if self._service is None:
             self._service = _build_youtube_comments_service(self._config)
         return self._service.videos()
+
+
+def _run_post_receipts(conn, config):
+    """``queue_receipt.run_post_receipts`` for this pass; an observer, so whatever
+    goes wrong is reported and never fails the drain or touches a delivery."""
+    from ...publishing.post_receipt_store import ReceiptRun
+    from .queue_receipt import run_post_receipts
+
+    try:
+        return run_post_receipts(conn, config)
+    except Exception as exc:  # noqa: BLE001 -- an observer must never fail the drain
+        logger.exception("dispatch-queue: post receipts failed; continuing")
+        return ReceiptRun(errors=[f"receipts: not run ({type(exc).__name__}: {exc})"])
 
 
 def _confirm_live(conn, config, routed) -> None:

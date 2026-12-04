@@ -1178,6 +1178,67 @@ Listing and reading a request give up fast (`READ_TIMEOUT_S` 60 s, `--low-level-
 - **One post per platform per pass.** On every platform, `drain_queue` sends at most one delivery per pass, oldest `scheduled_at` first (a row with none counts as oldest), then lowest id. After an outage every overdue row is due at once; the rest stay queued, with no lease, attempt or new slot, and the next pass takes the next one. A held row (validate or privacy) does not use up its platform's turn. `DrainResult.spaced_one_per_pass` counts the rows left for later.
 - **Unreadable slots.** Dispatch reads every `scheduled_at` through `dispatch._slot_time`: a time with no zone (written before `queue.normalise_slot`) is read as UTC, and one that is not a time at all is held, with one `delivery_slot_unreadable` incident (`DrainResult.held_unreadable_slot`), while the rest of the pass goes on.
 
+## The proof receipt after every post
+
+`publishing/post_receipt.py` (what the queue says), `post_receipt_check.py` (the read-back),
+`post_receipt_store.py` (when, where, alerts), `post_receipt_readers.py` (the platform reads and the
+overlay check), `cli/handlers/queue_receipt.py` (the drain step and the commands).
+Every item that posts gets one receipt, written by the pipeline itself from what each platform's API
+says now, so "it posted" is never anyone's word.
+
+**When.** Each `dispatch-queue --apply` pass, after the drain, the first comments and the reel
+stories, runs `queue_receipt.run_post_receipts`. It reads `deliveries.status` only, so a row made
+`published` by any route is covered: the drain (every adapter), the Instagram, Facebook and manual
+reconciles, the day-reel already-live check, a row confirmed in the console, the photo deliveries.
+It also reads the photo post's own spool, read-only, when `GMS_PHOTO_POST_QUEUE_DB` names one.
+`tests/test_post_receipt_guard.py` fails when a module gains a way to publish a row that is not on its
+list, or when a drain pass stops writing receipts after it drains. An item is due once every
+Facebook/Instagram/YouTube row has finished, 10 minutes (`MIN_SETTLE`) after its last platform went
+live, its first comments are posted (or given up) and its stories marked (or an hour gone); or
+6 hours (`MAX_WAIT`) after its first platform went live, whatever is outstanding. Items whose last
+post is older than 3 days (`LOOKBACK`) are left to `queue receipt-check`; at most 12 per pass. One
+receipt per item, never a second; TikTok is not part of it.
+
+**What, per platform** (a line each, green or red):
+
+- slot and actual post time read back (Instagram `timestamp`; Facebook
+  `status.publishing_phase.publish_time` when returned, else `created_time`; YouTube
+  `snippet.publishedAt`, only once the video reads public), late beyond `GMS_SLOT_MISSED_MIN`
+  (default 30 minutes) or early by as much is red; the receipt names the field it used;
+- the live link read back (`permalink_url`, `permalink`; YouTube returns none, so `youtu.be/<id>`
+  only once public) and whether the post is live;
+- story present on Facebook and Instagram, when the brand's `surfaces:` has one for the kind (day
+  reels and photo posts: both): the story recorded for the item, one carrying the feed post, or one
+  made right when the feed post went live that no other item claims. On Facebook, Meta's own card
+  counts even where the pipeline recorded a story of its own;
+- first comment present where one was asked (Facebook, YouTube), read back from the comments;
+- caption live against approved: the signed photo-post request, else the publish record (YouTube:
+  the Waypost-reviewed description the adapter sends, and the title). Whitespace aside it must match.
+
+A read that fails is retried once 30 seconds later, then red with its error; a refused token is red
+at once, said as such, and never pauses a platform (the receipt never blocks or undoes a post).
+
+**Visual proof: an overlay check, not a platform screenshot.** A logged-out screenshot of the live
+posts needs a browser (Playwright is only the optional `route-story-3d` extra) and Facebook and
+Instagram put logged-out viewers behind a login wall and bot checks, which the pipeline never signs
+in to or works around. So the receipt draws one PNG per item: the frame at 3 s of the file each
+platform serves for the post (Instagram `media_url`, Facebook `source`, a photo's `full_picture`),
+or, where the platform serves none (YouTube; Meta omits a video's `media_url` for licensed audio),
+of the uploaded render once its sha256 matches the publish record; with the bottom overlay band
+(`REEL_BOTTOM_SAFE`, 0.35; and the text safe box, once `day_reels.safe_zone` is there) drawn on it and the label "overlay check, not a platform screenshot". A
+missing frame makes the receipt red.
+
+**Where.** `<seo.storage_path>/post_receipts/<item>.json` (`gms.post_receipt/v1`) and `.txt` (the
+summary), the PNG beside them, and the `post_receipts` table. A red receipt records one `receipt_red`
+alert per red platform (`post_receipt_alerts`, in the `gms.queue_alerts/v1` field shape) and pushes it
+to the phone at once (`post_receipt_red`); the drain summary line adds `receipts_written`, `receipts_red`,
+`receipt_errors`.
+
+**Commands.** `gomoveshift queue receipt <item|--latest> [--json]` prints a stored receipt (`<item>`
+is `<project>#<short index>`, or a project). `gomoveshift queue receipt-check <item> [--json]
+[--photo-post]` reads the item back again now, read-only: the queue opened read-only, nothing
+stored, no alert, the PNG in a temporary folder; exit 0 green, 1 red.
+
 ## A queued row's place label is re-checked before upload
 
 The render-time gates refuse a Short labelled with only a country, but a row queued
