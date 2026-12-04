@@ -69,6 +69,13 @@ CREATE TABLE IF NOT EXISTS day_reel_holds (
     since TEXT NOT NULL,
     pushed_reason TEXT
 );
+CREATE TABLE IF NOT EXISTS day_reel_slot_basis (
+    project_name TEXT PRIMARY KEY,
+    basis TEXT NOT NULL CHECK (basis IN ('spool', 'owner_stated')),
+    photo_live_at TEXT NOT NULL,
+    photo_post_at TEXT,
+    recorded_at TEXT NOT NULL
+);
 """
 
 
@@ -189,9 +196,38 @@ def approve(
     return reslot_late(conn, project, now=now, slot_for=slot_for) if slot_for else None
 
 
-#: ``find(link, now, taken) -> (slot UTC ISO, slot in the brand zone)``
-#: (``day_reel_schedule.late_slot_finder``).
-SlotFinder = Callable[[str, datetime, Any], Tuple[str, str]]
+#: ``find(link, now, taken[, basis=...]) -> (slot UTC ISO, slot in the brand zone)``
+#: (``day_reel_schedule.late_slot_finder``). ``basis`` (:func:`slot_basis`, plus the
+#: reel's ``original_slot``) is passed only for a reel whose booking was recorded.
+SlotFinder = Callable[..., Tuple[str, str]]
+
+
+def record_slot_basis(
+    conn, project: str, *, basis: str, photo_live_at: str, photo_post_at: Optional[str], now: str
+) -> None:
+    """Record what the reel's slot was booked on: the spool's photo post time
+    (``basis='spool'``) or the owner's stated one (``'owner_stated'``), with the request's
+    own ``photo_post_at`` as given (None without one). A reel approved after its slot is
+    moved by it when the spool no longer shows the photo post (:func:`reslot_late`)."""
+    ensure_schema(conn)
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO day_reel_slot_basis VALUES (?,?,?,?,?)",
+            (project, basis, photo_live_at, photo_post_at, now),
+        )
+
+
+def slot_basis(conn, project: str) -> Optional[Dict[str, Any]]:
+    """What :func:`record_slot_basis` recorded for ``project``, or None (a reel queued
+    before bookings were recorded)."""
+    ensure_schema(conn)
+    row = conn.execute(
+        "SELECT basis, photo_live_at, photo_post_at FROM day_reel_slot_basis WHERE project_name=?",
+        (project,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {"basis": row[0], "photo_live_at": row[1], "photo_post_at": row[2]}
 
 
 def reslot_late(conn, project: str, *, now: str, slot_for: SlotFinder) -> Optional[Tuple[str, str]]:
@@ -200,7 +236,10 @@ def reslot_late(conn, project: str, *, now: str, slot_for: SlotFinder) -> Option
     before ``now`` (``slot_for``, which skips slots other day reels hold). Returns
     ``(slot UTC ISO, slot in the brand zone)`` when it moved, None when it was not
     late (approved before its slot, or already moved) or a row already started.
-    Raises when the new slot can't be found: the reel holds, nothing is guessed."""
+    Raises when the new slot can't be found: the reel holds, nothing is guessed.
+    A reel whose booking was recorded (:func:`slot_basis`) hands it to ``slot_for``, so
+    a photo post published from a browser (no spool row) still moves it, on the owner's
+    stated time or the booking's own photo post time (``late_slot_finder``)."""
     from .day_reel_schedule import taken_slots
 
     decision = _decision(conn, project)
@@ -217,7 +256,13 @@ def reslot_late(conn, project: str, *, now: str, slot_for: SlotFinder) -> Option
     link = journal_link(rows[0])
     if not link:
         raise LookupError(f"day reel {project} has no journal link to find its photo post")
-    new, label = slot_for(link, _when(now), taken_slots(conn, besides=project))
+    taken = taken_slots(conn, besides=project)
+    basis = slot_basis(conn, project)
+    if basis is None:
+        new, label = slot_for(link, _when(now), taken)
+    else:
+        basis = {**basis, "original_slot": slot.isoformat()}
+        new, label = slot_for(link, _when(now), taken, basis=basis)
     with conn:
         conn.execute(
             "UPDATE deliveries SET scheduled_at=? WHERE project_name=? AND shadow=0 "
@@ -234,7 +279,7 @@ def reslot_late(conn, project: str, *, now: str, slot_for: SlotFinder) -> Option
     return new, label
 
 
-def no_slot_finder(link: str, now: datetime, taken: Any) -> Tuple[str, str]:
+def no_slot_finder(link: str, now: datetime, taken: Any, basis: Any = None) -> Tuple[str, str]:
     """Where no slot finder is wired: a late reel holds, never posts at once."""
     raise LookupError("no slot finder is wired here, so a reel approved late can't be moved")
 

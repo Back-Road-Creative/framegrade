@@ -1047,7 +1047,12 @@ could not be read), a reel whose approval came after its slot and with no platfo
 next free slot by the same rule as above (photo post + 3 h and now, the brand cadence's own zone,
 slots held by other day reels skipped). All three rows' `scheduled_at` moves, so the day page's Reel
 slot shows the new time; the move is journaled and pushed once as a hold reason naming the new local
-slot. When the new slot can't be found (photo post unknown, no free slot) the reel is held, said why.
+slot. When the spool can be read but shows no photo post for the day, the reel's own booking
+(recorded in the queue's `day_reel_slot_basis` when it was queued) stands in by the same rules as
+when it was booked: the request's `"photo_post_at"` is used (the move says the time was
+owner-stated; no offset, not a time, or after now holds), and with none, a booking made on the
+spool's own photo post time is used again, never before the original slot. When the new slot
+can't be found (spool unreadable, no recorded booking, no free slot) the reel is held, said why.
 
 **Caption (R15).** The Instagram caption carries `Full story at the link in our bio.` (appended
 when missing). Over Instagram's 2200 characters the words before that line are cut, at a word with

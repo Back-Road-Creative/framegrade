@@ -399,6 +399,7 @@ _NO_TOKEN_CATCH = {
         "the local brand cadence (brand.yaml seo.cadence); an unreadable one holds the reel"
     ),
     "publishing/day_reels.py:_register_tracking_safely": "local tracking files",
+    "publishing/day_reels.py:_record_slot_basis_safely": "the local queue database",
     "publishing/day_reels.py:_trip_country_or_none": (
         "the site's own public trip list, for the title card's flag; no platform token"
     ),

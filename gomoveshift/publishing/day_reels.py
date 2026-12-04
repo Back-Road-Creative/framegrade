@@ -1978,7 +1978,7 @@ def process_requests(
         except ValueError as exc:
             outcomes.append(_refuse(ledger, request, f"not queued: {exc}"))
             continue
-        slot, why = _reel_slot(
+        slot, why, photo_live_at = _reel_slot(
             request, link, now_utc, photo_post_live, cadence, _taken_slots(storage_path)
         )
         if slot is None:
@@ -2002,6 +2002,11 @@ def process_requests(
             scheduled_at_utc=slot,
             place_check=place_check,
             slot_note=why,
+            slot_basis={
+                "basis": "owner_stated" if why else "spool",
+                "photo_live_at": photo_live_at.isoformat() if photo_live_at else "",
+                "photo_post_at": request.photo_post_at,
+            },
         )
         try:
             with gpu_lock():
@@ -2038,8 +2043,9 @@ def _reel_slot(
     photo_post_live: Callable,
     cadence: Callable,
     taken: Iterable[datetime] = (),
-) -> Tuple[Optional[str], str]:
-    """``(slot UTC ISO, note)`` for the reel, or ``(None, why)`` to hold it: about three
+) -> Tuple[Optional[str], str, Optional[datetime]]:
+    """``(slot UTC ISO, note, photo post time)`` for the reel, or ``(None, why, None)`` to
+    hold it: about three
     hours after its photo post went live, at a free brand slot, never "now" (R11, R2).
 
     The live time is the spool's (``photo_post_live``). Only when the spool was read and
@@ -2049,33 +2055,57 @@ def _reel_slot(
     try:
         live = photo_post_live(link)
     except day_reel_schedule.PhotoPostUnknownError as exc:
-        return None, str(exc)
+        return None, str(exc), None
     note = ""
     if live is None and request.photo_post_at is not None:
         stated = request.photo_post_at
         try:
             live = day_reel_schedule.owner_stated_time(stated)
         except ValueError as exc:
-            return None, f"photo_post_at can't be used: {exc}"
+            return None, f"photo_post_at can't be used: {exc}", None
         now = datetime.fromisoformat(now_utc)
         if live > (now if now.tzinfo else now.replace(tzinfo=timezone.utc)):
-            return None, (
-                f"photo_post_at {live.isoformat()} is in the future: the photo post is not live yet"
+            return (
+                None,
+                f"photo_post_at {live.isoformat()} is in the future: the photo post is not live yet",
+                None,
             )
         note = (
             f"photo post live time {live.isoformat()} is owner-stated (photo_post_at): "
             "no published row for the day in the media bridge spool"
         )
     if live is None:
-        return None, f"no published photo post links {link} yet"
+        return None, f"no published photo post links {link} yet", None
     requested = datetime.fromisoformat(request.at) if request.at else None
     try:
         slot = day_reel_schedule.reel_slot(
             live, datetime.fromisoformat(now_utc), cadence(), requested, taken
         )
     except Exception as exc:  # noqa: BLE001 -- an unreadable cadence holds, never posts "now"
-        return None, f"no calendar slot for the reel: {exc}"
-    return slot.isoformat(), note
+        return None, f"no calendar slot for the reel: {exc}", None
+    return slot.isoformat(), note, live
+
+
+def _record_slot_basis_safely(
+    storage_path: Path, project: str, basis: dict, now_utc: str
+) -> Optional[str]:
+    """Record what the queued reel's slot was booked on. Never fails the reel (it is
+    queued); without the record a late approval holds as before. Returns a note on
+    failure."""
+    from . import day_reel_gate
+
+    try:
+        conn = open_queue_db(storage_path)
+        try:
+            day_reel_gate.record_slot_basis(
+                conn, project, basis=basis["basis"], photo_live_at=basis["photo_live_at"],
+                photo_post_at=basis.get("photo_post_at"), now=now_utc,
+            )  # fmt: skip
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 -- the reel is queued; a late approval holds instead
+        return f"booking basis not recorded: {exc}"
+    return None
 
 
 def _trip_country_or_none(lookup: Callable, request: DayReelRequest, link: str) -> Optional[str]:
@@ -2112,10 +2142,13 @@ def _process_one(
     place_check: Optional[Callable[[Path, str], Tuple[str, str]]] = None,
     route: str = "",
     slot_note: str = "",
+    slot_basis: Optional[dict] = None,
 ) -> Outcome:
     """One reel: download, place check, privacy render, queue at ``scheduled_at_utc``
     (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
-    found, e.g. on an owner-stated photo post time) goes on the outcome line."""
+    found, e.g. on an owner-stated photo post time) goes on the outcome line;
+    ``slot_basis`` is recorded with the queued reel (``day_reel_gate.record_slot_basis``)
+    so a late approval can move it when the spool shows no photo post."""
     notes = [n for n in (route, slot_note) if n]
     if work.exists():
         shutil.rmtree(work)
@@ -2199,6 +2232,12 @@ def _process_one(
         return _refuse(ledger, request, f"queue refused the reel: {result.refused[0][2]}")
     delivery_ids = tuple(int(entry[3]) for entry in result.enqueued)
     present = result.already_present_count
+    if slot_basis and slot_basis.get("photo_live_at"):
+        basis_note = _record_slot_basis_safely(
+            storage_path, doc["shorts"][0]["project_name"], slot_basis, now_utc
+        )
+        if basis_note:
+            note = f"{note}; {basis_note}" if note else basis_note
     tracking_note = _register_tracking_safely(
         register_tracking, doc["shorts"][0]["project_name"], doc["shorts"][0]
     )
