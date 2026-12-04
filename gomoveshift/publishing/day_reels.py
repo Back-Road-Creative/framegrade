@@ -1691,6 +1691,7 @@ def checked_place(
     locate: Optional[Callable[[Path], Optional[Tuple[float, float]]]] = None,
     county_of: Optional[Callable[[float, float], dict]] = None,
     places_fn: Optional[Callable[[str], list]] = None,
+    fixes: Optional[list] = None,
 ) -> Tuple[str, str]:
     """``(place to burn, note)`` for a reel, from the clip's own GPS (R6), by the
     rule the Shorts' place gate uses (``gps_enrichment.settlement_trace_problem``,
@@ -1726,8 +1727,12 @@ def checked_place(
         return county, f"{named} names only a country; {instead}"
     if places_fn is None:
         from ..pipeline.forward_geocode import forward_geocode_place_hits as places_fn
-    # A phone clip's location tag is one fix: the clip stood there for its length.
-    points = [{"time": 0.0, "lat": lat, "lon": lon}, {"time": 1.0, "lat": lat, "lon": lon}]
+    # A phone clip's location tag is one fix: the clip stood there for its length. A
+    # photo reel passes its stills' ``fixes``: the town may stand near any of them.
+    spots = list(fixes) if fixes else [(lat, lon)]
+    if len(spots) == 1:
+        spots = spots * 2
+    points = [{"time": float(i), "lat": a, "lon": b} for i, (a, b) in enumerate(spots)]
     dom = SimpleNamespace(name=place, county=county, state=state)
     problem = settlement_trace_problem(dom, points, places_fn, rank="day reel")
     if problem is None:
@@ -1759,14 +1764,45 @@ def _place_without_gps(
     return "", f"{named}; none shown: {no_gps}, and a town needs it ({why})"
 
 
-def _place_of_photo_reel(stills_gps: list, place: str) -> Tuple[str, str]:
-    """``(place to burn, note)`` for a photo reel: as a clip with no GPS fix
-    (:func:`_place_without_gps`): its stills' fixes are not checked here."""
-    named = f"place {place!r}" if place else "no place named"
-    burned, note = _place_without_gps(place, named, None)
-    return burned, note.replace(
-        "the clip has no GPS", "the photo reel's place is not checked on GPS"
+def checked_place_from_stills(
+    stills_gps: list,
+    place: str,
+    *,
+    county_of: Optional[Callable[[float, float], dict]] = None,
+    places_fn: Optional[Callable[[str], list]] = None,
+) -> Tuple[str, str]:
+    """``(place to burn, note)`` for a photo reel, from its stills' GPS (the plan's
+    per-still records: a camera fix, ``exif``, or a Google Photos map pin) by the
+    same rule as :func:`checked_place`: a named town stands only within
+    ``SHORT_PLACE_KM`` of one of the stills' fixes, the county of the first fix
+    stands, a bare country never does; anything else burns that county. With no
+    still placed by GPS it falls back as a clip with no GPS does (a named county or
+    broader area stands, else none). The note names how many fixes were map pins."""
+    fixes = [
+        (float(g["lat"]), float(g["lon"]))
+        for g in stills_gps
+        if isinstance(g, dict) and g.get("lat") is not None and g.get("lon") is not None
+    ]
+    fixes = [f for f in fixes if f != (0.0, 0.0)]
+    pins = sum(
+        1 for g in stills_gps if isinstance(g, dict) and g.get("source") == "google-photos-pin"
     )
+    if not fixes:
+        named = f"place {place!r}" if place else "no place named"
+        burned, note = _place_without_gps(place, named, places_fn)
+        return burned, note.replace("the clip has no GPS", "no reel still has GPS")
+    burned, note = checked_place(
+        Path("photo-reel"),
+        place,
+        locate=lambda _source: fixes[0],
+        county_of=county_of,
+        places_fn=places_fn,
+        fixes=fixes,
+    )
+    source = f"{len(fixes)} of {len(stills_gps)} still(s) placed by GPS"
+    if pins:
+        source += f", {pins} of them by Google Photos map pin"
+    return burned, f"{note}; {source}" if note else ""
 
 
 def names_county_or_broader(
@@ -2028,7 +2064,7 @@ def process_requests(
     (``reel_plan_sha256``) is rendered by ``photo_reel_renderer(plan, stills_dir,
     output)`` (``reel_plan.render_from_plan``) from the plan journal-day wrote before
     the Approve, and nothing else; its place line is checked against its stills' GPS
-    by ``stills_place_check(gps records, place)`` (:func:`_place_of_photo_reel`)."""
+    by ``stills_place_check(gps records, place)`` (:func:`checked_place_from_stills`)."""
     cpu_renderer = cpu_renderer or render_on_cpu
     day_public = day_public or journal_day_public
     place_check = place_check or checked_place
@@ -2366,7 +2402,7 @@ def _process_one(
             except ReelError as exc:  # the render itself failed: same plan, next hour
                 return Outcome(request.name, "held", f"photo reel render failed: {exc}")
             stills_gps = [entry.get("gps") for entry in plan["stills"]]
-            place, place_note = (stills_place_check or _place_of_photo_reel)(
+            place, place_note = (stills_place_check or checked_place_from_stills)(
                 stills_gps, request.place
             )
         else:

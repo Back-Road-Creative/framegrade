@@ -1102,7 +1102,11 @@ a country (a state, province or region): the geocoder's own kind for the name be
 comma decides (`names_county_or_broader`, kinds `forward_geocode.BROAD_AREA_KINDS`), never a
 list of places. A town, a townland, a name a town shares, a bare country, or a name the geocoder
 can't place is treated as a town: no line. Any change, and a place shown without a GPS check,
-is named on the outcome line.
+is named on the outcome line. A photo reel (rendered from its plan) is checked against its stills' GPS
+records in the plan instead (`checked_place_from_stills`): every still's fix is in the trace, so a
+town stands within 0.5 km of any of them, the county comes from the first fix, a (0, 0) fix is
+none, and the outcome line says how many stills were placed by GPS and how many of those by a
+Google Photos map pin; with no still placed by GPS it follows the no-GPS rule above.
 
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
 most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),
