@@ -1203,6 +1203,37 @@ Listing and reading a request give up fast (`READ_TIMEOUT_S` 60 s, `--low-level-
 - **One post per platform per pass.** On every platform, `drain_queue` sends at most one delivery per pass, oldest `scheduled_at` first (a row with none counts as oldest), then lowest id. After an outage every overdue row is due at once; the rest stay queued, with no lease, attempt or new slot, and the next pass takes the next one. A held row (validate or privacy) does not use up its platform's turn. `DrainResult.spaced_one_per_pass` counts the rows left for later.
 - **Unreadable slots.** Dispatch reads every `scheduled_at` through `dispatch._slot_time`: a time with no zone (written before `queue.normalise_slot`) is read as UTC, and one that is not a time at all is held, with one `delivery_slot_unreadable` incident (`DrainResult.held_unreadable_slot`), while the rest of the pass goes on.
 
+## Queue-time checks
+
+`publishing/queue_time.py`. The drain holds a row at its slot for reasons that were already true
+when it was queued; each one found at the slot is a missed post. `queue_time.check_item` runs the
+same checks right after an item's rows are written, in the same transaction:
+`enqueue_from_plan_sidecar` writes every record's rows (`queue.enqueue_row`, no commit) and runs
+every record's check inside one transaction per plan, so they commit together or not at all.
+
+- **Hand routes** (`enqueue-plan`, `enqueue-asset`, a console one-off calling
+  `enqueue_from_plan_sidecar(..., route="hand")`): a problem refuses
+  (`queue_time.QueueCheckRefusedError`, exit 2, or 1 for `enqueue-plan`), the transaction rolls back
+  and nothing is queued; the message names the reason and the step that clears it. A day reel with
+  no approval is refused unless it is queued with `--await-approval` (queued, held until approved,
+  one `queued_unapproved` alert). Any other problem (a discarded reel, one approved for another
+  render, an unreadable slot, a bare-country place label) refuses even with `--await-approval`.
+- **Pipeline routes** (`day-reels process`, the drive pipeline's auto-enqueue): the rows stay and an
+  alert is recorded instead: `queued_unapproved` for an approval still to give (a day reel is queued
+  ahead of its approval by design), `queue_check_failed` for the rest.
+- **Pending problems** never refuse, on any route: a privacy attestation that is not `verified` yet
+  (the day's re-run can still write it before the slot). They record a `queue_check_failed` alert
+  (cause `pending`) so the slot is not the first anyone hears of it.
+- **Notes**, printed with the queue lines, for what only the slot can tell: the operator's hold, a
+  paused platform, and for a day reel its journal day being public and it not being already live.
+- A shadow row is a rehearsal and is not checked.
+
+For a day reel the check is `day_reel_gate.queue_time_problem`: the part of the drain's
+`hold_reason` that can be judged at queue time (on all three platforms, not discarded, approved, this
+render, links a journal day). Alerts live in `queue_alerts`, one per kind, item and slot;
+`queue_time.alerts` reads them, newest first, and drops one once its item is posted everywhere,
+discarded or cancelled, or `ALERT_TTL` (7 days) old.
+
 ## A queued row's place label is re-checked before upload
 
 The render-time gates refuse a Short labelled with only a country, but a row queued

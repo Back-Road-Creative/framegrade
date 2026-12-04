@@ -34,7 +34,7 @@ from typing import Callable, Iterable, Iterator, Mapping, Optional, Tuple
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
 from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
-from . import day_reel_schedule
+from . import day_reel_schedule, queue_time
 from .asset_plan import build_asset_sidecar, write_asset_bundle
 from .dispatch import PRIVACY_REQUIRED_CLASSES, PRIVACY_VERIFIED
 from .enqueue_from_plan import (
@@ -2221,7 +2221,9 @@ def _process_one(
     verify_media(load_publish_plan(sidecar_path).shorts[0])
     conn = open_queue_db(storage_path)
     try:
-        result = enqueue_from_plan_sidecar(conn, sidecar_path)
+        # The pipeline route: a reel queued ahead of its approval records a
+        # queued_unapproved alert.
+        result = enqueue_from_plan_sidecar(conn, sidecar_path, route=queue_time.PIPELINE)
     except (DeliveryPlanConflictError, PublishPlanSidecarError) as exc:
         # Recorded so this one request is not retried every hour, and never
         # stops the requests after it in the folder.
@@ -2249,8 +2251,14 @@ def _process_one(
     record.update(video_file_id=request.video_file_id, delivery_ids=list(delivery_ids))
     record.update(platforms=list(platforms), scheduled_at=scheduled_at_utc)
     _write_json(ledger, record)
+    sources = {c.approval_source for c in result.checks}
+    approval = (
+        f"; approved ({next(iter(sources))})"
+        if sources and None not in sources
+        else "; waiting for your approval on the day page (alert recorded)"
+    )
     reason = (
         f"{len(delivery_ids)} new, {present} already queued ({', '.join(platforms)}) "
-        f"for {scheduled_at_utc}"
+        f"for {scheduled_at_utc}{approval}"
     )
     return Outcome(request.name, "enqueued", reason + (f"; {note}" if note else ""), delivery_ids)

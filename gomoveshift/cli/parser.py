@@ -1588,6 +1588,13 @@ def _add_enqueue_plan_parser(subparsers: argparse._SubParsersAction) -> None:
         "row. Use this to prove the chain end to end without leaving live "
         "ammunition in the queue.",
     )
+    p.add_argument(
+        "--await-approval",
+        action="store_true",
+        help="Queue a day reel that is still waiting for its approval anyway (it holds "
+        "until approved, with a queued_unapproved alert). Without this, an unapproved "
+        "day reel is refused and nothing is queued.",
+    )
 
 
 def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -1646,6 +1653,13 @@ def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
         "--shadow",
         action="store_true",
         help="Spool as a REHEARSAL that can never be published (same as enqueue-plan --shadow).",
+    )
+    p.add_argument(
+        "--await-approval",
+        action="store_true",
+        help="Queue a day reel that is still waiting for its approval anyway (it holds "
+        "until approved, with a queued_unapproved alert). Without this, an unapproved "
+        "day reel is refused and nothing is queued.",
     )
 
 

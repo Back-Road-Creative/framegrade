@@ -636,6 +636,8 @@ def enqueue(
     first_comment_text: Optional[str] = None,
     content_sha256: Optional[str] = None,
     content_title_key: Optional[str] = None,
+    *,
+    _commit: bool = True,
 ) -> int:
     """Insert a delivery, or return the existing id for the same 4-tuple
     (idempotent). Raises ``sqlite3.IntegrityError`` if a different
@@ -682,9 +684,13 @@ def enqueue(
 
     ``content_sha256`` / ``content_title_key`` are what the row publishes (the
     plan's media sha256, and on YouTube its normalised title), stored for
-    ``content_twin``. Neither is checked here: the caller refuses a twin first."""
+    ``content_twin``. Neither is checked here: the caller refuses a twin first.
+
+    Every row ``enqueue_from_plan_sidecar`` writes goes through :func:`enqueue_row`
+    instead, inside the transaction that runs the queue-time check
+    (``queue_time.check_item``)."""
     now = _now_iso()
-    with conn:
+    with conn if _commit else contextlib.nullcontext():
         existing = conn.execute(
             "SELECT id FROM deliveries WHERE project_name=? AND short_index=? "
             "AND platform=? AND plan_hash=?",
@@ -721,6 +727,12 @@ def enqueue(
             ),
         )
         return int(cur.lastrowid)
+
+
+def enqueue_row(conn: sqlite3.Connection, *args: Any, **kwargs: Any) -> int:
+    """:func:`enqueue`'s write in the CALLER's transaction (no commit): the caller
+    runs the queue-time check (``queue_time.check_item``) before it commits."""
+    return enqueue(conn, *args, _commit=False, **kwargs)
 
 
 def content_twin(

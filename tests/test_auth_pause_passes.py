@@ -376,6 +376,14 @@ def test_every_per_row_catch_in_a_publishing_pass_routes_a_refused_token():
 #: re-raise nor route a refusal) and need no auth routing, and why. A catch
 #: around a platform call does not belong here: route the refusal.
 _NO_TOKEN_CATCH = {
+    "publishing/day_reel_gate.py:owner_problem": (
+        "the local plan sidecar's render sha256; unreadable is a content problem that holds"
+    ),
+    "publishing/day_reel_gate.py:queue_time_problem": (
+        "the local plan sidecar's journal link; unreadable is a content problem that holds"
+    ),
+    "publishing/enqueue_from_plan.py:_plan_record": "the local plan sidecar being queued",
+    "publishing/queue_time.py:_day_link": "the local plan sidecar, for an alert's day link",
     "publishing/anti_spam_gate.py:queued_youtube_records": "local plan sidecars",
     "publishing/anti_spam_gate.py:recent_text_entries": "local plan sidecars",
     "publishing/day_reel_cpu.py:main": (

@@ -27,7 +27,7 @@ it to the owner's phone once per reason (:func:`holds_to_push`).
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 PROJECT_PREFIX = "day-reel-"
@@ -298,6 +298,20 @@ PAGE_EVIDENCE = re.compile(
 )
 
 
+def approval_source(evidence: Optional[str]) -> Optional[str]:
+    """``"day_page"`` for a recorded approval's evidence, None for none."""
+    return "day_page" if evidence else None
+
+
+def decision_source(conn, project: str) -> Optional[str]:
+    """Where the reel's current approval came from (``approval_source``), None when it
+    has none (not approved, or discarded)."""
+    decision = _decision(conn, project)
+    if not decision or decision["state"] != APPROVED:
+        return None
+    return approval_source(decision["evidence"])
+
+
 def page_evidence(text: str) -> str:
     """``text`` when it names a verified day-page entry, else ValueError: an
     approval recorded from the box carries the signed tap it came from."""
@@ -368,23 +382,24 @@ def mark_already_live(conn, project: str, platform: str, url: str, *, source: st
 # --- the checks ----------------------------------------------------------------
 
 
-def hold_reason(
-    conn,
-    row: Mapping[str, Any],
-    *,
-    day_public: Optional[Callable[[str], bool]],
-) -> Optional[str]:
-    """Why this due day-reel row may not go out now, or None. Fail closed: a
-    sidecar, approval or site that cannot be read holds it."""
-    ensure_schema(conn)
-    project = row["project_name"]
+#: Why a day reel cannot go out that only the owner can change: the first two are
+#: an approval to give (or give again), the last two are not (``owner_problem``).
+APPROVAL_CODES = ("not_approved", "rerendered")
+OWNER_CODES = APPROVAL_CODES + ("discarded", "not_on_all_three")
+
+
+def owner_problem(conn, project: str, row: Optional[Mapping[str, Any]] = None):
+    """``(code, reason)`` when the reel is held for a reason only its owner can change,
+    else None. ``code`` is one of :data:`OWNER_CODES`, or ``"content"`` for a plan that
+    cannot be read. The part of :func:`hold_reason` that holds at queue time too: no
+    schema write and no commit, so it runs inside the enqueue's own transaction."""
     rows = _rows(conn, project)
     by_platform: Dict[str, List[Dict[str, Any]]] = {}
     for r in rows:
         by_platform.setdefault(r["platform"], []).append(r)
     missing = [p for p in PLATFORMS if p not in by_platform]
     if missing:
-        return (
+        return "not_on_all_three", (
             f"day reel {project} is not queued on {', '.join(missing)}: it goes to Facebook, "
             "Instagram and YouTube together, never fewer"
         )
@@ -398,22 +413,46 @@ def hold_reason(
         )
     ]
     if dead and not any_started:
-        return f"day reel {project} cannot go to all three: {', '.join(dead)}; nothing posted"
+        return "not_on_all_three", (
+            f"day reel {project} cannot go to all three: {', '.join(dead)}; nothing posted"
+        )
     decision = _decision(conn, project)
     if decision is None:
-        return (
+        return "not_approved", (
             f"day reel {project} is waiting for your approval on the day page "
             "(Approve posts it to Facebook, Instagram and YouTube)"
         )
     if decision["state"] != APPROVED:
-        return f"day reel {project} was {decision['state']}"
+        return "discarded", f"day reel {project} was {decision['state']}"
+    row = row if row is not None else rows[-1]
     try:
         sha = render_sha256(row)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable sidecar is no approval
+        return "content", f"day reel {project}: its plan could not be read ({exc})"
+    if sha != decision["media_sha256"]:
+        return "rerendered", (
+            f"day reel {project} was re-rendered after your approval; approve the new one"
+        )
+    return None
+
+
+def hold_reason(
+    conn,
+    row: Mapping[str, Any],
+    *,
+    day_public: Optional[Callable[[str], bool]],
+) -> Optional[str]:
+    """Why this due day-reel row may not go out now, or None. Fail closed: a
+    sidecar, approval or site that cannot be read holds it."""
+    ensure_schema(conn)
+    project = row["project_name"]
+    problem = owner_problem(conn, project, row)
+    if problem is not None:
+        return problem[1]
+    try:
         link = journal_link(row)
     except Exception as exc:  # noqa: BLE001 -- an unreadable sidecar is no approval
         return f"day reel {project}: its plan could not be read ({exc})"
-    if sha != decision["media_sha256"]:
-        return f"day reel {project} was re-rendered after your approval; approve the new one"
     if not link:
         return f"day reel {project} links no journal day"
     if day_public is None:
@@ -424,6 +463,24 @@ def hold_reason(
         return f"day reel {project}: could not read whether {link} is public ({exc})"
     if not public:
         return f"day reel {project}: its journal day {link} is not public yet"
+    return None
+
+
+def queue_time_problem(conn, project: str):
+    """THE day-reel queue-time check: what :func:`hold_reason` would hold the reel for at
+    its slot, minus what can only be known then (its journal day being public, the
+    reel already being live). ``(code, reason)`` or None; read-only, no commit, so it
+    runs in the enqueue's own transaction (``queue_time.check_item`` is its one caller)."""
+    problem = owner_problem(conn, project)
+    if problem is not None:
+        return problem
+    rows = _rows(conn, project)
+    try:
+        link = journal_link(rows[-1])
+    except Exception as exc:  # noqa: BLE001 -- unreadable is a content problem
+        return "content", f"day reel {project}: its plan could not be read ({exc})"
+    if not link:
+        return "content", f"day reel {project} links no journal day"
     return None
 
 
@@ -517,6 +574,16 @@ def mark_pushed(conn, project: str, reason: str) -> None:
 
 
 # --- what is waiting for the owner ----------------------------------------------
+
+
+def slot_iso(value: Any) -> Optional[str]:
+    """A stored slot as ISO-8601 UTC (``...+00:00``), None when unset or unreadable."""
+    if not value:
+        return None
+    try:
+        return _when(str(value)).astimezone(timezone.utc).isoformat()
+    except ValueError:
+        return None
 
 
 def pending(conn) -> List[Dict[str, Any]]:

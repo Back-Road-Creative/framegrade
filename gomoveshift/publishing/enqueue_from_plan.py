@@ -29,10 +29,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple, Union
 
+from . import queue_time
 from .dynamic_schedule import staggered_by_platform
 from .first_comment import COMMENT_PLATFORMS, full_drive_comment_text, parent_is_public_at
 from .models import KNOWN_PLATFORMS
-from .queue import content_twin, enqueue, find_delivery
+from .queue import content_twin, enqueue_row, find_delivery
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,9 @@ class EnqueueResult:
     #: ``(project, short_index, reason)`` of every Short the final-text review refused,
     #: or whose content another live row already publishes; none of its platforms was enqueued.
     refused: tuple[tuple[str, int, str], ...] = field(default=())
+    #: Each queued record's queue-time check (``queue_time.check_item``): its alerts,
+    #: its notes on what only the slot can tell, and its approval source.
+    checks: tuple = field(default=())
 
     @property
     def refused_count(self) -> int:
@@ -333,6 +337,8 @@ def enqueue_from_plan_sidecar(
     order: Optional[Callable[[list], list]] = None,
     stagger_hours: Optional[int] = None,
     review: bool = True,
+    route: str = queue_time.PIPELINE,
+    await_approval: bool = False,
 ) -> EnqueueResult:
     """Enqueue every ``routes.selected`` platform of every short in the
     sidecar at ``sidecar_path``. Returns a summary of new vs. already-present
@@ -377,12 +383,24 @@ def enqueue_from_plan_sidecar(
     ``duplicate_content_refused`` incident (``queue.content_twin`` says which rows
     count). Rows queued before the identity columns existed hold NULL and are not
     compared; nothing backfills them.
+
+    Each record's rows are written in ONE transaction with its queue-time check
+    (``queue_time.check_item``): ``route="hand"`` (a person queuing it: ``enqueue-plan``,
+    ``enqueue-asset``, a console one-off) refuses with
+    :class:`queue_time.QueueCheckRefusedError` and writes nothing for that record;
+    ``route="pipeline"`` (the default, for ``day-reels process`` and the drive pipeline)
+    keeps the rows and records an alert. ``await_approval`` lets a hand route queue a
+    day reel still waiting for its approval (with a ``queued_unapproved`` alert).
+    A shadow row is a rehearsal and is not checked.
     """
     path = Path(sidecar_path)
     payload = _load_sidecar(path)
+    if not shadow:
+        queue_time.ensure_schema(conn)
 
     enqueued: list[tuple[str, int, str, int]] = []
     already_present: list[tuple[str, int, str, int]] = []
+    checks: list[queue_time.CheckOutcome] = []
 
     capped = select_capped_shorts(payload["shorts"], max_shorts)
     if order is not None:
@@ -394,6 +412,42 @@ def enqueue_from_plan_sidecar(
     )
 
     channel = _ChannelTexts(conn, path)
+    # Every row of this plan and every record's queue-time check commit together, or
+    # nothing is written: a refusal (or a plan conflict) rolls the whole plan back.
+    with conn:
+        _enqueue_records(
+            conn, path, capped, refusals=refusals, channel=channel, shadow=shadow,
+            stagger_hours=stagger_hours, route=route, await_approval=await_approval,
+            enqueued=enqueued,
+            already_present=already_present, refused=refused, checks=checks,
+        )  # fmt: skip
+
+    return EnqueueResult(
+        enqueued=tuple(enqueued),
+        already_present=tuple(already_present),
+        refused=tuple(refused),
+        checks=tuple(checks),
+    )
+
+
+def _enqueue_records(
+    conn: sqlite3.Connection,
+    path: Path,
+    capped: list,
+    *,
+    refusals: dict,
+    channel: "_ChannelTexts",
+    shadow: bool,
+    stagger_hours: Optional[int],
+    route: str,
+    await_approval: bool,
+    enqueued: list,
+    already_present: list,
+    refused: list,
+    checks: list,
+) -> None:
+    """:func:`enqueue_from_plan_sidecar`'s record loop, run inside its transaction:
+    it appends to ``enqueued``, ``already_present``, ``refused`` and ``checks``."""
     for record in capped:
         if not isinstance(record, dict):
             raise PublishPlanSidecarError(
@@ -501,7 +555,7 @@ def enqueue_from_plan_sidecar(
 
             platform_at = _platform_scheduled_at(by_platform, platform, scheduled_at, path, context)
             try:
-                delivery_id = enqueue(
+                delivery_id = enqueue_row(
                     conn,
                     project_name,
                     short_index,
@@ -531,12 +585,24 @@ def enqueue_from_plan_sidecar(
                 already_present.append(key)
             else:
                 enqueued.append(key)
+        if not shadow:
+            checks.append(
+                queue_time.check_item(
+                    conn, project_name, short_index, route=route,
+                    record=_plan_record(path, short_index), await_approval=await_approval,
+                )
+            )  # fmt: skip
 
-    return EnqueueResult(
-        enqueued=tuple(enqueued),
-        already_present=tuple(already_present),
-        refused=tuple(refused),
-    )
+
+def _plan_record(path: Path, short_index: int):
+    """The typed record ``short_index`` of the plan at ``path`` (what the drain will
+    read back), for the queue-time check; None when it does not parse that way."""
+    from .plan_io import load_publish_plan
+
+    try:
+        return next(r for r in load_publish_plan(path).shorts if r.short_index == short_index)
+    except Exception:  # noqa: BLE001 -- the drain reports an unreadable record its own way
+        return None
 
 
 def _first_comment_for(

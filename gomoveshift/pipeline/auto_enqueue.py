@@ -50,6 +50,7 @@ def auto_enqueue_shorts(
         output_dir=None,  # handler resolves state.output_base, where Phase D writes
         max_shorts=None,
         shadow=False,
+        queue_route="pipeline",  # the drive pipeline: a failed queue-time check alerts
     )
     try:
         rc = cmd_enqueue_plan(args, config)

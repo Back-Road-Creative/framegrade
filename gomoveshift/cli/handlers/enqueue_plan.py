@@ -41,6 +41,7 @@ from ...console.library import privacy_status_blocks_publish, privacy_status_for
 from ...console.settings import current_brand
 from ...pipeline.drive_state_model import PipelineState
 from ...pipeline.review_gate import compute_gate_cd_hash
+from ...publishing import queue_time
 from ...publishing.anti_spam_gate import check_batch, queued_youtube_records, recent_platform_texts
 from ...publishing.brand_policy import load_brand_policy
 from ...publishing.dynamic_schedule import weekly_volume_from_ladder
@@ -55,6 +56,7 @@ from ...publishing.media_fingerprint import MediaVerificationError, verify_media
 from ...publishing.models import PayloadLimitError, validate_payloads
 from ...publishing.plan_io import PublishPlanFormatError, load_publish_plan
 from ...publishing.queue import get_platform_daily_cap, open_queue_db
+from .enqueue_asset import print_checks
 from .pub_status import VALIDATE_COMMAND, gating_problems, record_ignore_validate
 
 #: Deliberately NOT ``TERMINAL_STATUSES``: a cadence ceiling counts the slots a
@@ -441,6 +443,9 @@ def _review_refusal_lines(sidecars: List[Path], max_shorts: int | None) -> List[
 
 def cmd_enqueue_plan(args, config) -> int:
     state_path = Path(args.state_path).resolve()
+    # A person at the CLI or the console is the hand route (a failed queue-time check
+    # refuses); the drive pipeline's auto-enqueue passes queue_route="pipeline" (alerts).
+    route = getattr(args, "queue_route", queue_time.HAND)
 
     try:
         state = _load_state(state_path)
@@ -636,7 +641,18 @@ def cmd_enqueue_plan(args, config) -> int:
             try:
                 plan = load_publish_plan(path)
                 plan_size = len(plan.shorts)
-                result = enqueue_from_plan_sidecar(conn, path, shadow=shadow, max_shorts=max_shorts)
+                result = enqueue_from_plan_sidecar(
+                    conn,
+                    path,
+                    shadow=shadow,
+                    max_shorts=max_shorts,
+                    route=route,
+                    await_approval=bool(getattr(args, "await_approval", False)),
+                )
+            except queue_time.QueueCheckRefusedError as exc:
+                # This plan wrote nothing; plans already queued above stay (one per line).
+                print(f"Error: {exc}")
+                return 1
             except DeliveryPlanConflictError as exc:
                 # The plan moved under an in-flight delivery. Stop rather
                 # than enqueue a partial run: continuing would spool some
@@ -664,6 +680,7 @@ def cmd_enqueue_plan(args, config) -> int:
             if result.refused_count:
                 line += f" refused={result.refused_count}"
             print(line)
+            print_checks(result.checks)
         suffix = " (SHADOW - none of these can ever publish)" if shadow else ""
         tail = f" deferred={total_deferred}" if total_deferred else ""
         tail += f" refused={total_refused}" if total_refused else ""
