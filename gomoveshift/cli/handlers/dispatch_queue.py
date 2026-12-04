@@ -30,6 +30,7 @@ from typing import Dict, List, Optional, Tuple
 
 from ...config import ConfigError
 from ...console import notify
+from ...publishing import queue_time
 from ...publishing.dispatch import (
     PRIVACY_ATTESTATION_GLOB,
     TransientMediaError,
@@ -621,6 +622,14 @@ def _dispatch_queue(args, config) -> int:
 
         handlers = _build_routed_handlers(conn, loader, config, routed, worker_id=worker_id)
         held_scopes = _validate_held_scopes(conn, config, ignore_validate, ignore_reason)
+        # Missed slots, every kind: an approved item late for a reason a retry fixes goes
+        # through this very drain; the rest are alerted after it (queue_time).
+        pass_now = datetime.now(timezone.utc).isoformat()
+        try:
+            late = queue_time.before_drain(conn, pass_now)
+        except Exception:  # noqa: BLE001 -- an observer must never fail the drain
+            logger.exception("dispatch-queue: missed-slot retry pass failed; continuing")
+            late = []
         result = drain_queue(
             conn,
             handlers,
@@ -638,6 +647,12 @@ def _dispatch_queue(args, config) -> int:
             push_day_reel_holds(conn)
         except Exception:  # noqa: BLE001 -- an observer must never fail the drain
             logger.exception("dispatch-queue: day-reel hold push failed; continuing")
+        # Each missed slot is alerted once per item per slot and pushed at once, every
+        # kind, with its cause; never folded into an earlier push of the same hold.
+        try:
+            record_and_push_missed_slots(conn, late, result.errors)
+        except Exception:  # noqa: BLE001 -- an observer must never fail the drain
+            logger.exception("dispatch-queue: missed-slot alerts failed; continuing")
 
         # (who, result) for each first-comment drain that ran: added up onto
         # the summary line, the only line the cron log keeps (see below).
@@ -967,6 +982,54 @@ def build_reel_live_lookup(config):
     from ...publishing.day_reel_live import build_live_lookup
 
     return build_live_lookup(lambda: Path(config.seo.credentials_dir))
+
+
+def record_and_push_missed_slots(conn, late, errors, data_dir=None, now=None) -> int:
+    """Record this pass's missed slots (``queue_time.after_drain``), journal each one as
+    a ``delivery_slot_missed`` incident, and push every unpushed one to the phone, each
+    its own push. Returns how many pushes went out."""
+    from ...publishing.dispatch import _write_delivery_incident
+
+    now = now or datetime.now(timezone.utc).isoformat()
+    queue_time.after_drain(
+        conn,
+        now,
+        before=late,
+        errors=errors,
+        journal=lambda row, text: _write_delivery_incident(
+            row, now, SLOT_MISSED_INCIDENT_KIND, text, None
+        ),
+    )
+    return push_queue_alerts(conn, data_dir)
+
+
+#: The incident a missed slot is journaled as (``health`` lists it).
+SLOT_MISSED_INCIDENT_KIND = "delivery_slot_missed"
+
+
+def push_queue_alerts(conn, data_dir=None) -> int:
+    """Push each slot-missed alert the phone has not had, one push per alert (its own
+    outbox key), so a second miss is never swallowed by an earlier push of the same hold."""
+
+    def send(alert) -> bool:
+        return notify._deliver(  # noqa: SLF001 -- the outbox's own retry/backoff
+            data_dir,
+            "queue_alert",
+            str(alert["id"]),
+            lambda: notify.notify(
+                "queue_slot_missed",
+                {
+                    "project": alert["project"],
+                    "short_index": alert["short_index"],
+                    "slot_at": alert["slot_at"],
+                    "platforms": alert["platforms"],
+                    "cause": alert["cause"],
+                },
+                alert["reason"],
+            ),
+        )
+
+    return queue_time.push_alerts(conn, send)
 
 
 def push_day_reel_holds(conn, data_dir=None) -> int:
