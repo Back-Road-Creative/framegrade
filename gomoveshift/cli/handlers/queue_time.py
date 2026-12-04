@@ -1,0 +1,151 @@
+"""``gomoveshift queue add``, ``queue alerts`` and ``queue check --dry-run``.
+
+``queue add <sidecar> [--await-approval] [--apply]``: the hand
+route for an item whose publish plan is already written (a rendered day reel, an
+asset bundle): its rows and its queue-time check in one transaction. Without
+``--apply`` the same thing runs on an in-memory copy of the queue and nothing is
+written. A failed check exits 2 with the reason and the step that clears it.
+
+``queue alerts [--json]``: every live queue alert, every kind of item
+(``publishing/queue_time.py``): an item queued before its approval, or one that failed
+a queue-time check. Newest first.
+
+``queue check --dry-run [--json]``: every queue-time check against every open item in
+the real queue database, opened read-only, with one verdict per item. Proof on the box
+that what is queued will not be held at its slot for a reason known now.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+from ...publishing import queue_time
+from ...publishing.queue import open_queue_db
+
+ALERTS_SCHEMA = "gms.queue_alerts/v1"
+CHECK_SCHEMA = "gms.queue_check/v1"
+#: The fields of one alert in ``queue alerts --json``.
+ALERT_FIELDS = (
+    "kind",
+    "project",
+    "short_index",
+    "day_link",
+    "slot_at",
+    "reason",
+    "cause",
+    "at",
+    "platforms",
+    "approval_source",
+)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def cmd_queue_alerts(args, config) -> int:
+    conn = open_queue_db(Path(config.seo.storage_path))
+    try:
+        queue_time.ensure_schema(conn)
+        kinds = tuple(args.kind) if getattr(args, "kind", None) else None
+        alerts = [
+            {k: a[k] for k in ALERT_FIELDS}
+            for a in queue_time.alerts(conn, now=_now(), kinds=kinds)
+        ]
+    finally:
+        conn.close()
+    if getattr(args, "json", False):
+        print(json.dumps({"schema": ALERTS_SCHEMA, "alerts": alerts}))
+        return 0
+    if not alerts:
+        print("QUEUE_ALERTS none")
+    for a in alerts:
+        print(
+            f"QUEUE_ALERT {a['kind']} {a['project']}#{a['short_index']} "
+            f"slot={a['slot_at'] or '-'} approval={a['approval_source'] or 'none'}: {a['reason']}"
+        )
+    return 0
+
+
+def cmd_queue_add(args, config) -> int:
+    from ...publishing.enqueue_from_plan import (
+        DeliveryPlanConflictError,
+        PublishPlanSidecarError,
+        enqueue_from_plan_sidecar,
+    )
+    from .enqueue_asset import print_checks
+
+    conn = open_queue_db(Path(config.seo.storage_path))
+    target = conn
+    if not args.apply:
+        target = sqlite3.connect(":memory:")
+        conn.backup(target)
+        target.row_factory = sqlite3.Row
+    try:
+        result = enqueue_from_plan_sidecar(
+            target,
+            Path(args.sidecar),
+            route=queue_time.HAND,
+            await_approval=bool(args.await_approval),
+        )
+    except (
+        queue_time.QueueCheckRefusedError,
+        DeliveryPlanConflictError,
+        PublishPlanSidecarError,
+        ValueError,
+    ) as exc:
+        print(f"Error: {exc}")
+        return 2
+    finally:
+        if target is not conn:
+            target.close()
+        conn.close()
+    head = "QUEUE_ADD" if args.apply else "QUEUE_ADD DRY RUN (nothing written; --apply writes)"
+    print(
+        f"{head}: enqueued={result.enqueued_count} already_present={result.already_present_count}"
+    )
+    for _project, _index, platform, delivery_id in result.enqueued:
+        print(f"  id={delivery_id} platform={platform}")
+    print_checks(result.checks)
+    return 0
+
+
+def _read_only(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def cmd_queue_check(args, config) -> int:
+    """Read-only: never writes the queue database, never records an alert."""
+    if not getattr(args, "dry_run", False):
+        print("Error: queue check runs only as --dry-run (read-only); nothing was checked.")
+        return 2
+    from .dispatch_queue import SidecarRecordLoader
+
+    db = Path(config.seo.storage_path) / "social_queue.sqlite3"
+    if not db.exists():
+        print(f"Error: no queue database at {db}")
+        return 1
+    conn = _read_only(db)
+    try:
+        loader = SidecarRecordLoader(Path(config.seo.storage_path), conn=conn)
+        items = queue_time.dry_run(conn, load_record=loader)
+    finally:
+        conn.close()
+    if getattr(args, "json", False):
+        print(json.dumps({"schema": CHECK_SCHEMA, "items": items}))
+    else:
+        for item in items:
+            why = "; ".join(p["reason"] for p in item["problems"])
+            print(
+                f"QUEUE_CHECK {item['verdict']} {item['project']}#{item['short_index']} "
+                f"({','.join(item['platforms'])}) slot={item['slot_at'] or '-'} "
+                f"approval={item['approval_source'] or 'none'}" + (f": {why}" if why else "")
+            )
+        if not items:
+            print("QUEUE_CHECK nothing open in the queue")
+    return 1 if any(i["verdict"] == "refuse_on_hand_route" for i in items) else 0

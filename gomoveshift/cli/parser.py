@@ -2067,6 +2067,45 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         "--lf", type=int, action="append", default=None, help="Only this LF index; repeatable."
     )
     at.add_argument("--apply", action="store_true", help="Write the files (default: dry run).")
+    qd = actions.add_parser(
+        "add",
+        help="Queue an item whose publish plan is already written (a rendered day reel, an "
+        "asset bundle), by hand: its rows and its queue-time check in one transaction; a "
+        "failed check refuses and queues nothing. Dry run unless --apply",
+    )
+    qd.add_argument("sidecar", type=Path, help="The item's *_publish_plan.json.")
+    qd.add_argument(
+        "--await-approval",
+        action="store_true",
+        help="Queue a day reel still waiting for its approval anyway (it holds until "
+        "approved; a queued_unapproved alert is recorded).",
+    )
+    qd.add_argument("--apply", action="store_true", help="Write it (default: dry run).")
+    qa = actions.add_parser(
+        "alerts",
+        help="Every live queue alert, every kind of item, newest first: queued before its "
+        "approval (queued_unapproved), failed a queue-time check (queue_check_failed). "
+        "Read-only",
+    )
+    qa.add_argument("--json", action="store_true", help="One gms.queue_alerts/v1 document.")
+    qa.add_argument(
+        "--kind",
+        action="append",
+        choices=("queued_unapproved", "queue_check_failed"),
+        default=None,
+        help="Only this kind; repeatable.",
+    )
+    qc = actions.add_parser(
+        "check",
+        help="Run every queue-time check against every open item in the real queue "
+        "database, opened read-only, and print one verdict per item (--dry-run only)",
+    )
+    qc.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Required: read-only, writes nothing and records no alert.",
+    )
+    qc.add_argument("--json", action="store_true", help="One gms.queue_check/v1 document.")
     rc = actions.add_parser(
         "restore-cancelled",
         help="Put ONE cancelled, never-uploaded YouTube row back in the queue at its own slot "

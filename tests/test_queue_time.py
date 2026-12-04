@@ -9,6 +9,8 @@ alert, and an approved reel queues silently.
 
 from __future__ import annotations
 
+import json
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -186,3 +188,84 @@ def test_the_hand_route_prints_each_check(rendered, capsys):
     assert f"queue check {PROJECT} short " in out and ": approval none yet" in out
     assert "alert recorded: queued_unapproved" in out
     assert "held at its slot unless cleared: day reel" in out
+
+
+# --- the queue's own commands: add, alerts, check --dry-run; recovery -------------
+
+
+def _queue_cli(tmp_path, *argv):
+    from gomoveshift.cli.handlers.queue_recover import cmd_queue
+    from gomoveshift.cli.parser import _build_parser
+
+    args = _build_parser().parse_args(["queue", *argv])
+    return cmd_queue(args, SimpleNamespace(seo=SimpleNamespace(storage_path=str(tmp_path))))
+
+
+def test_queue_add_with_no_approval_is_refused_and_queues_nothing(rendered, capsys):
+    rc = _queue_cli(rendered.tmp / "queue", "add", rendered.sidecar, "--apply")
+    out = capsys.readouterr().out
+    assert rc == 2
+    assert "refused to queue" in out and "waiting for your approval" in out
+    assert "--await-approval" in out
+    assert _rows(rendered.conn) == []
+    assert _alerts(rendered.conn) == []
+
+
+def test_queue_add_without_apply_writes_nothing(rendered, capsys):
+    assert _queue_cli(rendered.tmp / "queue", "add", rendered.sidecar, "--await-approval") == 0
+    assert "DRY RUN" in capsys.readouterr().out
+    assert _rows(rendered.conn) == []
+    with pytest.raises(sqlite3.OperationalError):
+        rendered.conn.execute("SELECT 1 FROM queue_alerts").fetchall()
+
+
+def test_queue_alerts_json_carries_platforms_and_approval_source(rendered, capsys):
+    _queue_cli(rendered.tmp / "queue", "add", rendered.sidecar, "--await-approval", "--apply")
+    capsys.readouterr()
+    assert _queue_cli(rendered.tmp / "queue", "alerts", "--json") == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["schema"] == "gms.queue_alerts/v1"
+    [alert] = doc["alerts"]
+    assert {"kind", "project", "day_link", "slot_at", "reason", "at", "platforms",
+            "approval_source"} <= set(alert)  # fmt: skip
+    assert alert["kind"] == "queued_unapproved"
+    assert alert["platforms"] == sorted(day_reel_gate.PLATFORMS)
+    assert _queue_cli(rendered.tmp / "queue", "alerts", "--kind", "queue_check_failed") == 0
+    assert "QUEUE_ALERTS none" in capsys.readouterr().out
+
+
+def test_queue_check_dry_run_reads_the_real_queue_without_writing(rendered, capsys):
+    db = rendered.tmp / "queue" / "social_queue.sqlite3"
+    _queue_cli(rendered.tmp / "queue", "add", rendered.sidecar, "--await-approval", "--apply")
+    capsys.readouterr()
+    before = db.read_bytes()
+    assert _queue_cli(rendered.tmp / "queue", "check") == 2  # --dry-run is required
+    assert _queue_cli(rendered.tmp / "queue", "check", "--dry-run", "--json") == 0
+    doc = json.loads(capsys.readouterr().out.splitlines()[-1])
+    [item] = doc["items"]
+    assert item["project"] == PROJECT and item["verdict"] == "await_approval_only"
+    assert [p["code"] for p in item["problems"]] == ["not_approved"]
+    assert db.read_bytes() == before
+
+
+def test_recovering_a_row_of_an_unapproved_reel_by_hand_is_refused(tmp_path):
+    from gomoveshift.publishing.queue import RecoveryRefusedError, recover_terminal_delivery
+
+    world = World(tmp_path)
+    try:
+        ig = next(r for r in world.rows() if r["platform"] == "instagram")
+        world.conn.execute(
+            "UPDATE deliveries SET status='failed_permanent' WHERE id=?", (ig["id"],)
+        )
+        world.conn.commit()
+        with pytest.raises(RecoveryRefusedError, match="waiting for your approval"):
+            recover_terminal_delivery(world.conn, ig["id"], authorized_by="test", evidence={})
+        assert len(world.rows()) == 3  # nothing written
+        # The slot refill is the pipeline route: it recovers the row and records the alert.
+        new_id = recover_terminal_delivery(
+            world.conn, ig["id"], authorized_by="test", evidence={}, route="pipeline"
+        )
+        assert len(world.rows()) == 4 and new_id
+        assert {a["kind"] for a in _alerts(world.conn)} == {"queued_unapproved"}
+    finally:
+        world.conn.close()

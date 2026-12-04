@@ -2347,6 +2347,8 @@ def recover_terminal_delivery(
     scheduled_at: Optional[str] = None,
     statuses: Tuple[str, ...] = _RECOVERABLE_STATUSES,
     action: str = "recover_terminal",
+    route: str = "hand",
+    await_approval: bool = False,
 ) -> int:
     """Insert ONE new ``queued`` delivery for the same short/platform, linked
     to the terminal row by ``recovers_delivery_id``; returns its
@@ -2355,11 +2357,18 @@ def recover_terminal_delivery(
     ``cli/handlers/queue_recover.py``); this re-checks status and
     single-recovery inside the write so a stale caller cannot double-insert.
     Also appends an audit row to ``response_log``. The new row is due ``now`` unless
-    ``scheduled_at`` names its slot (a re-slotted YouTube Short books its new time)."""
+    ``scheduled_at`` names its slot (a re-slotted YouTube Short books its new time).
+
+    The new row passes the queue-time check (``queue_time.check_item``, ``route``: a
+    person's ``hand`` or the slot refill's ``pipeline``) in the same transaction: on a
+    hand route a failure refuses (RecoveryRefusedError) and nothing is written."""
+    from . import queue_time
+
     if not (authorized_by or "").strip():
         raise RecoveryRefusedError("--authorized-by must be a non-empty statement")
     now = now or _now_iso()
     evidence_json = json.dumps(evidence, sort_keys=True, default=str)
+    queue_time.ensure_schema(conn)
     try:
         with conn:
             old = check_recoverable(conn, delivery_id, statuses)
@@ -2405,6 +2414,13 @@ def recover_terminal_delivery(
                     ),
                 ),
             )
+            try:
+                queue_time.check_item(
+                    conn, old["project_name"], old["short_index"],
+                    route=route, await_approval=await_approval, now=now,
+                )  # fmt: skip
+            except queue_time.QueueCheckRefusedError as exc:
+                raise RecoveryRefusedError(str(exc)) from exc
             return int(cur.lastrowid)
     except sqlite3.IntegrityError as exc:
         raise RecoveryRefusedError(

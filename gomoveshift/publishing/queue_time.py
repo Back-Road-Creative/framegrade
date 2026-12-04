@@ -6,8 +6,9 @@ readable time, a place label that may not publish, media whose privacy was never
 attested. Found at the slot, each one is a missed post. :func:`check_item` runs the
 same checks right after an item's rows are written, inside the same transaction, so
 
-* a hand route (``enqueue-plan``, ``enqueue-asset``, a console one-off) refuses: :class:`QueueCheckRefusedError` rolls the rows
-  back, and the message names the reason and the step that clears it;
+* a hand route (``enqueue-plan``, ``enqueue-asset``, ``queue add``, ``queue
+  recover-terminal`` and its kin, a console one-off) refuses:
+  :class:`QueueCheckRefusedError` rolls the rows back, and the message names the reason and the step that clears it;
 * a pipeline route (``day-reels process``, the drive pipeline's auto-enqueue, the
   slot refill) keeps the rows and records an alert (:data:`QUEUED_UNAPPROVED` for an
   approval still to give, :data:`QUEUE_CHECK_FAILED` for anything else).
@@ -29,7 +30,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from . import day_reel_gate
 
@@ -418,3 +419,65 @@ def alerts(
         with conn:
             conn.executemany("DELETE FROM queue_alerts WHERE id=?", [(i,) for i in gone])
     return keep
+
+
+# --- the dry run ---------------------------------------------------------------------
+
+
+def dry_run(conn, *, load_record: Optional[Callable[[str, int], Any]] = None):
+    """Every queue-time check against every open item, read-only: ``[{project,
+    short_index, platforms, slot_at, approval_source, verdict, problems, notes}]``,
+    verdict ``ok``, ``ok_pending`` (only problems that may clear before the slot: an
+    attestation still to verify, a record on a drive not mounted now),
+    ``await_approval_only`` (a day reel whose approval is still to give) or
+    ``refuse_on_hand_route``."""
+    from .queue import TERMINAL_STATUSES
+
+    placeholders = ",".join("?" for _ in TERMINAL_STATUSES)
+    keys = [
+        (r[0], r[1])
+        for r in conn.execute(
+            "SELECT DISTINCT project_name, short_index FROM deliveries WHERE shadow=0 "  # noqa: S608
+            f"AND status NOT IN ({placeholders}) ORDER BY project_name, short_index",
+            TERMINAL_STATUSES,
+        )
+    ]
+    out = []
+    for project, short_index in keys:
+        rows = _open(_item_rows(conn, project, short_index))
+        record = None
+        problems: List[Problem] = []
+        if load_record is not None:
+            try:
+                record = load_record(project, short_index)
+            except Exception as exc:  # noqa: BLE001 -- reported, never fatal
+                problems.append(Problem("record", f"its publish record cannot be read now: {exc}"))
+        try:
+            problems += item_problems(conn, project, short_index, record)
+        except Exception as exc:  # noqa: BLE001 -- one bad item never stops the report
+            problems.append(Problem("content", f"check failed: {exc}"))
+        blocking = [p for p in problems if not p.pending]
+        verdict = (
+            "ok"
+            if not problems
+            else "ok_pending"
+            if not blocking
+            else (
+                "await_approval_only"
+                if all(p.approval for p in blocking)
+                else "refuse_on_hand_route"
+            )
+        )
+        out.append(
+            {
+                "project": project,
+                "short_index": short_index,
+                "platforms": _platforms(rows),
+                "slot_at": _slot_of(rows),
+                "approval_source": approval_of(conn, project),
+                "verdict": verdict,
+                "problems": [{"code": p.code, "reason": p.reason} for p in problems],
+                "notes": slot_notes(project, rows, conn),
+            }
+        )
+    return out

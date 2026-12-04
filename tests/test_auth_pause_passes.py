@@ -328,6 +328,9 @@ _NO_PLATFORM_CALL = {
     "publishing/plan_bracket_sync.py:sync_bracket_short_text": "the local text generator",
     "publishing/queue_repair.py:repair_queued_shorts": "local plans and the geocoder",
     "publishing/queue_short_text.py:_generate": "the local text generator",
+    "publishing/queue_time.py:dry_run": (
+        "queue check --dry-run: the local queue database and plan sidecars, read-only"
+    ),
     "publishing/queue_short_text.py:sync_short_text": "local sidecar writes",
     "publishing/queue_slot_refill.py:refill_slots": "local plan review",
     "publishing/replace_relink.py:relink_replaced_lf": "local stores",
@@ -384,6 +387,9 @@ _NO_TOKEN_CATCH = {
     ),
     "publishing/enqueue_from_plan.py:_plan_record": "the local plan sidecar being queued",
     "publishing/queue_time.py:_day_link": "the local plan sidecar, for an alert's day link",
+    "publishing/queue_time.py:dry_run": (
+        "queue check --dry-run: the local queue database and plan sidecars, read-only"
+    ),
     "publishing/anti_spam_gate.py:queued_youtube_records": "local plan sidecars",
     "publishing/anti_spam_gate.py:recent_text_entries": "local plan sidecars",
     "publishing/day_reel_cpu.py:main": (

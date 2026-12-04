@@ -1207,18 +1207,21 @@ Listing and reading a request give up fast (`READ_TIMEOUT_S` 60 s, `--low-level-
 
 `publishing/queue_time.py`. The drain holds a row at its slot for reasons that were already true
 when it was queued; each one found at the slot is a missed post. `queue_time.check_item` runs the
-same checks right after an item's rows are written, in the same transaction:
-`enqueue_from_plan_sidecar` writes every record's rows (`queue.enqueue_row`, no commit) and runs
-every record's check inside one transaction per plan, so they commit together or not at all.
+same checks right after an item's rows are written, in the same transaction, on every route that
+writes a delivery row: `enqueue_from_plan_sidecar` writes every record's rows (`queue.enqueue_row`,
+no commit) and runs every record's check inside one transaction per plan, so they commit together
+or not at all; `queue.recover_terminal_delivery` checks the row it inserts the same way.
 
-- **Hand routes** (`enqueue-plan`, `enqueue-asset`, a console one-off calling
-  `enqueue_from_plan_sidecar(..., route="hand")`): a problem refuses
-  (`queue_time.QueueCheckRefusedError`, exit 2, or 1 for `enqueue-plan`), the transaction rolls back
+- **Hand routes** (`enqueue-plan`, `enqueue-asset`, `queue add`, `queue recover-terminal`, `queue
+  restore-cancelled`, a console one-off calling `enqueue_from_plan_sidecar(..., route="hand")`): a
+  problem refuses (`queue_time.QueueCheckRefusedError`, or `RecoveryRefusedError` for a recovery;
+  exit 2, or 1 for `enqueue-plan`), the transaction rolls back
   and nothing is queued; the message names the reason and the step that clears it. A day reel with
   no approval is refused unless it is queued with `--await-approval` (queued, held until approved,
   one `queued_unapproved` alert). Any other problem (a discarded reel, one approved for another
   render, an unreadable slot, a bare-country place label) refuses even with `--await-approval`.
-- **Pipeline routes** (`day-reels process`, the drive pipeline's auto-enqueue): the rows stay and an
+- **Pipeline routes** (`day-reels process`, the drive pipeline's auto-enqueue, the dispatch pass's
+  slot refill): the rows stay and an
   alert is recorded instead: `queued_unapproved` for an approval still to give (a day reel is queued
   ahead of its approval by design), `queue_check_failed` for the rest.
 - **Pending problems** never refuse, on any route: a privacy attestation that is not `verified` yet
@@ -1233,6 +1236,22 @@ For a day reel the check is `day_reel_gate.queue_time_problem`: the part of the 
 render, links a journal day). Alerts live in `queue_alerts`, one per kind, item and slot;
 `queue_time.alerts` reads them, newest first, and drops one once its item is posted everywhere,
 discarded or cancelled, or `ALERT_TTL` (7 days) old.
+
+`tests/test_queue_time_guard.py` scans the package: a new `INSERT INTO deliveries`, a new caller of
+`queue.enqueue` / `queue.enqueue_row`, a call of `enqueue_from_plan_sidecar` that does not pass
+`route=`, or a second caller of `day_reel_gate.queue_time_problem` fails it.
+
+**Feeds.** `gomoveshift queue alerts [--json] [--kind K]` prints `{"schema": "gms.queue_alerts/v1",
+"alerts": [{kind, project, short_index, day_link, slot_at, reason, cause, at, platforms,
+approval_source}]}`, newest first; `slot_at` and `at` are ISO-8601 UTC, `approval_source` is
+`day_page` / `plan_review` / null.
+
+**Proof on the box.** `gomoveshift queue check --dry-run [--json]` opens the real queue database
+read-only and runs every queue-time check against every open item, one verdict each: `ok`,
+`ok_pending`, `await_approval_only` or `refuse_on_hand_route` (exit 1 when any). It writes nothing
+and records no alert. `gomoveshift queue add <sidecar> [--await-approval] [--apply]` is the hand
+route for an already-written plan; without `--apply` it runs on an in-memory copy of the queue and
+writes nothing.
 
 ## A queued row's place label is re-checked before upload
 
