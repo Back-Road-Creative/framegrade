@@ -2,7 +2,8 @@
 publishing/day_reel_schedule.py, journal_day/build.py):
 
 R11/R2  a reel posts about 3 h after its day's photo post went live, at a brand
-        calendar slot, never "now"; it waits while that time is unknown.
+        calendar slot, never "now"; it renders and queues at once, and only its slot
+        waits while that time is unknown.
 R19     a reel never waits behind a backlog render's GPU lock (CPU route).
 R6      the place burned on a reel is checked against the clip's GPS (county default).
 R26     every reel opens with its Day N card; no card switch, no day-less link.
@@ -250,6 +251,20 @@ def test_a_drive_request_at_is_only_a_floor_and_still_waits_for_its_slot(tmp_pat
     assert _scheduled(tmp_path) == ["2026-11-25T12:00:00+00:00"], "a slot, not the raw 'at'"
 
 
+def _book(tmp_path, now, live):
+    """One ``dispatch-queue`` booking step (``queue_time.book_day_reels``)."""
+    from gomoveshift.publishing import queue_time
+
+    conn = open_queue_db(tmp_path / "queue")
+    try:
+        find = day_reel_schedule.booking_slot_finder(photo_live=live, cadence=lambda: _cadence())
+        lines = queue_time.book_day_reels(conn, now, find)
+        alerts = queue_time.alerts(conn, now=now, prune=False)
+        return lines, alerts
+    finally:
+        conn.close()
+
+
 @pytest.mark.parametrize(
     "live, needle",
     [
@@ -260,37 +275,57 @@ def test_a_drive_request_at_is_only_a_floor_and_still_waits_for_its_slot(tmp_pat
         ),
     ],
 )
-def test_a_reel_waits_while_its_photo_post_time_is_unknown(tmp_path, probe, live, needle):
+def test_a_reel_renders_and_queues_before_its_photo_post_and_only_its_slot_waits(
+    tmp_path, probe, live, needle
+):
+    from gomoveshift.publishing import day_reel_gate, queue_time
+
     drive = _Drive(r=_request())
     outcomes, seen = _process(tmp_path, drive, live=live)
-    assert [o.state for o in outcomes] == ["held"] and needle in outcomes[0].reason
-    assert drive.downloads == [] and seen == [] and _scheduled(tmp_path) == []
-    # Once it is live, the next run books the reel.
-    after, _ = _process(tmp_path, drive, live=lambda link: datetime(2026, 11, 25, 9, tzinfo=UTC))
-    assert after[0].state == "enqueued"
-    assert not list((tmp_path / "state" / "held_for_photo_post").glob("*.json"))
+    assert [o.state for o in outcomes] == ["enqueued"], outcomes[0].reason
+    assert needle in outcomes[0].reason and "its slot waits" in outcomes[0].reason
+    assert drive.downloads and len(seen) == 1  # rendered now, so the day's approval covers it
+    conn = open_queue_db(tmp_path / "queue")
+    try:
+        [reel] = day_reel_gate.pending(conn, now="2026-11-25T10:00:00+00:00")
+        assert reel["slot_at"] is None and reel["slot_waits_for_photo_post"] is True
+        # The owner's approval is asked now, with the day; only the slot waits.
+        assert "waiting for your approval" in reel["hold_reason"]
+        unknown = queue_time.alerts(conn, now="2026-11-25T10:00:00+00:00", prune=False)
+        assert {a["kind"] for a in unknown} == (
+            {queue_time.PHOTO_POST_UNKNOWN, queue_time.QUEUED_UNAPPROVED}
+            if needle == "not set"
+            else {queue_time.QUEUED_UNAPPROVED}
+        )
+    finally:
+        conn.close()
+    # Still not live an hour on: nothing moves. Once live, the booking step sets its slot.
+    assert _book(tmp_path, "2026-11-25T11:05:00+00:00", lambda link: None)[0] == []
+    assert _scheduled(tmp_path) == ["2026-11-25T18:00:00+00:00"]  # a placeholder only
+    lines, alerts = _book(
+        tmp_path, "2026-11-25T16:05:00+00:00", lambda link: datetime(2026, 11, 25, 16, tzinfo=UTC)
+    )
+    assert lines and "booked" in lines[0]
+    assert _scheduled(tmp_path) == ["2026-11-26T08:00:00+00:00"]  # 16:00 + 3 h, next slot
+    assert queue_time.PHOTO_POST_UNKNOWN not in {a["kind"] for a in alerts}
 
 
-def test_a_reel_held_a_day_for_its_photo_post_raises_one_incident(tmp_path, probe):
-    from gomoveshift.health.store import default_data_root, default_incidents_dir, load_all
+def test_a_reel_whose_photo_post_is_a_day_late_raises_one_alert(tmp_path, probe):
+    from gomoveshift.publishing import queue_time
 
-    drive = _Drive(r=_request())
-    _process(tmp_path, drive, live=lambda link: None, now="2026-11-25T10:00:00+00:00")
-    outcomes, _ = _process(tmp_path, drive, live=lambda link: None, now="2026-11-26T11:00:00+00:00")
-    assert "health incident raised" in outcomes[0].reason
-    rows = [
-        r
-        for r in load_all(default_incidents_dir(default_data_root()))[0]
-        if r.get("kind") == day_reels.PHOTO_HOLD_KIND
+    _process(tmp_path, _Drive(r=_request()), live=lambda link: None)
+    assert _book(tmp_path, "2026-11-25T20:05:00+00:00", lambda link: None)[0] == []
+    lines, alerts = _book(tmp_path, "2026-11-26T11:05:00+00:00", lambda link: None)
+    assert len(lines) == 1 and "still not live" in lines[0]
+    assert [a["kind"] for a in alerts if a["kind"] == queue_time.PHOTO_POST_WAITING] == [
+        queue_time.PHOTO_POST_WAITING
     ]
-    assert len(rows) == 1 and not rows[0].get("resolved_at")
-    _process(tmp_path, drive, live=lambda link: datetime(2026, 11, 25, 9, tzinfo=UTC))
-    rows = [
-        r
-        for r in load_all(default_incidents_dir(default_data_root()))[0]
-        if r.get("kind") == day_reels.PHOTO_HOLD_KIND
-    ]
-    assert rows[0].get("resolved_at"), "closed once the reel is booked"
+    # Once a day: the next pass says nothing new; the photo post going live clears it.
+    assert _book(tmp_path, "2026-11-26T12:05:00+00:00", lambda link: None)[0] == []
+    _, alerts = _book(
+        tmp_path, "2026-11-26T13:05:00+00:00", lambda link: datetime(2026, 11, 26, 13, tzinfo=UTC)
+    )
+    assert queue_time.PHOTO_POST_WAITING not in {a["kind"] for a in alerts}
 
 
 def test_an_unreadable_cadence_holds_the_reel_rather_than_post_it_now(tmp_path, probe):

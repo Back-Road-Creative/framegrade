@@ -1715,7 +1715,17 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         help="With already-posted: where it is live.",
     )  # fmt: skip
     p.add_argument("--url", default=None, help="With already-posted: the live post's link.")
-    p.add_argument("--sha256", default=None, help="With record-approval: the approved render.")
+    p.add_argument(
+        "--sha256", default=None, action="append",
+        help="With record-approval: the approved render. With --from-day-approval: each "
+        "reel render the day page showed at the Approve (repeat for more than one).",
+    )  # fmt: skip
+    p.add_argument(
+        "--from-day-approval", action="store_true",
+        help="With record-approval: the evidence is the day's own Approve (day page or the "
+        "email's Approve button); it approves every reel of that day waiting for the owner "
+        "whose render is one the page showed (--sha256), with no second reel approval.",
+    )  # fmt: skip
     p.add_argument(
         "--evidence", default=None,
         help="With record-approval: the day page's signed entry, as the bridge verified it, "
@@ -2145,13 +2155,26 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         "alerts",
         help="Every live queue alert, every kind of item, newest first: queued before its "
         "approval (queued_unapproved), failed a queue-time check (queue_check_failed), "
-        "missed its slot (slot_missed). Read-only",
+        "missed its slot (slot_missed), a day reel's journal day not public when queued "
+        "(day_not_public), its photo post time unreadable (photo_post_unknown) or still "
+        "not live a day on (photo_post_waiting), released late and moved to its next slot "
+        "(reslotted_late), re-rendered after its approval (rerendered_after_approval). "
+        "Read-only",
     )
     qa.add_argument("--json", action="store_true", help="One gms.queue_alerts/v1 document.")
     qa.add_argument(
         "--kind",
         action="append",
-        choices=("queued_unapproved", "slot_missed", "queue_check_failed"),
+        choices=(
+            "queued_unapproved",
+            "slot_missed",
+            "queue_check_failed",
+            "day_not_public",
+            "photo_post_unknown",
+            "photo_post_waiting",
+            "reslotted_late",
+            "rerendered_after_approval",
+        ),
         default=None,
         help="Only this kind; repeatable.",
     )
