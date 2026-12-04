@@ -99,6 +99,41 @@ def build_live_lookup(credentials_dir: Callable[[], Path]):
     return lookup
 
 
+def build_photo_post_lookup(credentials_dir: Callable[[], Path]):
+    """``lookup(link) -> live time or None``: when the day's photo post went live on the
+    Facebook Page, read from Meta, for a photo post the media bridge spool has no row
+    for (published from a browser). The post is the Page's own published post whose
+    words or own first comment carry the journal day link (``#day-1`` never matches
+    ``#day-12``); its ``created_time`` is the time, the earliest when several match.
+    Any failure raises (``day_reel_schedule.meta_photo_post_time`` says so; the reel
+    waits). ``credentials_dir`` is read only when a read is due."""
+    import re
+    from datetime import datetime
+
+    from . import day_reel_gate
+    from .facebook_adapter import FacebookReelsAdapter
+    from .meta_auth import load_meta_credentials
+
+    def lookup(link: str):
+        meta = load_meta_credentials(Path(credentials_dir()))
+        page = str(meta["page_id"])
+        same_day = re.compile(re.escape(link.strip()) + r"(?![0-9])")
+        times = []
+        for post in FacebookReelsAdapter(meta).list_recent_posts(day_reel_gate.SCAN_LIMIT):
+            own = [
+                c.get("message")
+                for c in ((post.get("comments") or {}).get("data") or [])
+                if str((c.get("from") or {}).get("id")) == page
+            ]
+            if not any(same_day.search(t or "") for t in [post.get("message"), *own]):
+                continue
+            at = datetime.strptime(str(post["created_time"]), "%Y-%m-%dT%H:%M:%S%z")
+            times.append(at.astimezone(timezone.utc))
+        return min(times) if times else None
+
+    return lookup
+
+
 def absolute_or(url, fallback: str) -> str:
     from .facebook_adapter import absolute_permalink
 
