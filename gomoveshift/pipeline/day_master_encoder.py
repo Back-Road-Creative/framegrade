@@ -1635,12 +1635,21 @@ def encode_day_master(
             actual = FFprobeClient(subprocess, timeout=_ffprobe_timeout).probe_duration(master_path)
         except Exception:
             actual = 0.0
+        stale_blur = None
         if actual >= expected_duration * 0.99:
             # BLUR GATE (drive path): a blur-enabled run must never REUSE a cached
             # master that predates blur — its LFs/shorts/thumbnails would ship
             # unblurred. Raise upstream of the LF/short cuts (and so upstream of any
             # upload); no-op under --skip-blur or a marked (blurred) master.
             blur_gate.require_master_blurred(cfg, master_path)
+            # ...nor one blurred under OTHER blur inputs (a changed setting, model or
+            # renderer): it is re-encoded with this run's, never reused as if it matched.
+            stale_blur = blur_gate.master_blur_inputs_changed(cfg, master_path)
+            if stale_blur:
+                logger.warning(
+                    "  Day %s: existing master is complete but %s; re-encoding", date, stale_blur
+                )
+        if actual >= expected_duration * 0.99 and not stale_blur:
             logger.info(
                 "  Day %s: existing master is complete (%.1fs ≥ %.1fs "
                 "expected), skipping re-encode",
@@ -1650,13 +1659,15 @@ def encode_day_master(
             )
             finalize_privacy_attestation(cfg, output_dir, date, master_path)
             return master_path
-        logger.info(
-            "  Day %s: existing master at %s is incomplete (%.1fs < %.1fs expected), re-encoding",
-            date,
-            master_path,
-            actual,
-            expected_duration,
-        )
+        if not stale_blur:
+            logger.info(
+                "  Day %s: existing master at %s is incomplete (%.1fs < %.1fs expected), "
+                "re-encoding",
+                date,
+                master_path,
+                actual,
+                expected_duration,
+            )
     elif master_path.exists() and expected_duration < 1.0:
         logger.warning(
             "  Day %s: expected_duration is %.2fs (missing/zero), "
@@ -1957,7 +1968,7 @@ def encode_day_master(
     # encoded with the privacy composite (blur_gate.require_master_blurred). A
     # blur-required run that reaches here always ran the composite above.
     if blur_gate.blur_required(cfg):
-        blur_gate.mark_applied(master_path)
+        blur_gate.mark_applied(master_path, cfg)
 
     finalize_privacy_attestation(cfg, output_dir, date, master_path)
 

@@ -950,9 +950,76 @@ def check_day_master_cabin_coverage(config, video: Path, mask: Optional[Path]) -
     return _cabin_coverage_error(config, video, mask)
 
 
-def mark_applied(final_output: Path) -> None:
-    """Stamp a durable marker proving THIS FINAL was encoded with blur."""
-    _marker_path(final_output).write_text("blurred\n")
+#: The marker line naming the blur inputs a final was encoded with (``blur_inputs``).
+_INPUTS_PREFIX = "inputs "
+
+
+def blur_inputs(config) -> str:
+    """A fingerprint of every setting that changes what the blur hides or how: each
+    ``drive.blur_*`` value, the privacy detector models (path or URL), and the mask
+    renderer. Stamped into the ``.blurred`` marker, so a cached master encoded under
+    other blur settings is never reused as if it matched (the resume shortcut used to
+    check only that SOME blur had run)."""
+    import hashlib
+    import json
+
+    drive = config.drive
+    names = sorted(
+        name
+        for name in dir(drive)
+        if not name.startswith("_")
+        and (
+            name.startswith("blur_")
+            or (name.endswith(("_model_path", "_model_url"))
+                and name.split("_", 1)[0] in ("face", "plate", "person", "vehicle"))
+        )
+    )  # fmt: skip
+    values = {}
+    for name in names:
+        value = getattr(drive, name, None)
+        if callable(value):
+            continue
+        values[name] = value if isinstance(value, (bool, int, float, str, type(None))) else repr(value)
+    doc = {"settings": values, "renderer": renderer_identity()}
+    return hashlib.sha256(json.dumps(doc, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def mark_applied(final_output: Path, config=None) -> None:
+    """Stamp a durable marker proving THIS FINAL was encoded with blur, and (given the
+    run's ``config``) with which blur inputs (:func:`blur_inputs`)."""
+    text = "blurred\n"
+    if config is not None:
+        text += f"{_INPUTS_PREFIX}{blur_inputs(config)}\n"
+    _marker_path(final_output).write_text(text)
+
+
+def marked_blur_inputs(final_output: Path) -> Optional[str]:
+    """The blur-inputs fingerprint the marker records, or None (no marker, or one an
+    older run wrote before fingerprints)."""
+    try:
+        lines = _marker_path(final_output).read_text().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        if line.startswith(_INPUTS_PREFIX):
+            return line[len(_INPUTS_PREFIX) :].strip() or None
+    return None
+
+
+def master_blur_inputs_changed(config, master_path: Path) -> Optional[str]:
+    """Why a blurred cached master must be re-encoded under this run's blur inputs, or
+    None when it may be reused (blur not required, or the marker's fingerprint matches).
+    A marker without a fingerprint (an older run) can't show which inputs it used, so
+    it is re-encoded too: reusing it is the bug this guards."""
+    if not blur_required(config):
+        return None
+    recorded = marked_blur_inputs(master_path)
+    if recorded is None:
+        return "its .blurred marker records no blur inputs (encoded before they were recorded)"
+    current = blur_inputs(config)
+    if recorded != current:
+        return f"it was blurred with other blur inputs ({recorded[:12]} != {current[:12]})"
+    return None
 
 
 def master_blur_proven(config, master_path: Path) -> bool:
