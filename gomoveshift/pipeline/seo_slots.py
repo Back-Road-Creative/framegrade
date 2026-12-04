@@ -49,7 +49,7 @@ from seo_manager.scheduling import slots
 from seo_manager.scheduling.shorts_times import drive_share
 from seo_manager.scheduling.store import Booking, ScheduleStore, SlotTaken
 
-from .schedule_constants import EST, long_form_days
+from .schedule_constants import EST, long_form_days, require_brand_time_zone
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +82,7 @@ def waypost_cadence(config) -> Cadence:
     storage = (config if config is not None else get_config()).seo.storage_path
     db = Path(storage) / DB_NAME
     try:
+        require_brand_time_zone(_brand_yaml())
         return load_cadence(_brand_yaml(), decisions_db=db)
     except (ValueError, cadence_decisions.DecisionStoreUnreadable, OSError) as exc:
         logger.error("CADENCE_SOURCE_UNREADABLE reason=%s (planning halted)", exc)

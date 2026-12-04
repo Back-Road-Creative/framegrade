@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import shutil
 import subprocess
 from datetime import datetime, time, timezone
 from pathlib import Path
@@ -46,6 +47,17 @@ DAY_10 = "https://gomoveshift.com/journeys/ireland-2026-11/#day-10"
 DAY_1 = "https://gomoveshift.com/journeys/ireland-2026-11/#day-1"
 CAPTION = "Up on Peakeen Ridge. #Ireland #CountyCork"
 UTC = timezone.utc
+
+
+#: The real flag check; the autouse fixture below swaps it for the font-free code lookup.
+_REAL_CHECK_FLAG = day_reels.check_flag
+
+
+@pytest.fixture(autouse=True)
+def flag_without_a_font(monkeypatch):
+    """The plumbing tests need no colour emoji font: the flag is the country's code. A test that
+    draws a real flag puts :func:`day_reels.check_flag` back."""
+    monkeypatch.setattr(day_reels, "check_flag", day_reels.flag_code)
 
 
 def _cadence(zone="Europe/Dublin", *regions):
@@ -485,8 +497,8 @@ def test_a_local_drop_never_writes_a_card_switch(tmp_path):
 
 
 def test_a_reel_with_no_country_gets_no_flag(tmp_path, probe):
-    assert day_reels.title_card_filter("Day 10").count("drawbox=") == 0
-    assert day_reels.title_card_filter("Day 10", "Ireland").count("drawbox=") == 3
+    assert "movie=" not in day_reels.title_card_filter("Day 10")
+    assert day_reels.flag_code(None) is None and day_reels.flag_code("Ireland") == "IE"
     live = datetime(2026, 11, 25, 6, tzinfo=UTC)
     _, seen = _process(
         tmp_path,
@@ -495,6 +507,63 @@ def test_a_reel_with_no_country_gets_no_flag(tmp_path, probe):
         trip_country_lookup=lambda link, d: None,
     )
     assert "country" not in seen[0]
+
+
+def test_the_flag_comes_from_the_country_itself_for_any_country():
+    """No country is listed in the day-reel code: the flag is the country's ISO code drawn as
+    its emoji flag, so a trip anywhere gets its own flag (owner: no hardcoded places)."""
+    from gomoveshift.journal_day.regions import COUNTRIES
+
+    assert not hasattr(day_reels, "FLAGS"), "a per-country flag table is back"
+    for code, name in COUNTRIES.items():
+        assert day_reels.flag_code(name) == code
+    assert day_reels.flag_emoji("JP") == "\U0001f1ef\U0001f1f5"
+    assert day_reels.flag_code(None) is None and day_reels.flag_code("  ") is None
+
+
+def _emoji_font():
+    try:
+        return day_reels._emoji_font_path()
+    except day_reels.FlagUnavailableError:
+        return None
+
+
+@pytest.mark.skipif(
+    not (shutil.which("ffmpeg") and shutil.which("ffprobe") and _emoji_font()),
+    reason="needs ffmpeg and a colour emoji font",
+)
+def test_a_reel_from_any_country_burns_that_countrys_flag(tmp_path, monkeypatch):
+    from PIL import Image
+
+    monkeypatch.setattr(day_reels, "check_flag", _REAL_CHECK_FLAG)
+
+    src, out, frame = tmp_path / "in.mp4", tmp_path / "out.mp4", tmp_path / "f.png"
+    blue = ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi"]
+    subprocess.run(
+        [*blue, "-i", "color=c=blue:s=360x640:d=2", "-pix_fmt", "yuv420p", str(src)], check=True
+    )
+    day_reels.burn_site_text(src, out, "Day 2", country="Japan")
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-ss", "1", "-i", str(out), "-frames:v", "1",
+         str(frame)],
+        check=True,
+    )  # fmt: skip
+    with Image.open(frame) as image:
+        rgb = image.convert("RGB")
+        top = round(640 * 0.26)
+        centre = rgb.getpixel((180, top + 38))
+        field = rgb.getpixel((180 - 32, top + 38))
+    assert centre[0] > 150 and centre[2] < 110, f"no red disc at the flag's centre: {centre}"
+    assert min(field) > 190, f"no white field beside it: {field}"
+
+
+def test_a_country_whose_flag_cannot_be_drawn_holds_the_reel(tmp_path, probe, monkeypatch):
+    monkeypatch.setattr(day_reels, "check_flag", _REAL_CHECK_FLAG)
+    monkeypatch.setenv(day_reels.EMOJI_FONT_ENV, str(tmp_path / "no-such-font.ttf"))
+    live = datetime(2026, 11, 25, 6, tzinfo=UTC)
+    outcomes, seen = _process(tmp_path, _Drive(r=_request(country="Japan")), live=lambda link: live)
+    assert outcomes[0].state == "held" and "flag" in outcomes[0].reason
+    assert seen == [], "nothing rendered without its flag"
 
 
 # --- R15: the bio line on every Instagram reel caption, and only there -----------
@@ -555,6 +624,18 @@ def test_a_long_caption_loses_body_words_never_the_bio_line_or_hashtags():
     assert "…" in fitted and fitted.startswith("word word")
     bare = day_reels.reel_caption("word " * 500)
     assert len(bare) <= day_reels.MAX_CAPTION_CHARS and bare.endswith(day_reels.BIO_LINE)
+
+
+@pytest.mark.parametrize("sep", ["\n\n", " "])
+def test_a_long_caption_without_the_bio_line_keeps_its_hashtags(sep):
+    """The common case: the owner's words end with hashtags and carry no bio line. The cut
+    shortens the words only; the hashtags and the Instagram bio line are kept whole."""
+    tags = "#Ireland #CountyDonegal #WildAtlanticWay"
+    long = ("word " * 600).strip() + sep + tags
+    fitted = day_reels.reel_caption(long)
+    assert len(fitted) <= day_reels.MAX_CAPTION_CHARS
+    assert fitted.endswith(f"\u2026{sep}{tags}\n\n{day_reels.BIO_LINE}"), fitted[-120:]
+    assert fitted.startswith("word word")
 
 
 def test_the_journal_build_cuts_the_body_not_the_bio_line(tmp_path):

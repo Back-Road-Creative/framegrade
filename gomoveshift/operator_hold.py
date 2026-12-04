@@ -14,6 +14,10 @@ retried or counted. The gates (``PUBLISH_GATES`` in ``tests/test_operator_hold_e
 ``dispatch.drain_queue`` (every queued social post, every platform), ``YouTubeUploader.upload_video``
 (every YouTube insert), Phase D's ``_upload_lfs_to_youtube``, ``journal_git_ops.commit_paths``'s
 push (the website), ``day_reels.process_requests`` and ``health publish``.
+
+Changes to posts already live are held the same way (``LIVE_EDIT_GATES`` in the same test): the
+YouTube and Meta first-comment drains and their stale-comment corrections, ``edit_facebook_caption``,
+``tools/retitle_apply.py``'s title sync and ``library-hygiene``.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from __future__ import annotations
 import glob
 import os
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence
+from typing import Callable, Dict, Iterable, List, Optional, Sequence
 
 #: The file that holds every publish at once, in the GMS config home.
 GLOBAL_HOLD_NAME = "publish-hold"
@@ -98,6 +102,24 @@ def publish_hold(
     except OSError:
         return None
     return f"operator hold: {marker}" if marker else None
+
+
+def hold_lookup(extra_roots: Iterable[Path] = ()) -> Callable[[Optional[str]], Optional[str]]:
+    """``lookup(project)`` -> :func:`publish_hold` for that project, each drive looked up once per
+    lookup (one pass over many rows); the global file is read on every call, so a hold that
+    appears mid-pass is seen at once."""
+    drives: Dict[str, Optional[str]] = {}
+    roots = list(extra_roots)
+
+    def lookup(project: Optional[str] = None) -> Optional[str]:
+        everything = publish_hold()
+        if everything or not project:
+            return everything
+        if project not in drives:
+            drives[project] = publish_hold(project, extra_roots=roots)
+        return drives[project]
+
+    return lookup
 
 
 def refuse_if_held(project: Optional[str] = None, **kwargs) -> None:

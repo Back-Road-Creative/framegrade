@@ -26,6 +26,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from ...operator_hold import PublishHeldError, refuse_if_held
 from ...paths import gms_output_dir
 from ...pipeline.drive_phases.youtube_uploader import YouTubeUploader
 from ...pipeline.site_sync.channel_manifest import enumerate_uploads, parse_iso8601_duration
@@ -191,7 +192,10 @@ def default_ledger_path() -> Path:
 
 
 def _set_private(uploader: Any, targets: Sequence[LiveVideo], ledger: Path) -> int:
-    """Ledger line first, then the call, per video; returns how many were changed."""
+    """Ledger line first, then the call, per video; returns how many were changed. Each video is
+    a change to a live post, so the operator's hold is asked before each one
+    (:class:`PublishHeldError` stops the batch with nothing more changed)."""
+    refuse_if_held()
     ledger.parent.mkdir(parents=True, exist_ok=True)
     changed = 0
     with ledger.open("a", encoding="utf-8") as fh:
@@ -205,6 +209,7 @@ def _set_private(uploader: Any, targets: Sequence[LiveVideo], ledger: Path) -> i
                 "at": datetime.now(timezone.utc).isoformat(),
             }
             row["published_at"] = v.published_at.isoformat()
+            refuse_if_held()
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
             fh.flush()
             uploader.update_privacy(v.id, privacy="private")
@@ -219,6 +224,7 @@ def _undo(uploader: Any, ledger: Path) -> int:
         json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()
     ]
     for row in rows:
+        refuse_if_held()  # a restore changes live posts too
         uploader.update_privacy(row["video_id"], privacy=row["prior_privacy"])
         print(f"LIBRARY_HYGIENE_RESTORED id={row['video_id']} privacy={row['prior_privacy']}")
     print(f"LIBRARY_HYGIENE: {len(rows)} restored from {ledger}")
@@ -226,6 +232,14 @@ def _undo(uploader: Any, ledger: Path) -> int:
 
 
 def cmd_library_hygiene(args: Any, config: Any) -> int:
+    try:
+        return _library_hygiene(args)
+    except PublishHeldError as exc:
+        print(f"LIBRARY_HYGIENE: held, nothing more changed: {exc}")
+        return 0
+
+
+def _library_hygiene(args: Any) -> int:
     configure_logging()
     uploader = YouTubeUploader()
     ledger = Path(args.ledger) if getattr(args, "ledger", None) else default_ledger_path()

@@ -2,7 +2,9 @@ name: Trusted product cleanliness
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, edited]
+    # Only a new or changed head runs this: marking ready or editing the title or body no
+    # longer starts a run (and with cancel-in-progress, no longer cancels one mid-approval).
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
@@ -54,7 +56,7 @@ jobs:
         run: >-
           python3 -I "$GITHUB_WORKSPACE/trusted/tools/check_public_tree.py"
           --root "$GITHUB_WORKSPACE/candidate" --check-clean
-      # Marking ready, a title edit or a reopen re-runs this on the same head;
+      # A reopen or a manual re-run runs this again on the same head;
       # a reviewer who already approved that exact head is not asked again.
       - name: Find an earlier approval of this exact candidate
         id: prior

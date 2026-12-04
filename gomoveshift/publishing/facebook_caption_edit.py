@@ -18,6 +18,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
+from ..operator_hold import publish_hold
 from ..pipeline.validation.content_gates import (
     _county_names,
     placeless_label_claimed_words,
@@ -171,6 +172,9 @@ def edit_facebook_caption(
     ]
     if not apply:
         return [*lines, "dry run: nothing written; re-run with --apply to edit the live post"]
+    held = publish_hold(row["project_name"])  # an edit to a live post: the operator's hold
+    if held:
+        raise CaptionEditRefusedError(f"delivery {delivery_id}: not edited, {held}")
     live = _adapter(credentials_dir).update_description(upload_id, new)
     if live.get("description") != new:
         raise CaptionEditRefusedError(

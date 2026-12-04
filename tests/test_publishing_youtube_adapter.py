@@ -401,6 +401,25 @@ def test_quota_error_lands_in_retryable_state(mock_service, queue_conn, tmp_path
     assert row["error_class"] == "quota"
 
 
+def test_a_hold_that_appears_after_the_drains_check_is_a_hold_not_a_failure(
+    mock_service, queue_conn, tmp_path, monkeypatch
+):
+    """The global hold lands between the drain's check and the insert: ``upload_video`` refuses
+    before ``videos.insert``, and the row goes back to ``queued`` with no lease, never left in
+    ``submitting`` (an unknown outcome) or charged as a retryable failure."""
+    from gomoveshift.operator_hold import GLOBAL_HOLD_NAME, PublishHeldError
+
+    adapter, record, delivery_id, video_path = _setup(mock_service, queue_conn, tmp_path)
+    monkeypatch.setenv("GMS_CONFIG_HOME", str(tmp_path / "cfg"))
+    (tmp_path / "cfg").mkdir()
+    (tmp_path / "cfg" / GLOBAL_HOLD_NAME).write_text("stop\n")
+    with pytest.raises(PublishHeldError):
+        _publish(adapter, record, queue_conn, delivery_id, video_path)
+    mock_service.videos.return_value.insert.assert_not_called()
+    row = find_delivery(queue_conn, record.project_name, record.short_index, "youtube")
+    assert (row["status"], row["attempt_count"], row["lease_owner"]) == ("queued", 0, None)
+
+
 def test_first_clean_publish_never_scans_channel(mock_service, queue_conn, tmp_path):
     """A first, clean attempt (``queued``, nothing ever submitted) must
     never pay for a channel scan — only a retry after a lost response does."""

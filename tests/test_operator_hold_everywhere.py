@@ -11,11 +11,17 @@ Two guards keep it that way:
   a Meta ``video_reels`` / ``media_publish`` / ``photos`` / ``feed`` post, a TikTok
   ``publish/.../init``, a ``git push``) is registered here with the gate in front of it. A new
   module with such a call fails until it is routed through a gate and registered.
+
+Changes to posts already live are held too (2026-12-04): the first-comment drains and their
+stale-comment corrections, Facebook caption edits, YouTube title syncs (``tools/retitle_apply``)
+and library hygiene. ``LIVE_EDIT_GATES`` and ``LIVE_EDIT_SITES`` guard them the same way: every
+module (package or ``tools/``) holding a live-edit call is registered with the gate in front of it.
 """
 
 from __future__ import annotations
 
 import ast
+import json
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -164,6 +170,96 @@ def test_publishing_clients_are_built_only_behind_a_gate():
     assert not unknown, f"a publishing client is built outside a gated site: {unknown}"
 
 
+REPO = PKG.parent
+LIVE_HOLD_CALLS = HOLD_CALLS | {"hold_lookup"}
+
+#: (repo path, function qualname) -> the live edit it gates. Each must ask the operator hold.
+LIVE_EDIT_GATES = {
+    ("gomoveshift/publishing/youtube_comments.py", "drain_first_comments"): "YouTube first "
+    "comments (global hold: nothing; a held drive's rows wait)",
+    ("gomoveshift/publishing/meta_comments.py", "drain_meta_first_comments"): "Facebook and "
+    "Instagram first comments",
+    ("gomoveshift/publishing/first_comment_stale.py", "run_corrections"): "edits and deletes of "
+    "stale first comments already live",
+    ("gomoveshift/publishing/facebook_caption_edit.py", "edit_facebook_caption"): "a live "
+    "Facebook reel's caption",
+    ("gomoveshift/cli/handlers/library_hygiene.py", "_set_private"): "making live Shorts private",
+    ("gomoveshift/cli/handlers/library_hygiene.py", "_undo"): "restoring their prior privacy",
+    ("tools/retitle_apply.py", "_push_verified"): "every YouTube title/description sync "
+    "(apply and revert)",
+}
+
+#: Repo path -> why each live-edit call in it is behind a gate. A new module with a live-edit
+#: call fails until it is routed through a gate above and registered here.
+LIVE_EDIT_SITES = {
+    "gomoveshift/publishing/youtube_comments.py": "drain_first_comments / run_corrections",
+    "gomoveshift/publishing/meta_comments.py": "drain_meta_first_comments",
+    "gomoveshift/publishing/facebook_caption_edit.py": "edit_facebook_caption",
+    "gomoveshift/cli/handlers/library_hygiene.py": "_set_private and _undo, per video",
+    "tools/retitle_apply.py": "_push_verified",
+    "gomoveshift/pipeline/drive_phases/youtube_uploader.py": "update_privacy's own body: each "
+    "caller is registered here",
+    "gomoveshift/pipeline/drive_phases/lf_schedule_guard.py": "NOT gated: sets the publishAt of "
+    "a private, scheduled long-form (never a live one); open question in PR #774",
+    "gomoveshift/pipeline/replace_scheduled.py": "NOT gated: schedules a private replacement "
+    "upload (never a live one); open question in PR #774",
+}
+
+_EDIT_ATTRS = {"update_privacy", "update_description", "post_comment", "edit_comment",
+               "delete_comment"}  # fmt: skip
+_EDIT_CHAINS = {("videos", "update"), ("commentThreads", "insert"), ("comments", "update"),
+                ("comments", "delete")}  # fmt: skip
+
+
+def _live_edits(tree: ast.Module) -> list:
+    found = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+            inner = n.func.value
+            if n.func.attr in _EDIT_ATTRS:
+                found.append(f"{n.func.attr} line {n.lineno}")
+            elif (
+                isinstance(inner, ast.Call)
+                and (
+                    getattr(inner.func, "attr", None),
+                    n.func.attr,
+                )
+                in _EDIT_CHAINS
+            ):
+                found.append(f"{inner.func.attr}().{n.func.attr} line {n.lineno}")
+    return found
+
+
+@pytest.mark.parametrize("gate", sorted(LIVE_EDIT_GATES), ids=lambda g: f"{g[0]}::{g[1]}")
+def test_every_live_edit_gate_asks_the_operator_hold(gate):
+    rel, qualname = gate
+    tree = ast.parse((REPO / rel).read_text(encoding="utf-8"))
+    called = _calls(_function(tree, qualname))
+    assert called & LIVE_HOLD_CALLS, (
+        f"{rel}::{qualname} changes a live post ({LIVE_EDIT_GATES[gate]}) without a hold check"
+    )
+
+
+def test_every_module_that_edits_a_live_post_is_registered_behind_a_gate():
+    found = {}
+    for base in ("gomoveshift", "tools"):
+        for path in sorted((REPO / base).rglob("*.py")):
+            rel = path.relative_to(REPO).as_posix()
+            if "/tests/" in rel:
+                continue
+            hits = _live_edits(ast.parse(path.read_text(encoding="utf-8")))
+            if hits:
+                found[rel] = hits
+    unregistered = {k: v for k, v in found.items() if k not in LIVE_EDIT_SITES}
+    assert not unregistered, (
+        f"new live-edit call(s) outside a registered module: {unregistered}. Route them through "
+        "a gate that asks the operator hold (LIVE_EDIT_GATES), then register the module in "
+        "LIVE_EDIT_SITES."
+    )
+    stale = set(LIVE_EDIT_SITES) - set(found)
+    assert not stale, f"stale LIVE_EDIT_SITES entries: {stale}"
+
+
 # --- the shared check ---------------------------------------------------------------------------
 
 
@@ -253,6 +349,27 @@ def test_drain_queue_holds_every_row_under_the_global_hold(homes):
     assert result.held_operator == 1 and result.attempted == 0
 
 
+def test_a_hold_met_inside_a_handler_is_a_hold_not_a_failure_or_an_attempt(homes):
+    """The hold appeared after the drain's own check (the YouTube adapter's insert refused):
+    no attempt is charged, nothing is counted failed or retried, the row stays queued."""
+    from gomoveshift.publishing.dispatch import drain_queue
+    from gomoveshift.publishing.queue import enqueue, open_queue_db
+
+    conn = open_queue_db(homes / "seo")
+    row_id = enqueue(conn, "kinsale", 0, "youtube", "hash-y")
+    result = drain_queue(
+        conn, {"youtube": MagicMock(side_effect=ph.PublishHeldError("operator hold: x"))},
+        now="2026-08-23T00:00:00+00:00", incidents_dir=homes / "inc",
+    )  # fmt: skip
+    assert (result.held_operator, result.attempted, result.retried) == (1, 0, 0)
+    assert result.failed_permanent == 0
+    row = conn.execute(
+        "SELECT status, attempt_count, lease_owner, error_class FROM deliveries WHERE id=?",
+        (row_id,),
+    ).fetchone()
+    assert tuple(row) == ("queued", 0, None, None)
+
+
 def test_a_youtube_insert_is_refused_under_the_global_hold(homes, tmp_path, monkeypatch):
     from unittest.mock import patch
 
@@ -316,6 +433,77 @@ def test_the_website_push_is_held_and_the_commit_kept(homes, tmp_path):
     )  # nothing reached the remote
 
 
+def _site(tmp_path):
+    origin, repo = tmp_path / "origin.git", tmp_path / "site"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True)
+    for k, v in (("user.email", "t@example.invalid"), ("user.name", "t")):
+        _git(repo, "config", k, v)
+    return origin, repo
+
+
+def _remote_head(origin: Path) -> str:
+    out = subprocess.run(
+        ["git", "-C", str(origin), "rev-parse", "--verify", "-q", "HEAD"],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    return out.stdout.strip()
+
+
+def test_a_held_website_commit_goes_out_on_the_next_run_once_the_hold_clears(
+    homes, tmp_path, monkeypatch
+):
+    """Before: the kept commit went out only with the next commit that had a diff -- a run with
+    nothing new left it local for good. Now the next run pushes it, new diff or not."""
+    from gomoveshift.pipeline.journal_git_ops import (
+        GitOpError,
+        commit_paths,
+        held_push_repos,
+        push_held_commits,
+    )
+
+    monkeypatch.setenv("GMS_DATA_HOME", str(tmp_path / "data"))
+    origin, repo = _site(tmp_path)
+    page = repo / "day.md"
+    page.write_text("day 1\n")
+    (homes / "cfg").mkdir()
+    hold = homes / "cfg" / ph.GLOBAL_HOLD_NAME
+    hold.write_text("stop\n")
+    with pytest.raises(GitOpError, match="operator hold"):
+        commit_paths(repo, [page], "journey", push=True)
+    assert held_push_repos() == [repo] and _remote_head(origin) == ""
+    with pytest.raises(GitOpError, match="not pushed: operator hold"):
+        push_held_commits()  # still held: still local, still remembered, still loud
+    hold.unlink()
+
+    # The same file, unchanged: no new commit, and the held one goes out.
+    result = commit_paths(repo, [page], "journey", push=True)
+    assert result.commit_sha is None and result.pushed
+    assert _remote_head(origin) == _git(repo, "rev-parse", "HEAD")
+    assert held_push_repos() == []
+
+
+def test_a_run_with_nothing_to_write_still_pushes_a_held_commit(homes, tmp_path, monkeypatch):
+    from gomoveshift.pipeline.journal_git_ops import GitOpError, commit_paths, push_held_commits
+
+    monkeypatch.setenv("GMS_DATA_HOME", str(tmp_path / "data"))
+    origin, repo = _site(tmp_path)
+    page = repo / "day.md"
+    page.write_text("day 1\n")
+    (homes / "cfg").mkdir()
+    (homes / "cfg" / ph.GLOBAL_HOLD_NAME).write_text("stop\n")
+    with pytest.raises(GitOpError):
+        commit_paths(repo, [page], "journey", push=True)
+    (homes / "cfg" / ph.GLOBAL_HOLD_NAME).unlink()
+    assert push_held_commits() == [f"Pushed 1 held commit(s) in {repo}"]
+    assert _remote_head(origin) == _git(repo, "rev-parse", "HEAD")
+
+
+def test_publish_journal_pushes_held_commits_on_every_auto_push_run():
+    replay = _function(_tree("cli/handlers/publish_journal.py"), "run_replay_pending")
+    assert "push_held_commits" in _calls(replay), "the replay sweep forgets held website commits"
+
+
 def test_day_reels_take_no_new_request_under_the_global_hold(homes, tmp_path):
     from gomoveshift.publishing import day_reels
 
@@ -333,3 +521,164 @@ def test_day_reels_take_no_new_request_under_the_global_hold(homes, tmp_path):
         now_utc="2026-11-25T23:00:00+00:00",
     )  # fmt: skip
     assert out.state == "held" and "operator hold" in out.reason
+
+
+# --- changes to posts already live ---------------------------------------------------------------
+
+_PUB_AT = "2026-08-23T00:00:00+00:00"
+_LATER = "2026-08-23T00:06:00+00:00"
+
+
+def _global_hold(homes: Path) -> None:
+    (homes / "cfg").mkdir(exist_ok=True)
+    (homes / "cfg" / ph.GLOBAL_HOLD_NAME).write_text("stop\n")
+
+
+def _published_with_comment(conn, project, index, platform):
+    from gomoveshift.publishing.queue import PUBLISHED_AT_PLATFORM_CONFIRMED as PLATFORM
+    from gomoveshift.publishing.queue import enqueue, transition
+
+    delivery_id = enqueue(
+        conn, project, index, platform, f"hash-{project}-{index}", first_comment_text="hello"
+    )
+    assert transition(
+        conn, delivery_id, "queued", "published", platform_upload_id=f"up-{index}",
+        platform_post_id=f"post-{index}", published_at_source=PLATFORM,
+    )  # fmt: skip
+    conn.execute("UPDATE deliveries SET published_at=? WHERE id=?", (_PUB_AT, delivery_id))
+    conn.commit()
+    return delivery_id
+
+
+def _posted(conn, delivery_id):
+    row = conn.execute(
+        "SELECT first_comment_posted_at FROM deliveries WHERE id=?", (delivery_id,)
+    ).fetchone()
+    return row[0] is not None
+
+
+def test_youtube_first_comments_post_nothing_under_the_global_hold(homes):
+    from gomoveshift.publishing.queue import open_queue_db
+    from gomoveshift.publishing.youtube_comments import drain_first_comments
+
+    _global_hold(homes)
+    conn = open_queue_db(homes / "seo")
+    row = _published_with_comment(conn, "kinsale", 1, "youtube")
+    built = []
+    result = drain_first_comments(conn, service_factory=lambda: built.append(1), now=_LATER)
+    assert result.hold.startswith("operator hold:") and built == [] and not _posted(conn, row)
+    assert any("held" in e for e in result.errors)
+
+
+def test_youtube_first_comments_skip_a_held_drive_and_count_it(homes, monkeypatch):
+    from gomoveshift.publishing.queue import open_queue_db
+    from gomoveshift.publishing.youtube_comments import drain_first_comments
+
+    stages = homes / "stages"
+    monkeypatch.setenv(ph.STAGES_ROOT_ENV, str(stages))
+    _drive_hold(stages, "galley", "galley")
+    conn = open_queue_db(homes / "seo")
+    row = _published_with_comment(conn, "galley", 1, "youtube")
+    service = MagicMock()
+    result = drain_first_comments(conn, service_factory=lambda: service, now=_LATER)
+    assert result.held == 1 and result.posted == 0 and result.failed == 0
+    assert service.method_calls == [] and not _posted(conn, row)
+
+
+def test_meta_first_comments_post_nothing_under_either_hold(homes, monkeypatch):
+    from gomoveshift.publishing.meta_comments import drain_meta_first_comments
+    from gomoveshift.publishing.queue import open_queue_db
+
+    stages = homes / "stages"
+    monkeypatch.setenv(ph.STAGES_ROOT_ENV, str(stages))
+    _drive_hold(stages, "galley", "galley")
+    conn = open_queue_db(homes / "seo")
+    row = _published_with_comment(conn, "galley", 1, "facebook")
+    adapter = MagicMock()
+    result = drain_meta_first_comments(conn, adapter_factories={"facebook": lambda: adapter},
+                                       now=_LATER)  # fmt: skip
+    assert result.held == 1 and adapter.method_calls == [] and not _posted(conn, row)
+    _global_hold(homes)
+    result = drain_meta_first_comments(conn, adapter_factories={"facebook": lambda: adapter},
+                                       now=_LATER)  # fmt: skip
+    assert result.hold.startswith("operator hold:") and adapter.method_calls == []
+
+
+def test_a_stale_comment_correction_waits_for_its_drives_hold(homes, monkeypatch):
+    from gomoveshift.publishing.first_comment_stale import run_corrections
+    from gomoveshift.publishing.queue import open_queue_db
+    from gomoveshift.publishing.youtube_comments import FirstCommentResult
+
+    conn = open_queue_db(homes / "seo")
+    rows = [{"id": 1, "project_name": "galley", "platform": "youtube"}]
+    monkeypatch.setattr(
+        "gomoveshift.publishing.first_comment_stale.pending_first_comment_corrections",
+        lambda *a, **k: rows,
+    )  # fmt: skip
+    client = MagicMock()
+    result = FirstCommentResult()
+    run_corrections(
+        conn, platforms=("youtube",), client_for=lambda _p: client, refused=lambda e: False,
+        result=result, held=lambda project: "operator hold: x" if project == "galley" else None,
+    )  # fmt: skip
+    assert result.held == 1 and client.method_calls == []
+
+
+def test_a_facebook_caption_edit_is_refused_under_the_hold(homes, tmp_path, monkeypatch):
+    from gomoveshift.publishing import facebook_caption_edit as fce
+    from gomoveshift.publishing.queue import enqueue, open_queue_db
+
+    sidecar = tmp_path / "plan.json"
+    sidecar.write_text(json.dumps({"shorts": [{
+        "project_name": "kinsale", "short_index": 3,
+        "payloads": {"facebook": {"description": "old words"}},
+    }]}))  # fmt: skip
+    conn = open_queue_db(homes / "seo")
+    enqueue(conn, "kinsale", 3, "facebook", "p1", sidecar_path=str(sidecar))
+    conn.execute("UPDATE deliveries SET status='published', platform_upload_id='v-1'")
+    conn.commit()
+    adapter = MagicMock()
+    monkeypatch.setattr(fce, "_adapter", lambda _creds: adapter)
+    monkeypatch.setattr(fce, "resolve_caption", lambda short, text, exp: (text, "typed"))
+    _global_hold(homes)
+    with pytest.raises(fce.CaptionEditRefusedError, match="operator hold"):
+        fce.edit_facebook_caption(homes / "seo", None, 1, "new words", apply=True)
+    assert adapter.method_calls == []
+    assert "old words" in sidecar.read_text()
+
+
+class _Uploader:
+    def __init__(self):
+        self.calls = []
+
+    def update_privacy(self, video_id, *, privacy, publish_at=None):
+        self.calls.append((video_id, privacy))
+
+
+def test_library_hygiene_changes_no_live_video_under_the_hold(homes, tmp_path, monkeypatch, capsys):
+    from gomoveshift.cli.handlers import library_hygiene as lh
+
+    uploader = _Uploader()
+    monkeypatch.setattr(lh, "YouTubeUploader", lambda: uploader)
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text(json.dumps({"video_id": "x", "prior_privacy": "public"}) + "\n")
+    _global_hold(homes)
+    args = SimpleNamespace(apply=True, max=50, ids=None, undo=str(ledger), ledger=None)
+    assert lh.cmd_library_hygiene(args, config=None) == 0
+    assert uploader.calls == [] and "held" in capsys.readouterr().out
+    targets = [SimpleNamespace(id="v1", title="t", privacy="public")]
+    with pytest.raises(ph.PublishHeldError):
+        lh._set_private(uploader, targets, tmp_path / "l2.jsonl")
+    assert uploader.calls == [] and not (tmp_path / "l2.jsonl").exists()
+
+
+def test_a_youtube_title_sync_writes_nothing_under_the_hold(homes, tmp_path):
+    from tools import retitle_apply as ra
+
+    service = MagicMock()
+    _global_hold(homes)
+    status, extra = ra._push_verified(
+        service, "vid1", {"title": "old"}, {"title": "new"}, tmp_path / "audit.jsonl", None
+    )
+    assert status == ra.HELD and "operator hold" in extra["error"]
+    assert service.method_calls == [] and not (tmp_path / "audit.jsonl").exists()

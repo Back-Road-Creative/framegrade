@@ -67,6 +67,27 @@ def _default_drive_config():
 _DEFAULT_DRIVE = _default_drive_config()
 
 
+def require_brand_time_zone(brand_yaml) -> str:
+    """The ``seo: cadence: timezone:`` ``brand_yaml`` names. Waypost's ``load_cadence`` falls back
+    to a fixed America/New_York for a brand that names none; framegrade refuses that guess with
+    ``ValueError`` (every caller already treats that as an unreadable cadence), so no slot is ever
+    planned in a zone nobody configured. Call it before every ``load_cadence``."""
+    from pathlib import Path
+
+    import yaml
+
+    raw = yaml.safe_load(Path(brand_yaml).read_text(encoding="utf-8")) or {}
+    seo = raw.get("seo") if isinstance(raw, dict) else None
+    block = seo.get("cadence") if isinstance(seo, dict) else None
+    zone = block.get("timezone") if isinstance(block, dict) else None
+    if not isinstance(zone, str) or not zone.strip():
+        raise ValueError(
+            f"{brand_yaml}: no `seo: cadence: timezone:`; the brand's time zone must be "
+            "configured, never guessed"
+        )
+    return zone.strip()
+
+
 def _seed_cadence():
     """Waypost's seed cadence (``brand.yaml``), read with no decision db.
 
@@ -80,7 +101,9 @@ def _seed_cadence():
 
     from gomoveshift.publishing.brand_policy import brand_dir
 
-    return load_cadence(brand_dir("gomoveshift") / "brand.yaml")
+    brand_yaml = brand_dir("gomoveshift") / "brand.yaml"
+    require_brand_time_zone(brand_yaml)
+    return load_cadence(brand_yaml)
 
 
 def _waypost_time(cadence, days) -> dt_time:

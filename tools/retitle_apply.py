@@ -24,6 +24,7 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
+from gomoveshift.operator_hold import publish_hold  # noqa: E402
 from gomoveshift.pipeline.location_evidence import (  # noqa: E402
     LocationEvidence,
     title_claim_issues,
@@ -48,6 +49,8 @@ REFUSED, APPROVED, APPLIED, SKIPPED_STALE, ERROR = (
 # ALREADY_APPLIED = live text already the target (no call); VERIFY_FAILED =
 # the read-back after a write did not match; SNAPSHOT = pre-write live text.
 ALREADY_APPLIED, VERIFY_FAILED, SNAPSHOT = "ALREADY_APPLIED", "VERIFY_FAILED", "SNAPSHOT"
+# HELD = the operator's publish hold is set: nothing written, the run stops.
+HELD = "HELD"
 
 
 def read_worklist(path: Path) -> list[dict[str, str]]:
@@ -173,7 +176,12 @@ def _push_verified(
 ) -> tuple[str, dict[str, str]]:
     """Snapshot the live text to the audit log, send ``changes`` (one retry),
     then read the snippet back (up to READBACK_ATTEMPTS reads, ``sleep`` between
-    them, since a read right after a write can lag). Returns (status, readback)."""
+    them, since a read right after a write can lag). Returns (status, readback).
+    A change to a live video: under the operator's hold nothing is snapshotted or
+    sent, and the status is HELD."""
+    held = publish_hold()
+    if held:
+        return HELD, {"error": held}
     if audit_path is not None:  # file only: the returned records stay outcome-only
         write_audit_log(
             [
@@ -320,6 +328,9 @@ def apply_updates(
         changes = {"title": new_title, **({"description": new_desc} if descs else {})}
         status, extra = _push_verified(service, vid, snippet, changes, audit_path, sleep)
         audit(_audit_row(vid, old_title, new_title, status, **descs, **extra))
+        if status == HELD:
+            print(f"{vid}: HELD, nothing written ({extra['error']}) -- stopping", file=err)
+            break
         if status == ERROR:
             print(f"{vid}: API error ({extra['error']}) -- stopping", file=err)
             break

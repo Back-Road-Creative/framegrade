@@ -626,10 +626,12 @@ def cmd_dispatch_queue(args, config) -> int:
             if fc_result.errors or any(
                 (fc_result.posted, fc_result.failed, fc_result.needs_reauth)
                 + (fc_result.stale, fc_result.corrected, fc_result.correction_capped)
+                + (fc_result.held,)
             ):
                 print(
                     f"first_comment: posted={fc_result.posted} failed={fc_result.failed}"
                     + (" needs_reauth=1" if fc_result.needs_reauth else "")
+                    + (f" held_operator={fc_result.held}" if fc_result.held else "")
                     + (f" stale={fc_result.stale}" if fc_result.stale else "")
                     + (f" corrected={fc_result.corrected}" if fc_result.corrected else "")
                     + (f" correction_capped={n}" if (n := fc_result.correction_capped) else "")
@@ -651,10 +653,12 @@ def cmd_dispatch_queue(args, config) -> int:
             if mc_result.errors or any(
                 (mc_result.posted, mc_result.failed, mc_result.needs_reauth)
                 + (mc_result.stale, mc_result.corrected, mc_result.correction_capped)
+                + (mc_result.held,)
             ):
                 print(
                     f"first_comment: posted={mc_result.posted} failed={mc_result.failed}"
                     + (" needs_reauth=1" if mc_result.needs_reauth else "")
+                    + (f" held_operator={mc_result.held}" if mc_result.held else "")
                     + (f" stale={mc_result.stale}" if mc_result.stale else "")
                     + (f" corrected={mc_result.corrected}" if mc_result.corrected else "")
                     + (f" correction_capped={n}" if (n := mc_result.correction_capped) else "")

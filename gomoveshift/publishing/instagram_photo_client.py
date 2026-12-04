@@ -29,6 +29,7 @@ from requests.adapters import HTTPAdapter
 from .facebook_adapter import _AUTH_ERROR_CODES, _AUTH_ERROR_SUBCODES
 from .meta_auth import DEFAULT_GRAPH_VERSION
 from .meta_graph import graph_base_url
+from .meta_status import NO_STATUS, MetaStatus, read_status, with_status
 from .photo_alt import MAX_ALT
 
 _ID = re.compile(r"[0-9]+")
@@ -106,7 +107,11 @@ class InstagramMedia:
 
 
 class _UnconfirmedError(Exception):
-    pass
+    """Carries only Meta's HTTP status and Graph error code (:class:`MetaStatus`)."""
+
+    def __init__(self, status: MetaStatus = NO_STATUS):
+        super().__init__()
+        self.status = status
 
 
 class _RefusedError(_UnconfirmedError):
@@ -168,22 +173,25 @@ class InstagramPhotoClient:
         except Exception:  # noqa: BLE001 -- transport errors carry the request
             raise _UnconfirmedError from None
         if response.status_code != 200:
-            raise _RefusedError if _token_refused(response) else _UnconfirmedError
+            refusal = _RefusedError if _token_refused(response) else _UnconfirmedError
+            raise refusal(read_status(response))
         try:
             body = response.json()
         except Exception:  # noqa: BLE001
             raise _UnconfirmedError from None
         if not isinstance(body, dict) or "error" in body:
-            raise _UnconfirmedError
+            raise _UnconfirmedError(read_status(response))
         return body
 
     def _container(self, data: dict[str, str]) -> str:
         try:
             body = self._request("POST", f"{self._account}/media", data=data)
-        except _RefusedError:
-            raise InstagramContainerAuthBlockedError(self._account) from None
-        except _UnconfirmedError:
-            raise InstagramContainerError(self._account) from None
+        except _RefusedError as exc:
+            raise with_status(
+                InstagramContainerAuthBlockedError(self._account), exc.status
+            ) from None
+        except _UnconfirmedError as exc:
+            raise with_status(InstagramContainerError(self._account), exc.status) from None
         container = body.get("id")
         if not _matches(container, _ID):
             raise InstagramContainerError(self._account)
@@ -224,10 +232,12 @@ class InstagramPhotoClient:
             raise ValueError("container id must be numeric")
         try:
             body = self._request("GET", container_id, params={"fields": "id,status_code"})
-        except _RefusedError:
-            raise InstagramContainerAuthBlockedError(self._account) from None
-        except _UnconfirmedError:
-            raise InstagramContainerError(self._account) from None
+        except _RefusedError as exc:
+            raise with_status(
+                InstagramContainerAuthBlockedError(self._account), exc.status
+            ) from None
+        except _UnconfirmedError as exc:
+            raise with_status(InstagramContainerError(self._account), exc.status) from None
         status = body.get("status_code")
         if body.get("id") != container_id or not isinstance(status, str):
             raise InstagramContainerError(self._account)
@@ -241,8 +251,10 @@ class InstagramPhotoClient:
                 f"{self._account}/content_publishing_limit",
                 params={"fields": "quota_usage,config"},
             )
-        except _RefusedError:
-            raise InstagramContainerAuthBlockedError(self._account) from None
+        except _RefusedError as exc:
+            raise with_status(
+                InstagramContainerAuthBlockedError(self._account), exc.status
+            ) from None
         except _UnconfirmedError:
             return False
         entries = body.get("data") or []
@@ -260,10 +272,10 @@ class InstagramPhotoClient:
             body = self._request(
                 "POST", f"{self._account}/media_publish", data={"creation_id": container_id}
             )
-        except _RefusedError:
-            raise InstagramPublishAuthBlockedError(self._account) from None
-        except _UnconfirmedError:
-            raise InstagramPublishUnknownError(self._account) from None
+        except _RefusedError as exc:
+            raise with_status(InstagramPublishAuthBlockedError(self._account), exc.status) from None
+        except _UnconfirmedError as exc:
+            raise with_status(InstagramPublishUnknownError(self._account), exc.status) from None
         media = body.get("id")
         if not _matches(media, _ID):
             raise InstagramPublishUnknownError(self._account)
@@ -296,10 +308,10 @@ class InstagramPhotoClient:
             body = self._request(
                 "GET", media_id, params={"fields": "id,owner,permalink,caption,timestamp"}
             )
-        except _RefusedError:
-            raise InstagramReadAuthBlockedError(self._account) from None
-        except _UnconfirmedError:
-            raise InstagramReadUnknownError(self._account) from None
+        except _RefusedError as exc:
+            raise with_status(InstagramReadAuthBlockedError(self._account), exc.status) from None
+        except _UnconfirmedError as exc:
+            raise with_status(InstagramReadUnknownError(self._account), exc.status) from None
         if body.get("id") != media_id:
             raise InstagramReadUnknownError(self._account)
         return self._media(body)
@@ -312,10 +324,10 @@ class InstagramPhotoClient:
                 f"{self._account}/media",
                 params={"fields": "id,permalink,caption,timestamp", "limit": str(RECENT_LIMIT)},
             )
-        except _RefusedError:
-            raise InstagramReadAuthBlockedError(self._account) from None
-        except _UnconfirmedError:
-            raise InstagramReadUnknownError(self._account) from None
+        except _RefusedError as exc:
+            raise with_status(InstagramReadAuthBlockedError(self._account), exc.status) from None
+        except _UnconfirmedError as exc:
+            raise with_status(InstagramReadUnknownError(self._account), exc.status) from None
         items = body.get("data")
         if not isinstance(items, list):
             raise InstagramReadUnknownError(self._account)

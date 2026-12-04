@@ -21,6 +21,18 @@ from gomoveshift.publishing.queue import open_queue_db
 # The real one, kept before the autouse fixture swaps in a fake ffprobe.
 _REAL_RUN = subprocess.run
 
+
+#: The real flag check; the autouse fixture below swaps it for the font-free code lookup.
+_REAL_CHECK_FLAG = day_reels.check_flag
+
+
+@pytest.fixture(autouse=True)
+def flag_without_a_font(monkeypatch):
+    """The plumbing tests need no colour emoji font: the flag is the country's code. A test that
+    draws a real flag puts :func:`day_reels.check_flag` back."""
+    monkeypatch.setattr(day_reels, "check_flag", day_reels.flag_code)
+
+
 CAPTION = "Up on Peakeen Ridge, Sheep's Head. #Ireland #CountyCork #WestCork #SheepsHead"
 #: What Instagram gets: the caption with the bio line (R15). Facebook and YouTube
 #: get the caption alone.
@@ -1006,12 +1018,18 @@ def test_a_bad_title_card_is_refused(bad):
         day_reels.parse_request("r.json", _request(title_card=bad))
 
 
-def test_title_card_filter_draws_the_tricolour_and_the_title_for_three_seconds():
-    vf = day_reels.site_text_filter("Day 15 Recap", country="Ireland")
-    assert vf.count("drawbox=") == 3
-    for colour in ("0x169B62", "white", "0xFF883E"):
-        assert f"color={colour}:t=fill" in vf
-    assert "Day 15 Recap" in vf and vf.count("enable='lt(t,3)'") == 4
+def _flag_png(tmp_path):
+    from PIL import Image
+
+    path = tmp_path / "flag-IE.png"
+    Image.new("RGBA", (136, 104), (0, 155, 98, 255)).save(path)
+    return path
+
+
+def test_title_card_filter_draws_the_flag_and_the_title_for_three_seconds(tmp_path):
+    vf = day_reels.site_text_filter("Day 15 Recap", flag=_flag_png(tmp_path))
+    assert f"movie='{tmp_path / 'flag-IE.png'}'" in vf and "[in][gmsflag]overlay=" in vf
+    assert "Day 15 Recap" in vf and vf.count("enable='lt(t,3)'") == 2
     assert vf.endswith(day_reels.site_text_filter()), "the site still runs the whole reel"
 
 
@@ -1596,15 +1614,14 @@ def test_an_unchecked_sound_says_so_on_the_outcome():
 # --- the title card's flag follows the country ----------------------------------
 
 
-def test_title_card_flag_is_irish_for_ireland_and_absent_elsewhere():
-    irish = day_reels.title_card_filter("Day 3 Recap", country="Ireland")
-    assert irish.count("drawbox=") == 3
-    for none in (None, ""):
-        assert day_reels.title_card_filter("Day 3 Recap", none).count("drawbox=") == 0, (
-            "no country: no flag, never Ireland's"
-        )
-    plain = day_reels.title_card_filter("Day 3 Recap", country="United States")
-    assert plain.count("drawbox=") == 0, "no flag outside Ireland"
+def test_title_card_flag_follows_the_country_and_is_absent_without_one():
+    assert day_reels.flag_code("Ireland") == "IE"
+    assert day_reels.flag_code("United States") == "US", "every country, not only Ireland"
+    assert day_reels.flag_code("ie") == "IE", "an ISO code is its own flag"
+    for none in (None, "", "Atlantis"):
+        assert day_reels.flag_code(none) is None, "no (known) country: no flag, never Ireland's"
+    plain = day_reels.title_card_filter("Day 3 Recap")
+    assert "movie=" not in plain and "overlay=" not in plain
     assert "Day 3 Recap" in plain and plain.count("drawtext=") == 1
 
 
@@ -1689,7 +1706,7 @@ def _flag_count(tmp_path, monkeypatch, trips, link, recording_date):
     seen = []
 
     def render(source, output, mask, title="", **kw):
-        seen.append(day_reels.title_card_filter(title or "Day 3", kw.get("country")))
+        seen.append(day_reels.flag_code(kw.get("country")))
         output.write_bytes(b"blurred reel")
         return {"masked_frames": 12}
 
@@ -1703,19 +1720,19 @@ def _flag_count(tmp_path, monkeypatch, trips, link, recording_date):
         trip_country=day_reels.lookup_trip_country,
     )
     assert outcomes[0].state != "refused", outcomes[0].reason
-    return seen[0].count("drawbox=")
+    return seen[0]
 
 
 def test_an_ireland_trip_without_a_country_in_the_request_gets_the_flag(tmp_path, monkeypatch):
-    assert _flag_count(tmp_path, monkeypatch, COUNTRY_TRIPS, DAY_10, "2026-11-25") == 3
+    assert _flag_count(tmp_path, monkeypatch, COUNTRY_TRIPS, DAY_10, "2026-11-25") == "IE"
 
 
-def test_a_us_trip_without_a_country_in_the_request_gets_no_flag(tmp_path, monkeypatch):
-    assert _flag_count(tmp_path, monkeypatch, COUNTRY_TRIPS, US_DAY_3, "2027-06-03") == 0
+def test_a_us_trip_without_a_country_in_the_request_gets_its_own_flag(tmp_path, monkeypatch):
+    assert _flag_count(tmp_path, monkeypatch, COUNTRY_TRIPS, US_DAY_3, "2027-06-03") == "US"
 
 
 def test_a_failed_trip_list_lookup_draws_no_flag_and_still_renders(tmp_path, monkeypatch):
-    assert _flag_count(tmp_path, monkeypatch, None, US_DAY_3, "2027-06-03") == 0
+    assert _flag_count(tmp_path, monkeypatch, None, US_DAY_3, "2027-06-03") is None
 
 
 def test_a_lookup_that_raises_never_fails_the_render(tmp_path):

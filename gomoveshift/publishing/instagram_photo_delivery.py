@@ -32,6 +32,7 @@ from .instagram_photo_client import (
     InstagramReadUnknownError,
     is_https_url,
 )
+from .meta_status import NO_STATUS, status_of, with_status
 from .photo_alt import alt_for, snapshot_alts
 from .queue import PUBLISHED_AT_PLATFORM_RECONCILED, _now_iso, acquire_lease, is_auth_blocked
 
@@ -416,7 +417,7 @@ class InstagramPhotoDelivery:
         else:
             approved = self._authorized(row, attempt)
 
-        refused = False
+        refused, meta = False, NO_STATUS
         try:
             self._check_urls(approved)
             container = self._container(approved)
@@ -428,19 +429,21 @@ class InstagramPhotoDelivery:
             try:
                 media = self._client.publish(container)
             except InstagramPublishUnknownError as exc:
-                refused = is_auth_blocked(exc)
+                refused, meta = is_auth_blocked(exc), status_of(exc)
                 raise InstagramPendingError("Instagram publish uncertain") from None
             if not _retain(self._conn, row["id"], approved.ig_user_id, media):
                 raise InstagramPendingError("Mismatched publish receipt")
         except InstagramContainerError as exc:
             # Nothing is public yet; a later run makes new containers.
-            raise (InstagramAuthBlockedError if is_auth_blocked(exc) else InstagramPendingError)(
+            error = (InstagramAuthBlockedError if is_auth_blocked(exc) else InstagramPendingError)(
                 "Instagram container not ready; nothing published"
-            ) from None
+            )
+            raise with_status(error, status_of(exc)) from None
         except InstagramPendingError:
-            raise (InstagramAuthBlockedError if refused else InstagramPendingError)(
+            error = (InstagramAuthBlockedError if refused else InstagramPendingError)(
                 "Instagram post not confirmed; hold recorded attempt"
-            ) from None
+            )
+            raise with_status(error, meta) from None
         except Exception:  # noqa: BLE001 -- never expose transport details or repeat a publish
             raise InstagramPendingError("Instagram post uncertain; hold recorded attempt") from None
         return self.reconcile(self._row(row["id"]))
@@ -463,7 +466,7 @@ class InstagramPhotoDelivery:
 
     def reconcile(self, supplied_row: dict) -> None:
         """Read-only: confirm the retained media id, or find a lost publish. Never writes."""
-        refused = False
+        refused, meta = False, NO_STATUS
         row = self._row(supplied_row["id"])
         attempt = instagram_photo_attempt(self._conn, row["id"])
         if row["status"] == "published" and attempt and attempt["media_id"]:
@@ -486,7 +489,7 @@ class InstagramPhotoDelivery:
                 raise InstagramPendingError("Instagram post identity mismatch")
             media = self._client.read_media(attempt["media_id"])
         except InstagramReadUnknownError as exc:
-            refused = is_auth_blocked(exc)
+            refused, meta = is_auth_blocked(exc), status_of(exc)
         except Exception:  # noqa: BLE001 -- an unknown read cannot authorize a write
             pass
         else:
@@ -499,6 +502,7 @@ class InstagramPhotoDelivery:
                 )
             ):
                 return
-        raise (InstagramAuthBlockedError if refused else InstagramPendingError)(
+        error = (InstagramAuthBlockedError if refused else InstagramPendingError)(
             "Instagram publication unconfirmed; retain identity and read only"
         )
+        raise with_status(error, meta)

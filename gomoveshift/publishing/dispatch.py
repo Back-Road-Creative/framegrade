@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..console.settings import current_brand
-from ..operator_hold import publish_hold
+from ..operator_hold import PublishHeldError, publish_hold
 from .brand_policy import load_brand_policy
 from .ig_media_scan import SCAN_LIMIT, ScanUnprovableError, scan_for_post
 from .plan_title_sync import write_plan_slot
@@ -1431,7 +1431,22 @@ def drain_queue(
             )
             new_attempt_count = (live["attempt_count"] if live is not None else 0) + 1
             outcome = None
-            if isinstance(exc, PermanentDeliveryError) and not _facebook_unknown(live):
+            if isinstance(exc, PublishHeldError):
+                # An operator hold met inside the handler (it appeared after the check above):
+                # nothing was sent. A hold, like the one above: no attempt charged, no failure,
+                # this pass's lease released, the row left where the handler put it.
+                result.attempted -= 1
+                result.held_operator += 1
+                recorded = True
+                if live_status is not None:
+                    transition(
+                        conn, delivery_id, live_status, live_status,
+                        lease_owner=None, lease_expires_at=None,
+                    )  # fmt: skip
+                result.errors.append(f"{platform}#{delivery_id}: {exc}")
+                logger.warning("dispatch: delivery %s held mid-pass: %s", delivery_id, exc)
+                _raise_held_incident(row, now, str(exc), incidents_dir)
+            elif isinstance(exc, PermanentDeliveryError) and not _facebook_unknown(live):
                 recorded = live_status is not None and transition(
                     conn,
                     delivery_id,

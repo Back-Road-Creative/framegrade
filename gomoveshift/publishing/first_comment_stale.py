@@ -298,6 +298,7 @@ def run_corrections(
     incidents_dir: Optional[Path] = None,
     gone: Optional[Callable[[Exception], bool]] = None,
     auth_refused: Callable[[Exception], bool] = is_auth_blocked,
+    held: Optional[Callable[[Optional[str]], Optional[str]]] = None,
 ) -> None:
     """Apply every pending correction through ``client_for(platform)`` (built lazily; has
     ``edit_comment(id, text, object_id=None)`` / ``delete_comment(id, object_id=None)``; ``object_id`` is the
@@ -309,13 +310,22 @@ def run_corrections(
     A delete of the row's intended text is never run. A capped row is counted in
     ``result.correction_capped`` and gets the capped incident every pass.
     ``auth_refused(exc)`` (default ``queue.is_auth_blocked``) is a refused access
-    token: the platform is paused (``queue.pause_for_auth``) and its other rows wait."""
+    token: the platform is paused (``queue.pause_for_auth``) and its other rows wait.
+    A correction edits a comment already live, so the operator's hold holds it: ``held``
+    (default ``operator_hold.hold_lookup()``, always armed) names a hold for the row's drive or
+    everything, and that row waits, counted in ``result.held``."""
+    from ..operator_hold import hold_lookup
+
+    held = held or hold_lookup()
     platforms = tuple(platforms)
     restore_removed(conn, platforms, incidents_dir)
     _resolve_all(conn, platforms, incidents_dir)
     for row in pending_first_comment_corrections(conn, platforms):
         if is_platform_paused(conn, row["platform"]):
             continue  # paused mid-pass by a refused token below
+        if held(row["project_name"]):
+            result.held += 1  # an operator hold: the live comment is left as it is, for now
+            continue
         keep = first_comment_intended_texts(row)
         unposted = False
         for item in first_comment_corrections(row):

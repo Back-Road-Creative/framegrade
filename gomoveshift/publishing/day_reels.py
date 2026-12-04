@@ -265,12 +265,26 @@ def without_bio(caption: str) -> str:
     return "\n\n".join(part for part in (before, after) if part)
 
 
+_TRAILING_TAGS = re.compile(r"(?:(?:^|\s+)#\w+)+\s*$")
+
+
+def _trailing_tags(body: str) -> Tuple[str, str, str]:
+    """``(prose, separator, hashtags)``: ``body`` split before the hashtags it ends with
+    (``separator`` is a blank line when they stood on their own line, else a space)."""
+    match = _TRAILING_TAGS.search(body)
+    if not match:
+        return body, "", ""
+    tags = match.group().strip()
+    sep = "\n\n" if "\n" in match.group()[: match.group().index("#")] else " "
+    return body[: match.start()].rstrip(), sep, tags
+
+
 def reel_caption(caption: str) -> str:
     """The Instagram caption: ``caption`` carrying :data:`BIO_LINE` (appended
-    when missing) within :data:`MAX_CAPTION_CHARS`. Over the limit, the words
-    BEFORE the bio line are cut (at a word, with an ellipsis); the bio line and
-    anything after it (the hashtags) are kept whole. Raises ``ValueError`` when
-    even those do not fit. Facebook and YouTube get :func:`without_bio`."""
+    when missing) within :data:`MAX_CAPTION_CHARS`. Over the limit, only the prose
+    is cut (at a word, with an ellipsis); the hashtags it ends with, the bio line
+    and anything after it are kept whole. Raises ``ValueError`` when even those
+    do not fit. Facebook and YouTube get :func:`without_bio`."""
     text = caption.strip()
     at = text.find(BIO_LINE)
     if at < 0:
@@ -280,13 +294,15 @@ def reel_caption(caption: str) -> str:
     joined = f"{body}\n\n{tail}" if body else tail
     if len(joined) <= MAX_CAPTION_CHARS:
         return joined
-    room = MAX_CAPTION_CHARS - len(tail) - 3  # "\n\n" and the ellipsis
-    if room < 1:
+    prose, sep, tags = _trailing_tags(body)
+    kept = f"{sep}{tags}\n\n{tail}" if tags else f"\n\n{tail}"
+    room = MAX_CAPTION_CHARS - len(kept) - 1  # the ellipsis
+    if room < 1 or not prose:
         raise ValueError(f"the bio line and hashtags alone are over {MAX_CAPTION_CHARS} characters")
-    cut = body[:room]
-    if " " in cut.strip():
+    cut = prose[:room]
+    if len(prose) > room and " " in cut.strip():
         cut = cut.rsplit(" ", 1)[0]
-    return f"{cut.rstrip(' ,;:-')}\u2026\n\n{tail}"
+    return f"{cut.rstrip(' ,;:-')}\u2026{kept}"
 
 
 def youtube_title(caption: str, recording_date: str) -> str:
@@ -783,11 +799,20 @@ _SITE_FONT_SIZE = 0.032
 #: first seconds of every day reel. It can't be turned off (owner, R26).
 TITLE_CARD_SECONDS = 3.0
 MAX_TITLE_CARD_CHARS = 40
-_TRICOLOUR = ("0x169B62", "white", "0xFF883E")  # green, white, orange
-#: Three vertical bands per country; a country not listed gets a card with no flag.
-FLAGS = {"Ireland": _TRICOLOUR}
-_FLAG_BAND_W = 0.08  # each band, as a fraction of the frame width (flag 2:1)
+#: The flag is the country's own emoji flag (its ISO 3166-1 alpha-2 code as two regional
+#: indicator letters, :func:`flag_code`), drawn from a colour emoji font: no country is listed
+#: here, so any trip's country gets its flag. No country, or one with no known code: no flag.
+EMOJI_FONT_ENV = "GMS_EMOJI_FONT"
+#: Where a colour emoji font is looked for when ``$GMS_EMOJI_FONT`` names none (Debian/Ubuntu's
+#: ``fonts-noto-color-emoji``).
+EMOJI_FONT_PATHS = ("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",)
+_EMOJI_FONT_SIZE = 109  # the one bitmap size Noto Color Emoji carries
+#: A user-assigned code no country ever gets: the font draws it as its "unknown flag", so a
+#: code that draws the same picture has no flag in the font.
+_NO_COUNTRY_CODE = "ZZ"
+_FLAG_W = 0.24  # the flag's width, as a fraction of the frame width
 _FLAG_TOP = 0.26  # flag's top edge, as a fraction of the frame height
+_SAFE_FILTER_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 _TITLE_FONT_SIZE = 0.085
 #: The place line (a request's ``"place"``): one line above the site, sharing its
 #: right edge, so it grows leftward and never runs into it.
@@ -859,28 +884,125 @@ def title_card_text(request: "DayReelRequest", link: str) -> str:
 REEL_AUDIO_BITRATE = "192k"
 
 
-def title_card_filter(title: str, country: Optional[str] = None) -> str:
-    """Drawbox/drawtext filters that show the country's flag (:data:`FLAGS`;
-    none for a country not there or no country at all, never another country's)
-    and ``title`` for :data:`TITLE_CARD_SECONDS`, centred in the upper third,
-    clear of both platforms' top bars."""
+class FlagUnavailableError(RuntimeError):
+    """The country has a flag but this host cannot draw it (no colour emoji font, or no text
+    shaping to join the two letters): the reel is held, never sent without its flag."""
+
+
+def flag_code(country: Optional[str]) -> Optional[str]:
+    """The ISO 3166-1 alpha-2 code of ``country`` -- a two-letter code as given, or a name the
+    shared country table knows (``journal_day.regions.country_code``) -- else ``None`` (no flag,
+    never another country's)."""
+    text = (country or "").strip()
+    if not text:
+        return None
+    if re.fullmatch(r"[A-Za-z]{2}", text):
+        return text.upper()
+    from gomoveshift.journal_day.regions import country_code
+
+    code = country_code(text)
+    if not code:
+        logger.warning("day reel flag: no ISO code known for country %r: no flag", text)
+    return code or None
+
+
+def flag_emoji(code: str) -> str:
+    """``code`` (``"IE"``) as its emoji flag: two regional indicator symbols."""
+    if not re.fullmatch(r"[A-Z]{2}", code):
+        raise ValueError(f"not an ISO 3166-1 alpha-2 code: {code!r}")
+    return "".join(chr(0x1F1E6 + ord(letter) - ord("A")) for letter in code)
+
+
+def _emoji_font_path() -> Path:
+    named = os.environ.get(EMOJI_FONT_ENV, "").strip()
+    for candidate in (named,) if named else EMOJI_FONT_PATHS:
+        if candidate and os.path.isfile(candidate):
+            return Path(candidate)
+    where = f"${EMOJI_FONT_ENV}={named}" if named else ", ".join(EMOJI_FONT_PATHS)
+    raise FlagUnavailableError(
+        f"no colour emoji font to draw the flag ({where}); install fonts-noto-color-emoji "
+        f"or set {EMOJI_FONT_ENV}"
+    )
+
+
+def _flag_image(code: str):
+    """The emoji flag for ``code`` as an RGBA image cropped to the flag."""
+    from PIL import Image, ImageDraw, ImageFont, features
+
+    if not features.check("raqm"):
+        raise FlagUnavailableError("Pillow has no text shaping (raqm) to draw an emoji flag")
+    try:
+        font = ImageFont.truetype(
+            str(_emoji_font_path()), _EMOJI_FONT_SIZE, layout_engine=ImageFont.Layout.RAQM
+        )
+    except OSError as exc:
+        raise FlagUnavailableError(f"the colour emoji font could not be read: {exc}") from None
+    text = flag_emoji(code)
+    left, top, right, bottom = font.getbbox(text)
+    if right - left <= 0 or bottom - top <= 0 or right - left > 1.5 * (bottom - top):
+        raise FlagUnavailableError(f"the emoji font did not join {code} into one flag")
+    image = Image.new("RGBA", (right - left, bottom - top), (0, 0, 0, 0))
+    ImageDraw.Draw(image).text((-left, -top), text, font=font, embedded_color=True)
+    box = image.getbbox()
+    if box is None:
+        raise FlagUnavailableError(f"the emoji font drew nothing for {code}")
+    return image.crop(box)
+
+
+def check_flag(country: Optional[str]) -> Optional[str]:
+    """The flag code ``country`` gets, or ``None`` for no flag (no country, no known code, or a
+    code the font has no flag for). Raises :class:`FlagUnavailableError` when the country has a
+    flag this host cannot draw."""
+    code = flag_code(country)
+    if code is None:
+        return None
+    if _flag_image(code).tobytes() == _flag_image(_NO_COUNTRY_CODE).tobytes():
+        logger.warning(
+            "day reel flag: %s (%r) has no flag in the emoji font: no flag", code, country
+        )
+        return None
+    return code
+
+
+def draw_flag(country: Optional[str], directory: Path) -> Optional[Path]:
+    """``country``'s flag as ``<directory>/flag-<CODE>.png`` for the title card, or ``None`` when
+    it gets none (:func:`check_flag`)."""
+    code = check_flag(country)
+    if code is None:
+        return None
+    path = Path(directory) / f"flag-{code}.png"
+    _flag_image(code).save(path)
+    return path
+
+
+def title_card_filter(
+    title: str, flag: Optional[Path] = None, frame: Tuple[int, int] = (1080, 1920)
+) -> str:
+    """The filters that show ``flag`` (a :func:`draw_flag` image; none when ``None``) and
+    ``title`` for :data:`TITLE_CARD_SECONDS`, centred in the upper third, clear of both
+    platforms' top bars. With a flag the chain starts from the video's ``[in]`` pad."""
     on = f"enable='lt(t,{TITLE_CARD_SECONDS:g})'"
-    left = f"(iw-iw*{3 * _FLAG_BAND_W:g})/2"
-    bands = FLAGS.get(country.strip(), ()) if country else ()
-    parts = [
-        f"drawbox=x='{left}+iw*{i * _FLAG_BAND_W:g}':y='ih*{_FLAG_TOP:g}'"
-        f":w='iw*{_FLAG_BAND_W:g}':h='iw*{2 * _FLAG_BAND_W:g}':color={colour}:t=fill:{on}"
-        for i, colour in enumerate(bands)
-    ]
+    parts = []
+    title_y = f"h*{_FLAG_TOP:g}"  # no flag: the title takes its place
+    if flag is not None:
+        if not _SAFE_FILTER_PATH.fullmatch(str(flag)):
+            raise ValueError(f"flag image path {flag} is not safe in a filter")
+        from PIL import Image
+
+        with Image.open(flag) as image:
+            aspect = image.height / image.width
+        flag_w = max(2, round(frame[0] * _FLAG_W / 2) * 2)
+        flag_h = max(2, round(flag_w * aspect))
+        parts.append(
+            f"movie='{flag}',scale={flag_w}:{flag_h}[gmsflag];"
+            f"[in][gmsflag]overlay=x='(W-w)/2':y='H*{_FLAG_TOP:g}':{on}"
+        )
+        title_y = f"h*{_FLAG_TOP:g}+{flag_h}+h*0.025"
     parts.append(
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(title)}'"
         f":fontsize='min(w,h)*{_TITLE_FONT_SIZE}':fontcolor=white"
         ":borderw=4:bordercolor=black@0.7:shadowcolor=black@0.5:shadowx=3:shadowy=3"
-        + (
-            f":x='(w-text_w)/2':y='h*{_FLAG_TOP:g}+w*{2 * _FLAG_BAND_W:g}+h*0.025':{on}"
-            if bands
-            else f":x='(w-text_w)/2':y='h*{_FLAG_TOP:g}':{on}"  # no flag: the title takes its place
-        )
+        f":x='(w-text_w)/2':y='{title_y}':{on}"
     )
     return ",".join(parts)
 
@@ -1169,7 +1291,7 @@ def quote_filter(
 def site_text_filter(
     title: str = "",
     place: str = "",
-    country: Optional[str] = None,
+    flag: Optional[Path] = None,
     quote: str = "",
     quote_opacity: float = _QUOTE_SCRIM_FLOOR,
     frame: Tuple[int, int] = (1080, 1920),
@@ -1177,7 +1299,8 @@ def site_text_filter(
 ) -> str:
     """The drawtext filter that burns :data:`SITE_TEXT` for the whole reel:
     semi-transparent white with a dark edge, so it reads on sky and on grass.
-    With a ``title``, the opening title card (:func:`title_card_filter`) first;
+    With a ``title``, the opening title card (:func:`title_card_filter`, with
+    ``flag`` over it when given) first;
     with a ``quote``, its lines (:func:`quote_filter`) after the card; with a
     ``place``, its line (:func:`place_filter`) before the site."""
     site = (
@@ -1186,7 +1309,7 @@ def site_text_filter(
         ":borderw=2:bordercolor=black@0.6:shadowcolor=black@0.5:shadowx=2:shadowy=2"
         f":x='w-text_w-w*{_SITE_RIGHT_MARGIN}':y='h-text_h-h*{_SITE_BOTTOM_MARGIN:.4f}'"
     )
-    parts = [title_card_filter(title, country)] if title else []
+    parts = [title_card_filter(title, flag, frame)] if title else []
     if quote:
         after = TITLE_CARD_SECONDS if title else 0
         parts.append(quote_filter(quote, after, frame[0], frame[1], quote_opacity, quote_top))
@@ -1208,13 +1331,29 @@ def burn_site_text(
     ``title``) burned in and all metadata stripped again. The sound is copied,
     or re-encoded through ``audio_filter`` (``reel_audio.fix_filter``) when one
     is given. Raises ``RuntimeError`` when ffmpeg fails, with nothing left at
-    ``output``."""
+    ``output``. ``country``'s flag (:func:`draw_flag`) goes over the title; one it
+    has that this host cannot draw raises :class:`FlagUnavailableError`."""
+    with tempfile.TemporaryDirectory(prefix="day-reel-flag-") as flags:
+        flag = draw_flag(country, Path(flags)) if title else None
+        return _burn_site_text(source, output, title, audio_filter, place, flag, quote)
+
+
+def _burn_site_text(
+    source: Path,
+    output: Path,
+    title: str,
+    audio_filter: Optional[str],
+    place: str,
+    flag: Optional[Path],
+    quote: str,
+) -> Path:
     frame, opacity, top = (1080, 1920), _QUOTE_SCRIM_FLOOR, None
+    if quote or flag is not None:
+        frame = _frame_size(source)  # the flag is sized, and the quote placed, on the real frame
     if quote:
         # All checked against the real footage before anything is encoded: the
         # quote goes where the scene has the least detail (never over the
         # subject), then the scrim is the weakest that makes it readable there.
-        frame = _frame_size(source)
         start, end = quote_window(TITLE_CARD_SECONDS if title else 0)
         lines = len(quote_lines(quote))
         try:
@@ -1226,7 +1365,7 @@ def burn_site_text(
             raise RuntimeError(f"site text burn refused: {exc}") from None
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(source)]
     vf = site_text_filter(
-        title, place, country, quote, quote_opacity=opacity, frame=frame, quote_top=top
+        title, place, flag, quote, quote_opacity=opacity, frame=frame, quote_top=top
     )
     cmd += ["-vf", vf, "-map", "0:v:0", "-map", "0:a?"]
     if audio_filter:
@@ -1771,6 +1910,10 @@ def _process_one(
     output = work / RENDER_NAME
     mask = work / "privacy-mask.mkv"
     try:
+        try:
+            check_flag(country)  # before the download: a flag this host can't draw holds the reel
+        except FlagUnavailableError as exc:
+            return Outcome(request.name, "held", f"title card flag for {country}: {exc}")
         try:
             source = drive.download(request.video_file_id, incoming)
         except DriveReadError as exc:
