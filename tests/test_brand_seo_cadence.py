@@ -98,3 +98,32 @@ def test_the_seed_books_far_enough_ahead_to_render_the_backlog_through():
     (``launch.render_horizon_h``), so the seed's lead window is what lets it run ahead:
     70 days reaches mid-January from mid-November."""
     assert load_cadence(SEED).lead_hours == 1680
+
+
+# --- the brand's time zone is configured, never guessed -----------------------
+
+
+def _waypost_cadence_from(monkeypatch, tmp_path, text):
+    from gomoveshift.pipeline import seo_slots
+
+    path = tmp_path / "brand.yaml"
+    path.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(seo_slots, "_brand_yaml", lambda: path)
+    config = Config()
+    config.seo.storage_path = str(tmp_path / "seo")
+    return seo_slots.waypost_cadence(config)
+
+
+def test_the_cadence_uses_the_brands_own_time_zone(monkeypatch, tmp_path):
+    text = _BRAND_YAML.replace("timezone: America/New_York", "timezone: Europe/Dublin")
+    cadence = _waypost_cadence_from(monkeypatch, tmp_path, text)
+    assert str(cadence.tz) == "Europe/Dublin"
+
+
+def test_a_brand_with_no_time_zone_is_refused_not_given_new_york(monkeypatch, tmp_path):
+    """Waypost's own default is a fixed America/New_York; framegrade never takes that guess."""
+    from gomoveshift.pipeline.seo_slots import CadenceSourceUnreadableError
+
+    text = _BRAND_YAML.replace("    timezone: America/New_York\n", "")
+    with pytest.raises(CadenceSourceUnreadableError, match="timezone"):
+        _waypost_cadence_from(monkeypatch, tmp_path, text)

@@ -17,6 +17,7 @@ import sqlite3
 from pathlib import Path
 from typing import Callable, Mapping, Optional
 
+from ..operator_hold import hold_lookup
 from .facebook_adapter import FacebookPermanentError
 from .first_comment import (
     CommentPermissionError,
@@ -84,6 +85,12 @@ def drain_meta_first_comments(
     result = FirstCommentResult()
     adapters: dict = {}
     warned: set = set()
+    held = hold_lookup()  # a first comment changes a post already live: the operator's hold
+    everything = held()
+    if everything:
+        result.hold = everything
+        result.errors.append(f"first comments held: {everything}")
+        return result
 
     def adapter_for(platform: str):
         if platform not in adapters:
@@ -98,6 +105,7 @@ def drain_meta_first_comments(
             refused=lambda exc: isinstance(exc, _REFUSED_FOR_THE_POST),
             result=result,
             incidents_dir=incidents_dir,
+            held=held,
         )
     except Exception as exc:  # noqa: BLE001 -- a correction pass failing never stops the posting
         detail = str(exc).strip() or exc.__class__.__name__
@@ -109,6 +117,9 @@ def drain_meta_first_comments(
         platform = row["platform"]
         if is_platform_paused(conn, platform):
             continue  # paused mid-pass (a refused token below): leave its rows due
+        if held(row["project_name"]):
+            result.held += 1  # its drive is held: not posted, not counted
+            continue
         # A relink may have rewritten the text after selection: post what the row says NOW.
         fresh = first_comment_still_current(conn, row["id"])
         if fresh is None:

@@ -73,6 +73,11 @@ class FacebookRetryableError(FacebookPublishError):
     queue_state = "retry_wait"
 
 
+class FacebookRateLimitedError(FacebookRetryableError):
+    """Meta's rate limit (codes 4, 17, 32, 613): the app or Page must wait; the
+    post is fine. The handler turns it into a throttle that charges no attempt."""
+
+
 class FacebookFinishUnknownError(FacebookRetryableError):
     """The retained upload may have published; retry only its status read."""
 
@@ -103,7 +108,9 @@ def _raise_for_graph_error(status_code: int, body: dict) -> None:
     tag = graph_error_tag(status_code, error)
     if code in _AUTH_ERROR_CODES or subcode in _AUTH_ERROR_SUBCODES:
         raise FacebookAuthBlockedError(f"{tag} Meta access token expired or revoked; reauthorize")
-    if code in _RATE_LIMIT_CODES or status_code >= 500:
+    if code in _RATE_LIMIT_CODES:
+        raise FacebookRateLimitedError(f"{tag} Meta rate limit: {message}")
+    if status_code >= 500:
         raise FacebookRetryableError(f"{tag} transient Graph API error: {message}")
     raise FacebookPermanentError(
         f"{tag} Graph API rejected the request: {message} — "
@@ -232,6 +239,22 @@ class FacebookReelsAdapter:
     def own_id(self) -> str:
         """Our own account id: what a comment's author must be for it to be ours."""
         return self._page_id
+
+    def list_recent_videos(self, limit: int = 50) -> list:
+        """Read-only: the Page's latest reels and videos (each edge newest first), for
+        the day-reel already-live check. Publishes nothing."""
+        found = []
+        for edge in ("video_reels", "videos"):
+            body = self._get(
+                f"{self._base}/{self._page_id}/{edge}",
+                params={
+                    "fields": "id,description,permalink_url,created_time",
+                    "limit": limit,
+                    "access_token": self._access_token,
+                },
+            )
+            found.extend(body.get("data") or [])
+        return found
 
     def delete_comment(self, comment_id: str, object_id: str | None = None) -> None:
         """Delete the Page's own comment (``DELETE /{comment-id}``)."""

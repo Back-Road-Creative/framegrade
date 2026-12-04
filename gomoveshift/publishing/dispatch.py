@@ -22,9 +22,11 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..console.settings import current_brand
+from ..operator_hold import PublishHeldError, publish_hold
+from . import day_reel_gate
 from .brand_policy import load_brand_policy
 from .ig_media_scan import SCAN_LIMIT, ScanUnprovableError, scan_for_post
 from .plan_title_sync import write_plan_slot
@@ -265,6 +267,22 @@ class ThrottledDeliveryError(Exception):
     for a state only a person can change."""
 
 
+#: How long a Meta rate limit (codes 4, 17, 32, 613, or Instagram's publishing
+#: limit) holds the row: Meta's own windows are minutes to an hour.
+META_RATE_LIMIT_BACKOFF_SECONDS = 15 * 60
+
+
+class MetaRateLimitedError(ThrottledDeliveryError):
+    """Meta refused for its rate limit. A throttle (no attempt charged, never failed
+    on ``max_attempts``) on ``META_RATE_LIMIT_BACKOFF_SECONDS``, and Facebook and
+    Instagram both stop for the rest of the pass: the limit is the app's, so asking
+    again on the other platform only extends it. The refusal's HTTP status and Meta
+    code stay in ``error_detail`` (``meta_auth.graph_error_tag``)."""
+
+    backoff_seconds = META_RATE_LIMIT_BACKOFF_SECONDS
+    throttles = ("facebook", "instagram")
+
+
 class ReconcilePendingError(Exception):
     """Raise when the platform holds this delivery's upload and has not decided
     it yet (an Instagram container still processing). Polled again on the
@@ -319,6 +337,10 @@ class DrainResult:
     #: country (``place_label_gate``). Same contract as the privacy hold; each
     #: raises one ``delivery_place_label_hold`` incident.
     held_place_label: int = 0
+    #: Due deliveries left untouched under an operator hold (``publish_hold``: the global
+    #: ``publish-hold`` file, or ``no-auto-resume`` on the row's drive). Same contract as the
+    #: privacy hold: no lease, no transition, no attempt charged.
+    held_operator: int = 0
     #: YouTube Shorts moved to the next free slot because another Short already
     #: held that clock hour (this pass or the queue).
     moved_same_hour: int = 0
@@ -344,6 +366,17 @@ class DrainResult:
     #: past ``UNCOUNTED_RETRY_BOUND``, whether the pass tried them or their worker
     #: died holding them. Not in ``retried``; each has an incident.
     needs_operator: int = 0
+    #: Due day-reel rows left untouched by ``day_reel_gate`` (not on all three, not
+    #: approved, day not public, or already-live unproven). Same contract as the
+    #: privacy hold: no lease, no transition, no attempt charged; each is noted for
+    #: the owner's phone (``day_reel_gate.note_hold``).
+    held_day_reel: int = 0
+    #: Day-reel rows closed as published because the reel was already live on that
+    #: platform (posted another way): nothing was uploaded.
+    already_live: int = 0
+    #: Day-reel rows approved after their slot, moved to the next free brand slot
+    #: (``day_reel_gate.reslot_late``) instead of posted at once.
+    reslotted_day_reel: int = 0
     errors: List[str] = field(default_factory=list)
 
     @property
@@ -1177,6 +1210,19 @@ def _defer_same_hour(conn, row: Dict[str, Any], now: str, released_hours: set) -
     return True
 
 
+def _hold_day_reel(conn, result, row, now, reason, incidents_dir) -> None:
+    """A day-reel hold: counted, journaled, noted for the owner's phone, and past its
+    slot an incident. No lease, no transition, no attempt charged."""
+    result.held_day_reel += 1
+    result.errors.append(f"{row['platform']}#{row['id']}: held: {reason}")
+    logger.warning("dispatch: delivery %s held: %s", row["id"], reason)
+    try:
+        day_reel_gate.note_hold(conn, row["project_name"], reason, now)
+    except Exception:  # noqa: BLE001 -- the hold stands even if its note cannot be written
+        logger.exception("dispatch: could not note the day-reel hold for %s", row["id"])
+    _raise_held_incident(row, now, reason, incidents_dir)
+
+
 def drain_queue(
     conn,
     handlers: Mapping[str, Callable[[Dict[str, Any]], None]],
@@ -1192,6 +1238,10 @@ def drain_queue(
     facebook_photo_reconciler: Optional[Callable[[Dict[str, Any]], None]] = None,
     incidents_dir: Optional[Path] = None,
     place_label_problem: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
+    hold_roots: Sequence[Path] = (),
+    reel_live_lookup: Optional[Callable[[str, Dict[str, Any], Any], Optional[str]]] = None,
+    reel_day_public: Optional[Callable[[str], bool]] = None,
+    reel_slot_for: Optional[day_reel_gate.SlotFinder] = None,
 ) -> DrainResult:
     """One drain pass. Never raises on an empty queue, an unavailable lease,
     or a single handler's exception — all recorded on ``DrainResult`` so one
@@ -1234,6 +1284,21 @@ def drain_queue(
     persisted Page-photo kinds. It runs without current-draft validation or
     privacy loaders. If absent, those rows stay held instead of falling into
     legacy handlers. It must never start an upload or invoke fresh authority.
+
+    The operator's hold (``operator_hold.publish_hold``) is always armed, never injected: the
+    global ``publish-hold`` file holds every row, and a ``no-auto-resume`` marker on a row's
+    drive (searched under ``hold_roots`` -- the config's ``intermediate_folder`` -- and the
+    default roots) holds that drive's rows. Held like the privacy hold: no lease, no transition.
+
+    A day reel (``day_reel_gate``) is always gated too, never injected: it goes out only once
+    it is queued on Facebook, Instagram and YouTube, the owner approved this render, and its
+    journal day is public (``reel_day_public(link)``); right before the upload it is looked
+    for on that platform (``reel_live_lookup(platform, row, record)`` returns a live post's
+    link or None) and closed as published when already live. Either callable left ``None``
+    holds every day-reel row: a reel is never posted with an unproven check. A reel approved
+    after its slot never posts at once: ``reel_slot_for`` (``day_reel_schedule.late_slot_finder``)
+    moves all three rows to the next free brand slot after the photo post's gap; left ``None``,
+    such a reel holds.
     """
     now = now or datetime.now(timezone.utc).isoformat()
     owner = owner or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
@@ -1272,6 +1337,7 @@ def drain_queue(
         result.errors.extend(f"youtube#{i}: held: near-identical text" for i in held)
     released_hours: set = set()
     sent_platforms: set = set()
+    operator_holds: Dict[str, Optional[str]] = {}  # one look per drive per pass
     unreadable: List[Dict[str, Any]] = []
     due = _select_due(conn, now, unreadable=unreadable)
     for row in unreadable:
@@ -1308,6 +1374,53 @@ def drain_queue(
             )
             logger.warning("dispatch: no handler registered for platform %r", platform)
             continue
+
+        # The operator's hold first: it outranks every other reason to hold a row.
+        if not photo_read:
+            project = row["project_name"]
+            if project not in operator_holds:
+                operator_holds[project] = publish_hold(project, extra_roots=hold_roots)
+            if operator_holds[project]:
+                result.held_operator += 1
+                reason = operator_holds[project]
+                result.errors.append(f"{platform}#{delivery_id}: {reason}")
+                logger.warning("dispatch: delivery %s held: %s", delivery_id, reason)
+                _raise_held_incident(row, now, reason, incidents_dir)
+                continue
+
+        reel = not photo_read and day_reel_gate.is_day_reel(row)
+        if reel:
+            try:
+                reel_hold = day_reel_gate.hold_reason(conn, row, day_public=reel_day_public)
+            except Exception as exc:  # noqa: BLE001 -- fail closed: unreadable is not approved
+                reel_hold = f"day reel check failed: {_detail(exc)}"
+            if reel_hold is not None:
+                _hold_day_reel(conn, result, row, now, reel_hold, incidents_dir)
+                continue
+            project = row["project_name"]
+            try:
+                moved = day_reel_gate.reslot_late(
+                    conn, project, now=now, slot_for=reel_slot_for or day_reel_gate.no_slot_finder
+                )
+            except Exception as exc:  # noqa: BLE001 -- fail closed: no slot is no post
+                _hold_day_reel(
+                    conn, result, row, now,
+                    f"day reel {project} was approved after its slot, and its new slot "
+                    f"can't be set: {_detail(exc)}",
+                    incidents_dir,
+                )  # fmt: skip
+                continue
+            if moved is not None:  # reslot_late noted it for the day page and the phone
+                reason = f"day reel {project} approved after its slot: moved to {moved[1]}"
+                result.reslotted_day_reel += 1
+                result.errors.append(f"{platform}#{delivery_id}: {reason}")
+                logger.warning("dispatch: %s", reason)
+                continue
+            current = conn.execute(
+                "SELECT scheduled_at FROM deliveries WHERE id=?", (delivery_id,)
+            ).fetchone()
+            if current is None or current[0] != row["scheduled_at"]:
+                continue  # moved earlier in this pass with the rest of its reel
 
         if not photo_read and held_scopes and (platform, row["project_name"]) in held_scopes:
             result.held_validate += 1
@@ -1376,6 +1489,36 @@ def drain_queue(
                 continue
             sent_platforms.add(platform)
 
+        if reel:
+            # Last look before the upload, each platform on its own: a reel already live
+            # there (posted by hand, or by another route) is closed, never posted twice.
+            try:
+                live = day_reel_gate.live_elsewhere(conn, row, live_lookup=reel_live_lookup)
+            except day_reel_gate.LiveCheckError as exc:
+                reason = (
+                    f"day reel {row['project_name']}: could not prove it is not already live "
+                    f"on {platform}: {exc}"
+                )
+                if is_auth_blocked(exc.__cause__):
+                    # A refused token is dead for every row: pause the platform too.
+                    detail = pause_for_auth(conn, platform, exc.__cause__)
+                    reason += f"; {platform} paused, access token refused: {detail}"
+                _hold_day_reel(conn, result, row, now, reason, incidents_dir)
+                continue
+            if live is not None:
+                url, source = live
+                if day_reel_gate.close_already_live(conn, row, url, source):
+                    result.already_live += 1
+                    result.errors.append(
+                        f"{platform}#{delivery_id}: already live ({source}) at {url}; not posted"
+                    )
+                    logger.warning(
+                        "dispatch: day reel %s already live on %s (%s): %s; not posted",
+                        row["project_name"], platform, source, url,
+                    )  # fmt: skip
+                continue
+            day_reel_gate.clear_hold(conn, row["project_name"])
+
         if not acquire_lease(conn, delivery_id, owner, expires_at, now=now):
             result.skipped_leased += 1  # another worker holds a live lease
             continue
@@ -1406,7 +1549,22 @@ def drain_queue(
             )
             new_attempt_count = (live["attempt_count"] if live is not None else 0) + 1
             outcome = None
-            if isinstance(exc, PermanentDeliveryError) and not _facebook_unknown(live):
+            if isinstance(exc, PublishHeldError):
+                # An operator hold met inside the handler (it appeared after the check above):
+                # nothing was sent. A hold, like the one above: no attempt charged, no failure,
+                # this pass's lease released, the row left where the handler put it.
+                result.attempted -= 1
+                result.held_operator += 1
+                recorded = True
+                if live_status is not None:
+                    transition(
+                        conn, delivery_id, live_status, live_status,
+                        lease_owner=None, lease_expires_at=None,
+                    )  # fmt: skip
+                result.errors.append(f"{platform}#{delivery_id}: {exc}")
+                logger.warning("dispatch: delivery %s held mid-pass: %s", delivery_id, exc)
+                _raise_held_incident(row, now, str(exc), incidents_dir)
+            elif isinstance(exc, PermanentDeliveryError) and not _facebook_unknown(live):
                 recorded = live_status is not None and transition(
                     conn,
                     delivery_id,
@@ -1428,7 +1586,11 @@ def drain_queue(
                     live_status,
                     now,
                     next_attempt_at=(
-                        datetime.fromisoformat(now) + timedelta(seconds=_THROTTLE_BACKOFF_SECONDS)
+                        datetime.fromisoformat(now)
+                        + timedelta(
+                            seconds=getattr(exc, "backoff_seconds", None)
+                            or _THROTTLE_BACKOFF_SECONDS
+                        )
                     ).isoformat(),
                     next_attempt_reason=PLATFORM_THROTTLE,
                     attempt_count=new_attempt_count,
@@ -1440,6 +1602,10 @@ def drain_queue(
                     result.retried += 1
                     result.throttled += 1
                     result.errors.append(f"{platform}#{delivery_id}: throttled: {exc}")
+                for shared in getattr(exc, "throttles", ()):
+                    # A Meta rate limit is the app's, not the post's: Facebook and
+                    # Instagram both stop for the rest of this pass.
+                    sent_platforms.add(shared)
             elif isinstance(exc, (TransientMediaError, ReconcilePendingError)) or _facebook_unknown(
                 live
             ):

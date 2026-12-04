@@ -359,6 +359,8 @@ def _upload_superlong_parts_to_youtube(
                         project_name=project_base, title=title,
                     ),
                 )[1],
+                project=project_base,
+                stages_dirs=[Path(getattr(state, "stages_base", None) or Path(output_base) / "_stages")],
             )  # fmt: skip
             sidecar_uploads[part_key] = record_out
         youtube_sidecar.save_superlong_sidecar(output_base, sidecar_uploads, state=state)
@@ -781,11 +783,14 @@ def _lf_publish_times(drive_schedule) -> list:
     ]
 
 
-def _verify_lf_schedule(yt, record, *, now, resolve=None):
+def _verify_lf_schedule(yt, record, *, now, resolve=None, project=None, stages_dirs=()):
     """The upload's read-back: ``record`` (with ``video_id`` and ``publish_at``) is private
-    and scheduled for its slot on YouTube, or ``LfScheduleUnverifiedError`` is raised. See
-    ``lf_schedule_guard``."""
-    return lf_schedule_guard.verify_record(yt, record, now=now, resolve=resolve)
+    and scheduled for its slot on YouTube, or ``LfScheduleUnverifiedError`` is raised
+    (``LfScheduleHeldError`` when an operator hold on everything or on ``project`` stops the
+    ``publishAt`` write). See ``lf_schedule_guard``."""
+    return lf_schedule_guard.verify_record(
+        yt, record, now=now, resolve=resolve, project=project, stages_dirs=stages_dirs
+    )
 
 
 def _lf_slot_resolver(reschedule, i):
@@ -811,7 +816,7 @@ def _replace_advance(yt, *, lf, old, plan_dir, state, config, save_state, projec
         book=lambda rec: _book_lf_upload_in_ledger(
             record=rec, state=state, config=config, project_base=project_base, lf_index=lf
         ),
-        metadata=metadata, config=config,
+        metadata=metadata, config=config, project=project_base,
     )  # fmt: skip
 
 
@@ -940,6 +945,14 @@ def _upload_lfs_to_youtube(
         else:
             logger.info("  D-upload-lfs: SKIPPED")
         return None, youtube_uploads
+
+    # The operator's hold on this drive (``no-auto-resume`` beside its recipe) or on everything
+    # refuses the whole upload before the first insert: an upload that landed with no receipt
+    # (Galley Head, 2026-12-03) would otherwise go up twice.
+    from ...operator_hold import refuse_if_held
+
+    own_stages = getattr(state, "stages_base", None) or (Path(output_base) / "_stages")
+    refuse_if_held(project_base, stages_dirs=[Path(own_stages)])
 
     # Every publish_at comes from the schedule Phase D built over seo_manager's slot
     # decisions. No lf_slots means Phase D did not run (or was skipped): stop rather
@@ -1139,8 +1152,9 @@ def _upload_lfs_to_youtube(
             orphan = youtube_uploads.get(lf.index)
             if orphan and orphan.get("video_id"):
                 _verify_lf_schedule(
-                    yt, orphan, now=(clock or _utc_now)(), resolve=_lf_slot_resolver(reschedule, i)
-                )
+                    yt, orphan, now=(clock or _utc_now)(), resolve=_lf_slot_resolver(reschedule, i),
+                    project=project_base, stages_dirs=[Path(own_stages)],
+                )  # fmt: skip
                 save_state(state)
                 _book_lf_upload_in_ledger(
                     record=orphan,
@@ -1158,8 +1172,9 @@ def _upload_lfs_to_youtube(
         # slot if the upload overran it). LfScheduleUnverifiedError stops the run
         # before the booking; the record stays on state so a resume re-checks.
         _verify_lf_schedule(
-            yt, record, now=(clock or _utc_now)(), resolve=_lf_slot_resolver(reschedule, i)
-        )
+            yt, record, now=(clock or _utc_now)(), resolve=_lf_slot_resolver(reschedule, i),
+            project=project_base, stages_dirs=[Path(own_stages)],
+        )  # fmt: skip
         save_state(state)
         # Transactional booking: ledger entry only AFTER the upload is
         # confirmed (record in hand). Best-effort + video_id-deduped inside.

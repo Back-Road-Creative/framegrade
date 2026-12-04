@@ -201,6 +201,9 @@ def _report(build, site, args, out, result, ledger=None) -> int:
 
     caps = json.loads((out / "captions.json").read_text(encoding="utf-8"))
     client = site.JournalClient(args.origin, secret)
+    # A draft by default: the day's one Approve on the phone makes it public, then the
+    # photo post goes out. ``--public`` opts out; a site without drafts saves it public.
+    want_draft = not getattr(args, "public", False)
     try:
         done = site.publish(
             client,
@@ -210,31 +213,62 @@ def _report(build, site, args, out, result, ledger=None) -> int:
             replace=args.replace,
             alts=caps.get("alts") or {},
             place=caps.get("place") or {},
+            draft=want_draft,
         )
     except site.JournalError as exc:
         print(f"ERROR: {exc}")
         return 3
-    print(
-        f"website: day {args.day} saved ({done['photos']} photos): {build.journal_url(args.trip, args.day)}"
-    )
+    url = build.journal_url(args.trip, args.day)
+    if done.get("draft"):
+        print(
+            f"website: day {args.day} saved as draft, not public yet: it goes public on the "
+            f"day's Approve ({done['photos']} photos): {url}"
+        )
+    else:
+        print(f"website: day {args.day} saved ({done['photos']} photos): {url}")
+    if want_draft and not done.get("draft"):
+        if done.get("was_public"):
+            print(
+                f"note: day {args.day} was already public, so the site kept it public "
+                "(an edit never takes a public day back off)"
+            )
+        elif not done.get("site_has_drafts"):
+            print(
+                f"WARNING: day {args.day} is PUBLIC now, not a draft: the site does not "
+                "support draft days yet (its save answer has no draft field), so it showed the "
+                "day at once; the day's Approve no longer gates the website"
+            )
+        else:
+            print(
+                f"WARNING: day {args.day} is PUBLIC now, not a draft: the site's read-back "
+                "shows no draft flag on it, so the day's Approve no longer gates the website"
+            )
     if ledger is not None:
         n = build.record_used(ledger, args.trip, args.day, result.picked)
         print(
             f"used-photo ledger: {n} photo(s) recorded as {build.journal_use(args.trip, args.day)}"
         )
-    print(
-        "photo post: the media bridge drafts it for Facebook and Instagram from the "
-        "saved day; approve both on the phone"
-    )
+    if done.get("draft"):
+        print(
+            "photo post: waits for the day's Approve on the phone; that one Approve makes the "
+            "website day public, then the media bridge posts the photos to Facebook and Instagram"
+        )
+    else:
+        print(
+            "photo post: the media bridge drafts it for Facebook and Instagram from the "
+            "saved day; approve both on the phone"
+        )
     if args.reel_video:
-        return _hand_over_reel(build, args, out)
+        return _hand_over_reel(build, args, out, day_public=not done.get("draft"))
     return 0
 
 
-def _hand_over_reel(build, args, out) -> int:
+def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
     """Leave the day's reel in the local inbox: the next ``day-reels --apply``
     blurs it, adds the site and title card, and queues it for Facebook,
-    Instagram and YouTube with the day link as the first comment."""
+    Instagram and YouTube with the day link as the first comment. day-reels holds
+    a reel whose day is not public on the site yet (a draft waiting for its
+    Approve), so the link never goes out before the page it points at."""
     import json
 
     from ...publishing import day_reels
@@ -263,7 +297,7 @@ def _hand_over_reel(build, args, out) -> int:
             local_inbox_dir(),
             Path(args.reel_video),
             reel_id=f"{args.trip}-day{args.day}",
-            caption=caps["instagram"]["caption"][: day_reels.MAX_CAPTION_CHARS],
+            caption=day_reels.reel_caption(caps["instagram"]["caption"]),
             recording_date=when,
             journal_url=build.journal_url(args.trip, args.day),
             title_card=args.reel_title,
@@ -277,7 +311,17 @@ def _hand_over_reel(build, args, out) -> int:
     finally:
         if ledger is not None:
             ledger.close()
-    print(f"reel: handed to day-reels ({request.name}); it goes to Facebook, Instagram and YouTube")
+    if day_public:
+        print(
+            f"reel: handed to day-reels ({request.name}); it goes to Facebook, Instagram and "
+            "YouTube"
+        )
+    else:
+        print(
+            f"reel: handed to day-reels ({request.name}); it holds until day {args.day} is "
+            "public on the site (the day's Approve), then goes to Facebook, Instagram and "
+            "YouTube with the day link"
+        )
     return 0
 
 

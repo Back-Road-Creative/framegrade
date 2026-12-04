@@ -132,8 +132,9 @@ def test_building_the_model_writes_nothing(monkeypatch, config, tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_times_render_in_new_york_across_the_dst_boundaries():
-    eastern = schedule_model.eastern
+def test_times_render_in_the_brand_zone_across_the_dst_boundaries():
+    """The shipped brand.yaml configures America/New_York; the zone itself comes from there."""
+    eastern = schedule_model.brand_local
     assert eastern("2026-03-08T06:59:00+00:00") == "2026-03-08 01:59 EST"
     assert eastern("2026-03-08T07:01:00+00:00") == "2026-03-08 03:01 EDT"
     assert eastern("2026-11-01T05:30:00+00:00") == "2026-11-01 01:30 EDT"

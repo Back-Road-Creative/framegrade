@@ -12,7 +12,10 @@ booking:
 * YouTube shows another time, or none -> the slot is set with ``update_privacy``
   and read back again;
 * the video is gone, rejected, failed, or already public -> ``LfScheduleUnverifiedError``
-  and the slot is not booked.
+  and the slot is not booked;
+* the slot needs setting but an operator hold is on (``operator_hold.publish_hold``: the global
+  ``publish-hold``, or the drive's own ``no-auto-resume`` when ``project`` is given) ->
+  ``LfScheduleHeldError``: ``publishAt`` is left as it is and the video reported held.
 
 The same check is the hourly backstop's per-video test (``health.lf_schedule``),
 so the upload and the backstop cannot disagree on what "scheduled" means.
@@ -22,7 +25,10 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Callable, Optional
+from pathlib import Path
+from typing import Callable, Optional, Sequence
+
+from ...operator_hold import PublishHeldError, publish_hold
 
 logger = logging.getLogger("gomoveshift.pipeline.drive_phases.phase_d")
 
@@ -42,6 +48,21 @@ class LfScheduleUnverifiedError(RuntimeError):
             f"LF_SCHEDULE_UNVERIFIED video_id={video_id}: {why}. The upload does not count as "
             "done and its slot is not booked; the hourly health check reports it until fixed."
         )
+
+
+class LfScheduleHeldError(LfScheduleUnverifiedError, PublishHeldError):
+    """An operator hold stopped the ``publishAt`` write: nothing changed on YouTube. Not a
+    failure of the video; the slot is set once the hold is removed."""
+
+    def __init__(self, video_id: str, why: str, hold: str):
+        self.hold = hold
+        RuntimeError.__init__(
+            self,
+            f"LF_SCHEDULE_HELD video_id={video_id}: {why}; not set because of the {hold}. "
+            "publishAt is left as it is until the hold is removed.",
+        )
+        self.video_id = video_id
+        self.why = why
 
 
 def _aware(when: datetime) -> datetime:
@@ -101,12 +122,16 @@ def enforce_scheduled(
     want: datetime,
     now: datetime,
     resolve: Optional[Callable[[datetime], Optional[datetime]]] = None,
+    project: Optional[str] = None,
+    stages_dirs: Sequence[Path] = (),
 ) -> datetime:
     """Make ``video_id`` private and scheduled for ``want`` (or a fresh slot when ``want``
     has passed), confirm it on read-back, and return the verified slot.
 
-    Raises ``LfScheduleUnverifiedError`` when that cannot be done. Never deletes, re-uploads or
-    makes anything public: the only write is ``update_privacy`` to private with the slot.
+    Raises ``LfScheduleUnverifiedError`` when that cannot be done, and its
+    ``LfScheduleHeldError`` when only an operator hold (global, or ``project``'s own drive hold)
+    stops the write. Never deletes, re-uploads or makes anything public: the only write is
+    ``update_privacy`` to private with the slot, and only with no hold on.
     """
     want, now = _aware(want), _aware(now)
     st = read_state(yt, video_id)
@@ -134,6 +159,10 @@ def enforce_scheduled(
         return want
     if st.get("privacy") == "public":
         raise LfScheduleUnverifiedError(video_id, why)
+    held = publish_hold(project, stages_dirs=stages_dirs)
+    if held:
+        logger.warning("LF-SCHEDULE-HELD video_id=%s: %s; not set (%s)", video_id, why, held)
+        raise LfScheduleHeldError(video_id, why, held)
     logger.warning("LF-SCHEDULE-SET video_id=%s: %s; setting it", video_id, why)
     yt.update_privacy(video_id, privacy="private", publish_at=want)
     why = problem(read_state(yt, video_id), want)
@@ -142,7 +171,9 @@ def enforce_scheduled(
     return want
 
 
-def verify_record(yt, record: dict, *, now: datetime, resolve=None) -> dict:
+def verify_record(
+    yt, record: dict, *, now: datetime, resolve=None, project=None, stages_dirs=()
+) -> dict:
     """``enforce_scheduled`` over an upload record (``video_id``, ISO ``publish_at``). The
     verified slot is written back into ``record["publish_at"]`` (it may have moved) with
     ``schedule_verified_at``. A record without a slot is returned unchanged."""
@@ -150,7 +181,10 @@ def verify_record(yt, record: dict, *, now: datetime, resolve=None) -> dict:
     if not (vid and raw):
         return record
     want = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-    slot = enforce_scheduled(yt, video_id=vid, want=want, now=now, resolve=resolve)
+    slot = enforce_scheduled(
+        yt, video_id=vid, want=want, now=now, resolve=resolve, project=project,
+        stages_dirs=stages_dirs,
+    )  # fmt: skip
     if not same_slot(slot, want):
         record["publish_at"] = slot.isoformat()
     record["schedule_verified_at"] = _aware(now).isoformat()

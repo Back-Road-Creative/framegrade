@@ -124,6 +124,7 @@ def build_asset_sidecar(
     tiktok_privacy_level: str = DEFAULT_TIKTOK_PRIVACY_LEVEL,
     caption: Optional[str] = None,
     first_comment: Optional[Mapping[str, str]] = None,
+    facebook_caption: Optional[str] = None,
 ) -> dict:
     """Build a ``{"shorts": [record]}`` document ``load_publish_plan``
     accepts for a single standalone asset. Raises ``ValueError`` on an
@@ -138,7 +139,9 @@ def build_asset_sidecar(
     ``caption``, when given, is the whole post text for Instagram (its
     ``caption``) and Facebook (its ``description``), byte for byte, instead
     of the title + description composition. A day reel's caption is one
-    owner-written line, not a title with a body.
+    owner-written line, not a title with a body. ``facebook_caption``, when
+    given, is Facebook's text instead of ``caption`` (a day reel's Instagram
+    caption carries a bio line Facebook must not).
 
     ``first_comment``, when given, maps a platform to the record's own first
     comment (``first_comment_by_platform``), used instead of the full-drive
@@ -180,7 +183,8 @@ def build_asset_sidecar(
             {"caption": caption} if caption is not None else _instagram_payload(title, description)
         )
     if "facebook" in platforms:
-        payloads["facebook"] = _facebook_payload(caption if caption is not None else description)
+        text = facebook_caption if facebook_caption is not None else caption
+        payloads["facebook"] = _facebook_payload(text if text is not None else description)
     if "tiktok" in platforms:
         payloads["tiktok"] = _tiktok_payload(title, tiktok_privacy_level)
 

@@ -73,6 +73,7 @@ def _build(**overrides):
             2: "2026-03-31T18:00:00+00:00",
         },
         route_selected=("youtube", "instagram"),
+        display_timezone="America/New_York",
     )
     kwargs.update(overrides)
     return build_publish_plan(**kwargs)

@@ -190,14 +190,18 @@ A relative `seo.storage_path` skips rules 2, 4, 7, 8, 9, 10, 13 and 15 (it would
    decisions file is condition (a)'s finding only and holds nothing else. Detail:
    `docs/seo-feedback-stale.md`.
 14. **Pinned version not installed** (`install_deferred`). The code root's `pyproject.toml` pins one
-   `gomoveshift-video` version and its service venv has held another for over
-   `INSTALL_DEFERRED_AFTER_H` = 6 h. Every launch path refuses meanwhile (`heal.install_pending`,
-   below), so past that something still holds the staging sync's deferred install back. The
-   clock is one file beside the incidents dir (`<incidents dir>.install_pending.json`, `since`),
-   started the first tick the versions differ and removed when they match. One row (key and file
-   `install_deferred`; `installed_version`, `pinned_version`, `pending_since`), pushed once as
-   `health_install_deferred`, resolved once the versions match. Either version unreadable is a
-   note: an open row stays open.
+   `gomoveshift-video` version and either its published venv (`retry_policy.service_python`, the
+   one launches use) or the `.venv` its services actually run (`retry_policy.running_python`:
+   media-bridge and the crons call `.venv`, which the staging sync can leave behind while
+   `.venvs/current` moves; skipped when there is none) has held another for over
+   `INSTALL_DEFERRED_AFTER_MIN` = 30 min. Every launch path refuses meanwhile on the published
+   venv alone (`heal.install_pending`, below). The clock is the earlier of `pyproject.toml`'s mtime
+   (when the pin landed) and one file beside the incidents dir (`<incidents dir>.install_pending.json`,
+   `since`, started the first tick a venv differs and removed when both match), so the first hourly
+   check past 30 min of the pin alarms. One row (key and file `install_deferred`;
+   `installed_version`, `running_version`, `venv`, `pinned_version`, `pending_since`), pushed once
+   as `health_install_deferred`, resolved once both match. The published or pinned version
+   unreadable is a note: an open row stays open.
 15. **Social queue runs dry** (`social_queue_gap`, `cadence.queue_gaps`). Rules 2 and 2b see 48 h
    and a week ahead, too late to render and enqueue Shorts for a hole. For each posting platform
    (one with a non-shadow delivery slotted no earlier than `QUEUE_ACTIVE_LOOKBACK_DAYS` = 28 days
@@ -251,6 +255,55 @@ A relative `seo.storage_path` skips rules 2, 4, 7, 8, 9, 10, 13 and 15 (it would
    public). A YouTube read that fails, or a refused token, reports the rule as not evaluated and
    closes no open row. It never deletes, uploads, makes anything public or moves a video to
    another slot.
+19. **Job stalled** (`job_stalled`). A job under the jobs dir whose `jobwatch.json` (written by
+   the workspaces `jobwatch` timer every minute) says `stalled` -- nanny alive, no progress past
+   its stall deadline -- while its own `job.json` records no end. Key `job_stalled:<run_id>`
+   (`run_id`, `name`, `stalled_since`, `log`), pushed once as `health_job_stalled` the first tick it
+   is seen; resolves when the job moves again or ends. Nothing kills or restarts it from here: a
+   stalled job may be a Phase D upload, and a kill between YouTube's insert and the receipt write
+   uploads it twice (Galley Head, 2026-12-03). Once it fails, `health heal` resumes it as any
+   failed drive.
+20. **Operator hold left on** (`operator_hold_stale`). An operator hold older than
+   `HOLD_STALE_AFTER_H` = 12 h (the file's mtime): the global `publish-hold` in the GMS config
+   home, a `no-auto-resume` beside any open failed drive's recipe (backlog's own give-up hold
+   included), or one at `<root>/<project>/[<project>/]_stages/` under `operator_hold.hold_roots`
+   (`--stages-root`, else `$GMS_STAGES_ROOT`, the cache home and the `GMS_INTERMEDIATE_DIR` base;
+   never under `_superseded`). Key `operator_hold_stale:<marker>` (`drive`, null for the global
+   hold; `marker`, `held_since`, `note`: the file's first line), pushed once as
+   `health_operator_hold_stale`; resolves when the file is removed.
+21. **Brand time zone missing** (`brand_time_zone_missing`). The brand's `brand.yaml`
+   (`GMS_BRANDS_DIR` overlay first, `brand_policy.brand_dir`) names no `seo: cadence: timezone:`,
+   names one no zone database knows, or cannot be read. Slot seeding, the Waypost cadence and every
+   schedule refuse such a brand rather than guess a zone, so no slot is planned. Key
+   `brand_time_zone_missing` (`brand_yaml`, `why`), pushed once as
+   `health_brand_time_zone_missing` the first tick it is seen; resolves when the zone reads.
+22. **Day reel flag cannot render** (`reel_flag_cannot_render`). `day_reels.flag_render_problem`
+   runs in the interpreter that draws day reels, not the one running the check: the code root's
+   `.venv` (the hourly dispatch cron runs `day-reels` with it, and a render's child is the same
+   interpreter; the venv directory is resolved, never its `bin/python` symlink), else
+   `.venvs/current`, else the check's own interpreter, said so in the row. It draws the emoji
+   font's "unknown flag" (no country named) and names every missing piece: Pillow, raqm text
+   shaping, the colour emoji font (`$GMS_EMOJI_FONT`, else `fonts-noto-color-emoji`'s path). A probe
+   that cannot start, fails or times out (60 s) is the same incident. Every day reel whose country
+   has a flag is held while this is so. Key `reel_flag_cannot_render` (`why`, `python` the
+   interpreter checked, `python_from`), pushed once as `health_reel_flag_cannot_render` the first
+   tick it is seen; resolves when a flag draws.
+
+### The operator hold (`gomoveshift/operator_hold.py`)
+
+One check every publish path asks first. `no-auto-resume` beside a drive's `resume.json` holds that
+drive; `publish-hold` in the GMS config home (where every publishing process reads its
+credentials) holds everything. Gates: `dispatch.drain_queue` (every queued social post; a held row
+stays queued, no lease, no attempt, `held_operator` on the summary line; past its slot it raises
+`delivery_held_past_slot`), `YouTubeUploader.upload_video` (every insert, global hold), Phase D's
+`_upload_lfs_to_youtube` (the drive's own hold too), `journal_git_ops.commit_paths` (the website
+push: the commit stays local and the run fails loudly), `day_reels.process_requests` and
+`health publish`. The `publishAt` writes on private scheduled long-forms are held the same way:
+`lf_schedule_guard.enforce_scheduled` (Phase D's read-back and rule 18; rule 18 files the slot
+with `why` ending "held, not set") and `replace_scheduled.advance` (no delete, `publishAt` or
+playlist under a hold). `tests/test_operator_hold_everywhere.py` fails when a gate loses its check, when a
+new module holds a publish call (YouTube insert, Meta post, TikTok init, `git push`), or when a
+publishing client is built anywhere new.
 
 ## Push and idempotency
 
@@ -261,7 +314,7 @@ An open row found again keeps its `pushed` state and `resume_attempts`; only a `
 
 ## Incident row, schema `health-incident/1`
 
-Common: `schema`, `kind` (`drive_failed` | `lf_slot_unbooked` | `queue_stalled` | `placeless_label_unverifiable` | `failure_unattended` | `queued_short_refused` | `delivery_failed_permanent` | `short_bad_run` | `backlog_storage_refused` | `backlog_store_orphan` | `backlog_unlisted_footage` | `backlog_exclusion_invalid` | `seo_feedback_stale` | `install_deferred` | `social_queue_gap` | `platform_auth_blocked` | `queued_short_stages_gone`), `key`, `file`,
+Common: `schema`, `kind` (`drive_failed` | `lf_slot_unbooked` | `queue_stalled` | `placeless_label_unverifiable` | `failure_unattended` | `queued_short_refused` | `delivery_failed_permanent` | `short_bad_run` | `backlog_storage_refused` | `backlog_store_orphan` | `backlog_unlisted_footage` | `backlog_exclusion_invalid` | `seo_feedback_stale` | `install_deferred` | `social_queue_gap` | `platform_auth_blocked` | `queued_short_stages_gone` | `job_stalled` | `operator_hold_stale` | `brand_time_zone_missing` | `reel_flag_cannot_render`), `key`, `file`,
 `detected_at`, `pushed` (bool), `pushed_at`, `resolved_at` (null while open).
 
 `drive_failed`: `drive`, `job_name`, `phase` (or null), `gate` (or null), `error`, `log_path`,

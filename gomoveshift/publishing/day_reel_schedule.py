@@ -1,0 +1,175 @@
+"""When a day reel posts: about three hours after its journal day's photo post went
+live, at a brand calendar slot, never "now" (owner rules R11 and R2).
+
+The photo post (Facebook and Instagram, one approval) is published by the media
+bridge through its own copy of the social queue. That spool is the only record of
+when the post went live: its Facebook row carries the journal day link as its
+first comment and a ``published_at`` once Facebook took it. ``GMS_PHOTO_POST_QUEUE_DB``
+names that spool; :func:`photo_post_live_at` reads it read-only. Until the photo
+post is live, or while the spool can't be read, the reel waits (``day_reels`` holds
+it and raises one health incident after a day); its time is never guessed.
+
+The slot is the first free brand shorts hour (every region's ``shorts_times`` in
+``seo.cadence``, in the cadence's own time zone) at or after the latest of: photo
+post + :data:`PHOTO_POST_GAP`, the request's own ``at``, and now. A slot another day
+reel already holds is skipped: two reels never share one slot. A reel the owner
+approves after its slot moves the same way (:func:`late_slot_finder`), never posts
+at once.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable, Iterable, Optional, Set, Tuple
+
+#: How long after its photo post a day reel goes out (owner, R11: "about 3 hours").
+PHOTO_POST_GAP = timedelta(hours=3)
+#: The media bridge's social queue (``<state>/framegrade-publication/social_queue.sqlite3``).
+PHOTO_POST_QUEUE_ENV = "GMS_PHOTO_POST_QUEUE_DB"
+#: Days searched ahead for a slot; a cadence with any shorts hour finds one on day 0 or 1.
+_SLOT_SEARCH_DAYS = 8
+
+
+class PhotoPostUnknownError(LookupError):
+    """The photo post's live time can't be read; the message says why."""
+
+
+class NoReelSlotError(RuntimeError):
+    """The brand cadence names no shorts hour to post a reel at."""
+
+
+def _aware(when: datetime) -> datetime:
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def photo_post_live_at(journal_url: str, db_path: Optional[Path] = None) -> Optional[datetime]:
+    """When the photo post linking ``journal_url`` went live on Facebook, or None
+    while it has not. Raises :class:`PhotoPostUnknownError` when the spool is not
+    configured or can't be read (the reel waits; nothing is guessed)."""
+    if db_path is None:
+        raw = os.environ.get(PHOTO_POST_QUEUE_ENV, "").strip()
+        if not raw:
+            raise PhotoPostUnknownError(
+                f"{PHOTO_POST_QUEUE_ENV} is not set, so the photo post's live time can't be read"
+            )
+        db_path = Path(raw).expanduser()
+    if not Path(db_path).is_file():
+        raise PhotoPostUnknownError(f"the photo post queue {db_path} does not exist")
+    link = journal_url.strip()
+    # "#day-1" must never match the "#day-12" post: the link ends at a non-digit.
+    same_day = re.compile(re.escape(link) + r"(?![0-9])")
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            rows = conn.execute(
+                "SELECT first_comment_text, published_at FROM deliveries "
+                "WHERE platform='facebook' AND status='published' "
+                "AND published_at IS NOT NULL AND instr(first_comment_text, ?) > 0",
+                (link,),
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        raise PhotoPostUnknownError(f"the photo post queue {db_path} can't be read: {exc}")
+    times = []
+    for comment, published in rows:
+        if not same_day.search(comment or ""):
+            continue
+        try:
+            times.append(_aware(datetime.fromisoformat(published)))
+        except (TypeError, ValueError):
+            raise PhotoPostUnknownError(
+                f"the photo post queue {db_path} has an unreadable published_at {published!r}"
+            ) from None
+    return min(times) if times else None
+
+
+def slot_hours(cadence):
+    """Every brand shorts hour (all regions, sorted, once each) and the cadence's zone."""
+    hours = sorted({t for region in cadence.regions.values() for t in region.shorts_times})
+    if not hours:
+        raise NoReelSlotError("the brand cadence (seo.cadence) names no shorts_times")
+    return hours, cadence.tz
+
+
+def next_slot(earliest: datetime, cadence, taken: Iterable[datetime] = ()) -> datetime:
+    """The first shorts hour at or after ``earliest`` that is not in ``taken``, in UTC."""
+    hours, tz = slot_hours(cadence)
+    held = {_aware(t).astimezone(timezone.utc) for t in taken}
+    earliest = _aware(earliest)
+    local = earliest.astimezone(tz)
+    for offset in range(_SLOT_SEARCH_DAYS):
+        day = local.date() + timedelta(days=offset)
+        for hour in hours:
+            slot = datetime.combine(day, hour, tzinfo=tz)
+            if slot >= earliest and slot.astimezone(timezone.utc) not in held:
+                return slot.astimezone(timezone.utc)
+    raise NoReelSlotError(f"no free shorts slot within {_SLOT_SEARCH_DAYS} days of {earliest}")
+
+
+def reel_slot(
+    photo_live: datetime,
+    now: datetime,
+    cadence,
+    requested: Optional[datetime] = None,
+    taken: Iterable[datetime] = (),
+) -> datetime:
+    """The reel's post time: the first free slot at or after photo post + gap, the
+    request's own time and now, whichever is latest."""
+    earliest = max(_aware(photo_live) + PHOTO_POST_GAP, _aware(now))
+    if requested is not None:
+        earliest = max(earliest, _aware(requested))
+    return next_slot(earliest, cadence, taken)
+
+
+def taken_slots(conn, besides: str = "") -> Set[datetime]:
+    """Every slot another day reel (not ``besides``) holds in the queue, in UTC."""
+    rows = conn.execute(
+        "SELECT DISTINCT scheduled_at FROM deliveries WHERE project_name LIKE 'day-reel-%' "
+        "AND project_name != ? AND shadow=0 AND status NOT IN ('cancelled', 'failed_permanent')",
+        (besides,),
+    ).fetchall()
+    out = set()
+    for (at,) in rows:
+        try:
+            out.add(_aware(datetime.fromisoformat(str(at))).astimezone(timezone.utc))
+        except ValueError:
+            continue  # an unreadable slot is held by dispatch on its own
+    return out
+
+
+def local_label(when: datetime, cadence) -> str:
+    """``when`` in the brand cadence's own zone, for the journal and the owner."""
+    return _aware(when).astimezone(cadence.tz).strftime("%a %d %b %Y %H:%M %Z")
+
+
+def late_slot_finder(
+    photo_live: Callable[[str], Optional[datetime]] = photo_post_live_at,
+    cadence: Optional[Callable] = None,
+) -> Callable[[str, datetime, Iterable[datetime]], Tuple[str, str]]:
+    """``find(link, now, taken) -> (slot UTC ISO, slot in the brand zone)`` for a reel
+    approved after its slot: the next free slot at least :data:`PHOTO_POST_GAP` after
+    the day's photo post went live, and not before now. Raises (the reel holds) when
+    the photo post's live time or the cadence can't be read."""
+    read_cadence = cadence or default_cadence
+
+    def find(link: str, now: datetime, taken: Iterable[datetime]) -> Tuple[str, str]:
+        live = photo_live(link)
+        if live is None:
+            raise PhotoPostUnknownError(f"no published photo post links {link}")
+        brand = read_cadence()
+        slot = reel_slot(live, now, brand, taken=taken)
+        return slot.isoformat(), local_label(slot, brand)
+
+    return find
+
+
+def default_cadence():
+    """The brand cadence the long-forms book from (``seo_slots.waypost_cadence``)."""
+    from ..pipeline.seo_slots import waypost_cadence
+
+    return waypost_cadence(None)

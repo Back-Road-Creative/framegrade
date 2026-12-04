@@ -189,6 +189,30 @@ def isolate_media_admission_from_operator(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def host_can_draw_reel_flags(monkeypatch):
+    """``health check`` rule 22 probes the reels interpreter's emoji font and Pillow, which a
+    test runner may lack: every ``run_check`` sees a host that can draw a flag unless a test says
+    otherwise (``test_health_host_preflight.py`` drives the real probe and the failing one)."""
+    if not HAS_GOMOVESHIFT:
+        return
+    from gomoveshift.health import check as _check
+
+    monkeypatch.setattr(_check, "flag_problem", lambda python, code_root: None)
+
+
+@pytest.fixture(autouse=True)
+def journal_days_are_public(monkeypatch):
+    """``day-reels`` reads the site to see a reel's journal day is public before booking it;
+    no test reaches the network: every day reads as public unless a test says otherwise
+    (``test_day_reel_waits_for_public_day.py`` drives the real read and the draft case)."""
+    if not HAS_GOMOVESHIFT:
+        return
+    from gomoveshift.publishing import day_reels as _day_reels
+
+    monkeypatch.setattr(_day_reels, "journal_day_public", lambda link, timeout_s=20.0: True)
+
+
+@pytest.fixture(autouse=True)
 def reset_retired_key_warning_memo():
     """``RETIRED_CONFIG_KEY`` logs once per process; each test starts with nothing warned."""
     from gomoveshift import config as _config

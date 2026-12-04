@@ -320,6 +320,7 @@ _NO_PLATFORM_CALL = {
     "cli/handlers/queue_recover.py:_cmd_sync_plan_titles": "local plan sidecars",
     "publishing/anti_spam_gate.py:recent_text_entries": "local plan sidecars",
     "publishing/anti_spam_gate.py:queued_youtube_records": "local plan sidecars",
+    "publishing/day_reel_gate.py:pending": "local plan sidecars, for the day page's reel list",
     "publishing/dispatch.py:drain_queue": "every handler is wrapped in _pause_on_auth",
     "publishing/instagram_photo_delivery.py:_check_urls": (
         "reads the public photo URLs with no token; every Instagram call is outside it"
@@ -377,11 +378,33 @@ def test_every_per_row_catch_in_a_publishing_pass_routes_a_refused_token():
 _NO_TOKEN_CATCH = {
     "publishing/anti_spam_gate.py:queued_youtube_records": "local plan sidecars",
     "publishing/anti_spam_gate.py:recent_text_entries": "local plan sidecars",
+    "publishing/day_reel_cpu.py:main": (
+        "the local privacy render in the CPU child; its error goes back to day_reels, "
+        "which refuses the reel"
+    ),
+    "publishing/day_reel_gate.py:hold_reason": (
+        "the local plan sidecar and the journal site's public day; no platform token "
+        "(either unreadable holds the reel)"
+    ),
+    "publishing/day_reel_gate.py:pending": "local plan sidecars, for the day page's reel list",
+    "publishing/dispatch.py:_hold_day_reel": "writes the hold's local note; no platform call",
     "publishing/day_reels.py:_fetch_trips": "the site's own public trip list; no platform token",
     "publishing/day_reels.py:_process_one": "the local privacy render",
+    "publishing/day_reels.py:flag_render_problem": "draws a flag locally (Pillow and a font)",
+    "publishing/meta_status.py:read_status": (
+        "reads two integers from a Graph response already received; calls no platform (the "
+        "client decides a refused token from the same response first)"
+    ),
+    "publishing/day_reels.py:_reel_slot": (
+        "the local brand cadence (brand.yaml seo.cadence); an unreadable one holds the reel"
+    ),
     "publishing/day_reels.py:_register_tracking_safely": "local tracking files",
     "publishing/day_reels.py:_trip_country_or_none": (
         "the site's own public trip list, for the title card's flag; no platform token"
+    ),
+    "publishing/day_reels.py:checked_place": (
+        "the reverse geocoder, for the county a reel's place is checked against; no platform "
+        "token (a failed lookup burns no place)"
     ),
     "publishing/dispatch.py:drain_queue": (
         "local privacy-attestation and place-label reads; every handler is wrapped in "

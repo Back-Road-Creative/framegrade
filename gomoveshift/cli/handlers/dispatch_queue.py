@@ -17,6 +17,7 @@ for a platform with no handler is left alone and counted as
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -25,7 +26,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ...config import ConfigError
 from ...console import notify
@@ -375,6 +376,13 @@ def _run_slot_refill(conn, config, repairs, *, apply: bool) -> None:
         print(f"QUEUE_SLOT skipped ({exc.__class__.__name__}: {exc})")
 
 
+def _hold_roots(config) -> List[Path]:
+    """The config's ``intermediate_folder``, where a drive run off a drvfs output stages (and so
+    where its ``no-auto-resume`` hold sits), for the drain's operator hold."""
+    folder = getattr(getattr(config, "paths", None), "intermediate_folder", "") or ""
+    return [Path(folder)] if folder else []
+
+
 def cmd_dispatch_queue(args, config) -> int:
     # A relative storage_path resolves against the CALLER's cwd, and
     # open_queue_db creates what it does not find -- so a drain started from
@@ -600,7 +608,16 @@ def cmd_dispatch_queue(args, config) -> int:
             privacy_attestations=privacy,
             held_scopes=held_scopes,
             place_label_problem=row_place_label_check(loader),
+            hold_roots=_hold_roots(config),
+            reel_live_lookup=build_reel_live_lookup(config),
+            reel_day_public=_reel_day_public,
+            reel_slot_for=_reel_slot_for(),
         )
+        # Every day-reel hold reaches the owner's phone once per reason; never fails the pass.
+        try:
+            push_day_reel_holds(conn)
+        except Exception:  # noqa: BLE001 -- an observer must never fail the drain
+            logger.exception("dispatch-queue: day-reel hold push failed; continuing")
 
         # (who, result) for each first-comment drain that ran: added up onto
         # the summary line, the only line the cron log keeps (see below).
@@ -618,10 +635,12 @@ def cmd_dispatch_queue(args, config) -> int:
             if fc_result.errors or any(
                 (fc_result.posted, fc_result.failed, fc_result.needs_reauth)
                 + (fc_result.stale, fc_result.corrected, fc_result.correction_capped)
+                + (fc_result.held,)
             ):
                 print(
                     f"first_comment: posted={fc_result.posted} failed={fc_result.failed}"
                     + (" needs_reauth=1" if fc_result.needs_reauth else "")
+                    + (f" held_operator={fc_result.held}" if fc_result.held else "")
                     + (f" stale={fc_result.stale}" if fc_result.stale else "")
                     + (f" corrected={fc_result.corrected}" if fc_result.corrected else "")
                     + (f" correction_capped={n}" if (n := fc_result.correction_capped) else "")
@@ -643,10 +662,12 @@ def cmd_dispatch_queue(args, config) -> int:
             if mc_result.errors or any(
                 (mc_result.posted, mc_result.failed, mc_result.needs_reauth)
                 + (mc_result.stale, mc_result.corrected, mc_result.correction_capped)
+                + (mc_result.held,)
             ):
                 print(
                     f"first_comment: posted={mc_result.posted} failed={mc_result.failed}"
                     + (" needs_reauth=1" if mc_result.needs_reauth else "")
+                    + (f" held_operator={mc_result.held}" if mc_result.held else "")
                     + (f" stale={mc_result.stale}" if mc_result.stale else "")
                     + (f" corrected={mc_result.corrected}" if mc_result.corrected else "")
                     + (f" correction_capped={n}" if (n := mc_result.correction_capped) else "")
@@ -654,6 +675,10 @@ def cmd_dispatch_queue(args, config) -> int:
                 for err in mc_result.errors:
                     print(f"  error: {err}")
             comment_results.append(("meta", mc_result))
+
+        # Each published day reel's Facebook and Instagram story, once its feed
+        # post there is live (meta_surfaces: never twice on any surface).
+        _post_reel_stories(conn, config, routed)
 
         # This is the ONLY drain path that actually runs in production
         # (a scheduled drain invokes this command hourly) -- `check_missed_slots`
@@ -751,6 +776,11 @@ def cmd_dispatch_queue(args, config) -> int:
             # was refused at the irreversible step. Printed only when
             # non-zero so it never becomes a field nobody reads.
             + (f" held_validate={result.held_validate}" if result.held_validate else "")
+            + (
+                f" held_operator={result.held_operator} Held: operator hold"
+                if result.held_operator
+                else ""
+            )
             + (
                 f" held_place_label={result.held_place_label} Held: place label not verified for the clip"
                 if result.held_place_label
@@ -897,6 +927,51 @@ def build_ig_media_scanner(config):
     return adapter.list_recent_media
 
 
+def _reel_day_public(link: str) -> bool:
+    """Is the reel's journal day public on the site now (a draft or unread day holds it)."""
+    from ...publishing.day_reels import journal_day_public
+
+    return journal_day_public(link)
+
+
+def _reel_slot_for():
+    """Where a day reel approved after its slot moves: the next free brand slot after
+    its photo post's gap (``day_reel_schedule.late_slot_finder``)."""
+    from ...publishing.day_reel_schedule import late_slot_finder
+
+    return late_slot_finder()
+
+
+def build_reel_live_lookup(config):
+    """The day reel already-live lookup for this config's accounts (day_reel_live)."""
+    from ...publishing.day_reel_live import build_live_lookup
+
+    return build_live_lookup(lambda: Path(config.seo.credentials_dir))
+
+
+def push_day_reel_holds(conn, data_dir=None) -> int:
+    """Push each day-reel hold whose reason the phone has not had yet; returns how
+    many went out. A push that did not go out stays due for the next pass."""
+    from ...publishing import day_reel_gate
+
+    sent = 0
+    for hold in day_reel_gate.holds_to_push(conn):
+        digest = hashlib.sha256(hold["reason"].encode("utf-8")).hexdigest()[:16]
+        key = f"{hold['project']}#{digest}"
+        delivered = notify._deliver(  # noqa: SLF001 -- the outbox's own retry/backoff
+            data_dir,
+            "day_reel",
+            key,
+            lambda hold=hold: notify.notify(
+                "day_reel_held", {"project": hold["project"]}, hold["reason"]
+            ),
+        )
+        if delivered:
+            day_reel_gate.mark_pushed(conn, hold["project"], hold["reason"])
+            sent += 1
+    return sent
+
+
 def _meta_comment_factories(config, routed):
     """platform -> lazy zero-arg factory building the Graph adapter that posts
     that platform's first comments. Only routed platforms; credentials load
@@ -917,6 +992,122 @@ def _meta_comment_factories(config, routed):
 
         factories["facebook"] = lambda: FacebookReelsAdapter(_meta(config))
     return factories
+
+
+def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfaces=None):
+    """Each published day reel's stories (``meta_surfaces.post_stories``) for the
+    routed Meta platforms the brand's ``surfaces: reel:`` lists: a ``pipeline``
+    story is posted once, an ``auto`` one (Facebook's own reel card) only
+    checked. The operator's hold stops it; any failure is said here and never
+    fails the drain."""
+    from ...operator_hold import publish_hold
+    from ...publishing import meta_surfaces
+    from ...publishing.queue import pause_for_auth
+
+    try:
+        surfaces = surfaces or meta_surfaces.brand_surfaces()
+        # ``surfaces: reel:``: a story posted here (``pipeline``) or only
+        # checked (``auto``: Facebook's own card for every reel).
+        platforms = [
+            p
+            for p in ("facebook", "instagram")
+            if p in routed and meta_surfaces.STORY[p] in surfaces["reel"]
+        ]
+        # A paused platform (a refused token among the reasons) is left alone.
+        paused = {r[0] for r in conn.execute("SELECT platform FROM platform_pauses")}
+        platforms = [p for p in platforms if p not in paused]
+        if not platforms:
+            return None
+        contents = _day_reel_contents(conn, load_publish_plan)
+        if not contents:
+            return None
+        held = publish_hold()
+        if held:
+            print(f"  error: reel stories held: {held}")
+            return None
+        if clients is None:
+            from ...publishing.meta_auth import load_meta_credentials
+
+            credentials = load_meta_credentials(Path(config.seo.credentials_dir))
+            from ...publishing.meta_story_clients import (
+                FacebookStoryClient,
+                InstagramStoryClient,
+            )
+
+            makers = {"facebook": FacebookStoryClient, "instagram": InstagramStoryClient}
+            clients = {p: makers[p](credentials) for p in platforms}
+
+        def _alert(line):
+            print(f"  error: {line}")
+            if alert is not None:
+                alert(line)
+            else:
+                notify.notify("meta_auto_share_on", {}, line)
+
+        result = meta_surfaces.post_stories(
+            conn,
+            contents,
+            surfaces=surfaces,
+            clients={p: c for p, c in clients.items() if p in platforms},
+            alert=_alert,
+            now=lambda: datetime.now(timezone.utc),
+            pause=lambda platform, exc: pause_for_auth(conn, platform, exc),
+        )
+    except Exception as exc:  # noqa: BLE001 -- a story pass never fails the drain
+        print(f"  error: reel stories: not attempted ({exc.__class__.__name__}: {exc})")
+        return None
+    if result.posted or result.already_live or result.waiting or result.held:
+        print(
+            f"reel stories: posted={result.posted} already_live={result.already_live} "
+            f"waiting={result.waiting} held={len(result.held)}"
+        )
+    for line in result.held:
+        print(f"  error: {line}")
+    return result
+
+
+def _day_reel_contents(conn, load_plan):
+    """Each day reel whose Facebook or Instagram feed delivery is confirmed
+    published, with what its stories need. A reel is published only after the
+    owner's approval (that gate sits before dispatch), so its story inherits it."""
+    from ...publishing import meta_surfaces
+
+    rows = conn.execute(
+        "SELECT project_name, platform, platform_post_id, published_at, sidecar_path, "
+        "first_comment_text FROM deliveries WHERE project_name LIKE ? AND shadow=0 "
+        "AND status='published' AND platform IN ('facebook','instagram') "
+        "AND platform_post_id IS NOT NULL AND published_at IS NOT NULL ORDER BY id",
+        ("day-reel-%",),
+    ).fetchall()
+    grouped = {}
+    for project, platform, post_id, published_at, sidecar, comment in (tuple(r) for r in rows):
+        live = meta_surfaces._when(published_at)
+        if live is None:
+            continue
+        entry = grouped.setdefault(project, dict(feed={}, sidecar=sidecar, texts=[]))
+        entry["feed"][platform] = meta_surfaces.FeedPost(str(post_id), live)
+        entry["sidecar"] = entry["sidecar"] or sidecar
+        if comment:
+            entry["texts"].append(comment)
+    contents = []
+    for project, entry in grouped.items():
+        record = load_plan(entry["sidecar"]).shorts[0]
+        payloads = record.payloads
+        texts = list(entry["texts"])
+        for payload, attr in ((payloads.facebook, "description"), (payloads.instagram, "caption")):
+            if payload is not None and getattr(payload, attr):
+                texts.append(getattr(payload, attr))
+        contents.append(
+            meta_surfaces.Content(
+                key=project,
+                kind="video",
+                feed=entry["feed"],
+                match_texts=tuple(texts),
+                video_path=Path(record.media.path),
+                video_seconds=float(record.media.duration_seconds),
+            )
+        )
+    return contents
 
 
 def _pause_tiktok_for_auth(conn, exc: BaseException) -> None:

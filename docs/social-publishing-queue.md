@@ -993,10 +993,55 @@ The console's Publishing tab has a matching "Enqueue a standalone asset" form
 `gomoveshift day-reels --apply` (`publishing/day_reels.py`) queues an owner's phone reel for
 Facebook, Instagram and YouTube. The hourly dispatch cron runs it just before `dispatch-queue --apply`.
 The request is a JSON file in one private Drive folder: `{"schema": "gms.day_reel_request/v1",
-"video_file_id": "<Drive id>", "caption": "<verbatim on both platforms>", "recording_date":
-"YYYY-MM-DD", "platforms": ["facebook", "instagram"]}`, plus an optional `"at"` with a UTC offset
-(default: due now), an optional `"title_card"`, an optional `"place"`, an optional
-`"country"` and an optional `"quote"`. Unknown fields or bad values refuse it.
+"video_file_id": "<Drive id>", "caption": "<verbatim on every platform>", "recording_date":
+"YYYY-MM-DD"}`, plus an optional `"at"` with a UTC offset (the earliest it may post; it still
+waits for its slot), an optional `"journal_url"` (must end in `#day-N`), an optional
+`"title_card"`, an optional `"place"`, an optional `"country"` and an optional `"quote"`.
+A `"platforms"` list is no longer needed and is ignored if present (every reel goes to all
+three). Unknown fields or bad values refuse it.
+
+**When it posts (owner rules R11, R2).** About 3 h after its day's photo post went live, at a
+brand calendar slot, never "now" (`publishing/day_reel_schedule.py`). The photo post is published
+by the media bridge through its own social queue; `GMS_PHOTO_POST_QUEUE_DB` names that spool
+(`<media-bridge state>/framegrade-publication/social_queue.sqlite3`), read read-only: the
+Facebook row whose first comment carries the reel's journal day link (`#day-1` never matches
+`#day-12`) and has a `published_at`. The slot is the first of every region's `shorts_times` in
+`brand.yaml` `seo.cadence` (in that cadence's own `timezone`) at or after the latest of photo
+post + 3 h, the request's `"at"` and now, skipping any slot another day reel already holds (two
+reels never share a slot). While the photo post is not live, the variable is unset,
+the spool can't be read or the cadence has no shorts hour, the reel is `held` before any download
+(`not booked yet (...)`); held over 24 h it raises one `day_reel_held_for_photo_post` incident,
+closed once the reel is queued. Its time is never guessed.
+
+**The owner approves every reel, and it goes to all three or nowhere** (`publishing/day_reel_gate.py`,
+asked by `dispatch.drain_queue` about every due `day-reel-*` row, never injected). A row goes out
+only when the reel is queued on Facebook, Instagram and YouTube (none cancelled or failed before any
+went out), the owner approved this render (its media sha256), and its journal day is public at that
+moment. The approval is the owner's tap on the day page: the media bridge verifies the page's signed
+entry and records it with `day-reels record-approval` (evidence names the signed entry; there is no
+plain approve command). `day-reels discard --project day-reel-<id>` (or Discard on the day page)
+cancels all three, refused once any has started. `day-reels pending [--json]` lists what waits.
+Right before each upload the reel is looked for on that platform: a mark from `day-reels
+already-posted --project --platform --url`, else the account's latest 50 posts (Instagram media, the
+Page's reels and videos, the channel's uploads) whose words carry the reel's caption, from 3 days
+before it was queued (`publishing/day_reel_live.py`). A match closes the row `published` with that
+link (`platform_reconciled`); a read that fails holds it, and a refused token on that read also
+pauses the platform (`queue.pause_for_auth`). Every hold is journaled and pushed to the phone once per reason
+(`day_reel_held`); past its slot it raises the usual `delivery_held_past_slot` incident.
+
+**A reel approved after its slot is moved, never posted at once** (`day_reel_gate.reslot_late`). At
+`record-approval`, and again when the drain reaches it (an approval recorded where the photo post
+could not be read), a reel whose approval came after its slot and with no platform started gets the
+next free slot by the same rule as above (photo post + 3 h and now, the brand cadence's own zone,
+slots held by other day reels skipped). All three rows' `scheduled_at` moves, so the day page's Reel
+slot shows the new time; the move is journaled and pushed once as a hold reason naming the new local
+slot. When the new slot can't be found (photo post unknown, no free slot) the reel is held, said why.
+
+**Caption (R15).** The Instagram caption carries `Full story at the link in our bio.` (appended
+when missing). Over Instagram's 2200 characters the words before that line are cut, at a word with
+an ellipsis; the line and anything after it (the hashtags) are kept whole. Facebook (whose first
+comment is the journal day link) and YouTube (whose description links the day) get the same words
+without that line, uncut (`without_bio`).
 
 **Two inboxes, same rules.** Requests come from the Drive folder (when signed in) and from a
 local inbox, `<gms_data_home>/day_reels/inbox/`, read first. `journal-day --apply --reel-video
@@ -1005,20 +1050,25 @@ request written atomically, and a second drop for the same reel is refused), so 
 on this machine posts without Drive and without hand scheduling. Local request names carry a
 `local:` prefix in the ledger and outcome lines.
 
-**Title card.** Every day reel opens with a 3 s card: the country's flag and `Day N` (from the
-journal link), burned with the site name. `"country"` (one line, at most 60 characters) picks the
+**Title card (R26, R4).** Every day reel opens with a 3 s card: the country's flag and `Day N` (from the
+journal link), burned with the site name. It can't be turned off, and a link with no `#day-N`
+is refused. `"country"` (one line, at most 60 characters) picks the
 flag: `"Ireland"` draws three bands of the Irish flag, any other country draws none and the title
 sits alone. A request with no `"country"` (a Drive request) takes its trip's `country` from
 `/journal-trips.json`: the trip its journal link names, else the one whose posting window covers
-the recording date. Only when no country is found, including a failed lookup (logged; the render
-goes on), does it keep the Irish flag, so current Ireland reels look the same.
+the recording date. When no country is found, including a failed lookup (logged; the render
+goes on), the card has no flag, never another country's.
 `journal-day --apply --reel-video` writes the journey's country. `"title_card": "Day 15
-Recap"` changes the words (one line, at most 40 characters); `false` turns it off.
+Recap"` changes the words (one line, at most 40 characters); they must name the link's day, or
+the request is refused.
 
-**Place line.** `"place": "County Donegal"` burns that place for the whole reel, one line
-above the site name and sharing its right edge (one line, at most 40 characters; a long name is
-drawn smaller to fit), and records it in the render evidence.
-It must name what the clip shows; no request place, no line.
+**Place line (R6).** The place is burned for the whole reel, one line above the site name and
+sharing its right edge (one line, at most 40 characters; a long name is drawn smaller to fit),
+and recorded in the render evidence. It is checked against the clip's own GPS (its location
+tag, read before the blur strips it) by the Shorts' rule (`settlement_trace_problem`, #730/#733):
+a named town stands only within 0.5 km of the fix, the clip's own county stands, a bare country
+never does. Anything else, or no `"place"` at all, burns the clip's county (reverse geocoded);
+with no GPS or no county found, no line. Any change is named on the outcome line.
 
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
 most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),
@@ -1051,9 +1101,13 @@ with nothing downloaded. Otherwise the reel is downloaded, blurred by `_render_p
 blurred file is spooled through `asset_plan.build_asset_sidecar(..., caption=...)`. A failed
 render or leftover location tag refuses it for good; the original is deleted after the render.
 A ledger under `<gms_data_home>/day_reels/requests/` makes each request file run once.
-The GPU lock is tried once, never waited on: while a render holds it the request is `held`
-(`shared GPU lock busy`) and stays pending for the next hour, so `dispatch-queue` in the same
-tick is never delayed behind it (note 191).
+The GPU lock is tried once (a share slot beside our own render included), never waited on.
+While a render still holds it, the reel does not wait (R19): its privacy render runs on the CPU
+in a child process (`day_reel_cpu`, with `CUDA_VISIBLE_DEVICES=""`, `REDACTCAM_ALLOW_CPU=1`,
+`REDACTCAM_DECODE=cv2`), so the backlog render keeps the card and keeps going. The outcome line
+says `rendered on the CPU`; the evidence has `render_device: cpu`. A CPU render that ran and failed
+refuses the reel as on the GPU; one that could not run or finish in 20 minutes holds it for the
+next hour.
 
 **Every day reel goes to Facebook, Instagram and YouTube**, whatever `platforms` lists: a
 request naming fewer platforms is not narrowed (owner rule, 2026-11-30). It is a YouTube Short

@@ -442,10 +442,9 @@ def test_dry_run_without_ai_writes_a_ready_day(day, tmp_path):
     assert "Full story at the link in our bio." in ig and ig.endswith("#SheepsHead")
     assert caps["facebook"]["first_comment"].endswith("/journeys/ireland-2026-11/#day-12")
     reel = json.loads((out / "day-reel-request.json").read_text())
-    assert (
-        reel["platforms"] == ["facebook", "instagram", "youtube"]
-        and reel["recording_date"] == "2025-09-20"
-    )
+    # No platforms (always all three) and no time: day-reels books it after the photo post.
+    assert "platforms" not in reel and "at" not in reel
+    assert reel["recording_date"] == "2025-09-20" and reel["caption"] == ig
     record = json.loads((out / "run.json").read_text())
     assert next(p for p in record["photos"] if p["id"] == "IMG_0.jpg")["place"] == "Kilcrohane"
     assert (out / "review.html").exists()
@@ -511,8 +510,13 @@ class FakeSite:
             payload = {"key": f"{self.keys:016x}"}
         else:
             entry = json.loads(body)
-            self.days[path.rsplit("/", 1)[1]] = entry
-            payload = {"ok": True}
+            n = path.rsplit("/", 1)[1]
+            prev = self.days.get(n)
+            if entry.get("draft") and prev and prev.get("draft") is not True:
+                del entry["draft"]  # an edit never takes a public day back off
+            self.days[n] = entry
+            # A site that knows drafts names ``draft`` in its answer (gomoveshiftsite #352).
+            payload = {"ok": True, "day": int(n), "draft": entry.get("draft") is True}
         return SimpleNamespace(status_code=200, text=json.dumps(payload), json=lambda: payload)
 
 
@@ -532,10 +536,163 @@ def test_publish_uploads_saves_and_reads_back(tmp_path):
     client = site.JournalClient(
         "https://gomoveshift.com", "k", session=fake, clock=lambda: 1795000000
     )
-    done = site.publish(client, "ireland-2026-11", 12, _picks(tmp_path))
-    assert done == {"heading": "Day 12: Kilcrohane", "photos": 2, "replaced": False}
+    done = site.publish(client, "ireland-2026-11", 12, _picks(tmp_path), draft=False)
+    assert done == {
+        "heading": "Day 12: Kilcrohane",
+        "photos": 2,
+        "replaced": False,
+        "draft": False,
+        "was_public": False,
+        "site_has_drafts": True,
+    }
+    assert "draft" not in fake.days["12"], "draft=False saves the day public"
     assert fake.days["12"]["text"].startswith("[photo 1]")
     assert [m for m, _ in fake.calls] == ["GET", "POST", "POST", "POST", "GET"]
+
+
+# 2026-12-04: the site holds draft days off the public page until the day's Approve
+# (gomoveshiftsite #352, media bridge day approval). A save is a draft by default, so that
+# Approve gates the website too; the result is what the site kept, never what was asked.
+def test_a_save_is_a_draft_by_default_and_reports_what_the_site_kept(tmp_path):
+    fake = FakeSite()
+    client = site.JournalClient("https://gomoveshift.com", "k", session=fake)
+    done = site.publish(client, "ireland-2026-11", 12, _picks(tmp_path))
+    assert fake.days["12"]["draft"] is True
+    assert done["draft"] is True and done["site_has_drafts"] is True
+
+
+class NoDrafts(FakeSite):
+    """A site without drafts: it drops the flag, shows the day at once, and answers a
+    save with no ``draft`` field."""
+
+    def request(self, method, url, data=None, headers=None, timeout=None):
+        if data and b'"draft"' in data:
+            entry = json.loads(data)
+            entry.pop("draft")
+            n = url.rsplit("/", 1)[1]
+            self.days[n] = entry
+            self.calls.append((method, url))
+            payload = {"ok": True, "day": int(n)}
+            return SimpleNamespace(status_code=200, text=json.dumps(payload), json=lambda: payload)
+        return super().request(method, url, data, headers, timeout)
+
+
+def test_a_site_without_drafts_is_reported_public_and_says_it_has_none(tmp_path):
+    client = site.JournalClient("https://gomoveshift.com", "k", session=NoDrafts())
+    done = site.publish(client, "ireland-2026-11", 12, _picks(tmp_path))
+    assert done["draft"] is False and done["was_public"] is False
+    assert done["site_has_drafts"] is False
+
+
+def test_an_edit_of_a_public_day_stays_public(tmp_path):
+    fake = FakeSite({"12": {"heading": "Day 12", "text": "", "photos": []}})
+    client = site.JournalClient("https://gomoveshift.com", "k", session=fake)
+    done = site.publish(client, "ireland-2026-11", 12, _picks(tmp_path), replace=True)
+    assert done["draft"] is False and done["was_public"] is True
+
+
+def _save_cli(tmp_path, monkeypatch, argv, publish_result):
+    from gomoveshift.cli.handlers import journal_day as jd
+    from gomoveshift.cli.parser import _build_parser
+
+    args = _build_parser().parse_args(
+        ["journal-day", "p", "--notes", "n.txt", "--day", "12", *argv]
+    )
+    out = tmp_path / "out"
+    out.mkdir(exist_ok=True)
+    (out / "captions.json").write_text("{}")
+    args.trip, args.reel_video = "ireland-2026-11", None
+    result = SimpleNamespace(
+        warnings=[], errors=[], picks=tmp_path / "picks", draft=None, picked=[]
+    )
+    monkeypatch.setattr(jd, "journal_secret", lambda: "k")
+    calls = []
+
+    def fake_publish(client, slug, n, picks, **kw):
+        calls.append(kw)
+        return {"photos": 2, **publish_result(kw)}
+
+    monkeypatch.setattr(site, "publish", fake_publish)
+    return jd, args, out, result, calls
+
+
+def test_the_cli_saves_a_draft_by_default_and_says_what_waits_for_approve(
+    tmp_path, monkeypatch, capsys
+):
+    jd, args, out, result, calls = _save_cli(
+        tmp_path,
+        monkeypatch,
+        ["--apply"],
+        lambda kw: {"draft": kw["draft"], "was_public": False, "site_has_drafts": True},
+    )
+    assert args.public is False
+    assert jd._report(build, site, args, out, result) == 0
+    assert calls[-1]["draft"] is True
+    text = capsys.readouterr().out
+    assert "day 12 saved as draft, not public yet: it goes public on the day's Approve" in text
+    assert "photo post: waits for the day's Approve on the phone" in text
+    assert "WARNING" not in text
+
+
+def test_public_opts_out(tmp_path, monkeypatch, capsys):
+    jd, args, out, result, calls = _save_cli(
+        tmp_path,
+        monkeypatch,
+        ["--apply", "--public"],
+        lambda kw: {"draft": kw["draft"], "was_public": False, "site_has_drafts": True},
+    )
+    assert jd._report(build, site, args, out, result) == 0
+    assert calls[-1]["draft"] is False
+    text = capsys.readouterr().out
+    assert "day 12 saved (2 photos)" in text and "saved as draft" not in text
+    assert "photo post: the media bridge drafts it" in text and "WARNING" not in text
+
+
+def test_a_site_without_drafts_falls_back_to_public_with_one_warning(tmp_path, monkeypatch, capsys):
+    """Never exit 3: the day must not be stuck before the site has drafts."""
+    jd, args, out, result, calls = _save_cli(
+        tmp_path,
+        monkeypatch,
+        ["--apply"],
+        lambda kw: {"draft": False, "was_public": False, "site_has_drafts": False},
+    )
+    assert jd._report(build, site, args, out, result) == 0
+    text = capsys.readouterr().out
+    warnings = [line for line in text.splitlines() if line.startswith("WARNING")]
+    assert len(warnings) == 1, text
+    assert "PUBLIC now" in warnings[0] and "does not support draft days" in warnings[0]
+    assert "saved as draft" not in text and "day 12 saved (2 photos)" in text
+
+
+def test_an_edit_of_a_public_day_notes_it_stayed_public(tmp_path, monkeypatch, capsys):
+    jd, args, out, result, _ = _save_cli(
+        tmp_path,
+        monkeypatch,
+        ["--apply", "--replace"],
+        lambda kw: {"draft": False, "was_public": True, "site_has_drafts": True},
+    )
+    assert jd._report(build, site, args, out, result) == 0
+    text = capsys.readouterr().out
+    assert "already public, so the site kept it public" in text and "WARNING" not in text
+
+
+def test_a_reel_after_a_draft_save_says_it_waits_for_the_day(tmp_path, monkeypatch, capsys):
+    jd, args, out, result, _ = _save_cli(
+        tmp_path,
+        monkeypatch,
+        ["--apply"],
+        lambda kw: {"draft": kw["draft"], "was_public": False, "site_has_drafts": True},
+    )
+    args.reel_video = str(tmp_path / "reel.mp4")
+    handed = []
+
+    def hand_over(build_, args_, out_, day_public=True):
+        handed.append(day_public)
+        return 0
+
+    monkeypatch.setattr(jd, "_hand_over_reel", hand_over)
+    assert jd._report(build, site, args, out, result) == 0
+    assert handed == [False], "a draft day is not public: the reel must not say it goes now"
 
 
 def test_publish_refuses_an_existing_day_without_replace(tmp_path):
@@ -837,12 +994,38 @@ def test_apply_hands_the_reel_to_day_reels_for_all_three(tmp_path, monkeypatch, 
     )
     assert jd._hand_over_reel(build, args, out) == 0
     doc = json.loads((inbox / "ireland-2026-11-day15.json").read_text())
-    assert doc["platforms"] == ["facebook", "instagram", "youtube"]
+    assert "platforms" not in doc
     assert doc["title_card"] == "Day 15 Recap" and doc["recording_date"] == "2026-11-30"
     assert doc["journal_url"].endswith("#day-15")
     assert (inbox / "ireland-2026-11-day15.mp4").read_bytes() == b"reel"
     assert jd._hand_over_reel(build, args, out) == 4  # never queued twice
     assert "already" in capsys.readouterr().out
+
+
+def test_a_reel_handed_over_for_a_draft_day_says_it_holds_until_public(
+    tmp_path, monkeypatch, capsys
+):
+    from gomoveshift.cli.handlers import day_reels as dr_cli
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "captions.json").write_text(json.dumps({"instagram": {"caption": "Day 15."}}))
+    video = tmp_path / "reel.mp4"
+    video.write_bytes(b"reel")
+    monkeypatch.setattr(dr_cli, "local_inbox_dir", lambda: tmp_path / "inbox")
+    args = SimpleNamespace(
+        trip="ireland-2026-11",
+        day=15,
+        reel_video=video,
+        reel_title="Day 15",
+        recording_date="2026-11-30",
+        no_used_ledger=True,
+    )
+    assert jd._hand_over_reel(build, args, out, day_public=False) == 0
+    text = capsys.readouterr().out
+    assert "holds until day 15 is public on the site (the day's Approve)" in text
+    assert "it goes to Facebook" not in text
 
 
 def test_parser_accepts_journal_secret_and_reel_video(tmp_path):
@@ -1387,7 +1570,7 @@ def test_the_reel_hand_over_passes_the_journeys_country(tmp_path, monkeypatch):
         trip="usa-2026-06",
         day=3,
         reel_video=video,
-        reel_title="",
+        reel_title=None,
         recording_date="2026-06-03",
         no_used_ledger=True,
     )

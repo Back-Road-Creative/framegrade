@@ -26,7 +26,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo
 
 from ..paths import gms_config_home
 from .pubqueue import TERMINAL_STATUSES, paused_platforms, queue_rows
@@ -46,7 +45,6 @@ _NTFY_ENDPOINT = "https://ntfy.sh/"
 #: env wins over it.
 NOTIFY_URL_FILE = "notify_url"
 _NTFY_TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_EASTERN = ZoneInfo("America/New_York")
 _TIKTOK_URL = "https://www.tiktok.com/"
 _DETAIL_MAX = 300
 _CAPTION_MAX = 3000
@@ -255,12 +253,15 @@ def _clear_pending(data_dir: Optional[Path], bucket: str, live_keys) -> None:
     _save_outbox(path, box)
 
 
-def _eastern(value: Any) -> str:
-    """A stored UTC timestamp as ``Sat Oct 3, 2:00 PM EDT``; ``""`` when absent or unreadable."""
+def _brand_local(value: Any) -> str:
+    """A stored UTC timestamp as ``Sat Oct 3, 2:00 PM EDT`` in the brand's configured zone;
+    ``""`` when absent or unreadable."""
     moment = _scheduled_moment(value)
     if moment is None:
         return ""
-    local = moment.astimezone(_EASTERN)
+    from ..publishing.brand_policy import display_time_zone
+
+    local = moment.astimezone(display_time_zone())
     clock = local.strftime("%I:%M %p").lstrip("0")
     return f"{local.strftime('%a %b')} {local.day}, {clock} {local.strftime('%Z')}"
 
@@ -309,7 +310,7 @@ def _queue_message(
     platform = str(identity.get("platform") or row.get("platform") or "a platform")
     nice = {"tiktok": "TikTok"}.get(platform.lower(), platform.capitalize())
     label = _short_label(row)
-    slot = _eastern(row.get("scheduled_at") or identity.get("scheduled_at"))
+    slot = _brand_local(row.get("scheduled_at") or identity.get("scheduled_at"))
     if event == "slot_missed":
         what = f"{nice} {label}".strip()
         when = f"was scheduled for {slot} and has not gone out" if slot else "has not gone out"
@@ -358,6 +359,9 @@ def _readable(event: str, identity: Dict[str, Any], status: str) -> Tuple[str, s
             _clip(str(identity.get("question") or "A review gate needs an answer."), 500),
             {},
         )
+    if event == "day_reel_held":
+        body = _clip(_redact(str(status)), _DETAIL_MAX)
+        return "Day reel not posted yet", body, {"priority": 4}
     if event == "console_error":
         detail = _clip(_redact(str(status)), _DETAIL_MAX)
         return "GoMoveShift console error", f"{identity.get('exc_type') or 'Error'}: {detail}", {}

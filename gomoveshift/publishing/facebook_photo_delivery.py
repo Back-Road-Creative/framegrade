@@ -18,6 +18,7 @@ from .facebook_photo_client import (
     PhotoUploadReceipt,
     PhotoUploadUnknownError,
 )
+from .meta_status import NO_STATUS, status_of, with_status
 from .photo_alt import alt_for, snapshot_alts
 from .queue import (
     FACEBOOK_PHOTO_KIND,
@@ -209,19 +210,21 @@ class FacebookPhotoDelivery:
             if not retain_facebook_photo_receipt(self._conn, row["id"], asdict(receipt)):
                 raise ValueError("Receipt checkpoint refused")
         except PhotoUploadUnknownError as exc:
-            refused = is_auth_blocked(exc)
+            refused, meta = is_auth_blocked(exc), status_of(exc)
         except Exception:  # noqa: BLE001 -- never expose sensitive transport details or repeat POST
-            refused = False
+            refused, meta = False, NO_STATUS
         else:
             return self.reconcile(row)
-        # A refused Page token holds the attempt the same way, and pauses Facebook.
-        raise (PhotoDeliveryAuthBlockedError if refused else PhotoDeliveryPendingError)(
+        # A refused Page token holds the attempt the same way, and pauses Facebook. Meta's HTTP
+        # status and error code ride on the error into the delivery record.
+        error = (PhotoDeliveryAuthBlockedError if refused else PhotoDeliveryPendingError)(
             "Photo creation uncertain; hold recorded attempt"
         )
+        raise with_status(error, meta)
 
     def reconcile(self, supplied_row: dict) -> None:
         """Read-only remote path: no authority callback, draft or file loading."""
-        refused = False
+        refused, meta = False, NO_STATUS
         row = self._row(supplied_row["id"])
         attempt = facebook_photo_attempt(self._conn, row["id"])
         if row["status"] == "published" and attempt and row["upload_kind"] == FACEBOOK_PHOTO_KIND:
@@ -249,7 +252,7 @@ class FacebookPhotoDelivery:
                 raise ValueError("Retained receipt identity mismatch")
             status = self._client.read_status(receipt)
         except PhotoReadbackUnknownError as exc:
-            refused = is_auth_blocked(exc)
+            refused, meta = is_auth_blocked(exc), status_of(exc)
             if (
                 exc.page_id == row["upload_account"]
                 and exc.photo_id == row["platform_upload_id"]
@@ -270,9 +273,10 @@ class FacebookPhotoDelivery:
                 )
             ):
                 return
-        raise (PhotoDeliveryAuthBlockedError if refused else PhotoDeliveryPendingError)(
+        error = (PhotoDeliveryAuthBlockedError if refused else PhotoDeliveryPendingError)(
             "Photo publication unconfirmed; retain identity and read only"
         )
+        raise with_status(error, meta)
 
     @staticmethod
     def _valid_story(story_id, account):

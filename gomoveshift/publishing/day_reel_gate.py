@@ -1,0 +1,525 @@
+"""Day reels: the owner approves each one, and it goes to Facebook, Instagram
+and YouTube together, once, or not at all.
+
+``dispatch.drain_queue`` asks :func:`hold_reason` about every due day-reel row
+(project ``day-reel-<video id>``) before it takes a lease, whoever called it, so
+no caller can post a day reel past these checks:
+
+- all three: the reel has a queued row on Facebook, Instagram and YouTube, and
+  none was cancelled or failed before any of them went out (owner, R10/R16);
+- approved: the owner approved THIS render (its media sha256) for all three in
+  one tap. :func:`approve` takes the approval with its evidence (the day page's
+  signed receipt, recorded by the media bridge); there is no command that
+  approves on the box's word alone. :func:`discard` cancels all three or none;
+- the day is public: the journal day the reel links is public on the site at
+  the moment it goes out, not only when it was queued.
+
+Right before the upload, :func:`live_elsewhere` looks for the reel already live
+on that platform (a recorded mark from ``day-reels already-posted``, then a read
+of the account's latest posts), each platform on its own; a match closes that
+row as published with the live post's link and nothing is uploaded. A read that
+fails holds the row: a reel is never posted while its absence is unproven.
+
+Every hold is recorded (:func:`note_hold`) so the drain can journal it and push
+it to the owner's phone once per reason (:func:`holds_to_push`).
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+
+PROJECT_PREFIX = "day-reel-"
+#: Every day reel goes to all three, or nowhere (owner, R10/R16).
+PLATFORMS = ("facebook", "instagram", "youtube")
+APPROVED = "approved"
+DISCARDED = "discarded"
+#: A post made by hand before the reel was queued still counts as live.
+LOOKBACK = timedelta(days=3)
+#: The caption's first words identify a post; trailing tags may differ.
+MATCH_CHARS = 100
+MIN_MATCH_CHARS = 20
+#: How many of an account's latest posts the already-live read looks at.
+SCAN_LIMIT = 50
+# The journal day's link, on whatever site the journal lives (no host here: the
+# outbound-host scanner reads a literal "https" + "://" as a host to inventory).
+_JOURNAL_URL = re.compile(r"\bhttps:/{2}[^\s<>\"/]{1,200}/journeys/[a-z0-9-]{1,60}/#day-[0-9]{1,3}")
+_STARTED = ("published", "submitting", "uploaded")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS day_reel_approvals (
+    project_name TEXT PRIMARY KEY,
+    state TEXT NOT NULL CHECK (state IN ('approved', 'discarded')),
+    media_sha256 TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    decided_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS day_reel_already_live (
+    project_name TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    url TEXT NOT NULL,
+    source TEXT NOT NULL,
+    noted_at TEXT NOT NULL,
+    PRIMARY KEY (project_name, platform)
+);
+CREATE TABLE IF NOT EXISTS day_reel_holds (
+    project_name TEXT PRIMARY KEY,
+    reason TEXT NOT NULL,
+    since TEXT NOT NULL,
+    pushed_reason TEXT
+);
+"""
+
+
+class LiveCheckError(RuntimeError):
+    """The account's latest posts could not be read: absence is unproven."""
+
+
+def ensure_schema(conn) -> None:
+    with conn:
+        conn.executescript(SCHEMA)
+
+
+def is_day_reel(row: Mapping[str, Any]) -> bool:
+    return str(row["project_name"]).startswith(PROJECT_PREFIX)
+
+
+def _rows(conn, project: str) -> List[Dict[str, Any]]:
+    return [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM deliveries WHERE project_name=? AND shadow=0 ORDER BY id", (project,)
+        )
+    ]
+
+
+def _record(row: Mapping[str, Any]):
+    """The row's own publish record, from the sidecar it was queued from."""
+    from .plan_io import load_publish_plan
+
+    path = row.get("sidecar_path")
+    if not path:
+        raise ValueError(f"{row['platform']}#{row['id']} has no sidecar to read")
+    for record in load_publish_plan(path).shorts:
+        if record.short_index == row["short_index"]:
+            return record
+    raise ValueError(f"{path} has no short {row['short_index']}")
+
+
+def render_sha256(row: Mapping[str, Any]) -> str:
+    return str(_record(row).media.sha256)
+
+
+def journal_link(row: Mapping[str, Any]) -> Optional[str]:
+    """The journal day the reel links: the link in its YouTube description."""
+    payload = _record(row).payloads.youtube
+    found = _JOURNAL_URL.search(payload.description if payload else "")
+    return found[0] if found else None
+
+
+def caption_for(record, platform: str) -> str:
+    """What the reel says on ``platform``: the words a live post is matched on."""
+    payloads = record.payloads
+    if platform == "instagram":
+        return payloads.instagram.caption if payloads.instagram else ""
+    if platform == "facebook":
+        return payloads.facebook.description if payloads.facebook else ""
+    return payloads.youtube.title if payloads.youtube else ""
+
+
+def _norm(text: Any) -> str:
+    return " ".join(str(text or "").split()).casefold()
+
+
+def matches(caption: str, text: Any) -> bool:
+    """True when ``text`` (a live post's words) carries the reel's caption."""
+    want = _norm(caption)[:MATCH_CHARS]
+    return len(want) >= MIN_MATCH_CHARS and want in _norm(text)
+
+
+# --- the owner's decision ----------------------------------------------------
+
+
+def _decision(conn, project: str) -> Optional[Dict[str, Any]]:
+    row = conn.execute(
+        "SELECT * FROM day_reel_approvals WHERE project_name=?", (project,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def approve(
+    conn,
+    project: str,
+    *,
+    media_sha256: str,
+    evidence: str,
+    now: str,
+    slot_for: Optional[SlotFinder] = None,
+) -> Optional[Tuple[str, str]]:
+    """The owner's one tap: this render, to all three. ``evidence`` says where the
+    approval came from (the day page's signed receipt); it is never empty.
+
+    Refused (ValueError, nothing written) for a discarded reel, a render other than
+    the one queued, or a reel that is not queued on all three. Approved after its
+    slot, the reel moves to its next free slot (:func:`reslot_late`, with ``slot_for``)
+    and the new ``(slot UTC, slot in the brand zone)`` is returned; a move that can't
+    be made raises after the approval is kept, and dispatch moves it at send time."""
+    ensure_schema(conn)
+    if not project.startswith(PROJECT_PREFIX):
+        raise ValueError(f"{project!r} is not a day reel")
+    if not (evidence or "").strip():
+        raise ValueError("an approval needs its evidence (the day page receipt)")
+    prior = _decision(conn, project)
+    if prior and prior["state"] == DISCARDED:
+        raise ValueError(f"{project} was discarded; it cannot be approved")
+    rows = [r for r in _rows(conn, project) if r["status"] != "cancelled"]
+    missing = sorted(set(PLATFORMS) - {r["platform"] for r in rows})
+    if missing:
+        raise ValueError(f"{project} is not queued on {', '.join(missing)}")
+    _sha_arg(media_sha256)
+    for row in rows:
+        if render_sha256(row) != media_sha256:
+            raise ValueError(f"{project}: the approved render is not the one queued")
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO day_reel_approvals VALUES (?,?,?,?,?)",
+            (project, APPROVED, media_sha256, evidence.strip(), now),
+        )
+    return reslot_late(conn, project, now=now, slot_for=slot_for) if slot_for else None
+
+
+#: ``find(link, now, taken) -> (slot UTC ISO, slot in the brand zone)``
+#: (``day_reel_schedule.late_slot_finder``).
+SlotFinder = Callable[[str, datetime, Any], Tuple[str, str]]
+
+
+def reslot_late(conn, project: str, *, now: str, slot_for: SlotFinder) -> Optional[Tuple[str, str]]:
+    """A reel approved after its slot never posts at once: every row moves to the
+    next free brand slot at least the photo gap after the day's photo post and not
+    before ``now`` (``slot_for``, which skips slots other day reels hold). Returns
+    ``(slot UTC ISO, slot in the brand zone)`` when it moved, None when it was not
+    late (approved before its slot, or already moved) or a row already started.
+    Raises when the new slot can't be found: the reel holds, nothing is guessed."""
+    from .day_reel_schedule import taken_slots
+
+    decision = _decision(conn, project)
+    if not decision or decision["state"] != APPROVED:
+        return None
+    rows = [r for r in _rows(conn, project) if r["status"] not in ("cancelled", "failed_permanent")]
+    if not rows or any(
+        r["status"] in _STARTED or r["platform_upload_id"] or r["platform_post_id"] for r in rows
+    ):
+        return None
+    slot = min(_when(r["scheduled_at"]) for r in rows)
+    if _when(decision["decided_at"]) <= slot:
+        return None
+    link = journal_link(rows[0])
+    if not link:
+        raise LookupError(f"day reel {project} has no journal link to find its photo post")
+    new, label = slot_for(link, _when(now), taken_slots(conn, besides=project))
+    with conn:
+        conn.execute(
+            "UPDATE deliveries SET scheduled_at=? WHERE project_name=? AND shadow=0 "
+            "AND status='queued'",
+            (new, project),
+        )
+    # Said on the day page (``pending``'s hold) and pushed to the owner's phone once.
+    note_hold(
+        conn, project,
+        f"day reel {project} was approved after its slot, so it was not posted at once: "
+        f"moved to {label}, the next free slot after its photo post",
+        now,
+    )  # fmt: skip
+    return new, label
+
+
+def no_slot_finder(link: str, now: datetime, taken: Any) -> Tuple[str, str]:
+    """Where no slot finder is wired: a late reel holds, never posts at once."""
+    raise LookupError("no slot finder is wired here, so a reel approved late can't be moved")
+
+
+def _when(text: str) -> datetime:
+    from .day_reel_schedule import _aware
+
+    return _aware(datetime.fromisoformat(str(text).replace("Z", "+00:00")))
+
+
+#: What the media bridge records as an approval's evidence: the day page's signed
+#: entry it verified (day, signer, time, and the entry's own sha256).
+PAGE_EVIDENCE = re.compile(
+    r"day page [a-z0-9-]{1,60}-[0-9]{1,3}: signed approve at [0-9]{1,12} by "
+    r"[^\s@]{1,64}@[^\s@]{1,190} \(entry sha256 [0-9a-f]{64}\)"
+)
+
+
+def page_evidence(text: str) -> str:
+    """``text`` when it names a verified day-page entry, else ValueError: an
+    approval recorded from the box carries the signed tap it came from."""
+    if not PAGE_EVIDENCE.fullmatch(text or ""):
+        raise ValueError(
+            "record-approval needs the day page's signed entry as evidence "
+            "('day page <day>: signed approve at <time> by <owner> (entry sha256 <hex>)')"
+        )
+    return text
+
+
+def _sha_arg(value: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{64}", value or ""):
+        raise ValueError("media_sha256 must be the render's sha256")
+    return value
+
+
+def discard(conn, project: str, *, evidence: str, now: str) -> List[int]:
+    """Cancel the reel on all three, or none: refused (ValueError, nothing
+    written) once any platform has started. Returns the cancelled row ids."""
+    from .queue import transition
+
+    ensure_schema(conn)
+    if not project.startswith(PROJECT_PREFIX):
+        raise ValueError(f"{project!r} is not a day reel")
+    rows = _rows(conn, project)
+    if not rows:
+        raise ValueError(f"{project} is not in the queue")
+    started = [
+        f"{r['platform']}#{r['id']}"
+        for r in rows
+        if r["status"] in _STARTED or r["platform_upload_id"] or r["platform_post_id"]
+    ]
+    if started:
+        raise ValueError(f"{project} already started on {', '.join(started)}; nothing discarded")
+    sha = render_sha256(rows[0]) if rows[0].get("sidecar_path") else "0" * 64
+    cancelled = []
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO day_reel_approvals VALUES (?,?,?,?,?)",
+            (project, DISCARDED, sha, (evidence or "discarded").strip(), now),
+        )
+    for row in rows:
+        if row["status"] in ("cancelled", "failed_permanent"):
+            continue
+        if transition(
+            conn, row["id"], row["status"], "cancelled",
+            error_class="DayReelDiscarded", error_detail=f"discarded: {evidence}",
+        ):  # fmt: skip
+            cancelled.append(row["id"])
+    return cancelled
+
+
+def mark_already_live(conn, project: str, platform: str, url: str, *, source: str, now: str):
+    """Record that the reel is live on ``platform`` (posted another way)."""
+    ensure_schema(conn)
+    if platform not in PLATFORMS:
+        raise ValueError(f"platform must be one of {PLATFORMS}")
+    if not re.fullmatch(r"https:/{2}[!-~]{1,300}", url or ""):
+        raise ValueError("url must be the live post's https link")
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO day_reel_already_live VALUES (?,?,?,?,?)",
+            (project, platform, url, source, now),
+        )
+
+
+# --- the checks ----------------------------------------------------------------
+
+
+def hold_reason(
+    conn,
+    row: Mapping[str, Any],
+    *,
+    day_public: Optional[Callable[[str], bool]],
+) -> Optional[str]:
+    """Why this due day-reel row may not go out now, or None. Fail closed: a
+    sidecar, approval or site that cannot be read holds it."""
+    ensure_schema(conn)
+    project = row["project_name"]
+    rows = _rows(conn, project)
+    by_platform: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        by_platform.setdefault(r["platform"], []).append(r)
+    missing = [p for p in PLATFORMS if p not in by_platform]
+    if missing:
+        return (
+            f"day reel {project} is not queued on {', '.join(missing)}: it goes to Facebook, "
+            "Instagram and YouTube together, never fewer"
+        )
+    any_started = any(r["status"] in _STARTED for r in rows)
+    dead = [
+        f"{r['platform']} ({r['status']})"
+        for r in rows
+        if r["status"] in ("cancelled", "failed_permanent")
+        and not any(
+            o["status"] not in ("cancelled", "failed_permanent") for o in by_platform[r["platform"]]
+        )
+    ]
+    if dead and not any_started:
+        return f"day reel {project} cannot go to all three: {', '.join(dead)}; nothing posted"
+    decision = _decision(conn, project)
+    if decision is None:
+        return (
+            f"day reel {project} is waiting for your approval on the day page "
+            "(Approve posts it to Facebook, Instagram and YouTube)"
+        )
+    if decision["state"] != APPROVED:
+        return f"day reel {project} was {decision['state']}"
+    try:
+        sha = render_sha256(row)
+        link = journal_link(row)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable sidecar is no approval
+        return f"day reel {project}: its plan could not be read ({exc})"
+    if sha != decision["media_sha256"]:
+        return f"day reel {project} was re-rendered after your approval; approve the new one"
+    if not link:
+        return f"day reel {project} links no journal day"
+    if day_public is None:
+        return f"day reel {project}: no check that its journal day is public is wired here"
+    try:
+        public = day_public(link)
+    except Exception as exc:  # noqa: BLE001 -- unreadable is not public
+        return f"day reel {project}: could not read whether {link} is public ({exc})"
+    if not public:
+        return f"day reel {project}: its journal day {link} is not public yet"
+    return None
+
+
+def live_elsewhere(
+    conn,
+    row: Mapping[str, Any],
+    *,
+    live_lookup: Optional[Callable[[str, Mapping[str, Any], Any], Optional[str]]],
+) -> Optional[Tuple[str, str]]:
+    """``(url, source)`` when the reel is already live on this row's platform.
+
+    The recorded mark first, then ``live_lookup(platform, row, record)``, which
+    reads the account's latest posts and returns the matching post's link or None.
+    Raises :class:`LiveCheckError` when that cannot be proven either way."""
+    ensure_schema(conn)
+    mark = conn.execute(
+        "SELECT url FROM day_reel_already_live WHERE project_name=? AND platform=?",
+        (row["project_name"], row["platform"]),
+    ).fetchone()
+    if mark:
+        return str(mark[0]), "recorded mark"
+    if live_lookup is None:
+        raise LiveCheckError("no already-live check is wired here")
+    try:
+        url = live_lookup(row["platform"], row, _record(row))
+    except LiveCheckError:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- unreadable is not absent
+        raise LiveCheckError(f"{type(exc).__name__}: {exc}") from exc
+    return (url, "account read") if url else None
+
+
+def close_already_live(conn, row: Mapping[str, Any], url: str, source: str) -> bool:
+    """Close the row as published with the live post's link; nothing uploads."""
+    from .queue import PUBLISHED_AT_PLATFORM_RECONCILED, transition
+
+    return transition(
+        conn,
+        row["id"],
+        row["status"],
+        "published",
+        permalink=url,
+        published_at_source=PUBLISHED_AT_PLATFORM_RECONCILED,
+        error_class=None,
+        error_detail=f"already live ({source}); not posted again",
+    )
+
+
+# --- holds the owner hears about --------------------------------------------------
+
+
+def note_hold(conn, project: str, reason: str, now: str) -> None:
+    ensure_schema(conn)
+    with conn:
+        prior = conn.execute(
+            "SELECT reason FROM day_reel_holds WHERE project_name=?", (project,)
+        ).fetchone()
+        if prior is None or prior[0] != reason:
+            conn.execute(
+                "INSERT INTO day_reel_holds (project_name, reason, since) VALUES (?,?,?) "
+                "ON CONFLICT(project_name) DO UPDATE SET reason=excluded.reason, "
+                "since=excluded.since",
+                (project, reason, now),
+            )
+
+
+def clear_hold(conn, project: str) -> None:
+    ensure_schema(conn)
+    with conn:
+        conn.execute("DELETE FROM day_reel_holds WHERE project_name=?", (project,))
+
+
+def holds_to_push(conn) -> List[Dict[str, str]]:
+    """Holds whose current reason has not reached the phone yet."""
+    ensure_schema(conn)
+    return [
+        dict(project=r[0], reason=r[1], since=r[2])
+        for r in conn.execute(
+            "SELECT project_name, reason, since FROM day_reel_holds "
+            "WHERE pushed_reason IS NULL OR pushed_reason <> reason ORDER BY since"
+        )
+    ]
+
+
+def mark_pushed(conn, project: str, reason: str) -> None:
+    with conn:
+        conn.execute(
+            "UPDATE day_reel_holds SET pushed_reason=? WHERE project_name=? AND reason=?",
+            (reason, project, reason),
+        )
+
+
+# --- what is waiting for the owner ----------------------------------------------
+
+
+def pending(conn) -> List[Dict[str, Any]]:
+    """Every day reel not yet finished, for the day page and ``day-reels pending``:
+    its render, its words on each platform, its slot, its state and any hold."""
+    ensure_schema(conn)
+    projects = [
+        r[0]
+        for r in conn.execute(
+            "SELECT DISTINCT project_name FROM deliveries WHERE project_name LIKE ? "
+            "AND shadow=0 ORDER BY project_name",
+            (PROJECT_PREFIX + "%",),
+        )
+    ]
+    out = []
+    for project in projects:
+        rows = _rows(conn, project)
+        statuses = {r["platform"]: r["status"] for r in rows}
+        if all(s in ("published", "cancelled", "failed_permanent") for s in statuses.values()):
+            continue
+        decision = _decision(conn, project) or {}
+        hold = conn.execute(
+            "SELECT reason FROM day_reel_holds WHERE project_name=?", (project,)
+        ).fetchone()
+        entry: Dict[str, Any] = dict(
+            project=project,
+            state=decision.get("state") or "awaiting_approval",
+            platforms=statuses,
+            scheduled_at=min((r["scheduled_at"] or "" for r in rows), default=""),
+            hold=hold[0] if hold else "",
+        )
+        try:
+            record = _record(rows[0])
+            entry.update(
+                media_sha256=record.media.sha256,
+                media_path=record.media.path,
+                duration_seconds=record.media.duration_seconds,
+                recording_date=record.recording_date,
+                journal_link=journal_link(rows[0]),
+                words={p: caption_for(record, p) for p in PLATFORMS},
+            )
+        except Exception as exc:  # noqa: BLE001 -- listed, never approvable unread
+            entry.update(state="unreadable", hold=f"its plan could not be read: {exc}")
+        out.append(entry)
+    return out
+
+
+def recent_since(row: Mapping[str, Any]) -> datetime:
+    """Posts older than this cannot be this reel (``LOOKBACK`` before it was queued)."""
+    created = datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00"))
+    return created - LOOKBACK

@@ -946,13 +946,13 @@ def _add_drive_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--lf-time",
         default=None,
-        help="Long-form publish time HH:MM 24h EST for this run "
+        help="Long-form publish time HH:MM 24h in the brand's time zone for this run "
         "(overrides Waypost's time for the day).",
     )
     p.add_argument(
         "--shorts-times",
         default=None,
-        help="Comma-separated shorts publish times HH:MM 24h EST for this "
+        help="Comma-separated shorts publish times HH:MM 24h in the brand's time zone for this "
         "run, e.g. '14:00,18:00' (overrides "
         "config.drive.shorts_publish_times).",
     )
@@ -1658,9 +1658,14 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "action",
         nargs="?",
-        choices=("run", "authorize"),
+        choices=("run", "authorize", "pending", "discard", "already-posted", "record-approval"),
         default="run",
-        help="run (default): handle new requests. authorize: one-time Google sign-in.",
+        help="run (default): handle new requests. authorize: one-time Google sign-in. "
+        "pending: the reels waiting for the owner (--json for the day page). discard: "
+        "cancel one reel on all three platforms (--project). already-posted: record that "
+        "a reel is live on one platform already (--project --platform --url), so it is "
+        "never posted there again. record-approval: for the media bridge only, after it "
+        "verified the owner's signed Approve on the day page (--project --sha256 --evidence).",
     )
     p.add_argument(
         "--apply",
@@ -1672,6 +1677,18 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="With authorize: the Drive folder id that holds the request files.",
     )
+    p.add_argument("--json", action="store_true", help="With pending: print JSON.")
+    p.add_argument("--project", default=None, help="The reel's queue project (day-reel-<id>).")
+    p.add_argument(
+        "--platform", choices=("facebook", "instagram", "youtube"), default=None,
+        help="With already-posted: where it is live.",
+    )  # fmt: skip
+    p.add_argument("--url", default=None, help="With already-posted: the live post's link.")
+    p.add_argument("--sha256", default=None, help="With record-approval: the approved render.")
+    p.add_argument(
+        "--evidence", default=None,
+        help="With record-approval: the day page's signed entry, as the bridge verified it.",
+    )  # fmt: skip
 
 
 def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -1762,7 +1779,8 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--reel-title",
         default=None,
-        help="The reel's opening title card (default 'Day N'); '' for none.",
+        help="The words of the reel's opening title card (default 'Day N'); they must "
+        "name the day ('Day N Recap'). Every day reel opens with its Day N card.",
     )
     p.add_argument(
         "--recording-date",
@@ -1776,6 +1794,15 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     p.add_argument(
         "--replace", action="store_true", help="With --apply: overwrite a day already on the site."
+    )
+    p.add_argument(
+        "--public",
+        action="store_true",
+        help=(
+            "With --apply: save the day public at once. By default it is saved as a draft "
+            "that goes public on the day's Approve (a site without drafts saves it public "
+            "and says so in a WARNING line)."
+        ),
     )
     p.add_argument("--origin", default="https://gomoveshift.com", help="Journal API origin.")
     p.add_argument(
@@ -2341,6 +2368,13 @@ def _add_health_parser(subparsers: argparse._SubParsersAction) -> None:
         type=Path,
         default=None,
         help="Content ledger JSON (default: the shared ledger).",
+    )
+    c.add_argument(
+        "--stages-root",
+        type=Path,
+        default=None,
+        help="Stage roots parent `health backlog` uses (env GMS_STAGES_ROOT): where rule 20 "
+        "looks for operator holds on drives that never failed.",
     )
     c.add_argument("--json", action="store_true", help="Print the open incidents as JSON.")
     h = sub.add_parser(

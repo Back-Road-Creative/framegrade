@@ -101,7 +101,13 @@ def slot_rows(
             st = guard.read_state(yt, b.video_id)
             if guard.problem(st, slot) is not None:
                 try:
-                    guard.enforce_scheduled(yt, video_id=b.video_id, want=slot, now=now)
+                    guard.enforce_scheduled(
+                        yt, video_id=b.video_id, want=slot, now=now,
+                        project=b.project or None,
+                    )  # fmt: skip
+                except guard.LfScheduleHeldError as exc:  # left as it is: reported held
+                    rows.append(_row(now_iso, b, slot, f"{exc.why}; held, not set: {exc.hold}"))
+                    continue
                 except guard.LfScheduleUnverifiedError as exc:
                     rows.append(_row(now_iso, b, slot, exc.why))
                     continue

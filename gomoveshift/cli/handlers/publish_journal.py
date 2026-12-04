@@ -27,6 +27,7 @@ from ...pipeline.journal_git_ops import (
     commit_paths,
     git_toplevel,
     is_tracked_dirty,
+    push_held_commits,
 )
 from ...pipeline.journal_publisher import (
     VideoEntry,
@@ -573,9 +574,18 @@ def run_replay_pending(
                 )
             else:
                 print(
-                    f"{repo_root}: nothing to commit ({result.skipped_reason})",
+                    f"{repo_root}: nothing to commit ({result.skipped_reason})"
+                    + (" + pushed held commits" if result.pushed else ""),
                     file=out,
                 )
+        if auto_push:
+            # A commit an earlier operator hold kept local goes out now the hold is gone, even
+            # on a run with nothing new to write there.
+            try:
+                for line in push_held_commits(skip=list(writes_by_repo)):
+                    print(line, file=out)
+            except GitOpError as exc:
+                failures.append(str(exc))
 
     if failures:
         for msg in failures:

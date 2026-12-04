@@ -128,7 +128,7 @@ _IN_FLIGHT_GRACE = timedelta(hours=24)  # never drop a slot within the next 24h
 
 
 def _video_publish_dt(item: dict) -> Optional[datetime]:
-    """``status.publishAt`` (scheduled) else ``snippet.publishedAt``, as EST."""
+    """``status.publishAt`` (scheduled) else ``snippet.publishedAt``, in the brand's zone."""
     iso = (item.get("status") or {}).get("publishAt") or (item.get("snippet") or {}).get(
         "publishedAt"
     )

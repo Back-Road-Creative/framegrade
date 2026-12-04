@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from seo_manager.analytics.final_text_surfaces import compose_description
 
+from ..operator_hold import PublishHeldError
 from ..pipeline.drive_phases import youtube_uploader as youtube_uploader_module
 from ..pipeline.drive_phases.youtube_uploader import YouTubeUploader, youtube_auth_refused
 from ..pipeline.exceptions import YouTubeQuotaError
@@ -787,6 +788,15 @@ class YouTubeShortsAdapter:
                 transition(
                     conn, delivery_id, STATUS_SUBMITTING, STATUS_RETRY_WAIT, error_class="quota"
                 )
+                raise
+            except PublishHeldError:
+                # The operator's hold appeared after the drain's check: ``upload_video`` refused
+                # before ``videos.insert``, so nothing was sent. The row goes back to where it
+                # was, lease released, and the drain counts a hold -- never a failure or attempt.
+                transition(
+                    conn, delivery_id, STATUS_SUBMITTING, current_status,
+                    lease_owner=None, lease_expires_at=None,
+                )  # fmt: skip
                 raise
             # Any other exception (timeout, lost response, network) leaves the
             # delivery in SUBMITTING — an unknown outcome, never a failure.

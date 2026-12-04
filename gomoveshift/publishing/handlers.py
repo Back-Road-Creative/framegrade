@@ -28,6 +28,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from ..pipeline.exceptions import YouTubeQuotaError
 from .dispatch import (
+    MetaRateLimitedError,
     PermanentDeliveryError,
     PlatformAuthPausedError,
     ReconcilePendingError,
@@ -38,12 +39,15 @@ from .dispatch import (
 from .facebook_adapter import (
     FacebookAuthBlockedError,
     FacebookPermanentError,
+    FacebookRateLimitedError,
     FacebookShortsAdapter,
 )
 from .instagram_adapter import (
     InstagramAuthBlockedError,
     InstagramContainerPendingError,
     InstagramPermanentError,
+    InstagramPublishingLimitError,
+    InstagramRateLimitedError,
     InstagramShortsAdapter,
 )
 from .models import FORMAT_CAROUSEL, FORMAT_PHOTO, MediaFingerprint, ShortPublishRecord
@@ -240,6 +244,8 @@ def make_instagram_handler(
             raise _pause_for_auth(conn, row, exc) from exc
         except InstagramContainerPendingError as exc:
             raise ReconcilePendingError(str(exc)) from exc
+        except (InstagramRateLimitedError, InstagramPublishingLimitError) as exc:
+            raise MetaRateLimitedError(str(exc)) from exc
 
     return handler
 
@@ -273,6 +279,8 @@ def make_facebook_handler(
             raise PermanentDeliveryError(str(exc)) from exc
         except FacebookAuthBlockedError as exc:
             raise _pause_for_auth(conn, row, exc) from exc
+        except FacebookRateLimitedError as exc:
+            raise MetaRateLimitedError(str(exc)) from exc
 
     return handler
 

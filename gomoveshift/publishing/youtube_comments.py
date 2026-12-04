@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, List, Optional, Tuple
 
+from ..operator_hold import hold_lookup
 from ..pipeline.drive_phases.youtube_uploader import (
     QUOTA_REASONS,
     RETRIABLE_STATUS_CODES,
@@ -301,6 +302,10 @@ class FirstCommentResult:
     correction_capped: int = 0
     #: Stale comments the drain edited or deleted on the platform this pass.
     corrected: int = 0
+    #: Rows (first comments or corrections) left as they are under an operator hold; not tried,
+    #: not counted. ``hold`` is the global hold's reason when it stopped the whole pass.
+    held: int = 0
+    hold: str = ""
     errors: List[str] = field(default_factory=list)
 
     @property
@@ -337,6 +342,12 @@ def drain_first_comments(
     contract as ``dispatch.drain_queue``."""
     result = FirstCommentResult()
     services: list = []
+    held = hold_lookup()  # a first comment changes a post already live: the operator's hold
+    everything = held()
+    if everything:
+        result.hold = everything
+        result.errors.append(f"first comments held: {everything}")
+        return result
 
     def service_once():
         if not services:
@@ -352,6 +363,7 @@ def drain_first_comments(
         incidents_dir=incidents_dir,
         gone=_comment_gone,
         auth_refused=youtube_auth_refused,
+        held=held,
     )
     due = select_due_first_comments(conn, now, platforms=("youtube",))
     if not due:
@@ -361,6 +373,9 @@ def drain_first_comments(
     for row in due:
         if is_platform_paused(conn, "youtube"):
             break  # a refused token below paused YouTube: the rest wait for the resume
+        if held(row["project_name"]):
+            result.held += 1  # its drive is held: not posted, not counted
+            continue
         # A relink may have rewritten the text after selection: post what the row says NOW.
         fresh = first_comment_still_current(conn, row["id"])
         if fresh is None:

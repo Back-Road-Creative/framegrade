@@ -21,14 +21,12 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Dict, Iterable, List, Optional, Tuple
-from zoneinfo import ZoneInfo
 
 from .observation import ObservationStatus
 
 _FACEBOOK = "facebook"
 _COUNTER = "reel_total_plays"
 _FRESH_POST_WINDOW = timedelta(days=1)
-_DEFAULT_TZ = ZoneInfo("America/New_York")
 
 
 def _parse(ts: Any) -> Optional[datetime]:
@@ -42,9 +40,14 @@ def _parse(ts: Any) -> Optional[datetime]:
 
 
 def facebook_reel_plays_series(
-    records: Iterable[Any], *, tz: tzinfo = _DEFAULT_TZ
+    records: Iterable[Any], *, tz: Optional[tzinfo] = None
 ) -> Dict[str, float]:
-    """``{YYYY-MM-DD: reel plays that day}`` from every record's facebook log."""
+    """``{YYYY-MM-DD: reel plays that day}`` from every record's facebook log, each day in
+    ``tz`` (default: the brand's configured zone, ``brand_policy.brand_time_zone``)."""
+    if tz is None:
+        from ..publishing.brand_policy import brand_time_zone
+
+        tz = brand_time_zone()
     series: Dict[str, float] = defaultdict(float)
     for record in records:
         for short in getattr(record, "shorts", None) or []:

@@ -198,11 +198,17 @@ def test_instagram_upload_timeout_stays_retryable(conn):
         handler(_row(conn, "instagram"))
 
 
-def test_instagram_publishing_limit_error_stays_retryable(conn):
+def test_instagram_publishing_limit_error_is_a_throttle_never_a_counted_retry(conn):
+    # Still retried, never permanent; but as a throttle it charges no attempt, so
+    # a full 24 h window can never fail a sound reel on max_attempts.
+    from gomoveshift.publishing.dispatch import MetaRateLimitedError, ThrottledDeliveryError
+
     adapter = _FakeAdapter(to_raise=InstagramPublishingLimitError("100/100 used"))
     handler = make_instagram_handler(adapter, conn, lambda p, i: _record(), _loader())
-    with pytest.raises(InstagramPublishingLimitError):
+    with pytest.raises(MetaRateLimitedError) as caught:
         handler(_row(conn, "instagram"))
+    assert isinstance(caught.value, ThrottledDeliveryError)
+    assert isinstance(caught.value.__cause__, InstagramPublishingLimitError)
 
 
 def test_instagram_unrecognised_exception_stays_retryable(conn):
@@ -937,3 +943,42 @@ def test_detail_keeps_every_reason_of_a_long_final_text_refusal():
     exc = FinalTextReviewError(3, reasons, detail="d" * 200)
     assert len(str(exc)) > 500
     assert reasons[-1] in _detail(exc)
+
+
+# --- Meta rate limits: a throttle, never a counted retry ---------------------
+
+
+@pytest.mark.parametrize("code", [4, 17, 32, 613])
+def test_a_meta_rate_limit_is_classified_apart_from_a_5xx(code):
+    from gomoveshift.publishing import facebook_adapter, instagram_adapter
+
+    body = {"error": {"code": code, "message": "Application request limit reached"}}
+    with pytest.raises(facebook_adapter.FacebookRateLimitedError, match=f"http=403 code={code}"):
+        facebook_adapter._raise_for_graph_error(403, body)
+    with pytest.raises(instagram_adapter.InstagramRateLimitedError, match=f"http=403 code={code}"):
+        instagram_adapter._raise_for_graph_error(403, body)
+    with pytest.raises(facebook_adapter.FacebookRetryableError) as plain:
+        facebook_adapter._raise_for_graph_error(503, {"error": {"code": 2}})
+    assert not isinstance(plain.value, facebook_adapter.FacebookRateLimitedError)
+
+
+@pytest.mark.parametrize("platform", ["facebook", "instagram"])
+def test_a_meta_rate_limit_becomes_a_throttle_on_both_meta_platforms(conn, platform):
+    from gomoveshift.publishing.dispatch import (
+        META_RATE_LIMIT_BACKOFF_SECONDS,
+        MetaRateLimitedError,
+    )
+    from gomoveshift.publishing.facebook_adapter import FacebookRateLimitedError
+    from gomoveshift.publishing.instagram_adapter import InstagramRateLimitedError
+
+    refused = {"facebook": FacebookRateLimitedError, "instagram": InstagramRateLimitedError}[
+        platform
+    ]("[graph http=403 code=4 subcode=- fbtrace=-] Meta rate limit: limit reached")
+    make = {"facebook": make_facebook_handler, "instagram": make_instagram_handler}[platform]
+    handler = make(_FakeAdapter(to_raise=refused), conn, lambda p, i: _record(), _loader())
+    with pytest.raises(MetaRateLimitedError) as caught:
+        handler(_row(conn, platform))
+    assert isinstance(caught.value, ThrottledDeliveryError)
+    assert caught.value.backoff_seconds == META_RATE_LIMIT_BACKOFF_SECONDS == 900
+    assert set(caught.value.throttles) == {"facebook", "instagram"}
+    assert "http=403 code=4" in str(caught.value)

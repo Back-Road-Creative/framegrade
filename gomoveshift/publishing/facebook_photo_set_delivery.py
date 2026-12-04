@@ -34,6 +34,7 @@ from .facebook_photo_client import (
     PhotoUploadReceipt,
     PhotoUploadUnknownError,
 )
+from .meta_status import NO_STATUS, status_of, with_status
 from .photo_alt import alt_for, snapshot_alts
 from .queue import PUBLISHED_AT_PLATFORM_RECONCILED, _now_iso, acquire_lease, is_auth_blocked
 
@@ -407,7 +408,7 @@ class FacebookPhotoSetDelivery:
                 raise PhotoSetPendingError("A photo upload started with no answer; hold attempt")
             approved = self._authorized(row, attempt)
 
-        refused = False
+        refused, meta = False, NO_STATUS
         try:
             for index, (sha, data) in enumerate(zip(approved.media_sha256s, approved.jpegs)):
                 if index in attempt["children"]:
@@ -425,7 +426,7 @@ class FacebookPhotoSetDelivery:
                         **({"alt_text": alt} if alt else {}),
                     )
                 except PhotoUploadUnknownError as exc:
-                    refused = is_auth_blocked(exc)
+                    refused, meta = is_auth_blocked(exc), status_of(exc)
                     raise PhotoSetPendingError("Photo upload uncertain") from None
                 if (
                     not isinstance(receipt, PhotoUploadReceipt)
@@ -444,7 +445,7 @@ class FacebookPhotoSetDelivery:
             try:
                 post = self._client.create_feed_post(approved.caption, ids)
             except FeedPostUnknownError as exc:
-                refused = is_auth_blocked(exc)
+                refused, meta = is_auth_blocked(exc), status_of(exc)
                 raise PhotoSetPendingError("Post write uncertain") from None
             if (
                 not isinstance(post, FeedPostReceipt)
@@ -454,16 +455,17 @@ class FacebookPhotoSetDelivery:
             ):
                 raise PhotoSetPendingError("Mismatched post receipt")
         except PhotoSetPendingError:
-            raise (PhotoSetAuthBlockedError if refused else PhotoSetPendingError)(
+            error = (PhotoSetAuthBlockedError if refused else PhotoSetPendingError)(
                 "Photo set write uncertain; hold recorded attempt"
-            ) from None
+            )
+            raise with_status(error, meta) from None
         except Exception:  # noqa: BLE001 -- never expose transport details or repeat a POST
             raise PhotoSetPendingError("Photo set write uncertain; hold recorded attempt") from None
         return self.reconcile(row)
 
     def reconcile(self, supplied_row: dict) -> None:
         """Read-only: confirm the retained post id, never write."""
-        refused = False
+        refused, meta = False, NO_STATUS
         row = self._row(supplied_row["id"])
         attempt = photo_set_attempt(self._conn, row["id"])
         if row["status"] == "published" and attempt and row["upload_kind"] == PHOTO_SET_KIND:
@@ -488,7 +490,7 @@ class FacebookPhotoSetDelivery:
             )
             status = self._client.read_feed_post(receipt)
         except FeedPostReadbackUnknownError as exc:
-            refused = is_auth_blocked(exc)
+            refused, meta = is_auth_blocked(exc), status_of(exc)
         except Exception:  # noqa: BLE001 -- an unknown read cannot authorize a write
             pass
         else:
@@ -499,6 +501,7 @@ class FacebookPhotoSetDelivery:
                 and _confirm(self._conn, row["id"], status.post_id, status.page_id)
             ):
                 return
-        raise (PhotoSetAuthBlockedError if refused else PhotoSetPendingError)(
+        error = (PhotoSetAuthBlockedError if refused else PhotoSetPendingError)(
             "Photo set publication unconfirmed; retain identity and read only"
         )
+        raise with_status(error, meta)

@@ -19,6 +19,7 @@ from requests.adapters import HTTPAdapter
 from .facebook_adapter import _AUTH_ERROR_CODES, _AUTH_ERROR_SUBCODES
 from .meta_auth import DEFAULT_GRAPH_VERSION
 from .meta_graph import graph_base_url
+from .meta_status import NO_STATUS, MetaStatus, read_status, with_status
 from .photo_alt import MAX_ALT
 
 _ID = re.compile(r"[0-9]+")
@@ -178,7 +179,12 @@ _CURSOR = re.compile(r"[A-Za-z0-9_=-]{1,512}")
 
 
 class _UnconfirmedError(Exception):
-    """Internal marker carrying no untrusted response details."""
+    """Internal marker carrying no untrusted response details: only Meta's HTTP status and
+    Graph error code (integers, :class:`MetaStatus`) for the public error it becomes."""
+
+    def __init__(self, status: MetaStatus = NO_STATUS):
+        super().__init__()
+        self.status = status
 
 
 class _TokenAuthBlockedError(_UnconfirmedError):
@@ -247,10 +253,11 @@ class FacebookPagePhotoClient:
             **kwargs,
         )
         if response.status_code != 200:
-            raise _TokenAuthBlockedError if _token_refused(response) else _UnconfirmedError
+            refusal = _TokenAuthBlockedError if _token_refused(response) else _UnconfirmedError
+            raise refusal(read_status(response))
         body = response.json()
         if not isinstance(body, dict) or "error" in body:
-            raise _UnconfirmedError
+            raise _UnconfirmedError(read_status(response))
         version = response.headers.get("facebook-api-version")
         return body, version if _matches(version, _VERSION) else None
 
@@ -304,11 +311,12 @@ class FacebookPagePhotoClient:
             return PhotoUploadReceipt(
                 photo_id, self._page_id, digest, published, self._version, version
             )
-        except _TokenAuthBlockedError:
-            refused = True
+        except _UnconfirmedError as exc:
+            refused, status = isinstance(exc, _TokenAuthBlockedError), exc.status
         except Exception:  # noqa: BLE001 -- a write without a receipt must stay unknown
-            refused = False
-        raise (PhotoUploadAuthBlockedError if refused else PhotoUploadUnknownError)(self._page_id)
+            refused, status = False, NO_STATUS
+        error = (PhotoUploadAuthBlockedError if refused else PhotoUploadUnknownError)(self._page_id)
+        raise with_status(error, status)
 
     def read_status(self, receipt: PhotoUploadReceipt) -> PhotoStatus:
         """Read the exact Photo's story and verify publication and Page owner.
@@ -343,11 +351,18 @@ class FacebookPagePhotoClient:
             ):
                 raise _UnconfirmedError
             return PhotoStatus(receipt.photo_id, story_id, self._page_id, published)
-        except _TokenAuthBlockedError:
-            raise PhotoReadbackAuthBlockedError(self._page_id, receipt.photo_id, story_id) from None
+        except _TokenAuthBlockedError as exc:
+            raise with_status(
+                PhotoReadbackAuthBlockedError(self._page_id, receipt.photo_id, story_id),
+                exc.status,
+            ) from None
+        except _UnconfirmedError as exc:
+            status = exc.status
         except Exception:  # noqa: BLE001 -- readback cannot authorize repeating a write
-            pass
-        raise PhotoReadbackUnknownError(self._page_id, receipt.photo_id, story_id)
+            status = NO_STATUS
+        raise with_status(
+            PhotoReadbackUnknownError(self._page_id, receipt.photo_id, story_id), status
+        )
 
     def post_comment(self, story_id: str, text: str) -> str:
         """Post ``text`` once as this Page's comment on its own photo post.
@@ -400,13 +415,14 @@ class FacebookPagePhotoClient:
             if not _matches(comment_id, _COMMENT_ID):
                 raise _UnconfirmedError
             return comment_id
-        except _TokenAuthBlockedError:
-            refused = True
+        except _UnconfirmedError as exc:
+            refused, status = isinstance(exc, _TokenAuthBlockedError), exc.status
         except Exception:  # noqa: BLE001 -- an unconfirmed comment must stay unknown
-            refused = False
-        raise (PhotoCommentAuthBlockedError if refused else PhotoCommentUnknownError)(
+            refused, status = False, NO_STATUS
+        error = (PhotoCommentAuthBlockedError if refused else PhotoCommentUnknownError)(
             self._page_id, story_id
         )
+        raise with_status(error, status)
 
     def create_feed_post(self, message: str, photo_ids: list[str]) -> FeedPostReceipt:
         """Publish ONE Page post whose photos are already-uploaded unpublished photos.
@@ -437,11 +453,12 @@ class FacebookPagePhotoClient:
             ):
                 raise _UnconfirmedError
             return FeedPostReceipt(post_id, self._page_id, tuple(ids), self._version, version)
-        except _TokenAuthBlockedError:
-            refused = True
+        except _UnconfirmedError as exc:
+            refused, status = isinstance(exc, _TokenAuthBlockedError), exc.status
         except Exception:  # noqa: BLE001 -- a write without a receipt must stay unknown
-            refused = False
-        raise (FeedPostAuthBlockedError if refused else FeedPostUnknownError)(self._page_id)
+            refused, status = False, NO_STATUS
+        error = (FeedPostAuthBlockedError if refused else FeedPostUnknownError)(self._page_id)
+        raise with_status(error, status)
 
     def read_feed_post(self, receipt: FeedPostReceipt) -> FeedPostStatus:
         """Read the exact post back: same id, this Page as owner, and its flag."""
@@ -462,8 +479,12 @@ class FacebookPagePhotoClient:
             ):
                 raise _UnconfirmedError
             return FeedPostStatus(receipt.post_id, self._page_id, published)
-        except _TokenAuthBlockedError:
-            raise FeedPostReadbackAuthBlockedError(self._page_id, receipt.post_id) from None
+        except _TokenAuthBlockedError as exc:
+            raise with_status(
+                FeedPostReadbackAuthBlockedError(self._page_id, receipt.post_id), exc.status
+            ) from None
+        except _UnconfirmedError as exc:
+            status = exc.status
         except Exception:  # noqa: BLE001 -- readback cannot authorize repeating a write
-            pass
-        raise FeedPostReadbackUnknownError(self._page_id, receipt.post_id)
+            status = NO_STATUS
+        raise with_status(FeedPostReadbackUnknownError(self._page_id, receipt.post_id), status)

@@ -6,7 +6,10 @@ import base64
 import json
 import shutil
 import subprocess
+from datetime import datetime, time, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -18,8 +21,35 @@ from gomoveshift.publishing.queue import open_queue_db
 # The real one, kept before the autouse fixture swaps in a fake ffprobe.
 _REAL_RUN = subprocess.run
 
+
+#: The real flag check; the autouse fixture below swaps it for the font-free code lookup.
+_REAL_CHECK_FLAG = day_reels.check_flag
+
+
+@pytest.fixture(autouse=True)
+def flag_without_a_font(monkeypatch):
+    """The plumbing tests need no colour emoji font: the flag is the country's code. A test that
+    draws a real flag puts :func:`day_reels.check_flag` back."""
+    monkeypatch.setattr(day_reels, "check_flag", day_reels.flag_code)
+
+
 CAPTION = "Up on Peakeen Ridge, Sheep's Head. #Ireland #CountyCork #WestCork #SheepsHead"
+#: What Instagram gets: the caption with the bio line (R15). Facebook and YouTube
+#: get the caption alone.
+POSTED = CAPTION + "\n\n" + day_reels.BIO_LINE
 VIDEO_ID = "1-XmsePdmWUzVZ5EVTXZbzet"
+#: The day's photo post went live at 18:30 UTC; the reel may post from 21:30.
+PHOTO_LIVE = datetime(2026, 11, 25, 18, 30, tzinfo=timezone.utc)
+#: A brand cadence in a zone other than New York: nothing assumes one.
+CADENCE = SimpleNamespace(
+    regions={
+        "a": SimpleNamespace(shorts_times=(time(8, 0), time(12, 0))),
+        "b": SimpleNamespace(shorts_times=(time(12, 0), time(18, 0))),
+    },
+    tz=ZoneInfo("Europe/Dublin"),
+)
+#: 23:00 UTC is past 21:30 and the 18:00 slot, so the next slot is 08:00 Dublin.
+NEXT_SLOT = "2026-11-26T08:00:00+00:00"
 
 
 def _request(**over):
@@ -28,7 +58,6 @@ def _request(**over):
         "video_file_id": VIDEO_ID,
         "caption": CAPTION,
         "recording_date": "2026-11-25",
-        "platforms": ["facebook", "instagram"],
     }
     doc.update(over)
     return json.dumps(doc)
@@ -102,6 +131,10 @@ def _run(
     journal_link=lambda recording_date: DAY_10,
     now_utc="2026-11-25T23:00:00+00:00",
     trip_country=lambda journal_url, recording_date: None,
+    photo_post_live=lambda link: PHOTO_LIVE,
+    place_check=lambda source, place: (place, ""),
+    gpu_lock=day_reels.no_gpu_lock,
+    **extra,
 ):
     calls = []
     outcomes = day_reels.process_requests(
@@ -113,9 +146,13 @@ def _run(
         privacy_reporter=privacy or _verified(),
         renderer=renderer or _renderer(calls),
         location_check=lambda path: location_free,
-        gpu_lock=day_reels.no_gpu_lock,
+        gpu_lock=gpu_lock,
         journal_link=journal_link,
         trip_country_lookup=trip_country,
+        photo_post_live=photo_post_live,
+        cadence=lambda: CADENCE,
+        place_check=place_check,
+        **extra,
     )
     return outcomes, calls
 
@@ -138,7 +175,6 @@ def test_parse_request_accepts_a_valid_request():
     request = day_reels.parse_request("day10.json", _request())
     assert request.video_file_id == VIDEO_ID
     assert request.caption == CAPTION
-    assert request.platforms == ("facebook", "instagram")
     assert request.at is None
 
 
@@ -151,8 +187,8 @@ def test_parse_request_accepts_a_valid_request():
         ({"caption": ""}, "caption"),
         ({"caption": "x" * 2201}, "caption"),
         ({"recording_date": "25/11/2026"}, "recording_date"),
-        ({"platforms": []}, "platforms"),
-        ({"platforms": ["tiktok"]}, "platforms"),
+        ({"journal_url": "https://gomoveshift.com/journeys/ireland-2026-11/"}, "day-N"),
+        ({"title_card": False}, "title_card"),
         ({"journal_url": "http://gomoveshift.com/x"}, "journal_url"),
         ({"journal_url": "https://evil.example/gomoveshift.com/"}, "journal_url"),
         ({"at": "2026-11-25T10:00:00"}, "at"),
@@ -180,11 +216,11 @@ def test_verified_render_enqueues_blurred_reel_with_exact_caption(tmp_path):
     rows = _rows(tmp_path)
     assert [r[0] for r in rows] == ["facebook", "instagram", "youtube"]
     assert {r[1] for r in rows} == {f"day-reel-{VIDEO_ID}"}
-    assert rows[0][2].startswith("2026-11-25T23:00:00")
+    assert rows[0][2] == NEXT_SLOT, "a calendar slot after the photo post, never 'now'"
 
     sidecar = json.loads(Path(rows[0][3]).read_text())
     record = sidecar["shorts"][0]
-    assert record["payloads"]["instagram"] == {"caption": CAPTION}
+    assert record["payloads"]["instagram"] == {"caption": POSTED}
     assert record["payloads"]["facebook"] == {"description": CAPTION}
     # The queued media is the blurred render, never the downloaded original.
     assert Path(record["media"]["path"]) == calls[0][1]
@@ -233,7 +269,7 @@ def test_location_metadata_left_in_render_is_refused(tmp_path):
 
 
 def test_invalid_request_is_refused_once(tmp_path):
-    drive = FakeDrive({"bad.json": _request(platforms=["tiktok"])})
+    drive = FakeDrive({"bad.json": _request(title_card=False)})
     outcomes, calls = _run(tmp_path, drive)
     assert [o.state for o in outcomes] == ["refused"]
     assert drive.downloads == [] and calls == []
@@ -256,27 +292,36 @@ def test_dry_run_reads_requests_but_downloads_and_writes_nothing(tmp_path):
     assert not (tmp_path / "state").exists()
 
 
-def test_busy_gpu_leaves_the_request_pending(tmp_path):
-    def busy():
-        raise day_reels.GpuLockBusyError("held by night render")
+def _busy():
+    raise day_reels.GpuLockBusyError("held by the backlog render")
+
+
+def test_a_busy_gpu_renders_the_reel_on_the_cpu_instead_of_waiting(tmp_path):
+    gpu, cpu = [], []
+    drive = FakeDrive({"day10.json": _request()})
+    outcomes, _ = _run(
+        tmp_path,
+        drive,
+        renderer=_renderer(gpu),
+        gpu_lock=_busy,
+        cpu_renderer=_renderer(cpu),
+    )
+    assert [o.state for o in outcomes] == ["enqueued"], outcomes[0].reason
+    assert "rendered on the CPU" in outcomes[0].reason
+    assert gpu == [] and len(cpu) == 1, "the backlog render keeps the GPU"
+    assert [r[0] for r in _rows(tmp_path)] == ["facebook", "instagram", "youtube"]
+
+
+def test_a_cpu_route_that_cannot_run_holds_the_reel_for_the_next_run(tmp_path):
+    def broken(source, output, mask, **shown):
+        raise day_reels.CpuRouteError("GPU busy and the CPU render did not finish")
 
     drive = FakeDrive({"day10.json": _request()})
-    outcomes = day_reels.process_requests(
-        drive,
-        state_dir=tmp_path / "state",
-        storage_path=tmp_path / "queue",
-        apply=True,
-        now_utc="2026-11-25T23:00:00+00:00",
-        privacy_reporter=_verified(),
-        renderer=_renderer([]),
-        location_check=lambda path: True,
-        gpu_lock=busy,
-        journal_link=lambda recording_date: DAY_10,
-        trip_country_lookup=lambda journal_url, recording_date: None,
-    )
-    assert [o.state for o in outcomes] == ["held"]
-    assert "GPU" in outcomes[0].reason
-    assert drive.downloads == []
+    outcomes, _ = _run(tmp_path, drive, gpu_lock=_busy, cpu_renderer=broken)
+    assert [o.state for o in outcomes] == ["held"] and "CPU" in outcomes[0].reason
+    assert _rows(tmp_path) == []
+    again, calls = _run(tmp_path, drive)
+    assert [o.state for o in again] == ["enqueued"] and len(calls) == 1
 
 
 # --- rclone reader -----------------------------------------------------------
@@ -352,35 +397,27 @@ def _record(tmp_path):
 
 
 def test_every_reel_also_goes_to_youtube_as_a_short(tmp_path):
-    drive = FakeDrive(
-        {"day10.json": _request(journal_url="https://gomoveshift.com/journal/day-10/")}
-    )
+    drive = FakeDrive({"day10.json": _request(journal_url=DAY_10)})
     outcomes, calls = _run(tmp_path, drive)
 
     assert [o.state for o in outcomes] == ["enqueued"]
     assert "youtube" in outcomes[0].reason
     youtube = _record(tmp_path)["payloads"]["youtube"]
     assert youtube["title"] == "Up on Peakeen Ridge, Sheep's Head."
-    assert youtube["description"] == (
-        CAPTION + "\n\nRead the full day: https://gomoveshift.com/journal/day-10/\n\n#Shorts"
-    )
+    assert youtube["description"] == (CAPTION + f"\n\nRead the full day: {DAY_10}\n\n#Shorts")
     assert youtube["tags"] == ["Ireland", "CountyCork", "WestCork", "SheepsHead"]
     # The YouTube upload guard admits only canonical short names.
     assert calls[0][1].name == "short_01.mp4"
-    # Facebook and Instagram keep the caption byte for byte.
+    # Facebook keeps the caption byte for byte; Instagram adds the bio line.
     record = _record(tmp_path)
-    assert record["payloads"]["instagram"] == {"caption": CAPTION}
+    assert record["payloads"]["instagram"] == {"caption": POSTED}
     assert record["payloads"]["facebook"] == {"description": CAPTION}
 
 
-def test_youtube_listed_in_the_request_is_queued_once(tmp_path):
-    drive = FakeDrive({"day10.json": _request(platforms=["instagram", "youtube"])})
-    _run(tmp_path, drive)
-    assert [r[0] for r in _rows(tmp_path)] == ["facebook", "instagram", "youtube"]
-
-
-@pytest.mark.parametrize("listed", [["facebook"], ["instagram"], ["youtube"]])
-def test_a_request_naming_fewer_platforms_still_reaches_all_three(tmp_path, listed):
+@pytest.mark.parametrize(
+    "listed", [["facebook"], ["instagram"], ["youtube"], ["instagram", "youtube"], [], "x"]
+)
+def test_an_old_request_naming_platforms_still_reaches_all_three(tmp_path, listed):
     drive = FakeDrive({"day10.json": _request(platforms=listed)})
     _run(tmp_path, drive)
     assert [r[0] for r in _rows(tmp_path)] == ["facebook", "instagram", "youtube"]
@@ -539,8 +576,8 @@ def test_a_short_without_a_journal_url_links_its_journal_day(tmp_path):
     assert asked == ["2026-11-25"]
     youtube = _record(tmp_path)["payloads"]["youtube"]
     assert f"Read the full day: {DAY_10}" in youtube["description"]
-    # The Facebook and Instagram caption stays the owner's words only.
-    assert _record(tmp_path)["payloads"]["instagram"] == {"caption": CAPTION}
+    # Instagram's caption is the owner's words and the bio line (Facebook's has no bio line).
+    assert _record(tmp_path)["payloads"]["instagram"] == {"caption": POSTED}
 
 
 def test_the_request_journal_url_wins_over_the_lookup(tmp_path):
@@ -781,6 +818,9 @@ def test_a_tracking_failure_never_undoes_a_queued_reel(tmp_path):
         journal_link=lambda recording_date: DAY_10,
         register_tracking=broken,
         trip_country_lookup=lambda journal_url, recording_date: None,
+        photo_post_live=lambda link: PHOTO_LIVE,
+        cadence=lambda: CADENCE,
+        place_check=lambda source, place: (place, ""),
     )
     assert [o.state for o in outcomes] == ["enqueued"]
     assert "tracking record not written: disk full" in outcomes[0].reason
@@ -950,23 +990,46 @@ def test_every_day_reel_opens_with_its_day_title_card_by_default(tmp_path):
     assert _titled(tmp_path) == ["Day 10"]
 
 
-def test_a_request_can_name_its_title_card_or_turn_it_off(tmp_path):
-    assert _titled(tmp_path / "a", title_card="Day 15 Recap") == ["Day 15 Recap"]
-    assert _titled(tmp_path / "b", title_card=False) == [""]
+def test_a_request_can_name_its_title_card_words_but_never_turn_it_off(tmp_path):
+    assert _titled(tmp_path / "a", title_card="Day 10 Recap") == ["Day 10 Recap"]
+    with pytest.raises(ValueError, match="title_card"):
+        day_reels.parse_request("r.json", _request(title_card=False))
 
 
-@pytest.mark.parametrize("bad", ["", "  ", "x" * 41, "two\nlines", 3, True])
+@pytest.mark.parametrize("words", ["Day 15 Recap", "Day 1", "Day 100", "Recap"])
+def test_title_card_words_that_do_not_name_the_day_are_refused(tmp_path, words):
+    outcomes, calls = _run(tmp_path, FakeDrive({"r.json": _request(title_card=words)}))
+    assert [o.state for o in outcomes] == ["refused"] and "Day 10" in outcomes[0].reason
+    assert calls == [] and _rows(tmp_path) == []
+
+
+def test_a_link_without_a_day_is_refused_never_queued_without_its_card(tmp_path):
+    bare = "https://gomoveshift.com/journeys/ireland-2026-11/"
+    outcomes, calls = _run(tmp_path, FakeDrive({"r.json": _request()}), journal_link=lambda d: bare)
+    assert [o.state for o in outcomes] == ["refused"] and "#day-N" in outcomes[0].reason
+    assert calls == [] and _rows(tmp_path) == []
+    with pytest.raises(ValueError, match="day-N"):
+        day_reels.parse_request("r.json", _request(journal_url=bare))
+
+
+@pytest.mark.parametrize("bad", ["", "  ", "x" * 41, "two\nlines", 3, True, False])
 def test_a_bad_title_card_is_refused(bad):
     with pytest.raises(ValueError, match="title_card"):
         day_reels.parse_request("r.json", _request(title_card=bad))
 
 
-def test_title_card_filter_draws_the_tricolour_and_the_title_for_three_seconds():
-    vf = day_reels.site_text_filter("Day 15 Recap")
-    assert vf.count("drawbox=") == 3
-    for colour in ("0x169B62", "white", "0xFF883E"):
-        assert f"color={colour}:t=fill" in vf
-    assert "Day 15 Recap" in vf and vf.count("enable='lt(t,3)'") == 4
+def _flag_png(tmp_path):
+    from PIL import Image
+
+    path = tmp_path / "flag-IE.png"
+    Image.new("RGBA", (136, 104), (0, 155, 98, 255)).save(path)
+    return path
+
+
+def test_title_card_filter_draws_the_flag_and_the_title_for_three_seconds(tmp_path):
+    vf = day_reels.site_text_filter("Day 15 Recap", flag=_flag_png(tmp_path))
+    assert f"movie='{tmp_path / 'flag-IE.png'}'" in vf and "[in][gmsflag]overlay=" in vf
+    assert "Day 15 Recap" in vf and vf.count("enable='lt(t,3)'") == 2
     assert vf.endswith(day_reels.site_text_filter()), "the site still runs the whole reel"
 
 
@@ -1013,7 +1076,7 @@ def _placed(tmp_path, **over):
 
 def test_a_request_can_name_the_place_its_reel_shows(tmp_path):
     assert _placed(tmp_path / "a", place="County Donegal") == ["County Donegal"]
-    assert _placed(tmp_path / "b") == [""], "no place line unless the request names one"
+    assert _placed(tmp_path / "b") == [""], "the place check said no place"
 
 
 @pytest.mark.parametrize("bad", ["", "  ", "x" * 41, "two\nlines", 3, True, False])
@@ -1473,7 +1536,7 @@ def test_a_local_request_is_written_after_its_reel_and_never_twice(tmp_path):
     )
     day_reels.drop_local_request(inbox, _reel_file(tmp_path), **kwargs)
     doc = json.loads((inbox / "ireland-2026-11-day10.json").read_text())
-    assert doc["platforms"] == ["facebook", "instagram", "youtube"]
+    assert "platforms" not in doc, "every reel goes to all three; a request names none"
     assert doc["title_card"] == "Day 10 Recap"
     assert (inbox / "ireland-2026-11-day10.mp4").read_bytes() == b"local reel bytes"
     with pytest.raises(ValueError, match="already"):
@@ -1551,12 +1614,14 @@ def test_an_unchecked_sound_says_so_on_the_outcome():
 # --- the title card's flag follows the country ----------------------------------
 
 
-def test_title_card_flag_is_irish_for_ireland_and_absent_elsewhere():
-    irish = day_reels.title_card_filter("Day 3 Recap", country="Ireland")
-    assert irish.count("drawbox=") == 3
-    assert irish == day_reels.title_card_filter("Day 3 Recap"), "legacy requests keep it"
-    plain = day_reels.title_card_filter("Day 3 Recap", country="United States")
-    assert plain.count("drawbox=") == 0, "no flag outside Ireland"
+def test_title_card_flag_follows_the_country_and_is_absent_without_one():
+    assert day_reels.flag_code("Ireland") == "IE"
+    assert day_reels.flag_code("United States") == "US", "every country, not only Ireland"
+    assert day_reels.flag_code("ie") == "IE", "an ISO code is its own flag"
+    for none in (None, "", "Atlantis"):
+        assert day_reels.flag_code(none) is None, "no (known) country: no flag, never Ireland's"
+    plain = day_reels.title_card_filter("Day 3 Recap")
+    assert "movie=" not in plain and "overlay=" not in plain
     assert "Day 3 Recap" in plain and plain.count("drawtext=") == 1
 
 
@@ -1641,7 +1706,7 @@ def _flag_count(tmp_path, monkeypatch, trips, link, recording_date):
     seen = []
 
     def render(source, output, mask, title="", **kw):
-        seen.append(day_reels.title_card_filter(title or "Day 3", kw.get("country")))
+        seen.append(day_reels.flag_code(kw.get("country")))
         output.write_bytes(b"blurred reel")
         return {"masked_frames": 12}
 
@@ -1655,19 +1720,19 @@ def _flag_count(tmp_path, monkeypatch, trips, link, recording_date):
         trip_country=day_reels.lookup_trip_country,
     )
     assert outcomes[0].state != "refused", outcomes[0].reason
-    return seen[0].count("drawbox=")
+    return seen[0]
 
 
 def test_an_ireland_trip_without_a_country_in_the_request_gets_the_flag(tmp_path, monkeypatch):
-    assert _flag_count(tmp_path, monkeypatch, COUNTRY_TRIPS, DAY_10, "2026-11-25") == 3
+    assert _flag_count(tmp_path, monkeypatch, COUNTRY_TRIPS, DAY_10, "2026-11-25") == "IE"
 
 
-def test_a_us_trip_without_a_country_in_the_request_gets_no_flag(tmp_path, monkeypatch):
-    assert _flag_count(tmp_path, monkeypatch, COUNTRY_TRIPS, US_DAY_3, "2027-06-03") == 0
+def test_a_us_trip_without_a_country_in_the_request_gets_its_own_flag(tmp_path, monkeypatch):
+    assert _flag_count(tmp_path, monkeypatch, COUNTRY_TRIPS, US_DAY_3, "2027-06-03") == "US"
 
 
-def test_a_failed_trip_list_lookup_keeps_the_irish_flag_and_still_renders(tmp_path, monkeypatch):
-    assert _flag_count(tmp_path, monkeypatch, None, US_DAY_3, "2027-06-03") == 3
+def test_a_failed_trip_list_lookup_draws_no_flag_and_still_renders(tmp_path, monkeypatch):
+    assert _flag_count(tmp_path, monkeypatch, None, US_DAY_3, "2027-06-03") is None
 
 
 def test_a_lookup_that_raises_never_fails_the_render(tmp_path):

@@ -15,14 +15,22 @@ Design contract:
   legible and the push count small.
 - **Push failures are loud.** No retry, no rebase. A non-zero exit is the
   signal the operator's cron alerting should fire on.
+- **A held push is never forgotten.** A commit the operator's ``publish-hold`` kept local is
+  remembered (:func:`held_push_repos`); every later run with ``--auto-push`` pushes it once the
+  hold is gone (:func:`push_held_commits`), whether or not that run has anything new to commit.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
+
+#: Repos whose push an operator hold kept local, in the GMS data home (survives a reboot).
+HELD_PUSH_FILE = "website-push-held.json"
 
 
 class GitOpError(RuntimeError):
@@ -104,10 +112,12 @@ def commit_paths(
         check=False,
     )
     if diff.returncode == 0:
+        # Nothing new, but a commit an earlier hold kept local still goes out.
+        pushed = bool(push) and push_pending(repo_root) > 0
         return CommitResult(
             repo_root=repo_root,
             commit_sha=None,
-            pushed=False,
+            pushed=pushed,
             skipped_reason="no diff after stage",
         )
 
@@ -116,14 +126,122 @@ def commit_paths(
 
     pushed = False
     if push:
+        # The website is a publish surface: the operator's global ``publish-hold`` keeps the commit
+        # local (the next push after the hold is lifted carries it) and says so, loudly.
+        from ..operator_hold import publish_hold
+
+        held = publish_hold()
+        if held:
+            _remember_held(repo_root)
+            raise GitOpError(f"committed {sha[:7]} in {repo_root} but did not push: {held}")
         # Loud failure: let GitOpError bubble; the caller turns it into a
         # cron-visible non-zero exit. Pull-rebase is intentionally NOT done
         # here — silently rebasing journey commits onto unseen remote work
         # would mask conflicts a human should resolve.
         _run(["git", "-C", str(repo_root), "push"])
+        _forget_held(repo_root)
         pushed = True
 
     return CommitResult(repo_root=repo_root, commit_sha=sha, pushed=pushed)
+
+
+def _held_file() -> Path:
+    from ..paths import gms_data_home
+
+    return gms_data_home() / HELD_PUSH_FILE
+
+
+def held_push_repos() -> List[Path]:
+    """Repos with a commit an operator hold kept local (``[]`` when none, or unreadable)."""
+    try:
+        entries = json.loads(_held_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [Path(e) for e in entries if isinstance(e, str)] if isinstance(entries, list) else []
+
+
+def _write_held(repos: List[Path]) -> None:
+    path = _held_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(sorted({str(r) for r in repos})), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _remember_held(repo_root: Path) -> None:
+    repos = held_push_repos()
+    if Path(repo_root) not in repos:
+        _write_held([*repos, Path(repo_root)])
+
+
+def _forget_held(repo_root: Path) -> None:
+    repos = held_push_repos()
+    if Path(repo_root) in repos:
+        _write_held([r for r in repos if r != Path(repo_root)])
+
+
+def unpushed_commits(repo_root: Path) -> int:
+    """Commits on the branch its remote has not got: ``@{u}..HEAD``; every commit when the branch
+    has a remote configured but nothing there yet; 0 with no remote to push to, or no commit."""
+    root = str(repo_root)
+    ahead = subprocess.run(
+        ["git", "-C", root, "rev-list", "--count", "@{u}..HEAD"],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    if ahead.returncode == 0:
+        return int(ahead.stdout.strip() or 0)
+    branch = subprocess.run(
+        ["git", "-C", root, "symbolic-ref", "--quiet", "--short", "HEAD"],
+        capture_output=True, text=True, check=False,
+    ).stdout.strip()  # fmt: skip
+    remote = subprocess.run(
+        ["git", "-C", root, "config", f"branch.{branch}.remote"],
+        capture_output=True, text=True, check=False,
+    ).stdout.strip()  # fmt: skip
+    if not branch or not remote:
+        return 0
+    every = subprocess.run(
+        ["git", "-C", root, "rev-list", "--count", "HEAD"],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    return int(every.stdout.strip() or 0) if every.returncode == 0 else 0
+
+
+def push_pending(repo_root: Path) -> int:
+    """Push the commits ``repo_root`` holds that its remote has not got; return how many. Still
+    under the operator's hold they stay local and :class:`GitOpError` says so (and the repo stays
+    remembered); a failed push raises it too."""
+    count = unpushed_commits(repo_root)
+    if count == 0:
+        _forget_held(repo_root)
+        return 0
+    from ..operator_hold import publish_hold
+
+    held = publish_hold()
+    if held:
+        _remember_held(repo_root)
+        raise GitOpError(f"{count} local commit(s) in {repo_root} not pushed: {held}")
+    _run(["git", "-C", str(repo_root), "push"])
+    _forget_held(repo_root)
+    return count
+
+
+def push_held_commits(skip: Optional[List[Path]] = None) -> List[str]:
+    """Every remembered held repo (:func:`held_push_repos`) not in ``skip``: push what it still
+    holds. Returns one line per repo pushed; raises :class:`GitOpError` for the first that cannot
+    go (the rest are tried on the next run)."""
+    done = []
+    skipped = {Path(r) for r in (skip or [])}
+    for repo_root in held_push_repos():
+        if repo_root in skipped:
+            continue
+        if not repo_root.is_dir():
+            _forget_held(repo_root)  # the clone is gone: nothing left to push from it
+            continue
+        count = push_pending(repo_root)
+        if count:
+            done.append(f"Pushed {count} held commit(s) in {repo_root}")
+    return done
 
 
 def _run(cmd: list[str]) -> str:

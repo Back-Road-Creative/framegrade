@@ -11,6 +11,15 @@ media:
   upscale: "off"
   claim_native_resolution_only: true
 
+# The Meta surfaces each photo post and reel goes to, exactly once
+# (publishing/meta_surfaces.py), per content type: `pipeline` = the pipeline
+# posts it; `auto` = Meta makes it itself (Facebook adds a story card for every
+# Facebook reel), so the pipeline never posts it and only checks one appeared.
+# A type left out keeps these defaults. A story needs its feed.
+surfaces:
+  photo: {facebook_feed: pipeline, instagram_feed: pipeline, facebook_story: pipeline, instagram_story: pipeline}
+  reel: {facebook_feed: pipeline, instagram_feed: pipeline, facebook_story: auto, instagram_story: pipeline}
+
 # Each region's shorts_times is every hour its shorts post at; each long-form
 # day's drive takes its share (the last long-form day takes the earliest hours).
 seo:

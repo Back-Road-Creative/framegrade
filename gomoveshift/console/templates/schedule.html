@@ -19,7 +19,7 @@
   <a href="/schedule">Clear journey filter</a></p>
   {% endif %}
   {% endif %}
-  <p>As of {{ report.as_of|et }} (America/New_York). Weekly long-form capacity: {{ report.weekly_longform_capacity }}
+  <p>As of {{ report.as_of|local }} ({{ brand_zone() }}). Weekly long-form capacity: {{ report.weekly_longform_capacity }}
   ({{ report.designed_days|join(", ") }}). Queue ends: {{ report.queue_ends or "(nothing booked)" }}.
   Scheduled shorts: {{ report.scheduled_shorts_count }}.
   {%- if not report.journey and report.scheduled_shorts_by_region and
@@ -100,7 +100,7 @@
       <tr>
         <td>{{ row.region }}</td>
         <td>{{ row.day }}</td>
-        <td>{{ row.slot|et }}</td>
+        <td>{{ row.slot|local }}</td>
         <td>{{ row.shorts_required if row.shorts_required is not none else "unknown" }}</td>
         <td>{{ row.shorts_windows|join(", ") }}</td>
         <td>{{ "*" if row.earliest_for_region else "" }}</td>
@@ -121,7 +121,7 @@
       <tr>
         <td>{{ row.region }}</td>
         <td>{{ row.day }}</td>
-        <td>{{ row.slot|et }}</td>
+        <td>{{ row.slot|local }}</td>
       </tr>
       {% endfor %}
     </tbody>

@@ -464,6 +464,12 @@ class YouTubeUploader:
             # (flipping the constant) opens it.
             raise PublicationGateError(PUBLICATION_GATE_MESSAGE)
 
+        # The operator's global ``publish-hold`` stops every YouTube insert, whichever path asked
+        # (a drive's own hold is checked by the caller that knows the drive: Phase D, dispatch).
+        from ...operator_hold import refuse_if_held
+
+        refuse_if_held()
+
         request = service.videos().insert(
             part=part,
             body=body,

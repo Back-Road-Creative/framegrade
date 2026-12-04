@@ -49,7 +49,7 @@ from seo_manager.scheduling import slots
 from seo_manager.scheduling.shorts_times import drive_share
 from seo_manager.scheduling.store import Booking, ScheduleStore, SlotTaken
 
-from .schedule_constants import EST, long_form_days
+from .schedule_constants import EST, long_form_days, require_brand_time_zone
 
 logger = logging.getLogger(__name__)
 
@@ -62,9 +62,9 @@ class CadenceSourceUnreadableError(RuntimeError):
 
 
 def _brand_yaml() -> Path:
-    from ..publishing.brand_policy import brand_dir
+    from ..publishing.brand_policy import BRAND_SLUG, brand_dir
 
-    return brand_dir("gomoveshift") / "brand.yaml"
+    return brand_dir(BRAND_SLUG) / "brand.yaml"
 
 
 def waypost_cadence(config) -> Cadence:
@@ -82,6 +82,7 @@ def waypost_cadence(config) -> Cadence:
     storage = (config if config is not None else get_config()).seo.storage_path
     db = Path(storage) / DB_NAME
     try:
+        require_brand_time_zone(_brand_yaml())
         return load_cadence(_brand_yaml(), decisions_db=db)
     except (ValueError, cadence_decisions.DecisionStoreUnreadable, OSError) as exc:
         logger.error("CADENCE_SOURCE_UNREADABLE reason=%s (planning halted)", exc)
@@ -464,7 +465,7 @@ def book_in_store(
         return
     try:
         cadence = cadence_for(config, region)
-        ScheduleStore(db, EST, cadence.regions).book(
+        ScheduleStore(db, cadence.tz, cadence.regions).book(
             project, lf_index, canon_region(region), slot_at, video_id
         )
     except Exception as exc:  # noqa: BLE001 -- never fail an upload over the mirror
@@ -490,7 +491,8 @@ def move_claims(ledger_path: Path, config, *, project: str, region: Optional[str
     if not db.exists():
         return
     try:
-        store = ScheduleStore(db, EST, cadence_for(config, region).regions)
+        cadence = cadence_for(config, region)
+        store = ScheduleStore(db, cadence.tz, cadence.regions)
         held = {b.lf_index for b in store.bookings() if b.project == project and not b.video_id}
     except Exception as exc:  # noqa: BLE001 -- the mirror never fails a run
         logger.error("SCHEDULE-STORE-UNBOOKED: %s claims not moved in %s: %s", project, db, exc)

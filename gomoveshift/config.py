@@ -1414,7 +1414,9 @@ class PublishSlot(BaseModel):
     contradictory numbers and was removed.
     """
 
-    lf_time: str = Field(description="Long-form publish time for this day (EST, HH:MM 24h).")
+    lf_time: str = Field(
+        description="Long-form publish time for this day (the brand's time zone, HH:MM 24h)."
+    )
 
     @field_validator("lf_time")
     @classmethod
@@ -1878,9 +1880,9 @@ class DriveConfig(BaseModel):
     # GPS-quality thresholds. Filter noisy GPS points before
     # centroid / geocode. See ``gps_quality.py``.
     gps_quality: GPSQualityConfig = Field(default_factory=GPSQualityConfig)
-    # Configurable publish cadence. Defaults preserve the
-    # historical hardwired behavior (Wed @ 11:00 EST). Operators may
-    # override via ``~/.config/gomoveshift/config.yaml``:
+    # Configurable publish cadence, in the brand's configured time zone (``brand.yaml``
+    # ``seo: cadence: timezone:``). Operators may override via
+    # ``~/.config/gomoveshift/config.yaml``:
     #
     #   drive:
     # (A config-file value for either is dropped at load: Waypost decides the days.)
@@ -1907,10 +1909,9 @@ class DriveConfig(BaseModel):
             "fri": PublishSlot(lf_time="15:00"),
         }
     )
-    # Shorts publish times — list of HH:MM 24h strings, EST assumed.
+    # Shorts publish times — list of HH:MM 24h strings in the brand's time zone.
     # Mirrors long_form_publish_time validation. Default is the afternoon
-    # audience-online window (15:00 + 18:00 EST = 3-6 PM EDT peak, which is
-    # also 8-11 PM Irish evening). ``--shorts-per-day N``
+    # audience-online window (15:00 + 18:00 in the brand's zone). ``--shorts-per-day N``
     # selects the first N of these windows, so this list is the single
     # source of truth; override per-cohort via config.yaml or per-invocation
     # via the drive CLI's --shorts-times flag.
@@ -1920,9 +1921,8 @@ class DriveConfig(BaseModel):
     # ``shorts_publish_times``) when a run's ``--region`` matches a key and
     # the operator did NOT pass ``--shorts-times``. A region absent from the
     # map falls back to ``shorts_publish_times``. These are a default-UNDER-TEST spread chosen for
-    # global-audience coverage + anti-cannibalization — Japan-prime 08:00 +
-    # Irish-evening 12:00 EST for Ireland, US-afternoon 14:00 + 18:00 EST for
-    # USA — NOT a v/day ranking winner. Operators still override per-run via
+    # global-audience coverage + anti-cannibalization (times in the brand's time zone)
+    # — NOT a v/day ranking winner. Operators still override per-run via
     # ``--shorts-times`` (which takes precedence).
     # Region → active journey slug for journal auto-publish. When a drive run's
     # region matches a key here and the operator did NOT pass an explicit

@@ -352,6 +352,20 @@ class CleanlinessCITests(unittest.TestCase):
         self.assertIn("ALREADY_APPROVED: ${{ needs.inspect.outputs.already_approved }}", workflow)
         self.assertIn("actions: read", workflow)
 
+    def test_workflow_runs_only_on_a_new_or_changed_head(self):
+        workflow = (
+            Path(__file__).resolve().parents[2] / ".github/workflows/public-tree-required.yml"
+        ).read_text()
+        types = [
+            line.split(":", 1)[1].strip()
+            for line in workflow.splitlines()
+            if line.strip().startswith("types:")
+        ]
+        self.assertEqual(types, ["[opened, synchronize, reopened]"])
+        self.assertNotIn("ready_for_review", workflow)
+        self.assertNotIn("edited", workflow)
+        self.assertIn("cancel-in-progress: true", workflow)
+
 
 if __name__ == "__main__":
     unittest.main()

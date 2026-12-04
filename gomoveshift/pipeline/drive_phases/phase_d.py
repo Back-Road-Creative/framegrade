@@ -887,6 +887,7 @@ def _build_first_party_plan(
     recording_dates_by_short_idx, placeholders_by_short_idx)``; the last is
     empty for the real path. Writes nothing.
     """
+    from ...publishing.brand_policy import brand_time_zone
     from ...publishing.media_fingerprint import fingerprint_media
     from ...publishing.models import MediaFingerprint
     from ...publishing.plan_builder import build_publish_plan
@@ -969,6 +970,7 @@ def _build_first_party_plan(
         parent_publish_at_by_short_index=parent_publish_at,
         route_selected=route_selected,
         tiktok_privacy_level=getattr(drive_cfg, "publishing_tiktok_privacy_level", "SELF_ONLY"),
+        display_timezone=brand_time_zone().key,
     )
     return plan, recording_dates_by_short_idx, placeholders
 
