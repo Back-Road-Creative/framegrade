@@ -76,6 +76,12 @@ CREATE TABLE IF NOT EXISTS day_reel_slot_basis (
     photo_post_at TEXT,
     recorded_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS day_reel_nudges (
+    project_name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    pushed_at TEXT NOT NULL,
+    PRIMARY KEY (project_name, kind)
+);
 """
 
 
@@ -165,7 +171,9 @@ def approve(
     slot_for: Optional[SlotFinder] = None,
 ) -> Optional[Tuple[str, str]]:
     """The owner's one tap: this render, to all three. ``evidence`` says where the
-    approval came from (the day page's signed receipt); it is never empty.
+    approval came from: the day page's signed receipt (:data:`PAGE_EVIDENCE`) or the
+    owner's words in a chat (:data:`CHAT_EVIDENCE`), checked by
+    :func:`approval_evidence` (ValueError otherwise), for every caller.
 
     Refused (ValueError, nothing written) for a discarded reel, a render other than
     the one queued, or a reel that is not queued on all three. Approved after its
@@ -175,8 +183,7 @@ def approve(
     ensure_schema(conn)
     if not project.startswith(PROJECT_PREFIX):
         raise ValueError(f"{project!r} is not a day reel")
-    if not (evidence or "").strip():
-        raise ValueError("an approval needs its evidence (the day page receipt)")
+    evidence = approval_evidence((evidence or "").strip())
     prior = _decision(conn, project)
     if prior and prior["state"] == DISCARDED:
         raise ValueError(f"{project} was discarded; it cannot be approved")
@@ -378,13 +385,13 @@ def record_chat_approval(conn, project: str, *, media_sha256: str, evidence: str
 
 def page_evidence(text: str) -> str:
     """``text`` when it names a verified day-page entry, else ValueError: an
-    approval recorded from the box carries the signed tap it came from."""
-    if not PAGE_EVIDENCE.fullmatch(text or ""):
+    approval carries the signed tap it came from."""
+    if not PAGE_EVIDENCE.fullmatch((text or "").strip()):
         raise ValueError(
-            "record-approval needs the day page's signed entry as evidence "
+            "an approval needs the day page's signed entry as evidence "
             "('day page <day>: signed approve at <time> by <owner> (entry sha256 <hex>)')"
         )
-    return text
+    return text.strip()
 
 
 def _sha_arg(value: str) -> str:
@@ -635,6 +642,50 @@ def mark_pushed(conn, project: str, reason: str) -> None:
             "UPDATE day_reel_holds SET pushed_reason=? WHERE project_name=? AND reason=?",
             (reason, project, reason),
         )
+
+
+#: A reel still unapproved this close to its slot gets its second warning.
+NUDGE_SOON = timedelta(hours=2)
+
+
+def nudges_to_push(conn, now: datetime) -> List[Dict[str, Any]]:
+    """Queued day reels with no decision yet whose early warning has not reached the
+    phone: ``first`` on the first look, ``soon`` once the slot is within two hours
+    (one push when the first look is already that close)."""
+    ensure_schema(conn)
+    out = []
+    for entry in pending(conn):
+        if entry["state"] != "awaiting_approval":
+            continue
+        project = entry["project"]
+        done = {
+            r[0]
+            for r in conn.execute(
+                "SELECT kind FROM day_reel_nudges WHERE project_name=?", (project,)
+            )
+        }
+        try:
+            close = _when(entry["scheduled_at"]) - now <= NUDGE_SOON
+        except ValueError:
+            close = False
+        kind = "soon" if close else "first"
+        if kind in done or (kind == "first" and done):
+            continue
+        link = entry.get("journal_link") or ""
+        text = f"day reel {project} needs your Approve on the day page" + (
+            f": {link}" if link else ""
+        )
+        if close:
+            text += f" (posts at {entry['scheduled_at']})"
+        out.append(dict(project=project, kind=kind, text=text))
+    return out
+
+
+def mark_nudged(conn, project: str, kind: str, now: str, *, also_first: bool = True) -> None:
+    kinds = ("first", "soon") if kind == "soon" and also_first else (kind,)
+    with conn:
+        for k in kinds:
+            conn.execute("INSERT OR IGNORE INTO day_reel_nudges VALUES (?,?,?)", (project, k, now))
 
 
 # --- what is waiting for the owner ----------------------------------------------
