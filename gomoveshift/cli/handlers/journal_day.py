@@ -146,6 +146,9 @@ def cmd_journal_day(args, config=None) -> int:
         "region": args.region or "",
         "area": args.area or "",
     }
+    site_root = getattr(getattr(config, "photos", None), "site_root", "") or ""
+    hints["base_region"], base_how = site.journey_base_region(site_root, args.trip)
+    print(f"journey base county: {hints['base_region'] or 'none'} ({base_how})")
     try:
         _build_options(args)
     except ValueError as exc:
@@ -181,6 +184,9 @@ def _build_options(args) -> dict:
     if seconds is not None and not (math.isfinite(seconds) and seconds > 0):
         raise ValueError(f"--reel-seconds must be a positive number (got {seconds})")
     bounds = getattr(args, "gps_bounds", None)
+    originals = getattr(args, "gps_originals", None)
+    if originals is not None and not Path(originals).is_dir():
+        raise ValueError(f"--gps-originals {originals}: not a folder")
     return {
         "reel_stills": stills,
         "reel_focus": focus,
@@ -188,6 +194,7 @@ def _build_options(args) -> dict:
         "reel_keep_order": bool(getattr(args, "reel_keep_order", False)),
         "gps_sidecar": getattr(args, "gps_sidecar", None),
         "gps_bounds": gps.parse_bounds(bounds) if bounds else None,
+        "gps_originals": originals,
     }
 
 
@@ -208,6 +215,7 @@ def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
         reel_place=getattr(args, "reel_place", None) or "",
         reel_at=getattr(args, "reel_at", None),
         reel_photo_post_at=getattr(args, "reel_photo_post_at", None),
+        reel_approved_in_chat=getattr(args, "reel_approved_in_chat", None),
         recording_date=args.recording_date or "",
         used=ledger,
         facts_file=str(facts_path or ""),
@@ -387,6 +395,7 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
         place=getattr(args, "reel_place", None) or "",
         at=getattr(args, "reel_at", None),
         photo_post_at=getattr(args, "reel_photo_post_at", None),
+        approved_in_chat=getattr(args, "reel_approved_in_chat", None),
     )
     if not args.reel_video:
         # A photo reel: its plan and the developed stills it renders from, both
@@ -419,6 +428,8 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
         finally:
             if ledger is not None:
                 ledger.close()
+    if getattr(args, "reel_approved_in_chat", None):
+        print(f"reel: approved in chat, recorded when it is queued: {args.reel_approved_in_chat}")
     if day_public:
         print(
             f"reel: handed to day-reels ({request.name}); it goes to Facebook, Instagram and "

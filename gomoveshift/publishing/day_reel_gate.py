@@ -27,7 +27,7 @@ it to the owner's phone once per reason (:func:`holds_to_push`).
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 PROJECT_PREFIX = "day-reel-"
@@ -188,10 +188,15 @@ def approve(
     for row in rows:
         if render_sha256(row) != media_sha256:
             raise ValueError(f"{project}: the approved render is not the one queued")
+    evidence = evidence.strip()
+    decided = now
+    if approval_source(evidence) == "chat":
+        # A chat approval is decided when the owner said so (``record_chat_approval``).
+        decided = chat_said_at(evidence)
     with conn:
         conn.execute(
             "INSERT OR REPLACE INTO day_reel_approvals VALUES (?,?,?,?,?)",
-            (project, APPROVED, media_sha256, evidence.strip(), now),
+            (project, APPROVED, media_sha256, evidence, decided),
         )
     return reslot_late(conn, project, now=now, slot_for=slot_for) if slot_for else None
 
@@ -298,6 +303,79 @@ PAGE_EVIDENCE = re.compile(
 )
 
 
+#: An owner approval given in a chat with Claude, as the session that queues the reel
+#: records it: the message's id, its time (with its UTC offset) and the owner's words
+#: quoted verbatim. Bound to the exact render's sha256 like a day-page approval.
+CHAT_EVIDENCE = re.compile(
+    r"chat message (?P<id>[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}) by owner at "
+    r"(?P<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?"
+    r'(?:Z|[+-][0-9]{2}:[0-9]{2})): "(?P<words>[^"\r\n]{1,1000})"'
+)
+CHAT_EVIDENCE_FORMAT = 'chat message <message id> by owner at <ISO time>: "<quoted words>"'
+
+
+def chat_evidence(text: str) -> str:
+    """``text`` verbatim when it names the owner's approval in a chat, else ValueError."""
+    found = CHAT_EVIDENCE.fullmatch(text or "")
+    if not found:
+        raise ValueError(f"a chat approval must read exactly: {CHAT_EVIDENCE_FORMAT}")
+    _when(found["at"])  # a time that does not exist is no evidence
+    return text
+
+
+def chat_said_at(evidence: str) -> str:
+    """When the owner gave a chat approval, ISO-8601 UTC: the approval's ``decided_at``."""
+    found = CHAT_EVIDENCE.fullmatch(chat_evidence(evidence))
+    return _when(found["at"]).astimezone(timezone.utc).isoformat()
+
+
+def approval_evidence(text: str) -> str:
+    """``text`` verbatim when it is either kind of approval evidence: the day page's signed
+    entry (:data:`PAGE_EVIDENCE`) or the owner's words in a chat (:data:`CHAT_EVIDENCE`)."""
+    if PAGE_EVIDENCE.fullmatch(text or ""):
+        return text
+    if (text or "").startswith("chat message "):
+        return chat_evidence(text)
+    return page_evidence(text)
+
+
+def approval_source(evidence: Optional[str]) -> Optional[str]:
+    """``"chat"`` or ``"day_page"`` for a recorded approval's evidence, None for none."""
+    if not evidence:
+        return None
+    return "chat" if str(evidence).startswith("chat message ") else "day_page"
+
+
+def decision_source(conn, project: str) -> Optional[str]:
+    """Where the reel's current approval came from (``approval_source``), None when it
+    has none (not approved, or discarded)."""
+    decision = _decision(conn, project)
+    if not decision or decision["state"] != APPROVED:
+        return None
+    return approval_source(decision["evidence"])
+
+
+def record_chat_approval(conn, project: str, *, media_sha256: str, evidence: str):
+    """Record the owner's chat approval of this render, verbatim, INSIDE the caller's
+    transaction (no schema write, no commit): the enqueue that carries it writes the
+    rows and the approval together or not at all. ValueError for a bad evidence line,
+    a discarded reel or a render that is not a sha256. ``decided_at`` is the chat
+    message's own time."""
+    if not project.startswith(PROJECT_PREFIX):
+        raise ValueError(f"{project!r} is not a day reel; --approved-in-chat names a day reel")
+    chat_evidence(evidence)
+    _sha_arg(media_sha256)
+    prior = _decision(conn, project)
+    if prior and prior["state"] == DISCARDED:
+        raise ValueError(f"{project} was discarded; it cannot be approved")
+    # Decided when the owner said so, not when a session got round to queuing it: an
+    # approval given before the slot posts in that slot (``reslot_late``).
+    conn.execute(
+        "INSERT OR REPLACE INTO day_reel_approvals VALUES (?,?,?,?,?)",
+        (project, APPROVED, media_sha256, evidence, chat_said_at(evidence)),
+    )
+
+
 def page_evidence(text: str) -> str:
     """``text`` when it names a verified day-page entry, else ValueError: an
     approval recorded from the box carries the signed tap it came from."""
@@ -368,23 +446,24 @@ def mark_already_live(conn, project: str, platform: str, url: str, *, source: st
 # --- the checks ----------------------------------------------------------------
 
 
-def hold_reason(
-    conn,
-    row: Mapping[str, Any],
-    *,
-    day_public: Optional[Callable[[str], bool]],
-) -> Optional[str]:
-    """Why this due day-reel row may not go out now, or None. Fail closed: a
-    sidecar, approval or site that cannot be read holds it."""
-    ensure_schema(conn)
-    project = row["project_name"]
+#: Why a day reel cannot go out that only the owner can change: the first three are
+#: an approval to give (or give again), the last two are not (``owner_problem``).
+APPROVAL_CODES = ("not_approved", "rerendered")
+OWNER_CODES = APPROVAL_CODES + ("discarded", "not_on_all_three")
+
+
+def owner_problem(conn, project: str, row: Optional[Mapping[str, Any]] = None):
+    """``(code, reason)`` when the reel is held for a reason only its owner can change,
+    else None. ``code`` is one of :data:`OWNER_CODES`, or ``"content"`` for a plan that
+    cannot be read. The part of :func:`hold_reason` that holds at queue time too: no
+    schema write and no commit, so it runs inside the enqueue's own transaction."""
     rows = _rows(conn, project)
     by_platform: Dict[str, List[Dict[str, Any]]] = {}
     for r in rows:
         by_platform.setdefault(r["platform"], []).append(r)
     missing = [p for p in PLATFORMS if p not in by_platform]
     if missing:
-        return (
+        return "not_on_all_three", (
             f"day reel {project} is not queued on {', '.join(missing)}: it goes to Facebook, "
             "Instagram and YouTube together, never fewer"
         )
@@ -398,22 +477,46 @@ def hold_reason(
         )
     ]
     if dead and not any_started:
-        return f"day reel {project} cannot go to all three: {', '.join(dead)}; nothing posted"
+        return "not_on_all_three", (
+            f"day reel {project} cannot go to all three: {', '.join(dead)}; nothing posted"
+        )
     decision = _decision(conn, project)
     if decision is None:
-        return (
+        return "not_approved", (
             f"day reel {project} is waiting for your approval on the day page "
             "(Approve posts it to Facebook, Instagram and YouTube)"
         )
     if decision["state"] != APPROVED:
-        return f"day reel {project} was {decision['state']}"
+        return "discarded", f"day reel {project} was {decision['state']}"
+    row = row if row is not None else rows[-1]
     try:
         sha = render_sha256(row)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable sidecar is no approval
+        return "content", f"day reel {project}: its plan could not be read ({exc})"
+    if sha != decision["media_sha256"]:
+        return "rerendered", (
+            f"day reel {project} was re-rendered after your approval; approve the new one"
+        )
+    return None
+
+
+def hold_reason(
+    conn,
+    row: Mapping[str, Any],
+    *,
+    day_public: Optional[Callable[[str], bool]],
+) -> Optional[str]:
+    """Why this due day-reel row may not go out now, or None. Fail closed: a
+    sidecar, approval or site that cannot be read holds it."""
+    ensure_schema(conn)
+    project = row["project_name"]
+    problem = owner_problem(conn, project, row)
+    if problem is not None:
+        return problem[1]
+    try:
         link = journal_link(row)
     except Exception as exc:  # noqa: BLE001 -- an unreadable sidecar is no approval
         return f"day reel {project}: its plan could not be read ({exc})"
-    if sha != decision["media_sha256"]:
-        return f"day reel {project} was re-rendered after your approval; approve the new one"
     if not link:
         return f"day reel {project} links no journal day"
     if day_public is None:
@@ -424,6 +527,24 @@ def hold_reason(
         return f"day reel {project}: could not read whether {link} is public ({exc})"
     if not public:
         return f"day reel {project}: its journal day {link} is not public yet"
+    return None
+
+
+def queue_time_problem(conn, project: str):
+    """THE day-reel queue-time check: what :func:`hold_reason` would hold the reel for at
+    its slot, minus what can only be known then (its journal day being public, the
+    reel already being live). ``(code, reason)`` or None; read-only, no commit, so it
+    runs in the enqueue's own transaction (``queue_time.check_item`` is its one caller)."""
+    problem = owner_problem(conn, project)
+    if problem is not None:
+        return problem
+    rows = _rows(conn, project)
+    try:
+        link = journal_link(rows[-1])
+    except Exception as exc:  # noqa: BLE001 -- unreadable is a content problem
+        return "content", f"day reel {project}: its plan could not be read ({exc})"
+    if not link:
+        return "content", f"day reel {project} links no journal day"
     return None
 
 
@@ -519,10 +640,29 @@ def mark_pushed(conn, project: str, reason: str) -> None:
 # --- what is waiting for the owner ----------------------------------------------
 
 
-def pending(conn) -> List[Dict[str, Any]]:
+def slot_iso(value: Any) -> Optional[str]:
+    """A stored slot as ISO-8601 UTC (``...+00:00``), None when unset or unreadable."""
+    if not value:
+        return None
+    try:
+        return _when(str(value)).astimezone(timezone.utc).isoformat()
+    except ValueError:
+        return None
+
+
+def pending(conn, now: Optional[str] = None) -> List[Dict[str, Any]]:
     """Every day reel not yet finished, for the day page and ``day-reels pending``:
-    its render, its words on each platform, its slot, its state and any hold."""
+    its render, its words on each platform, its slot, its state and any hold.
+
+    ``slot_at`` is the reel's slot in UTC (null when none can be read), ``hold_reason``
+    the gate's reason now -- an owner reason (``owner_problem``) first, else the last
+    hold the drain noted -- or null, ``slot_missed`` true once the slot plus
+    ``queue_time.SLOT_MISSED_GRACE`` has passed with the reel not out everywhere, and
+    ``approval_source`` where its approval came from (``"day_page"``/``"chat"``/null)."""
+    from .queue_time import SLOT_MISSED_GRACE
+
     ensure_schema(conn)
+    moment = _when(now) if now else datetime.now(timezone.utc)
     projects = [
         r[0]
         for r in conn.execute(
@@ -547,6 +687,22 @@ def pending(conn) -> List[Dict[str, Any]]:
             platforms=statuses,
             scheduled_at=min((r["scheduled_at"] or "" for r in rows), default=""),
             hold=hold[0] if hold else "",
+        )
+        open_rows = [r for r in rows if r["status"] not in ("published", "cancelled")]
+        slot_at = slot_iso(min((r["scheduled_at"] or "" for r in open_rows), default=""))
+        try:
+            owner = owner_problem(conn, project)
+        except Exception as exc:  # noqa: BLE001 -- listed, never approvable unread
+            owner = ("content", f"day reel {project}: {exc}")
+        entry.update(
+            slot_at=slot_at,
+            hold_reason=owner[1] if owner else (hold[0] if hold else None),
+            slot_missed=bool(
+                slot_at and open_rows and _when(slot_at) + SLOT_MISSED_GRACE <= moment
+            ),
+            approval_source=approval_source(decision.get("evidence"))
+            if decision.get("state") == APPROVED
+            else None,
         )
         try:
             record = _record(rows[0])

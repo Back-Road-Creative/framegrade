@@ -11,8 +11,9 @@ within 5 bits at any time apart, or within 16 bits when both shots are at most
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -53,6 +54,9 @@ class Photo:
     pick_rule: str = ""  # why it is, or is not, a candidate (``choose_candidates``)
     camera: str = ""  # EXIF Make and Model; "" when the file carries neither
     place_source: str = ""  # places.BY_NOTES | places.BY_GPS | places.GPS_FAR
+    offset: Optional[timedelta] = None  # EXIF OffsetTimeOriginal, when the camera wrote it
+    time_source: str = ""  # TIME_EXIF | TIME_MTIME | TIME_INPUT (``capture_order``)
+    order: int = -1  # 0-based place in capture order (``capture_order``); -1 unset
     parts: dict = field(default_factory=dict)
 
     @property
@@ -111,6 +115,16 @@ def _degrees(dms, ref) -> Optional[float]:
 _OFFSET_ORIGINAL = 36881  # EXIF OffsetTimeOriginal, e.g. "-04:00"
 
 
+def read_offset(path: Path) -> Optional[timedelta]:
+    """EXIF ``OffsetTimeOriginal`` (``"-04:00"``) as a UTC offset; None when absent."""
+    try:
+        raw = Image.open(path).getexif().get_ifd(_EXIF_IFD).get(_OFFSET_ORIGINAL)
+        zone = datetime.strptime(str(raw).strip(), "%z").tzinfo if raw else None
+    except Exception:
+        return None
+    return zone.utcoffset(None) if zone else None
+
+
 def read_capture_time(path: Path) -> Optional[datetime]:
     """The capture time, with its UTC offset when the camera wrote
     ``OffsetTimeOriginal`` (an aware datetime), else the camera's plain local
@@ -118,12 +132,8 @@ def read_capture_time(path: Path) -> Optional[datetime]:
     taken, _ = read_exif(path)
     if taken is None:
         return None
-    try:
-        raw = Image.open(path).getexif().get_ifd(_EXIF_IFD).get(_OFFSET_ORIGINAL)
-        offset = datetime.strptime(str(raw).strip(), "%z").tzinfo if raw else None
-    except Exception:
-        offset = None
-    return taken.replace(tzinfo=offset) if offset else taken
+    offset = read_offset(path)
+    return taken.replace(tzinfo=timezone(offset)) if offset is not None else taken
 
 
 def read_exif(path: Path) -> tuple[Optional[datetime], Optional[tuple[float, float]]]:
@@ -216,6 +226,7 @@ def measure(path: Path) -> Photo:
     im = open_upright(path)
     photo = Photo(path=path, width=im.width, height=im.height)
     photo.taken, photo.gps = read_exif(path)
+    photo.offset = read_offset(path) if photo.taken else None
     photo.camera = read_camera(path)
     rgb = _bounded(np.asarray(im))
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -286,7 +297,75 @@ def choose_candidates(photos: list[Photo], limit: int = 16) -> list[Photo]:
             p.pick_rule = (
                 f"score rank {rank} of {len(pool)}: past the {limit}-photo candidate limit"
             )
-    return sorted(chosen, key=lambda p: (p.taken or datetime.max, p.id))
+    return in_capture_order(chosen)
+
+
+TIME_EXIF = "exif"  # DateTimeOriginal, with OffsetTimeOriginal where the camera wrote it
+TIME_MTIME = "file mtime"
+TIME_INPUT = "input order"
+
+
+def capture_order(photos: list[Photo]) -> list[str]:
+    """Number the photos in capture order (``photo.order``) and record how each was
+    timed (``photo.time_source``); returns notes for the day's warnings.
+
+    The capture time is EXIF ``DateTimeOriginal`` plus its ``OffsetTimeOriginal``
+    (Android strips the location from a shared photo, never its capture time). A photo
+    without an offset takes the one most of the day's photos carry, else its plain
+    camera time stands. A photo with no capture time falls back to its file's mtime,
+    and one with neither keeps its input place (the folder's file-name order), after
+    the timed ones. Deterministic: ties go by input order."""
+    offsets = Counter(p.offset for p in photos if p.taken and p.offset is not None)
+    day_offset = min(offsets, key=lambda o: (-offsets[o], o)) if offsets else None
+    keys, wall, by_mtime = [], [], []
+    for index, p in enumerate(photos):
+        instant = None
+        if p.taken:
+            offset = p.offset if p.offset is not None else day_offset
+            instant = p.taken - offset if offset is not None else p.taken
+            if offset is None:
+                wall.append(p.id)
+            p.time_source = TIME_EXIF
+        else:
+            try:
+                mtime = Path(p.path).stat().st_mtime
+            except OSError:
+                mtime = 0
+            if mtime > 0:
+                instant = datetime.fromtimestamp(mtime, timezone.utc).replace(tzinfo=None)
+                p.time_source = TIME_MTIME
+                by_mtime.append(p.id)
+            else:
+                p.time_source = TIME_INPUT
+        keys.append((instant is None, instant or datetime.min, index))
+    for rank, index in enumerate(sorted(range(len(photos)), key=keys.__getitem__)):
+        photos[index].order = rank
+    notes = []
+    if by_mtime:
+        notes.append(
+            f"capture time: {', '.join(by_mtime)} carry no EXIF capture time; ordered by "
+            "file time (mtime)"
+        )
+    untimed = [p.id for p in photos if p.time_source == TIME_INPUT]
+    if untimed:
+        notes.append(
+            f"capture time: {', '.join(untimed)} carry no capture or file time; kept in "
+            "input order after the timed photos"
+        )
+    if by_mtime and wall:
+        notes.append(
+            "capture time: the order is approximate: camera times without a UTC offset "
+            "are set against file times"
+        )
+    return notes
+
+
+def in_capture_order(photos) -> list[Photo]:
+    """``photos`` sorted as :func:`capture_order` numbered them (by capture time, then
+    file name, for photos it has not numbered)."""
+    return sorted(
+        photos, key=lambda p: (p.order < 0, p.order, p.taken is None, p.taken or datetime.min, p.id)
+    )
 
 
 def export_jpeg(path: Path, target: Path, max_dim: int, quality: int = 90) -> None:

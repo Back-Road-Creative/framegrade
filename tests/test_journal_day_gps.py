@@ -111,7 +111,7 @@ def test_exif_gps_is_used_and_wins_over_the_sidecar(tmp_path):
     entries, warnings = gp.load_sidecar(
         _sidecar(tmp_path / "s.json", _pin(*BANTRY, file="IMG_0.jpg"))
     )
-    records, _ = gp.resolve([shot], entries)
+    records, _ = gp.resolve([shot], entries, originals=gp.read_originals(tmp_path))
     assert warnings == [] and shot.gps_source == gp.EXIF
     assert shot.gps == pytest.approx(KILCROHANE, abs=1e-3)
     assert "EXIF GPS wins" in records["IMG_0.jpg"]["note"]
@@ -168,7 +168,7 @@ def _bad(tmp_path):
 def test_a_fix_outside_the_days_route_is_not_used(tmp_path):
     shot = _photo(tmp_path, "IMG_0.jpg", 0, gps=(53.27, -9.05))
     bounds = gp.parse_bounds("51.4,-10.0,51.8,-9.3")
-    _records, warnings = gp.resolve([shot], [], bounds)
+    _records, warnings = gp.resolve([shot], [], bounds, gp.read_originals(tmp_path))
     assert shot.gps is None and shot.gps_source == gp.NONE
     assert any("outside the day's route" in w for w in warnings)
     with pytest.raises(ValueError):
@@ -208,7 +208,7 @@ def test_the_build_records_each_photos_gps_source_and_says_what_has_none(tmp_pat
     folder = _day(tmp_path)
     sha1 = gp.sha256_file(folder / "IMG_1.jpg")
     _sidecar(folder / gp.SIDECAR_NAME, _pin(*BANTRY, sha256=sha1))
-    result, out = _run(tmp_path, gaz, folder)
+    result, out = _run(tmp_path, gaz, folder, gps_originals=folder)
     assert result.errors == [], result.errors
 
     doc = json.loads((out / gp.RECORD_NAME).read_text())

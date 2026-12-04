@@ -1,11 +1,15 @@
 """Each photo's GPS, from either source, settled before the day's Approve.
 
-Placement never needs GPS: every photo is first placed by the notes and time order,
+Placement never needs GPS: every photo is first placed by the notes and capture order,
 with the day's county (``places.base_assign``). GPS only refines that, and only
-when it is real. The primary source is the photo's own EXIF GPS, read from the
-camera's full-original files (a Drive share or a plain download has it zeroed or
-stripped). The fallback is ``gps-sidecar.json``: one entry per photo, written by
-whoever read the photo's Google Photos map pin (or its EXIF elsewhere)::
+when it is real. GPS comes ONLY from Google Photos full-original downloads, the
+folder named by ``--gps-originals`` (it may be the photos folder itself): a photo's
+EXIF GPS counts when the file is one of them (same sha256), or when an original of
+the same file name and capture time carries it. Coordinates in any other copy (an
+email attachment, whose location Android removes; a Drive or Media Bridge upload)
+are ignored, whatever they say. The fallback is ``gps-sidecar.json``: one entry per
+photo, written by whoever read the photo's Google Photos map pin (or its original's
+EXIF)::
 
     {"schema": "gms.gps_sidecar/v1",
      "photos": [{"file": "PXL_0001.jpg", "sha256": "<64 hex>", "lat": 0.0, "lon": 0.0,
@@ -147,20 +151,65 @@ def parse_bounds(text: str) -> tuple:
     return (south, west, north, east)
 
 
-def resolve(photos, entries, bounds=None) -> tuple[dict, list[str]]:
+def read_originals(folder: Path | None) -> list[dict]:
+    """The Google Photos full-original downloads in ``folder``: each file's name,
+    sha256, EXIF capture time and usable EXIF GPS (None when it has none)."""
+    if folder is None:
+        return []
+    from .photos import list_photos, read_exif
+
+    rows = []
+    for path in list_photos(folder):
+        taken, point = read_exif(path)
+        rows.append(
+            {
+                "file": path.name,
+                "sha256": sha256_file(path),
+                "taken": taken,
+                "gps": point if point and usable(*point) else None,
+            }
+        )
+    return rows
+
+
+def _original_fix(photo, sha, by_osha, by_oname, warnings):
+    """``(gps, original's file name)`` for ``photo`` from the Google Photos originals:
+    the same file (sha256), else the original of the same name and capture time."""
+    original = by_osha.get(sha)
+    if original is None and photo.id in by_oname:
+        named = by_oname[photo.id]
+        if photo.taken and named["taken"] and named["taken"] != photo.taken:
+            warnings.append(
+                f"{photo.id}: the original of that name was taken at another time; its GPS "
+                "is not used"
+            )
+        else:
+            original = named
+    if original is None or not original["gps"]:
+        return None, original["file"] if original else ""
+    return original["gps"], original["file"]
+
+
+def resolve(photos, entries, bounds=None, originals=None) -> tuple[dict, list[str]]:
     """Settle each photo's GPS in place (``photo.gps``, ``photo.gps_source``,
     ``photo.sha256``) and return ``(records by photo id, warnings)``.
 
-    EXIF GPS (already non-zero, ``photos.read_exif``) is used when present; else the
-    sidecar entry whose sha256 matches the file, else the one named by file name
-    (unless it carries another file's sha256). Every other photo has none. With the
-    day's route ``bounds`` known, a fix outside them is not used (said in a warning)."""
+    EXIF GPS counts only from the Google Photos ``originals`` (:func:`read_originals`):
+    the photo's own when it is one of them, else its same-named original's. A photo's
+    own coordinates from anywhere else are ignored. Then the sidecar entry whose sha256
+    matches the file, else the one named by file name (unless it carries another
+    file's sha256). Every other photo has none. With the day's route ``bounds`` known,
+    a fix outside them is not used (said in a warning)."""
     by_sha = {e["sha256"]: e for e in entries if e["sha256"]}
     by_name = {e["file"]: e for e in entries if e["file"]}
-    used, records, warnings = set(), {}, []
+    by_osha = {o["sha256"]: o for o in originals or []}
+    by_oname = {o["file"]: o for o in originals or []}
+    used, records, warnings, ignored = set(), {}, [], []
     for photo in photos:
         sha = sha256_file(photo.path)
         photo.sha256 = sha
+        own = photo.gps
+        photo.gps, original = _original_fix(photo, sha, by_osha, by_oname, warnings)
         entry = by_sha.get(sha)
         if entry is None and photo.id in by_name:
             named = by_name[photo.id]
@@ -175,6 +224,13 @@ def resolve(photos, entries, bounds=None) -> tuple[dict, list[str]]:
         if entry is not None:
             used.add(id(entry))
         record = {"file": photo.id, "sha256": sha, "lat": None, "lon": None}
+        if original:
+            record["original"] = original
+        if own and not photo.gps:
+            ignored.append(photo.id)
+            record["ignored"] = (
+                "the file's own EXIF GPS: not a Google Photos full original (--gps-originals)"
+            )
         if photo.gps and not inside(photo.gps, bounds):
             warnings.append(
                 f"{photo.id}: EXIF GPS {photo.gps} is outside the day's route; not used"
@@ -205,13 +261,20 @@ def resolve(photos, entries, bounds=None) -> tuple[dict, list[str]]:
         if id(entry) not in used:
             what = entry["file"] or entry["sha256"][:12] + "..."
             warnings.append(f"{SIDECAR_NAME}: no photo in the folder matches the entry for {what}")
+    if ignored:
+        warnings.append(
+            f"GPS ignored for {', '.join(ignored)}: GPS is taken only from Google Photos "
+            "full-original downloads (--gps-originals), never from an email attachment or "
+            "a Drive or Media Bridge upload"
+        )
     return records, warnings
 
 
-def record_doc(records: dict, sidecar: Path | None) -> dict:
+def record_doc(records: dict, sidecar: Path | None, originals: Path | None = None) -> dict:
     """The ``gps.json`` artifact: each photo's GPS and its source."""
     return {
         "schema": RECORD_SCHEMA,
+        "originals": str(originals) if originals else "",
         "sidecar": str(sidecar) if sidecar and Path(sidecar).is_file() else "",
         "photos": [records[k] for k in sorted(records)],
     }
@@ -220,7 +283,9 @@ def record_doc(records: dict, sidecar: Path | None) -> dict:
 def missing_note(names: list[str]) -> str:
     """The detail of the pre-Approve alert for photos that go out with no GPS."""
     return (
-        f"{', '.join(names)}: no EXIF GPS (or it is zeroed) and no {SIDECAR_NAME} entry, so "
-        f"they keep their place from the notes and time order; to refine them, use the full originals or add their "
-        f"Google Photos map pins to {SIDECAR_NAME}, and run again before the Approve"
+        f"{', '.join(names)}: no GPS from a Google Photos full original (or it is zeroed) "
+        f"and no {SIDECAR_NAME} entry, so they keep their place from the notes and capture "
+        "order; to refine them, download the full originals from Google Photos "
+        f"(--gps-originals) or add their map pins to {SIDECAR_NAME}, and run again before "
+        "the Approve"
     )

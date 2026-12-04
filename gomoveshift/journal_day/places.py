@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import regions as rg
+from .photos import in_capture_order
 
 NOTE_PLACE_KM = 4.0
 MIN_NAME_LEN = 4
@@ -90,6 +91,7 @@ def places_in_notes(gazetteer: Path, notes: str) -> list[Place]:
 #: ``photo.place_source`` values.
 BY_NOTES = "notes and time order"
 BY_GPS = "gps"
+BY_COUNTY = "county"  # no named place: the day's county (or the journey's base county)
 GPS_FAR = "gps: no place the notes name within 4 km"
 
 
@@ -103,15 +105,15 @@ def notes_order(note_places: list[Place]) -> list[str]:
 
 
 def base_assign(photos, note_places: list[Place]) -> None:
-    """The placement that always works, with no GPS at all: the photos in capture-time
-    order, split into as many runs as the notes name places, each run under the next
-    place in the order the notes name them (one place: every photo under it). A photo
-    with no capture time goes last, by file name. No named place: nothing is placed and
-    the day falls back to its county."""
+    """The placement that always works, with no GPS at all: the photos in capture order
+    (``photos.capture_order``: EXIF time, else file time, else input order), split into
+    as many runs as the notes name places, each run under the next place in the order
+    the notes name them (one place: every photo under it). No named place: nothing is
+    placed and every photo takes the day's county."""
     names = notes_order(note_places)
     if not names:
         return
-    ordered = sorted(photos, key=lambda p: (p.taken is None, p.taken or 0, p.id))
+    ordered = in_capture_order(photos)
     for i, p in enumerate(ordered):
         p.place = names[i * len(names) // len(ordered)]
         p.place_source = BY_NOTES

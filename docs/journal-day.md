@@ -36,23 +36,43 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
 
 ## Placement and GPS, before the Approve
 
-- **The base always works.** Every photo is placed with no GPS at all: the
-  photos in capture-time order are split into as many runs as the notes name
-  places (the gazetteer's names, in the order the notes first name them), each
-  run under the next place, and the day keeps its county (`--region`, the notes
-  or the model). Notes that name no place leave the photos under the county.
-- **GPS refines it, only when it is real.** The primary source is the photo's
-  own EXIF GPS, so the folder must hold the camera's full originals (a Drive
-  share, a plain Google Photos download, the Photos Library API and the Picker
-  all strip or zero the location). The fallback is `gps-sidecar.json` in the
-  photos folder (or `--gps-sidecar FILE`): `{"schema": "gms.gps_sidecar/v1",
-  "photos": [{"file" or "sha256", "lat", "lon", "source": "exif" |
-  "google-photos-pin", "read_at": "<ISO-8601 with a UTC offset>"}]}`, written by
-  whatever read the fixes. EXIF wins over the sidecar; an entry whose sha256 is
-  another file's is not used. A fix of (0, 0), or outside `--gps-bounds S,W,N,E`
-  (the day's route, when known), is missing. A photo with a real fix takes the
-  nearest place the notes name within 4 km, or no named place (its county
-  stands) when none is that near.
+- **The base always works.** Every photo is placed with no GPS at all. The
+  order is the capture time: EXIF `DateTimeOriginal` plus its
+  `OffsetTimeOriginal` (a photo without an offset takes the one most of the
+  day's photos carry); a photo with no capture time falls back to its file's
+  mtime, and one with neither keeps its place in the folder's file-name order,
+  after the timed ones. Each photo's source (`exif`, `file mtime`,
+  `input order`) and place in that order go in `run.json` (`time_source`,
+  `order`). The photos in that order are split into as many runs as the notes
+  name places (the gazetteer's names, in the order the notes first name them),
+  each run under the next place. A photo with no named place takes the day's
+  county (`place_source` `county`, `place_label` in `run.json`).
+- **The county floor.** The day's county is `--region`, else the notes or the
+  model, else the photos' GPS, else the journey's base county:
+  `trip.base_region` in the journey's own file
+  (`<photos.site_root>/content/journeys/<slug>.md`), set per journey and never
+  built in. When the notes name no place and no photo has GPS, nothing is
+  guessed: the region is `--region` or that base county, the place line is its
+  region line (unless `--place` gives one), every photo is labelled with it,
+  and the review page and `review.json` open with
+  `Places: county only (no GPS, no places in notes)` (or `Places: country
+  only (...)` when the journey sets no base county). The day still posts.
+- **GPS refines it, only when it is real, and only from Google Photos full
+  originals.** EXIF GPS counts only from the files in `--gps-originals DIR`,
+  the full-original downloads from Google Photos (it may be the photos folder
+  itself): a photo's own when it is one of them (same sha256), else that of the
+  original with the same file name and capture time. Coordinates in any other
+  copy (an email attachment, whose location Android removes; a Drive or Media
+  Bridge upload) are ignored, said as `GPS ignored for ...` and recorded per
+  photo in `gps.json`. The fallback is `gps-sidecar.json` in the photos folder
+  (or `--gps-sidecar FILE`): `{"schema": "gms.gps_sidecar/v1", "photos":
+  [{"file" or "sha256", "lat", "lon", "source": "exif" | "google-photos-pin",
+  "read_at": "<ISO-8601 with a UTC offset>"}]}`, written by whatever read the
+  fixes. An original's EXIF wins over the sidecar; an entry whose sha256 is
+  another file's is not used. A fix of (0, 0), or outside `--gps-bounds
+  S,W,N,E` (the day's route, when known), is missing. A photo with a real fix
+  takes the nearest place the notes name within 4 km, or no named place (its
+  county stands) when none is that near.
 - **Said plainly before the Approve.** Picked photos with no GPS give the
   warning `no GPS for N photo(s): time order and county used (...)`; a photo
   with no EXIF GPS and no camera make or model gives `not the original: ...` (a
@@ -163,6 +183,11 @@ The reply also carries:
   ISO-8601 with a UTC offset, and `day-reels` uses the photo post time only
   while the media bridge has no published row for the day. All three also
   work with `--reel-video`.
+  `--reel-approved-in-chat 'chat message <id> by owner at <ISO time>: "<words>"'`
+  carries the owner's approval given in a chat into the request
+  (`approved_in_chat`): it is recorded verbatim with the reel's queued rows,
+  bound to the render queued, so the reel posts in its slot with no further
+  approval. A line in any other form is an error here and no request is written.
 
 A day with photos but no video gets its reel from the photos, planned once
 before the Approve: `--reel-stills IMG_1.jpg IMG_4.jpg ...` (photos of the day's
