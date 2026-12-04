@@ -249,3 +249,34 @@ def test_the_hand_over_drops_the_plan_for_day_reels(tmp_path, monkeypatch):
     request = json.loads((inbox / f"{REEL_ID}.json").read_text())
     assert request["reel_plan_sha256"] == rp.sha256_file(out / build.REEL_PLAN_NAME)
     assert jd._hand_over_reel(build, args, out) == 4  # never handed over twice
+
+
+def test_a_photo_reel_with_no_place_given_takes_the_days_county(tmp_path, monkeypatch):
+    from gomoveshift.cli.handlers import day_reels as dr_cli
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    out = tmp_path / "day"
+    doc = rp.make_plan(
+        _stills(tmp_path / "originals", n=1), out / build.REEL_STILLS_DIR, seconds=0.4, fps=10,
+        allow_low_quality=True,
+    )  # fmt: skip
+    rp.write_plan(doc, out / build.REEL_PLAN_NAME)
+    (out / "captions.json").write_text(json.dumps({"instagram": {"caption": "Day 10."}}))
+    # The county floor: the notes named no place and no photo had GPS.
+    (out / "run.json").write_text(
+        json.dumps({"draft": {"country": "Ireland", "region": "Cork"}, "photos": []})
+    )
+    monkeypatch.setattr(dr_cli, "local_inbox_dir", lambda: tmp_path / "inbox")
+    args = SimpleNamespace(
+        trip="ireland-2026-11", day=10, reel_video=None, reel_stills=["PXL_0.png"],
+        reel_title=None, recording_date="2026-11-25", no_used_ledger=True,
+    )  # fmt: skip
+    assert jd._hand_over_reel(build, args, out) == 0
+    request = json.loads((tmp_path / "inbox" / f"{REEL_ID}.json").read_text())
+    assert request["place"] == "County Cork"
+    # day-reels shows a county with no GPS check (no still has GPS), by the geocoder's kind.
+    county = ("County Cork", 51.9, -8.5, "boundary", "county")
+    shown, note = day_reels.checked_place_from_stills(
+        [None], request["place"], places_fn=lambda _: [county]
+    )
+    assert shown == "County Cork" and "without a GPS check" in note

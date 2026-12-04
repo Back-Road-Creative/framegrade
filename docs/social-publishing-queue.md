@@ -1112,6 +1112,9 @@ records in the plan instead (`checked_place_from_stills`): every still's fix is 
 town stands within 0.5 km of any of them, the county comes from the first fix, a (0, 0) fix is
 none, and the outcome line says how many stills were placed by GPS and how many of those by a
 Google Photos map pin; with no still placed by GPS it follows the no-GPS rule above.
+`journal-day` hands a photo reel with no `--reel-place` the day's county (the journey's base
+county when the notes name no place and no photo has GPS), so it shows that county, or no line
+when the geocoder can't show it is one; the reel still posts.
 
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
 most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),

@@ -384,6 +384,15 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
     from ...journal_day import used_media as um
 
     use = f"{um.REEL_PREFIX}{args.trip}/day-{args.day}"
+    place = getattr(args, "reel_place", None) or ""
+    if not place and not args.reel_video:
+        # A photo reel's floor: the day's county (the journey's base county when the
+        # notes name no place and no photo has GPS). day-reels shows a county or broader
+        # area with no GPS check, and checks a town against the stills' own GPS.
+        from ...journal_day import regions as rg
+
+        region = str((run.get("draft") or {}).get("region") or "")
+        place = rg.label(country, region) if region else ""
     common = dict(
         reel_id=f"{args.trip}-day{args.day}",
         caption=day_reels.reel_caption(caps["instagram"]["caption"]),
@@ -392,7 +401,7 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
         title_card=args.reel_title,
         country=country,
         quote=getattr(args, "reel_quote", None) or "",
-        place=getattr(args, "reel_place", None) or "",
+        place=place,
         at=getattr(args, "reel_at", None),
         photo_post_at=getattr(args, "reel_photo_post_at", None),
         approved_in_chat=getattr(args, "reel_approved_in_chat", None),
