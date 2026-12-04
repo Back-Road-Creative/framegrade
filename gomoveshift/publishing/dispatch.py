@@ -1464,12 +1464,15 @@ def drain_queue(
             try:
                 live = day_reel_gate.live_elsewhere(conn, row, live_lookup=reel_live_lookup)
             except day_reel_gate.LiveCheckError as exc:
-                _hold_day_reel(
-                    conn, result, row, now,
+                reason = (
                     f"day reel {row['project_name']}: could not prove it is not already live "
-                    f"on {platform}: {exc}",
-                    incidents_dir,
-                )  # fmt: skip
+                    f"on {platform}: {exc}"
+                )
+                if is_auth_blocked(exc.__cause__):
+                    # A refused token is dead for every row: pause the platform too.
+                    detail = pause_for_auth(conn, platform, exc.__cause__)
+                    reason += f"; {platform} paused, access token refused: {detail}"
+                _hold_day_reel(conn, result, row, now, reason, incidents_dir)
                 continue
             if live is not None:
                 url, source = live

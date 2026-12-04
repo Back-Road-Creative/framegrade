@@ -1023,8 +1023,9 @@ cancels all three, refused once any has started. `day-reels pending [--json]` li
 Right before each upload the reel is looked for on that platform: a mark from `day-reels
 already-posted --project --platform --url`, else the account's latest 50 posts (Instagram media, the
 Page's reels and videos, the channel's uploads) whose words carry the reel's caption, from 3 days
-before it was queued. A match closes the row `published` with that link (`platform_reconciled`); a
-read that fails holds it. Every hold is journaled and pushed to the phone once per reason
+before it was queued (`publishing/day_reel_live.py`). A match closes the row `published` with that
+link (`platform_reconciled`); a read that fails holds it, and a refused token on that read also
+pauses the platform (`queue.pause_for_auth`). Every hold is journaled and pushed to the phone once per reason
 (`day_reel_held`); past its slot it raises the usual `delivery_held_past_slot` incident.
 
 **Caption (R15).** The Instagram caption carries `Full story at the link in our bio.` (appended

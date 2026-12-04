@@ -320,6 +320,7 @@ _NO_PLATFORM_CALL = {
     "cli/handlers/queue_recover.py:_cmd_sync_plan_titles": "local plan sidecars",
     "publishing/anti_spam_gate.py:recent_text_entries": "local plan sidecars",
     "publishing/anti_spam_gate.py:queued_youtube_records": "local plan sidecars",
+    "publishing/day_reel_gate.py:pending": "local plan sidecars, for the day page's reel list",
     "publishing/dispatch.py:drain_queue": "every handler is wrapped in _pause_on_auth",
     "publishing/instagram_photo_delivery.py:_check_urls": (
         "reads the public photo URLs with no token; every Instagram call is outside it"
@@ -381,6 +382,12 @@ _NO_TOKEN_CATCH = {
         "the local privacy render in the CPU child; its error goes back to day_reels, "
         "which refuses the reel"
     ),
+    "publishing/day_reel_gate.py:hold_reason": (
+        "the local plan sidecar and the journal site's public day; no platform token "
+        "(either unreadable holds the reel)"
+    ),
+    "publishing/day_reel_gate.py:pending": "local plan sidecars, for the day page's reel list",
+    "publishing/dispatch.py:_hold_day_reel": "writes the hold's local note; no platform call",
     "publishing/day_reels.py:_fetch_trips": "the site's own public trip list; no platform token",
     "publishing/day_reels.py:_process_one": "the local privacy render",
     "publishing/day_reels.py:flag_render_problem": "draws a flag locally (Pillow and a font)",

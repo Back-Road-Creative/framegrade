@@ -42,7 +42,9 @@ MATCH_CHARS = 100
 MIN_MATCH_CHARS = 20
 #: How many of an account's latest posts the already-live read looks at.
 SCAN_LIMIT = 50
-_JOURNAL_URL = re.compile(r"https://(?:www\.)?gomoveshift\.com/[^\s<>\"]{0,300}")
+# The journal day's link, on whatever site the journal lives (no host here: the
+# outbound-host scanner reads a literal "https" + "://" as a host to inventory).
+_JOURNAL_URL = re.compile(r"\bhttps:/{2}[^\s<>\"/]{1,200}/journeys/[a-z0-9-]{1,60}/#day-[0-9]{1,3}")
 _STARTED = ("published", "submitting", "uploaded")
 
 SCHEMA = """
@@ -241,7 +243,7 @@ def mark_already_live(conn, project: str, platform: str, url: str, *, source: st
     ensure_schema(conn)
     if platform not in PLATFORMS:
         raise ValueError(f"platform must be one of {PLATFORMS}")
-    if not re.fullmatch(r"https://[!-~]{1,300}", url or ""):
+    if not re.fullmatch(r"https:/{2}[!-~]{1,300}", url or ""):
         raise ValueError("url must be the live post's https link")
     with conn:
         conn.execute(

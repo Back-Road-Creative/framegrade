@@ -153,6 +153,10 @@ PUBLISHER_SITES = {
     "publishing/handlers.py": "drain_queue's TikTok handler",
     "publishing/facebook_caption_edit.py": "edits a live post's caption; posts nothing new",
     "cli/handlers/queue_recover.py": "a read-only recovery graph",
+    "publishing/day_reel_live.py": (
+        "drain_queue's day-reel already-live read (lists recent posts; posts nothing), "
+        "asked only past the operator hold and the reel gate"
+    ),
 }
 
 

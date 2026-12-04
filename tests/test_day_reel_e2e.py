@@ -346,3 +346,72 @@ def test_discard_and_already_posted_from_the_box(world, tmp_path):
     assert _cli(world, tmp_path, "discard", "--project", PROJECT) == 0
     assert set(world.status().values()) == {"cancelled"}
     assert _cli(world, tmp_path, "discard", "--project", PROJECT) == 0  # nothing left: no-op
+
+
+def test_a_refused_token_on_the_live_read_pauses_the_platform_and_holds(world):
+    from gomoveshift.publishing.facebook_adapter import FacebookAuthBlockedError
+
+    world.approve()
+    refused = FacebookAuthBlockedError("(#190) access token refused")
+    result, handlers = world.drain(
+        live=Strict("live", *_all(refused)), public=Strict("site", *_all(True))
+    )
+    assert result.held_day_reel == 3 and result.attempted == 0
+    assert all(h.calls == [] for h in handlers.values())
+    paused = {r[0] for r in world.conn.execute("SELECT platform FROM platform_pauses")}
+    assert paused == set(day_reel_gate.PLATFORMS)
+    assert "paused, access token refused" in result.errors[0]
+
+
+def test_the_account_read_matches_the_reels_own_words_since_it_was_queued(
+    world, monkeypatch, tmp_path
+):
+    from google.auth.exceptions import RefreshError
+
+    from gomoveshift.pipeline.drive_phases import youtube_uploader
+    from gomoveshift.publishing import day_reel_live, instagram_adapter, meta_auth
+    from gomoveshift.publishing import youtube_uploads_listing as listing
+    from gomoveshift.publishing.youtube_uploads_listing import Upload
+
+    row = next(r for r in world.rows() if r["platform"] == "instagram")
+    record = day_reel_gate._record(row)
+    since = day_reel_gate.recent_since(row)
+    words = day_reel_gate.caption_for(record, "instagram")
+    old = (since - timedelta(days=1)).isoformat()
+    new = (since + timedelta(days=1)).isoformat()
+    media = [
+        {"caption": words, "timestamp": old, "permalink": "https://ig.test/old"},
+        {"caption": "another day entirely, nothing like it", "timestamp": new,
+         "permalink": "https://ig.test/other"},
+        {"caption": words, "timestamp": new, "permalink": "https://ig.test/this"},
+    ]  # fmt: skip
+
+    class Adapter:
+        def __init__(self, meta):
+            assert meta == {"test": True}
+
+        def list_recent_media(self, limit):
+            return media
+
+    monkeypatch.setattr(meta_auth, "load_meta_credentials", lambda path: {"test": True})
+    monkeypatch.setattr(instagram_adapter, "InstagramReelsAdapter", Adapter)
+    lookup = day_reel_live.build_live_lookup(lambda: tmp_path)
+    assert lookup("instagram", row, record) == "https://ig.test/this"
+    media.pop()  # Only the old post and another reel's words are left: not live.
+    assert day_reel_live.build_live_lookup(lambda: tmp_path)("instagram", row, record) is None
+
+    yt_row = next(r for r in world.rows() if r["platform"] == "youtube")
+    title = day_reel_gate.caption_for(record, "youtube")
+    uploads = [Upload("abc", title, new, publish_at=None, privacy="public", duration_sec=30.0)]
+    monkeypatch.setattr(youtube_uploader.YouTubeUploader, "_build_service", lambda self: "svc")
+    monkeypatch.setattr(listing, "list_uploads", lambda service, limit=None: uploads)
+    found = day_reel_live.build_live_lookup(lambda: tmp_path)("youtube", yt_row, record)
+    assert found == "https://youtu.be/abc"
+
+    def refused(service, limit=None):
+        raise RefreshError("invalid_grant: token revoked")
+
+    monkeypatch.setattr(listing, "list_uploads", refused)
+    with pytest.raises(day_reel_live.LiveReadRefusedError) as raised:
+        day_reel_live.build_live_lookup(lambda: tmp_path)("youtube", yt_row, record)
+    assert raised.value.queue_state == "auth_blocked"
