@@ -340,6 +340,7 @@ def enqueue_from_plan_sidecar(
     route: str = queue_time.PIPELINE,
     await_approval: bool = False,
     approved_in_chat: Optional[str] = None,
+    day_public: Optional[Callable[[str], bool]] = None,
 ) -> EnqueueResult:
     """Enqueue every ``routes.selected`` platform of every short in the
     sidecar at ``sidecar_path``. Returns a summary of new vs. already-present
@@ -394,6 +395,9 @@ def enqueue_from_plan_sidecar(
     day reel still waiting for its approval (with a ``queued_unapproved`` alert);
     ``approved_in_chat`` records the owner's chat approval of the record's exact render
     in that same transaction. A shadow row is a rehearsal and is not checked.
+    ``day_public(link)`` (``day_reels.journal_day_public``) is asked, BEFORE the write,
+    whether each day reel's journal day is public; one that is not (or can't be read)
+    is queued with a ``day_not_public`` alert recorded at once, never found at the slot.
     """
     path = Path(sidecar_path)
     payload = _load_sidecar(path)
@@ -415,6 +419,8 @@ def enqueue_from_plan_sidecar(
         sidecar_review_refusals(path, [r for r in capped if isinstance(r, dict)]) if review else {}
     )
 
+    # Read before the write transaction: a site read never holds the queue's lock.
+    day_notes = _day_not_public(path, capped, day_public) if day_public and not shadow else {}
     channel = _ChannelTexts(conn, path)
     # Every row of this plan and every record's queue-time check commit together, or
     # nothing is written: a refusal (or a plan conflict) rolls the whole plan back.
@@ -570,6 +576,7 @@ def enqueue_from_plan_sidecar(
                         approved_in_chat=approved_in_chat
                         if project_name.startswith(day_reel_gate.PROJECT_PREFIX)
                         else None,
+                        day_not_public=day_notes.get((project_name, short_index)),
                     )
                 )  # fmt: skip
 
@@ -579,6 +586,37 @@ def enqueue_from_plan_sidecar(
         refused=tuple(refused),
         checks=tuple(checks),
     )
+
+
+def _day_not_public(path: Path, records: list, day_public: Callable[[str], bool]) -> dict:
+    """``{(project, short_index): why}`` for each day reel in ``records`` whose journal
+    day is not public, or can't be read, or can't be found in its plan."""
+    out = {}
+    for raw in records:
+        if not isinstance(raw, dict):
+            continue
+        project, index = raw.get("project_name"), raw.get("short_index")
+        if not isinstance(project, str) or not project.startswith(day_reel_gate.PROJECT_PREFIX):
+            continue
+        record = _plan_record(path, index)
+        link = day_reel_gate.record_journal_link(record) if record is not None else None
+        if not link:
+            out[(project, index)] = f"day reel {project} links no journal day to check"
+            continue
+        try:
+            public = day_public(link)
+        except Exception as exc:  # noqa: BLE001 -- unreadable is not public
+            out[(project, index)] = (
+                f"day reel {project}: could not read whether its journal day {link} is "
+                f"public ({exc}); it holds at its slot until it is"
+            )
+            continue
+        if not public:
+            out[(project, index)] = (
+                f"day reel {project}: its journal day {link} is not public yet; it holds at "
+                "its slot until the day is approved (public)"
+            )
+    return out
 
 
 def _plan_record(path: Path, short_index: int):

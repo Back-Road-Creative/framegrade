@@ -149,16 +149,12 @@ def _queue_action(args, config, now: str) -> int:
 
             queue_time.ensure_schema(conn)
             reels = day_reel_gate.pending(conn, now=now)
-            # Additive to v1: slot_at / hold_reason / slot_missed / approval_source per
-            # reel, and the day reels' live alerts, newest first.
+            # Additive to v1: slot_at / slot_waits_for_photo_post / hold_reason /
+            # slot_missed / approval_source per reel, and the day reels' live alerts
+            # (every kind), newest first.
             alerts = [
                 {k: a[k] for k in ("kind", "project", "day_link", "slot_at", "reason", "at")}
-                for a in queue_time.alerts(
-                    conn,
-                    now=now,
-                    kinds=(queue_time.QUEUED_UNAPPROVED, queue_time.SLOT_MISSED),
-                    prefix=day_reel_gate.PROJECT_PREFIX,
-                )
+                for a in queue_time.alerts(conn, now=now, prefix=day_reel_gate.PROJECT_PREFIX)
             ]
             if getattr(args, "json", False):
                 print(
@@ -233,6 +229,11 @@ def cmd_day_reels(args, config) -> int:
     state_dir = gms_data_home() / "day_reels"
     storage = Path(config.seo.storage_path)
     outcomes, rc = [], 0
+    # The photo post's time from Meta when the spool has no row (a browser-posted photo
+    # post); the credentials are read only when a reel asks.
+    from ...publishing.day_reel_live import build_photo_post_lookup
+
+    meta_photo_post = build_photo_post_lookup(lambda: Path(config.seo.credentials_dir))
 
     def run(source) -> None:
         outcomes.extend(
@@ -242,6 +243,7 @@ def cmd_day_reels(args, config) -> int:
                 storage_path=storage,
                 apply=bool(args.apply),
                 now_utc=now,
+                meta_photo_post=meta_photo_post,
             )
         )
 

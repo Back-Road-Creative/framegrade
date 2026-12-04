@@ -374,8 +374,9 @@ class DrainResult:
     #: Day-reel rows closed as published because the reel was already live on that
     #: platform (posted another way): nothing was uploaded.
     already_live: int = 0
-    #: Day-reel rows approved after their slot, moved to the next free brand slot
-    #: (``day_reel_gate.reslot_late``) instead of posted at once.
+    #: Day reels released after their slot (approved late, or late past the grace for
+    #: any cause), moved to the next free brand slot (``day_reel_gate.reslot_late``)
+    #: instead of posted at once.
     reslotted_day_reel: int = 0
     errors: List[str] = field(default_factory=list)
 
@@ -419,6 +420,14 @@ def _slot_time(value: Any) -> Optional[datetime]:
 def _slot_order(row: Dict[str, Any]) -> Tuple[datetime, int]:
     """Oldest slot first (no slot is oldest of all), then ``id``."""
     return (_slot_time(row.get("scheduled_at")) or _NO_SLOT, row["id"])
+
+
+def _pass_order(row: Dict[str, Any]) -> Tuple[int, datetime, int]:
+    """The drain's order within a pass: due day reels -- the items an owner approves
+    (day page or chat; ``day_reel_gate``) -- before everything else, so a throttle or a
+    backlog of overdue Shorts never takes the platform's one turn from an approved day
+    post; within each, :func:`_slot_order`. A day reel the gate holds takes no turn."""
+    return (0 if day_reel_gate.is_day_reel(row) else 1, *_slot_order(row))
 
 
 def _select_due(
@@ -1264,8 +1273,8 @@ def drain_queue(
     Two YouTube Shorts are never released in one clock hour: the second due row
     moves to the next free slot (row and sidecar ``publishAt``).
 
-    At most one delivery per platform is sent in one pass, on every platform,
-    oldest slot first.
+    At most one delivery per platform is sent in one pass, on every platform: due day
+    reels first (``_pass_order``), then oldest slot first.
     After an outage every overdue row is due at once, and Facebook, Instagram
     and TikTok post the moment they are called, so a single pass used to post
     a whole backlog together, which the platforms read as spam. The rest stay
@@ -1347,9 +1356,10 @@ def drain_queue(
         _write_delivery_incident(
             row, now, UNREADABLE_SLOT_KIND, f"{row['platform']}#{row['id']} {reason}", incidents_dir
         )
-    # Oldest slot first, so each platform's one turn this pass goes to the row
-    # that has waited longest, not to the lowest id.
-    for row in sorted(due, key=_slot_order):
+    # Owner-approved day posts first (``_pass_order``), then oldest slot first, so each
+    # platform's one turn this pass goes to a due day reel before any backlog Short, and
+    # otherwise to the row that has waited longest, not to the lowest id.
+    for row in sorted(due, key=_pass_order):
         delivery_id, platform, status = row["id"], row["platform"], row["status"]
 
         # A pause taken during this pass holds the platform's remaining rows
@@ -1405,13 +1415,13 @@ def drain_queue(
             except Exception as exc:  # noqa: BLE001 -- fail closed: no slot is no post
                 _hold_day_reel(
                     conn, result, row, now,
-                    f"day reel {project} was approved after its slot, and its new slot "
+                    f"day reel {project} was released after its slot, and its new slot "
                     f"can't be set: {_detail(exc)}",
                     incidents_dir,
                 )  # fmt: skip
                 continue
             if moved is not None:  # reslot_late noted it for the day page and the phone
-                reason = f"day reel {project} approved after its slot: moved to {moved[1]}"
+                reason = f"day reel {project} released after its slot: moved to {moved[1]}"
                 result.reslotted_day_reel += 1
                 result.errors.append(f"{platform}#{delivery_id}: {reason}")
                 logger.warning("dispatch: %s", reason)

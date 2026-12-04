@@ -91,6 +91,7 @@ def cmd_queue_add(args, config) -> int:
             route=queue_time.HAND,
             await_approval=bool(args.await_approval),
             approved_in_chat=args.approved_in_chat,
+            day_public=queue_time.site_day_public,
         )
     except (
         queue_time.QueueCheckRefusedError,

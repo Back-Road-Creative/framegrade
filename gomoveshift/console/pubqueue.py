@@ -773,6 +773,19 @@ def paused_platforms(config: Optional[Any] = None) -> List[str]:
         conn.close()
 
 
+def pause_reasons(config: Optional[Any] = None) -> Dict[str, str]:
+    """platform -> why it is paused, read-only (no reason recorded says so)."""
+    db_path = queue_db_path(config)
+    if not db_path.exists():
+        return {}
+    conn = open_queue_db(db_path.parent)
+    try:
+        rows = conn.execute("SELECT platform, reason FROM platform_pauses").fetchall()
+        return {row["platform"]: row["reason"] or "no reason recorded" for row in rows}
+    finally:
+        conn.close()
+
+
 def set_platform_pause(db_path: Union[str, Path], platform: str, *, paused: bool) -> None:
     """Pause or resume ``platform`` for the next drain pass, or say why not.
 
