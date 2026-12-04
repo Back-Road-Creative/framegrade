@@ -163,12 +163,27 @@ def _queue_action(args, config, now: str) -> int:
                 gone = day_reel_gate.discard(conn, project, evidence=evidence, now=now)
                 print(f"DAY_REEL discarded {project}: cancelled {gone}")
             elif args.action == "record-approval":
-                day_reel_gate.approve(
-                    conn, project, media_sha256=getattr(args, "sha256", None) or "",
-                    evidence=day_reel_gate.page_evidence(getattr(args, "evidence", None) or ""),
-                    now=now,
-                )  # fmt: skip
-                print(f"DAY_REEL approved {project}: posts to Facebook, Instagram and YouTube")
+                from ...publishing.day_reel_schedule import late_slot_finder
+
+                evidence = day_reel_gate.page_evidence(getattr(args, "evidence", None) or "")
+                try:
+                    moved = day_reel_gate.approve(
+                        conn, project, media_sha256=getattr(args, "sha256", None) or "",
+                        evidence=evidence, now=now, slot_for=late_slot_finder(),
+                    )  # fmt: skip
+                except ValueError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 -- approval kept; dispatch moves it
+                    print(
+                        f"DAY_REEL approved {project}, after its slot; its new slot can't be set "
+                        f"yet ({exc}), so it holds until dispatch can move it"
+                    )
+                    return 0
+                when = f", moved to {moved[1]} (approved after its slot)" if moved else ""
+                print(
+                    f"DAY_REEL approved {project}: posts to Facebook, Instagram and YouTube"
+                    f" in its slot{when}"
+                )
             else:
                 day_reel_gate.mark_already_live(
                     conn, project, args.platform or "", args.url or "",

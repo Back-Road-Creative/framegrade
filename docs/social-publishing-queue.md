@@ -1007,7 +1007,8 @@ by the media bridge through its own social queue; `GMS_PHOTO_POST_QUEUE_DB` name
 Facebook row whose first comment carries the reel's journal day link (`#day-1` never matches
 `#day-12`) and has a `published_at`. The slot is the first of every region's `shorts_times` in
 `brand.yaml` `seo.cadence` (in that cadence's own `timezone`) at or after the latest of photo
-post + 3 h, the request's `"at"` and now. While the photo post is not live, the variable is unset,
+post + 3 h, the request's `"at"` and now, skipping any slot another day reel already holds (two
+reels never share a slot). While the photo post is not live, the variable is unset,
 the spool can't be read or the cadence has no shorts hour, the reel is `held` before any download
 (`not booked yet (...)`); held over 24 h it raises one `day_reel_held_for_photo_post` incident,
 closed once the reel is queued. Its time is never guessed.
@@ -1027,6 +1028,14 @@ before it was queued (`publishing/day_reel_live.py`). A match closes the row `pu
 link (`platform_reconciled`); a read that fails holds it, and a refused token on that read also
 pauses the platform (`queue.pause_for_auth`). Every hold is journaled and pushed to the phone once per reason
 (`day_reel_held`); past its slot it raises the usual `delivery_held_past_slot` incident.
+
+**A reel approved after its slot is moved, never posted at once** (`day_reel_gate.reslot_late`). At
+`record-approval`, and again when the drain reaches it (an approval recorded where the photo post
+could not be read), a reel whose approval came after its slot and with no platform started gets the
+next free slot by the same rule as above (photo post + 3 h and now, the brand cadence's own zone,
+slots held by other day reels skipped). All three rows' `scheduled_at` moves, so the day page's Reel
+slot shows the new time; the move is journaled and pushed once as a hold reason naming the new local
+slot. When the new slot can't be found (photo post unknown, no free slot) the reel is held, said why.
 
 **Caption (R15).** The Instagram caption carries `Full story at the link in our bio.` (appended
 when missing). Over Instagram's 2200 characters the words before that line are cut, at a word with

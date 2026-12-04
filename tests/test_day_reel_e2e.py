@@ -8,23 +8,27 @@ a site read) shows up here as a failure, not as a silent double post.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta, timezone
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from gomoveshift.operator_hold import global_hold_path
-from gomoveshift.publishing import day_reel_gate
+from gomoveshift.publishing import day_reel_gate, day_reel_schedule
 from gomoveshift.publishing.dispatch import (
     MetaRateLimitedError,
     ThrottledDeliveryError,
     drain_queue,
 )
 from gomoveshift.publishing.queue import open_queue_db
-from tests.test_day_reels import DAY_10, NEXT_SLOT, FakeDrive, _request, _run
+from tests.test_day_reels import DAY_10, NEXT_SLOT, PHOTO_LIVE, FakeDrive, _request, _run
 from tests.test_day_reels import _fake_ffprobe, flag_without_a_font  # noqa: F401 (autouse)
 
 PROJECT = "day-reel-1-XmsePdmWUzVZ5EVTXZbzet"
 AT_SLOT = "2026-11-26T08:00:30+00:00"
+#: The owner approves before the reel's 08:00 slot, so it posts at that slot.
+BEFORE_SLOT = "2026-11-26T07:00:00+00:00"
 
 
 class Strict:
@@ -62,24 +66,27 @@ class World:
     def status(self):
         return {r["platform"]: r["status"] for r in self.rows()}
 
-    def approve(self):
-        day_reel_gate.approve(
+    def approve(self, now=BEFORE_SLOT, slot_for=None):
+        return day_reel_gate.approve(
             self.conn, PROJECT, media_sha256=self.sha,
-            evidence="day page receipt (test)", now=AT_SLOT,
+            evidence="day page receipt (test)", now=now, slot_for=slot_for,
         )  # fmt: skip
 
-    def drain(self, now=AT_SLOT, *, uploads=None, live=None, public=None):
-        """One cycle. ``uploads``: platform -> Strict; ``live``/``public``: Strict."""
+    def drain(self, now=AT_SLOT, *, uploads=None, live=None, public=None, slot_for=None):
+        """One cycle. ``uploads``: platform -> Strict; ``live``/``public``/``slot_for``:
+        Strict (a slot finder is asked only for a reel approved after its slot)."""
         uploads = uploads or {}
         handlers = {p: uploads.get(p) or Strict(f"{p} upload") for p in day_reel_gate.PLATFORMS}
         live = live or Strict("already-live read")
         public = public or Strict("site read")
+        slot_for = slot_for or Strict("late slot finder")
         result = drain_queue(
             self.conn,
             {p: (lambda row, h=h: h(row["platform"])) for p, h in handlers.items()},
             now=now,
             reel_live_lookup=lambda platform, row, record: live(platform),
             reel_day_public=lambda link: public(link),
+            reel_slot_for=slot_for,
         )
         return result, handlers
 
@@ -327,17 +334,20 @@ def test_pending_lists_the_reel_for_the_day_page(world, tmp_path, capsys):
     assert reel["words"]["instagram"].endswith("link in our bio.")
 
 
-def test_record_approval_needs_the_signed_page_entry(world, tmp_path, capsys):
+def test_record_approval_needs_the_signed_page_entry(world, tmp_path, capsys, monkeypatch):
     assert _cli(world, tmp_path, "record-approval", "--project", PROJECT, "--sha256", world.sha,
                 "--evidence", "I approve") == 2  # fmt: skip
     assert "signed entry" in capsys.readouterr().out
+    # The box's clock is past the reel's slot: the approval moves it, never posts at once.
+    # A real finder never returns a slot before now, so the fake gives one after the clock.
+    later = (datetime.now(timezone.utc) + timedelta(days=1)).replace(microsecond=0).isoformat()
+    monkeypatch.setattr(
+        day_reel_schedule, "late_slot_finder", lambda: lambda link, now, taken: (later, "the label")
+    )
     assert _cli(world, tmp_path, "record-approval", "--project", PROJECT, "--sha256", world.sha,
                 "--evidence", EVIDENCE) == 0  # fmt: skip
-    uploads = {p: Strict(p, None) for p in day_reel_gate.PLATFORMS}
-    result, _ = world.drain(
-        uploads=uploads, live=Strict("l", *_all(None)), public=Strict("s", *_all(True))
-    )
-    assert result.succeeded == 3
+    assert "moved to the label (approved after its slot)" in capsys.readouterr().out
+    _post_all(world, later)
 
 
 def test_discard_and_already_posted_from_the_box(world, tmp_path):
@@ -415,3 +425,87 @@ def test_the_account_read_matches_the_reels_own_words_since_it_was_queued(
     with pytest.raises(day_reel_live.LiveReadRefusedError) as raised:
         day_reel_live.build_live_lookup(lambda: tmp_path)("youtube", yt_row, record)
     assert raised.value.queue_state == "auth_blocked"
+
+
+# --- a reel approved after its slot (gap 2) -------------------------------------
+
+#: A brand calendar in a zone that is not UTC in November (St. John's is UTC-3:30), so
+#: a slot read in the wrong zone shows: shorts at 08:00, 12:00 and 18:00 there.
+NL_CADENCE = SimpleNamespace(
+    regions={"nl": SimpleNamespace(shorts_times=(time(8), time(12), time(18)))},
+    tz=ZoneInfo("America/St_Johns"),
+)
+AFTER_SLOT = "2026-11-26T09:00:00+00:00"  # 05:30 in St. John's, an hour past the 08:00Z slot
+NEW = "2026-11-26T11:30:00+00:00"  # 08:00 in St. John's: the next brand slot
+NEXT_FREE = "2026-11-26T15:30:00+00:00"  # 12:00 in St. John's
+
+
+def _finder():
+    return day_reel_schedule.late_slot_finder(
+        photo_live=lambda link: PHOTO_LIVE, cadence=lambda: NL_CADENCE
+    )
+
+
+def _slots(world):
+    return {r["scheduled_at"] for r in world.rows()}
+
+
+def _post_all(world, now):
+    uploads = {p: Strict(f"{p} upload", None) for p in day_reel_gate.PLATFORMS}
+    result, _ = world.drain(
+        now, uploads=uploads, live=Strict("live", *_all(None)), public=Strict("site", *_all(True))
+    )
+    assert result.succeeded == 3, result.errors
+    assert {p: len(u.calls) for p, u in uploads.items()} == dict.fromkeys(uploads, 1)
+
+
+def test_approved_before_its_slot_it_posts_at_that_slot(world):
+    assert world.approve(BEFORE_SLOT, slot_for=Strict("late slot finder")) is None
+    assert _slots(world) == {NEXT_SLOT}
+    _post_all(world, AT_SLOT)
+
+
+def test_approved_after_its_slot_it_moves_to_the_next_brand_slot_never_posts_at_once(world):
+    moved = world.approve(AFTER_SLOT, slot_for=_finder())
+    assert moved == (NEW, "Thu 26 Nov 2026 08:00 NST")
+    assert _slots(world) == {NEW}
+    assert "moved to Thu 26 Nov 2026 08:00 NST" in day_reel_gate.pending(world.conn)[0]["hold"]
+    assert day_reel_gate.pending(world.conn)[0]["scheduled_at"] == NEW  # the day page's slot
+    result, _ = world.drain(AFTER_SLOT)  # every fake fails on any call: nothing goes out
+    assert result.attempted == 0
+    _post_all(world, NEW)
+
+
+def test_a_slot_another_reel_holds_is_skipped(world):
+    world.conn.execute(
+        "INSERT INTO deliveries (project_name, short_index, platform, plan_hash, status, "
+        "scheduled_at, created_at, updated_at) VALUES ('day-reel-other', 1, 'youtube', 'x', "
+        "'queued', ?, ?, ?)",
+        (NEW, AFTER_SLOT, AFTER_SLOT),
+    )
+    world.conn.commit()
+    assert world.approve(AFTER_SLOT, slot_for=_finder())[0] == NEXT_FREE
+    assert {r["scheduled_at"] for r in world.rows() if r["project_name"] == PROJECT} == {NEXT_FREE}
+
+
+def test_approved_late_without_a_move_it_moves_at_send_time(world):
+    world.approve(AFTER_SLOT)  # recorded with no slot finder (an older box, or a failed read)
+    result, handlers = world.drain(
+        AFTER_SLOT, public=Strict("site", *_all(True)), slot_for=_finder()
+    )
+    assert result.reslotted_day_reel == 1 and result.attempted == 0
+    assert all(h.calls == [] for h in handlers.values())
+    assert "moved to Thu 26 Nov 2026 08:00 NST" in result.errors[0]
+    assert _slots(world) == {NEW}
+    _post_all(world, NEW)
+
+
+def test_a_late_reel_whose_new_slot_cannot_be_found_holds(world):
+    world.approve(AFTER_SLOT)
+    unknown = day_reel_schedule.late_slot_finder(
+        photo_live=lambda link: None, cadence=lambda: NL_CADENCE
+    )
+    result, handlers = world.drain(AFTER_SLOT, public=Strict("site", *_all(True)), slot_for=unknown)
+    assert result.held_day_reel == 3 and result.attempted == 0
+    assert "new slot can't be set: no published photo post links" in result.errors[0]
+    assert _slots(world) == {NEXT_SLOT}

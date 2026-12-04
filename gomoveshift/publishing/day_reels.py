@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, Iterator, Mapping, Optional, Tuple
+from typing import Callable, Iterable, Iterator, Mapping, Optional, Tuple
 
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
@@ -1909,7 +1909,9 @@ def process_requests(
         except ValueError as exc:
             outcomes.append(_refuse(ledger, request, f"not queued: {exc}"))
             continue
-        slot, why = _reel_slot(request, link, now_utc, photo_post_live, cadence)
+        slot, why = _reel_slot(
+            request, link, now_utc, photo_post_live, cadence, _taken_slots(storage_path)
+        )
         if slot is None:
             outcomes.append(_hold_for_photo_post(state_dir, request, now_utc, why))
             continue
@@ -1948,11 +1950,25 @@ def process_requests(
     return outcomes
 
 
+def _taken_slots(storage_path) -> set:
+    """The slots other day reels already hold, so two reels never share one."""
+    conn = open_queue_db(Path(storage_path))
+    try:
+        return day_reel_schedule.taken_slots(conn)
+    finally:
+        conn.close()
+
+
 def _reel_slot(
-    request: DayReelRequest, link: str, now_utc: str, photo_post_live: Callable, cadence: Callable
+    request: DayReelRequest,
+    link: str,
+    now_utc: str,
+    photo_post_live: Callable,
+    cadence: Callable,
+    taken: Iterable[datetime] = (),
 ) -> Tuple[Optional[str], str]:
     """``(slot UTC ISO, "")`` for the reel, or ``(None, why)`` to hold it: about three
-    hours after its photo post went live, at a brand slot, never "now" (R11, R2)."""
+    hours after its photo post went live, at a free brand slot, never "now" (R11, R2)."""
     try:
         live = photo_post_live(link)
     except day_reel_schedule.PhotoPostUnknownError as exc:
@@ -1962,7 +1978,7 @@ def _reel_slot(
     requested = datetime.fromisoformat(request.at) if request.at else None
     try:
         slot = day_reel_schedule.reel_slot(
-            live, datetime.fromisoformat(now_utc), cadence(), requested
+            live, datetime.fromisoformat(now_utc), cadence(), requested, taken
         )
     except Exception as exc:  # noqa: BLE001 -- an unreadable cadence holds, never posts "now"
         return None, f"no calendar slot for the reel: {exc}"

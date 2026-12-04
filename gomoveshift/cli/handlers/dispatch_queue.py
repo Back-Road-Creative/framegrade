@@ -611,6 +611,7 @@ def cmd_dispatch_queue(args, config) -> int:
             hold_roots=_hold_roots(config),
             reel_live_lookup=build_reel_live_lookup(config),
             reel_day_public=_reel_day_public,
+            reel_slot_for=_reel_slot_for(),
         )
         # Every day-reel hold reaches the owner's phone once per reason; never fails the pass.
         try:
@@ -927,6 +928,14 @@ def _reel_day_public(link: str) -> bool:
     from ...publishing.day_reels import journal_day_public
 
     return journal_day_public(link)
+
+
+def _reel_slot_for():
+    """Where a day reel approved after its slot moves: the next free brand slot after
+    its photo post's gap (``day_reel_schedule.late_slot_finder``)."""
+    from ...publishing.day_reel_schedule import late_slot_finder
+
+    return late_slot_finder()
 
 
 def build_reel_live_lookup(config):

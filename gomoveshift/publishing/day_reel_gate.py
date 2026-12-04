@@ -148,12 +148,23 @@ def _decision(conn, project: str) -> Optional[Dict[str, Any]]:
     return dict(row) if row else None
 
 
-def approve(conn, project: str, *, media_sha256: str, evidence: str, now: str) -> None:
+def approve(
+    conn,
+    project: str,
+    *,
+    media_sha256: str,
+    evidence: str,
+    now: str,
+    slot_for: Optional[SlotFinder] = None,
+) -> Optional[Tuple[str, str]]:
     """The owner's one tap: this render, to all three. ``evidence`` says where the
     approval came from (the day page's signed receipt); it is never empty.
 
     Refused (ValueError, nothing written) for a discarded reel, a render other than
-    the one queued, or a reel that is not queued on all three."""
+    the one queued, or a reel that is not queued on all three. Approved after its
+    slot, the reel moves to its next free slot (:func:`reslot_late`, with ``slot_for``)
+    and the new ``(slot UTC, slot in the brand zone)`` is returned; a move that can't
+    be made raises after the approval is kept, and dispatch moves it at send time."""
     ensure_schema(conn)
     if not project.startswith(PROJECT_PREFIX):
         raise ValueError(f"{project!r} is not a day reel")
@@ -175,6 +186,63 @@ def approve(conn, project: str, *, media_sha256: str, evidence: str, now: str) -
             "INSERT OR REPLACE INTO day_reel_approvals VALUES (?,?,?,?,?)",
             (project, APPROVED, media_sha256, evidence.strip(), now),
         )
+    return reslot_late(conn, project, now=now, slot_for=slot_for) if slot_for else None
+
+
+#: ``find(link, now, taken) -> (slot UTC ISO, slot in the brand zone)``
+#: (``day_reel_schedule.late_slot_finder``).
+SlotFinder = Callable[[str, datetime, Any], Tuple[str, str]]
+
+
+def reslot_late(conn, project: str, *, now: str, slot_for: SlotFinder) -> Optional[Tuple[str, str]]:
+    """A reel approved after its slot never posts at once: every row moves to the
+    next free brand slot at least the photo gap after the day's photo post and not
+    before ``now`` (``slot_for``, which skips slots other day reels hold). Returns
+    ``(slot UTC ISO, slot in the brand zone)`` when it moved, None when it was not
+    late (approved before its slot, or already moved) or a row already started.
+    Raises when the new slot can't be found: the reel holds, nothing is guessed."""
+    from .day_reel_schedule import taken_slots
+
+    decision = _decision(conn, project)
+    if not decision or decision["state"] != APPROVED:
+        return None
+    rows = [r for r in _rows(conn, project) if r["status"] not in ("cancelled", "failed_permanent")]
+    if not rows or any(
+        r["status"] in _STARTED or r["platform_upload_id"] or r["platform_post_id"] for r in rows
+    ):
+        return None
+    slot = min(_when(r["scheduled_at"]) for r in rows)
+    if _when(decision["decided_at"]) <= slot:
+        return None
+    link = journal_link(rows[0])
+    if not link:
+        raise LookupError(f"day reel {project} has no journal link to find its photo post")
+    new, label = slot_for(link, _when(now), taken_slots(conn, besides=project))
+    with conn:
+        conn.execute(
+            "UPDATE deliveries SET scheduled_at=? WHERE project_name=? AND shadow=0 "
+            "AND status='queued'",
+            (new, project),
+        )
+    # Said on the day page (``pending``'s hold) and pushed to the owner's phone once.
+    note_hold(
+        conn, project,
+        f"day reel {project} was approved after its slot, so it was not posted at once: "
+        f"moved to {label}, the next free slot after its photo post",
+        now,
+    )  # fmt: skip
+    return new, label
+
+
+def no_slot_finder(link: str, now: datetime, taken: Any) -> Tuple[str, str]:
+    """Where no slot finder is wired: a late reel holds, never posts at once."""
+    raise LookupError("no slot finder is wired here, so a reel approved late can't be moved")
+
+
+def _when(text: str) -> datetime:
+    from .day_reel_schedule import _aware
+
+    return _aware(datetime.fromisoformat(str(text).replace("Z", "+00:00")))
 
 
 #: What the media bridge records as an approval's evidence: the day page's signed

@@ -374,6 +374,9 @@ class DrainResult:
     #: Day-reel rows closed as published because the reel was already live on that
     #: platform (posted another way): nothing was uploaded.
     already_live: int = 0
+    #: Day-reel rows approved after their slot, moved to the next free brand slot
+    #: (``day_reel_gate.reslot_late``) instead of posted at once.
+    reslotted_day_reel: int = 0
     errors: List[str] = field(default_factory=list)
 
     @property
@@ -1238,6 +1241,7 @@ def drain_queue(
     hold_roots: Sequence[Path] = (),
     reel_live_lookup: Optional[Callable[[str, Dict[str, Any], Any], Optional[str]]] = None,
     reel_day_public: Optional[Callable[[str], bool]] = None,
+    reel_slot_for: Optional[day_reel_gate.SlotFinder] = None,
 ) -> DrainResult:
     """One drain pass. Never raises on an empty queue, an unavailable lease,
     or a single handler's exception — all recorded on ``DrainResult`` so one
@@ -1291,7 +1295,10 @@ def drain_queue(
     journal day is public (``reel_day_public(link)``); right before the upload it is looked
     for on that platform (``reel_live_lookup(platform, row, record)`` returns a live post's
     link or None) and closed as published when already live. Either callable left ``None``
-    holds every day-reel row: a reel is never posted with an unproven check.
+    holds every day-reel row: a reel is never posted with an unproven check. A reel approved
+    after its slot never posts at once: ``reel_slot_for`` (``day_reel_schedule.late_slot_finder``)
+    moves all three rows to the next free brand slot after the photo post's gap; left ``None``,
+    such a reel holds.
     """
     now = now or datetime.now(timezone.utc).isoformat()
     owner = owner or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
@@ -1390,6 +1397,30 @@ def drain_queue(
             if reel_hold is not None:
                 _hold_day_reel(conn, result, row, now, reel_hold, incidents_dir)
                 continue
+            project = row["project_name"]
+            try:
+                moved = day_reel_gate.reslot_late(
+                    conn, project, now=now, slot_for=reel_slot_for or day_reel_gate.no_slot_finder
+                )
+            except Exception as exc:  # noqa: BLE001 -- fail closed: no slot is no post
+                _hold_day_reel(
+                    conn, result, row, now,
+                    f"day reel {project} was approved after its slot, and its new slot "
+                    f"can't be set: {_detail(exc)}",
+                    incidents_dir,
+                )  # fmt: skip
+                continue
+            if moved is not None:  # reslot_late noted it for the day page and the phone
+                reason = f"day reel {project} approved after its slot: moved to {moved[1]}"
+                result.reslotted_day_reel += 1
+                result.errors.append(f"{platform}#{delivery_id}: {reason}")
+                logger.warning("dispatch: %s", reason)
+                continue
+            current = conn.execute(
+                "SELECT scheduled_at FROM deliveries WHERE id=?", (delivery_id,)
+            ).fetchone()
+            if current is None or current[0] != row["scheduled_at"]:
+                continue  # moved earlier in this pass with the rest of its reel
 
         if not photo_read and held_scopes and (platform, row["project_name"]) in held_scopes:
             result.held_validate += 1
