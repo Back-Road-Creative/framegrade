@@ -150,19 +150,29 @@ def _queue_action(args, config, now: str) -> int:
             queue_time.ensure_schema(conn)
             reels = day_reel_gate.pending(conn, now=now)
             # Additive to v1: slot_at / slot_waits_for_photo_post / hold_reason /
-            # slot_missed / approval_source per reel, and the day reels' live alerts
-            # (every kind), newest first.
+            # slot_missed / approval_source per reel, the day reels' live alerts (every
+            # kind), newest first, and push: whether any alert reaches the phone.
             alerts = [
                 {k: a[k] for k in ("kind", "project", "day_link", "slot_at", "reason", "at")}
                 for a in queue_time.alerts(conn, now=now, prefix=day_reel_gate.PROJECT_PREFIX)
             ]
+            from .queue_time import push_state
+
+            push = push_state()
             if getattr(args, "json", False):
                 print(
                     json.dumps(
-                        {"schema": "gms.day_reels_pending/v1", "reels": reels, "alerts": alerts}
+                        {
+                            "schema": "gms.day_reels_pending/v1",
+                            "reels": reels,
+                            "alerts": alerts,
+                            "push": push,
+                        }
                     )
                 )
                 return 0
+            if push["problem"]:
+                print(f"DAY_REEL_ALERTS_NOT_PUSHED {push['problem']}")
             for alert in alerts:
                 print(f"DAY_REEL_ALERT {alert['kind']} {alert['project']}: {alert['reason']}")
             if not reels:
@@ -180,13 +190,29 @@ def _queue_action(args, config, now: str) -> int:
                 evidence = getattr(args, "evidence", None) or "day-reels discard on the box"
                 gone = day_reel_gate.discard(conn, project, evidence=evidence, now=now)
                 print(f"DAY_REEL discarded {project}: cancelled {gone}")
+            elif args.action == "record-approval" and getattr(args, "from_day_approval", False):
+                results = day_reel_gate.approve_from_day(
+                    conn, evidence=getattr(args, "evidence", None) or "",
+                    shown=list(getattr(args, "sha256", None) or []), now=now,
+                )  # fmt: skip
+                if getattr(args, "json", False):
+                    print(json.dumps({"schema": "gms.day_reels_day_approval/v1", "reels": results}))
+                for r in results if not getattr(args, "json", False) else []:
+                    print(f"DAY_REEL {r['outcome']} {r['project']}: {r['detail']}")
+                if not results and not getattr(args, "json", False):
+                    print("DAY_REELS no reel of that day is waiting")
+                return 2 if any(r["outcome"] in ("not_shown", "refused") for r in results) else 0
             elif args.action == "record-approval":
                 from ...publishing.day_reel_schedule import late_slot_finder
+
+                shas = getattr(args, "sha256", None) or []
+                if len(shas) > 1:
+                    raise ValueError("record-approval approves one render: give one --sha256")
 
                 evidence = day_reel_gate.approval_evidence(getattr(args, "evidence", None) or "")
                 try:
                     moved = day_reel_gate.approve(
-                        conn, project, media_sha256=getattr(args, "sha256", None) or "",
+                        conn, project, media_sha256=shas[0] if shas else "",
                         evidence=evidence, now=now, slot_for=late_slot_finder(),
                     )  # fmt: skip
                 except ValueError:

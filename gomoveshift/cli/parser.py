@@ -1715,7 +1715,17 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         help="With already-posted: where it is live.",
     )  # fmt: skip
     p.add_argument("--url", default=None, help="With already-posted: the live post's link.")
-    p.add_argument("--sha256", default=None, help="With record-approval: the approved render.")
+    p.add_argument(
+        "--sha256", default=None, action="append",
+        help="With record-approval: the approved render. With --from-day-approval: each "
+        "reel render the day page showed at the Approve (repeat for more than one).",
+    )  # fmt: skip
+    p.add_argument(
+        "--from-day-approval", action="store_true",
+        help="With record-approval: the evidence is the day's own Approve (day page or the "
+        "email's Approve button); it approves every reel of that day waiting for the owner "
+        "whose render is one the page showed (--sha256), with no second reel approval.",
+    )  # fmt: skip
     p.add_argument(
         "--evidence", default=None,
         help="With record-approval: the day page's signed entry, as the bridge verified it, "

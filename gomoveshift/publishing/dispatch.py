@@ -26,7 +26,7 @@ from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Seq
 
 from ..console.settings import current_brand
 from ..operator_hold import PublishHeldError, publish_hold
-from . import day_reel_gate
+from . import day_reel_gate, queue_time
 from .brand_policy import load_brand_policy
 from .ig_media_scan import SCAN_LIMIT, ScanUnprovableError, scan_for_post
 from .plan_title_sync import write_plan_slot
@@ -1413,6 +1413,10 @@ def drain_queue(
                     conn, project, now=now, slot_for=reel_slot_for or day_reel_gate.no_slot_finder
                 )
             except Exception as exc:  # noqa: BLE001 -- fail closed: no slot is no post
+                refused = queue_time.refused_token(exc)
+                if refused is not None:  # Meta refused its token reading the photo post
+                    detail = pause_for_auth(conn, "facebook", refused)
+                    result.errors.append(f"facebook: paused, access token refused: {detail}")
                 _hold_day_reel(
                     conn, result, row, now,
                     f"day reel {project} was released after its slot, and its new slot "
@@ -1487,7 +1491,14 @@ def drain_queue(
                 continue
 
         if platform == "youtube" and not photo_read:
-            if _defer_same_hour(conn, row, now, released_hours):
+            if day_reel_gate.is_day_reel(row):
+                # A day reel is one post on three platforms: moving its YouTube row
+                # alone would split it. It keeps its slot and claims its hour (day reels
+                # go first in a pass), so a backlog Short in that hour is what moves.
+                released_hours.add(
+                    _floor_hour(_slot_time(row.get("scheduled_at")) or _slot_time(now))
+                )
+            elif _defer_same_hour(conn, row, now, released_hours):
                 result.moved_same_hour += 1
                 continue
 

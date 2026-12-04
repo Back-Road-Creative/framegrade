@@ -45,7 +45,7 @@ from .enqueue_from_plan import (
 )
 from .media_fingerprint import fingerprint_media, verify_media
 from .plan_io import load_publish_plan
-from .queue import open_queue_db
+from .queue import open_queue_db, pause_for_auth
 
 logger = logging.getLogger(__name__)
 
@@ -2026,6 +2026,7 @@ def process_requests(
                 "photo_post_at": request.photo_post_at,
                 "floor_at": request.at,
                 "unknown": booking.unknown,
+                "error": booking.error,
             },
             day_public=day_public,
         )
@@ -2069,6 +2070,8 @@ class ReelBooking:
     live: Optional[datetime] = None
     basis: str = "spool"
     unknown: Optional[str] = None
+    #: the failed read itself, so a refused Meta token pauses Facebook (queue_time)
+    error: Optional[BaseException] = None
 
 
 def _reel_slot(
@@ -2094,7 +2097,7 @@ def _reel_slot(
     now = datetime.fromisoformat(now_utc)
     now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
     requested = datetime.fromisoformat(request.at) if request.at else None
-    note, basis, unknown = "", "spool", None
+    note, basis, unknown, error = "", "spool", None, None
     try:
         live = photo_post_live(link)
         if live is None and meta_photo_post is not None:
@@ -2103,7 +2106,7 @@ def _reel_slot(
                 basis = "meta"
                 note = f"photo post live time {live.isoformat()} read from Meta"
     except day_reel_schedule.PhotoPostUnknownError as exc:
-        live, unknown = None, str(exc)
+        live, unknown, error = None, str(exc), exc
     if live is None and unknown is None and request.photo_post_at is not None:
         try:
             stated = day_reel_schedule.owner_stated_time(request.photo_post_at)
@@ -2131,6 +2134,7 @@ def _reel_slot(
         None,
         day_reel_gate.AWAITING_PHOTO_POST,
         unknown,
+        error,
     )
 
 
@@ -2357,11 +2361,13 @@ def _process_one(
             day_public=day_public,
         )
         if slot_basis and slot_basis.get("unknown"):
-            queue_time.record_alert(
-                conn, queue_time.PHOTO_POST_UNKNOWN, project,
-                f"day reel {project}: the day's photo post time can't be read "
-                f"({slot_basis['unknown']}); queued, its slot waits, nothing is guessed",
-                cause="photo_post", now=now_utc, short_index=doc["shorts"][0]["short_index"],
+            refused, paused = queue_time.refused_token(slot_basis.get("error")), None
+            if refused is not None:  # Meta refused its token: pause Facebook, as every pass
+                paused = pause_for_auth(conn, "facebook", refused)
+                conn.commit()
+            queue_time.photo_post_unknown(
+                conn, project, slot_basis["unknown"], now=now_utc,
+                short_index=doc["shorts"][0]["short_index"], paused=paused,
             )  # fmt: skip
     except DeliveryPlanConflictError as exc:
         if rerender:  # the queued rows read this very sidecar: said, not refused

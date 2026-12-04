@@ -33,7 +33,7 @@ from . import day_reel_gate, queue_time
 from .dynamic_schedule import staggered_by_platform
 from .first_comment import COMMENT_PLATFORMS, full_drive_comment_text, parent_is_public_at
 from .models import KNOWN_PLATFORMS
-from .queue import content_twin, enqueue_row, find_delivery
+from .queue import content_twin, enqueue_row, find_delivery, is_auth_blocked
 
 logger = logging.getLogger(__name__)
 
@@ -606,6 +606,8 @@ def _day_not_public(path: Path, records: list, day_public: Callable[[str], bool]
         try:
             public = day_public(link)
         except Exception as exc:  # noqa: BLE001 -- unreadable is not public
+            if is_auth_blocked(exc):
+                raise  # a refused platform token is the pass's to pause, never "not public"
             out[(project, index)] = (
                 f"day reel {project}: could not read whether its journal day {link} is "
                 f"public ({exc}); it holds at its slot until it is"

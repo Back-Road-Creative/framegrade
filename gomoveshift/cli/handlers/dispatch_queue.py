@@ -626,17 +626,18 @@ def cmd_dispatch_queue(args, config) -> int:
             reel_day_public=_reel_day_public,
             reel_slot_for=_reel_slot_for(config),
         )
-        # Every day-reel hold reaches the owner's phone once per reason; never fails the pass.
-        try:
-            push_day_reel_holds(conn)
-        except Exception:  # noqa: BLE001 -- an observer must never fail the drain
-            logger.exception("dispatch-queue: day-reel hold push failed; continuing")
         # Each missed slot is alerted once per item per slot and pushed at once, every
-        # kind, with its cause; never folded into an earlier push of the same hold.
+        # kind, with its cause; never folded into an earlier push of the same hold. First,
+        # so a day reel's hold that its missed-slot alert said is not pushed again below.
         try:
             record_and_push_missed_slots(conn, late, result.errors)
         except Exception:  # noqa: BLE001 -- an observer must never fail the drain
             logger.exception("dispatch-queue: missed-slot alerts failed; continuing")
+        # Every other day-reel hold reaches the owner's phone once per reason.
+        try:
+            push_day_reel_holds(conn)
+        except Exception:  # noqa: BLE001 -- an observer must never fail the drain
+            logger.exception("dispatch-queue: day-reel hold push failed; continuing")
 
         # (who, result) for each first-comment drain that ran: added up onto
         # the summary line, the only line the cron log keeps (see below).
@@ -1004,7 +1005,12 @@ def record_and_push_missed_slots(conn, late, errors, data_dir=None, now=None) ->
             row, now, SLOT_MISSED_INCIDENT_KIND, text, None
         ),
     )
-    return push_queue_alerts(conn, data_dir)
+    sent = push_queue_alerts(conn, data_dir)
+    problem = notify.destination_problem()
+    unsent = len(queue_time.to_push(conn)) if problem else 0
+    if unsent:  # on the pass's own error lines: the cron log and its summary count say it
+        errors.append(f"notify: {unsent} alert(s) not pushed: {problem}")
+    return sent
 
 
 #: The incident a missed slot is journaled as (``health`` lists it).

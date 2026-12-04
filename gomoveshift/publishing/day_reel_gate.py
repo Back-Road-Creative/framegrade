@@ -27,8 +27,9 @@ it to the owner's phone once per reason (:func:`holds_to_push`).
 from __future__ import annotations
 
 import re
+import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 PROJECT_PREFIX = "day-reel-"
 #: Every day reel goes to all three, or nowhere (owner, R10/R16).
@@ -315,7 +316,7 @@ def awaiting_photo_post(conn, project: str) -> bool:
         row = conn.execute(
             "SELECT basis FROM day_reel_slot_basis WHERE project_name=?", (project,)
         ).fetchone()
-    except Exception:  # noqa: BLE001 -- no basis table yet: nothing waits on it
+    except sqlite3.OperationalError:  # no basis table yet: nothing waits on it
         return False
     return bool(row) and row[0] == AWAITING_PHOTO_POST
 
@@ -541,9 +542,10 @@ def chat_said_at(evidence: str) -> str:
 
 
 def approval_evidence(text: str) -> str:
-    """``text`` verbatim when it is either kind of approval evidence: the day page's signed
-    entry (:data:`PAGE_EVIDENCE`) or the owner's words in a chat (:data:`CHAT_EVIDENCE`)."""
-    if PAGE_EVIDENCE.fullmatch(text or ""):
+    """``text`` verbatim when it is any kind of approval evidence: the day page's signed
+    reel entry (:data:`PAGE_EVIDENCE`), the day's own signed Approve
+    (:data:`DAY_APPROVAL_EVIDENCE`) or the owner's words in a chat (:data:`CHAT_EVIDENCE`)."""
+    if PAGE_EVIDENCE.fullmatch(text or "") or DAY_APPROVAL_EVIDENCE.fullmatch(text or ""):
         return text
     if (text or "").startswith("chat message "):
         return chat_evidence(text)
@@ -596,6 +598,91 @@ def page_evidence(text: str) -> str:
             "('day page <day>: signed approve at <time> by <owner> (entry sha256 <hex>)')"
         )
     return text
+
+
+#: The day's own Approve on the day page (or the email's Approve button, which opens the
+#: same signed page), as the media bridge verified it: the journal day, the signer, the
+#: time, and the sha256 of each signed receipt (the day's Facebook and Instagram posts).
+#: One approval per day: it covers the day's reel too, for the render the page showed.
+DAY_APPROVAL_EVIDENCE = re.compile(
+    r"day page (?P<day>(?P<slug>[a-z0-9-]{1,60})-(?P<n>[0-9]{1,3})): signed day approve at "
+    r"[0-9]{1,12} by [^\s@]{1,64}@[^\s@]{1,190} \(receipts sha256 [0-9a-f]{64}"
+    r"(?:, [0-9a-f]{64})?\)"
+)
+DAY_APPROVAL_FORMAT = (
+    "day page <slug>-<n>: signed day approve at <time> by <owner> (receipts sha256 <hex>[, <hex>])"
+)
+
+
+def day_approval_evidence(text: str) -> "re.Match[str]":
+    """The match when ``text`` is the day's own verified Approve, else ValueError."""
+    found = DAY_APPROVAL_EVIDENCE.fullmatch(text or "")
+    if not found:
+        raise ValueError(f"--from-day-approval needs the day's evidence: {DAY_APPROVAL_FORMAT}")
+    return found
+
+
+def _of_day(link: Optional[str], slug: str, n: str) -> bool:
+    return bool(link) and bool(re.search(rf"/journeys/{re.escape(slug)}/#day-{int(n)}$", str(link)))
+
+
+def approve_from_day(
+    conn,
+    *,
+    evidence: str,
+    shown: Sequence[str],
+    now: str,
+) -> List[Dict[str, Any]]:
+    """The day's one Approve covers its reel: approve every reel of that journal day
+    (:data:`DAY_APPROVAL_EVIDENCE` names it) still waiting for the owner whose queued
+    render is one the day page showed at the tap (``shown``, the render sha256s), with
+    the day's evidence. A reel whose render is not one the page showed (re-rendered
+    since, or rendered after the tap) is NOT approved: it is said, and alerted
+    (``queue_time.RERENDERED``, pushed), and waits for the day page's next Approve.
+
+    Returns one ``{project, outcome, detail}`` per reel of that day: ``approved``,
+    ``already_approved``, ``discarded``, ``not_shown`` or ``refused`` (``approve``'s
+    own refusal, e.g. not queued on all three). ValueError for bad evidence or shas.
+    A reel approved after its slot is moved by the next drain pass (``reslot_late``),
+    which reads the photo post's time; nothing here talks to a platform."""
+    from . import queue_time
+
+    found = day_approval_evidence(evidence)
+    shown = [_sha_arg(sha) for sha in shown]
+    out: List[Dict[str, Any]] = []
+    for reel in pending(conn, now=now):
+        if not _of_day(reel.get("journal_link"), found["slug"], found["n"]):
+            continue
+        project, sha = reel["project"], reel.get("media_sha256") or ""
+        if reel["state"] == DISCARDED:
+            out.append(dict(project=project, outcome="discarded", detail="it was discarded"))
+            continue
+        if (
+            reel["state"] == APPROVED
+            and (_decision(conn, project) or {}).get("media_sha256") == sha
+        ):
+            out.append(dict(project=project, outcome="already_approved", detail=sha))
+            continue
+        if sha not in shown:
+            detail = (
+                f"day reel {project}: the day's Approve ({found['day']}) covered the reel "
+                f"render{'s' if len(shown) > 1 else ''} the page showed "
+                f"({', '.join(shown) or 'none'}), not the one queued ({sha or 'unreadable'}); "
+                "it waits for the day page's next Approve"
+            )
+            queue_time.record_alert(
+                conn, queue_time.RERENDERED, project, detail, cause="approval", now=now,
+                replace=False,
+            )  # fmt: skip
+            out.append(dict(project=project, outcome="not_shown", detail=detail))
+            continue
+        try:
+            approve(conn, project, media_sha256=sha, evidence=evidence, now=now)
+        except ValueError as exc:
+            out.append(dict(project=project, outcome="refused", detail=str(exc)))
+            continue
+        out.append(dict(project=project, outcome="approved", detail=sha))
+    return out
 
 
 def _sha_arg(value: str) -> str:
@@ -853,6 +940,16 @@ def mark_pushed(conn, project: str, reason: str) -> None:
         conn.execute(
             "UPDATE day_reel_holds SET pushed_reason=? WHERE project_name=? AND reason=?",
             (reason, project, reason),
+        )
+
+
+def mark_hold_said(conn, project: str) -> None:
+    """The reel's current hold reached the phone inside a queue alert (a missed slot, its
+    cause the hold): never pushed a second time as a hold."""
+    ensure_schema(conn)
+    with conn:
+        conn.execute(
+            "UPDATE day_reel_holds SET pushed_reason=reason WHERE project_name=?", (project,)
         )
 
 

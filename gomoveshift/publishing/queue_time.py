@@ -43,17 +43,23 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from . import day_reel_gate
+from .queue import is_auth_blocked, pause_for_auth
 
 #: How long past its slot an item may still be on its way before it counts as missed.
 #: THE grace: the missed-slot alarm and the late-release re-slot
 #: (``day_reel_gate.reslot_late``) both read this one constant.
 SLOT_MISSED_GRACE = timedelta(minutes=5)
-#: How often the drain runs (``dispatch-queue --apply`` from an hourly cron, at some
-#: minute past the hour). The first pass at or after a slot is the item's first chance,
-#: on time however many minutes past the hour it runs; an item with no pass at all
-#: within this period plus :data:`SLOT_MISSED_GRACE` of its slot is late (the drain did
-#: not run). See :func:`is_late`.
+#: How often the drain runs is read from its own recorded passes (:func:`drain_period`:
+#: the longest of the recent gaps between passes), never assumed. This is the period
+#: used only until two passes are on record. The first pass at or after a slot is the
+#: item's first chance, on time however late after the slot it runs; an item with no
+#: pass at all within the period plus :data:`SLOT_MISSED_GRACE` of its slot is late
+#: (the drain did not run). See :func:`is_late`.
 DRAIN_PERIOD = timedelta(hours=1)
+#: The recent passes :func:`drain_period` reads, and the longest period it believes (a
+#: longer gap is a drain that stopped, not its cadence).
+DRAIN_PERIOD_PASSES = 6
+DRAIN_PERIOD_MAX = timedelta(hours=6)
 #: How long an alert is kept when its item never finishes.
 ALERT_TTL = timedelta(days=7)
 
@@ -538,11 +544,23 @@ def _passes(conn) -> List[datetime]:
         return []
 
 
+def drain_period(conn, now: Optional[str] = None) -> timedelta:
+    """How often the drain actually runs: the longest gap between its last
+    :data:`DRAIN_PERIOD_PASSES` recorded passes (before ``now``), so one slow pass never
+    makes a slot look missed; :data:`DRAIN_PERIOD` until two passes are on record. A gap
+    longer than :data:`DRAIN_PERIOD_MAX` is a stopped drain, not its cadence."""
+    moment = _when(now) if now else None
+    passes = sorted(p for p in _passes(conn) if moment is None or p <= moment)
+    recent = passes[-DRAIN_PERIOD_PASSES:]
+    gaps = [b - a for a, b in zip(recent, recent[1:]) if b - a <= DRAIN_PERIOD_MAX]
+    return max(gaps) if gaps else DRAIN_PERIOD
+
+
 def is_late(conn, slot_at: Any, now: str, *, this_pass: bool = False) -> bool:
     """Whether an item still not out at ``now`` has missed its ``slot_at``: the slot
     plus :data:`SLOT_MISSED_GRACE` has passed, and either a drain pass ran at or after
     the slot and did not send it, or no pass could have (``now`` is past the slot by
-    :data:`DRAIN_PERIOD` plus the grace: the drain did not run). The first pass at or
+    :func:`drain_period` plus the grace: the drain did not run). The first pass at or
     after a slot is the item's first chance, so an hourly drain at :05 is on time.
     ``this_pass`` counts a pass at ``now`` itself (after the drain), else only passes
     before it (before the drain, or at the release)."""
@@ -553,9 +571,49 @@ def is_late(conn, slot_at: Any, now: str, *, this_pass: bool = False) -> bool:
     moment = _when(now)
     if moment - slot < SLOT_MISSED_GRACE:
         return False
-    if moment - slot >= DRAIN_PERIOD + SLOT_MISSED_GRACE:
+    passes = _passes(conn)
+    if any(slot <= p and (p < moment or (this_pass and p <= moment)) for p in passes):
         return True
-    return any(slot <= p and (p < moment or (this_pass and p <= moment)) for p in _passes(conn))
+    return moment - slot >= drain_period(conn, now) + SLOT_MISSED_GRACE
+
+
+def console_missed_slot(conn, project: str, short_index: int, now: str) -> Optional[str]:
+    """For the console's own missed-slot check (``console/notify.check_missed_slots``):
+    the item's slot when the console is to push its missed slot, None when not. Exactly
+    one push per missed slot: an item whose missed slot is already alerted
+    (:data:`SLOT_MISSED`, by either) is never pushed again, and while the drain runs
+    (a pass within :func:`drain_period` plus the grace) and has run since the slot, the
+    dispatch pass alerts it (:func:`after_drain`). The console speaks for a drain that
+    stopped or never ran since the slot."""
+    ensure_schema(conn)
+    slot = _slot_of(_open(_item_rows(conn, project, short_index)))
+    if slot is None:
+        return None
+    if conn.execute(
+        "SELECT 1 FROM queue_alerts WHERE kind=? AND project_name=? AND short_index=? "
+        "AND slot_at=?",
+        (SLOT_MISSED, project, short_index, slot),
+    ).fetchone():
+        return None
+    moment, at = _when(now), _when(slot)
+    passes = _passes(conn)
+    running = any(moment - p <= drain_period(conn, now) + SLOT_MISSED_GRACE for p in passes)
+    if running and any(p >= at for p in passes):
+        return None
+    return slot
+
+
+def record_console_missed(
+    conn, project: str, short_index: int, slot: str, reason: str, *, cause: str, now: str
+) -> None:
+    """The console pushed this item's missed slot: recorded as its :data:`SLOT_MISSED`
+    alert, already pushed, so no dispatch pass pushes the same slot again."""
+    alert = record_alert(
+        conn, SLOT_MISSED, project, reason, cause=cause, now=now, short_index=short_index,
+        slot_at=slot,
+    )  # fmt: skip
+    if alert is not None:
+        mark_pushed(conn, alert["id"], now)
 
 
 def _paused(conn) -> Dict[str, str]:
@@ -760,14 +818,14 @@ def book_day_reels(conn, now: str, find: day_reel_gate.BookingFinder) -> List[st
         try:
             booked = day_reel_gate.book_awaiting(conn, project, now=now, find=find)
         except Exception as exc:  # noqa: BLE001 -- unknown is loud, never a guess
-            reason = (
-                f"day reel {project}: the day's photo post time can't be read ({exc}); "
-                "its slot waits, nothing is guessed"
+            refused, paused = refused_token(exc), None
+            if refused is not None:  # Meta refused its token: pause Facebook, as every pass
+                paused = pause_for_auth(conn, "facebook", refused)
+                conn.commit()
+            reason = photo_post_unknown(
+                conn, project, f"{exc}", now=now, short_index=index, paused=paused
             )
-            if record_alert(
-                conn, PHOTO_POST_UNKNOWN, project, reason, cause="photo_post", now=now,
-                short_index=index,
-            ):  # fmt: skip
+            if reason:
                 lines.append(reason)
             continue
         if booked is not None:
@@ -791,6 +849,45 @@ def book_day_reels(conn, now: str, find: day_reel_gate.BookingFinder) -> List[st
             ):  # fmt: skip
                 lines.append(reason)
     return lines
+
+
+def refused_token(exc: Optional[BaseException]) -> Optional[BaseException]:
+    """The platform's refused-access-token error in ``exc``'s chain
+    (``queue.is_auth_blocked``), or None. A Meta read that the day reel's photo post
+    time is wrapped in ``PhotoPostUnknownError``; the refusal is its cause."""
+    for _ in range(6):
+        if exc is None:
+            return None
+        if is_auth_blocked(exc):
+            return exc
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
+def photo_post_unknown(
+    conn, project: str, why: str, *, now: str, short_index: int,
+    paused: Optional[str] = None,
+) -> Optional[str]:  # fmt: skip
+    """Record that a day reel's photo post time can't be read (:data:`PHOTO_POST_UNKNOWN`,
+    pushed at once; the reel's slot waits, nothing is guessed). ``paused`` is the
+    refusal when the read failed because Meta refused its access token and the caller
+    paused Facebook for it (``queue.pause_for_auth``, as every pass does); the alert
+    then says so. Returns the reason when newly recorded."""
+    if paused is not None:
+        why = (
+            "Meta refused its access token, so Facebook is paused until it is "
+            f"re-authorized ({paused})"
+        )
+    reason = (
+        f"day reel {project}: the day's photo post time can't be read ({why}); "
+        "its slot waits, nothing is guessed"
+    )
+    cause = "auth_blocked" if paused is not None else "photo_post"
+    if record_alert(
+        conn, PHOTO_POST_UNKNOWN, project, reason, cause=cause, now=now, short_index=short_index
+    ):
+        return reason
+    return None
 
 
 def _item_rows_of(conn, project: str) -> List[Dict[str, Any]]:
@@ -941,6 +1038,9 @@ def push_alerts(conn, send: Callable[[Dict[str, Any]], bool], now: Optional[str]
     for alert in to_push(conn):
         if send(alert):
             mark_pushed(conn, alert["id"], now)
+            if alert["project"].startswith(day_reel_gate.PROJECT_PREFIX):
+                # The reel's hold of this pass is what the alert said: one push per cause.
+                day_reel_gate.mark_hold_said(conn, alert["project"])
             sent += 1
     return sent
 

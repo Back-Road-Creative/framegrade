@@ -1,7 +1,8 @@
 """Console failure webhooks: failures were discovered, never pushed.
 
 ``notify()`` POSTs a small JSON payload to ``GMS_CONSOLE_NOTIFY_URL`` -- else the first line of
-``notify_url`` under the config home (``gomoveshift.paths.gms_config_home``) -- and is a silent no-op when neither names a URL. A notify
+``notify_url`` under the config home (``gomoveshift.paths.gms_config_home``) -- and sends nothing when neither names a URL -- never silently: ``destination_problem`` says so in
+``doctor``, ``queue alerts``, ``day-reels pending`` and every ``dispatch-queue`` pass. A notify
 failure is logged, never raised: a broken webhook must never fail a job or a queue scan.
 
 ``notify()`` answers ``True`` (delivered), ``False`` (attempted, did not go out) or ``UNAVAILABLE``
@@ -28,7 +29,13 @@ from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlsplit
 
 from ..paths import gms_config_home
-from .pubqueue import TERMINAL_STATUSES, pause_reasons, queue_rows
+from .pubqueue import (
+    TERMINAL_STATUSES,
+    missed_slot_to_push,
+    pause_reasons,
+    queue_rows,
+    record_missed_slot_pushed,
+)
 from .settings import console_data_dir
 
 logger = logging.getLogger(__name__)
@@ -137,6 +144,22 @@ def _destination_usable(url: str) -> bool:
     if (urlsplit(url).hostname or "").lower() == NTFY_HOST:
         return _ntfy_topic(url) is not None
     return True
+
+
+def destination_problem() -> Optional[str]:
+    """Why no alert can reach the phone, in plain words (never the URL or topic), or None
+    when a usable destination is set. ``doctor``, ``queue alerts``, ``day-reels pending``
+    and each ``dispatch-queue`` pass say it, so a missing URL is never silent."""
+    url, _source = _resolve_destination()
+    if not url:
+        return (
+            "no phone push destination is set (GMS_CONSOLE_NOTIFY_URL, or the first line of "
+            f"{NOTIFY_URL_FILE} under the config home): alerts are recorded, none reaches "
+            "the phone"
+        )
+    if not _destination_usable(url):
+        return "the notify URL names no valid ntfy topic: alerts are recorded, none is pushed"
+    return None
 
 
 def destination_status() -> Dict[str, Any]:
@@ -523,7 +546,13 @@ def check_missed_slots(data_dir: Optional[Path] = None, config: Optional[Any] = 
 
     No row is exempt: a paused platform's row is notified too, with the pause as
     its cause (``cause``: ``paused: <reason>``), because a pause taken by a refused
-    token and then forgotten is exactly the silent miss this check exists for."""
+    token and then forgotten is exactly the silent miss this check exists for.
+
+    One push per missed slot, never two: while the drain runs and has run since the
+    slot, its own pass alerts the item (``queue_time.after_drain``) and this check
+    stays quiet; this check speaks for a drain that stopped, once per item (not per
+    platform row), and records its push as the item's queue alert so the drain, once
+    it runs again, does not push the same slot (``pubqueue.missed_slot_to_push``)."""
     path = _missed_seen_state_path(data_dir)
     seen = _load_seen(path)
     changed = False
@@ -541,6 +570,10 @@ def check_missed_slots(data_dir: Optional[Path] = None, config: Optional[Any] = 
         live.add(key)
         if seen.get(key):
             continue
+        now = datetime.now(timezone.utc).isoformat()
+        slot = missed_slot_to_push(config, row, now)
+        if slot is None:
+            continue  # the dispatch pass alerts it, or it was said already: one push
         identity = {
             "delivery_id": row.get("id"),
             "platform": row.get("platform"),
@@ -552,6 +585,13 @@ def check_missed_slots(data_dir: Optional[Path] = None, config: Optional[Any] = 
         # Recorded only once delivered: an undelivered slot stays pending and is retried.
         if not _deliver(data_dir, "missed", key, lambda: notify("slot_missed", identity, "missed")):
             continue
+        cause = identity.get("cause") or "no_drain_pass"
+        record_missed_slot_pushed(
+            config, row, slot,
+            f"{row.get('project_name')} short {row.get('short_index')} missed its {slot} slot "
+            f"and no dispatch pass has sent it ({cause})",
+            cause, now,
+        )  # fmt: skip
         seen[key] = str(row.get("scheduled_at"))
         changed = True
     _clear_pending(data_dir, "missed", live)
