@@ -871,6 +871,10 @@ def test_default_renderer_burns_the_site_over_the_privacy_render(tmp_path, monke
         return {"masked_frames": 4}
 
     def run(cmd, **kw):
+        if cmd[0] == "ffprobe":  # the frame size every box is placed on
+            return subprocess.CompletedProcess(
+                cmd, 0, '{"streams": [{"width": 1080, "height": 1920}]}', ""
+            )
         cmds.append(cmd)
         Path(cmd[-1]).write_bytes(b"blurred + site")
         return subprocess.CompletedProcess(cmd, 0, "", "")
@@ -971,8 +975,8 @@ def test_site_text_is_small_bottom_right_and_clear_of_the_button_column(
     lit = np.argwhere(np.frombuffer(frame, np.uint8).reshape(height, width) > 128)
     ys, xs = lit[:, 0] / height, lit[:, 1] / width
     assert len(lit), "the site text is drawn"
-    assert xs.min() > 0.4 and xs.max() < 0.85, "right half, left of the button column"
-    assert ys.min() > 0.8 and ys.max() < 0.9, "bottom, above the caption and progress bar"
+    assert xs.min() > 0.3 and xs.max() < 0.822, "right half, left of the button column"
+    assert ys.min() > 0.55 and ys.max() < 0.65, "bottom edge of the app safe zone, above the caption"
     assert ys.max() - ys.min() < 0.03, "small: one short line"
 
 
@@ -1096,9 +1100,10 @@ def test_place_filter_shows_the_place_for_the_whole_reel_beside_the_site():
 
 def test_place_line_sits_above_the_site_and_a_long_name_shrinks_to_fit():
     vf = day_reels.place_filter("County Donegal")
-    assert ":x='w-text_w-w*0.18'" in vf, "right edge shared with the site"
-    # Higher than the site's y ('h-text_h-h*0.1146'): the whole offset is subtracted.
-    assert ":y='h-text_h-(h*0.1146+min(w,h)*0.0576)'" in vf, "one site line above the site"
+    assert ":x='878-text_w'" in vf, "right edge shared with the site (zone right 888 - pad)"
+    site_y = day_reels.site_box()[1]
+    place_y = day_reels.place_box("County Donegal")
+    assert place_y[1] + place_y[3] < site_y, "stacked above the site's box"
     assert day_reels.place_font_size("County Donegal") == 0.045
     longest = day_reels.place_font_size("x" * 40)
     assert longest < 0.045 and longest * 40 * 0.6 <= 0.76
@@ -1371,14 +1376,14 @@ def test_the_quietest_band_wins():
 
 
 def test_a_tie_goes_to_the_higher_band_sky_first():
-    scores = {900: 6, 300: 6, 600: 6, 1000: 3.6, 1100: 4.4}
-    assert day_reels.choose_quote_top(scores, BLOCK, FRAME) == 1000
+    scores = {900: 6, 300: 6, 600: 6, 700: 3.6, 740: 4.4}
+    assert day_reels.choose_quote_top(scores, BLOCK, FRAME) == 700
     assert day_reels.choose_quote_top({900: 6, 300: 6, 600: 6}, BLOCK, FRAME) == 300
 
 
 def test_bands_outside_the_platform_safe_zone_are_never_chosen():
     low, high = day_reels._quote_safe_zone(*FRAME)
-    assert low >= 0.14 * 1920 - 1 and high < 1920 - 220
+    assert low >= 0.15 * 1920 - 1 and high < 0.65 * 1920
     scores = {0: 0, low - 1: 0, high - BLOCK + 1: 0, 1700: 0, low + 400: 9}
     assert day_reels.choose_quote_top(scores, BLOCK, FRAME) == low + 400
     with pytest.raises(ValueError, match="cover the scene"):
@@ -1397,7 +1402,7 @@ def test_candidate_tops_stay_in_the_safe_zone():
     low, high = day_reels._quote_safe_zone(*FRAME)
     block = day_reels.quote_region(*FRAME, 3, 0)[1]
     tops = day_reels.quote_candidate_tops(*FRAME, 3)
-    assert tops[0] == low and tops[-1] + block <= high and len(tops) > 50
+    assert tops[0] == low and tops[-1] + block <= high and len(tops) > 40
 
 
 def _scene(path, vf, size="360x640"):
