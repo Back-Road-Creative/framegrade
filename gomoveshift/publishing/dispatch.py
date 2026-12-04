@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import socket
+import sqlite3
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -1169,6 +1170,36 @@ def sync_media_stall_incidents(conn, now: str, incidents_dir: Optional[Path] = N
         logger.exception("dispatch: could not sync media-stall incidents")
 
 
+def _hour_holder(conn, delivery_id: int, hour: datetime) -> Optional[str]:
+    """The YouTube Short (``project #index``) already uploaded or published for ``hour``,
+    other than ``delivery_id``; None when the hour is free."""
+    found = conn.execute(
+        "SELECT project_name, short_index FROM deliveries WHERE platform='youtube' AND id<>? "
+        "AND shadow=0 AND status IN ('uploaded', 'published') "
+        "AND strftime('%Y-%m-%dT%H', COALESCE(platform_published_at, scheduled_at)) = ?",
+        (delivery_id, hour.strftime("%Y-%m-%dT%H")),
+    ).fetchone()
+    return f"{found[0]} #{found[1]}" if found else None
+
+
+def youtube_hour_held(config, delivery_id: int, scheduled_at: Any, now: datetime) -> Optional[str]:
+    """For health rule 25, read-only: the Short holding a not-yet-due row's slot hour, which
+    :func:`_defer_same_hour` will move it off at the drain. None when the hour is free,
+    the slot is unreadable or already due (the drain has decided)."""
+    try:
+        slot = _slot_time(scheduled_at)
+    except ValueError:
+        return None
+    if slot is None or slot <= now:
+        return None
+    db = Path(str(config.seo.storage_path)) / "social_queue.sqlite3"
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        return _hour_holder(conn, delivery_id, _floor_hour(slot))
+    finally:
+        conn.close()
+
+
 def _defer_same_hour(conn, row: Dict[str, Any], now: str, released_hours: set) -> bool:
     """Keep one YouTube Short per clock hour. ``True`` when this row was moved.
 
@@ -1194,12 +1225,7 @@ def _defer_same_hour(conn, row: Dict[str, Any], now: str, released_hours: set) -
     here = _floor_hour(slot)
     # Rows queued for the same hour only conflict once one is released; a
     # published/uploaded sibling already holds the hour.
-    held_elsewhere = conn.execute(
-        "SELECT 1 FROM deliveries WHERE platform='youtube' AND id<>? AND shadow=0 "
-        "AND status IN ('uploaded', 'published') "
-        "AND strftime('%Y-%m-%dT%H', COALESCE(platform_published_at, scheduled_at)) = ?",
-        (row["id"], here.strftime("%Y-%m-%dT%H")),
-    ).fetchone()
+    held_elsewhere = _hour_holder(conn, row["id"], here)
     if here not in released_hours and not held_elsewhere:
         released_hours.add(here)
         return False

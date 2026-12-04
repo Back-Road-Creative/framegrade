@@ -770,7 +770,7 @@ def test_a_delivered_container_still_processing_is_kept_not_dropped(queue_conn):
 def test_an_upload_that_breaks_off_unanswered_drops_its_container_and_is_retryable(queue_conn):
     class Broken(_FakeReels):
         def upload_video(self, upload_url, video_bytes):
-            raise TypeError("the send broke off")
+            raise ConnectionError("the send broke off")
 
     reels = Broken("FINISHED")
     publish, row, _ = _run(queue_conn, reels)

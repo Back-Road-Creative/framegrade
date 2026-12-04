@@ -229,3 +229,12 @@ def test_a_flow_that_applies_the_fix_over_the_hand_edit_fails_on_every_count():
     problems = " | ".join(drills.check_hand_edit_then_fix(_Flow(obeys=False)))
     assert "not refused" in problems and "order changed" in problems
     assert "text changed" in problems and "no new preview" in problems
+
+
+def test_a_drill_reads_a_render_in_the_copy_from_its_own_copy(tmp_path):
+    from gomoveshift.cli.handlers.rehearse import _in_copy
+
+    copy, mine = tmp_path / "copy", tmp_path / "work" / "receipt_red"
+    (copy / "render").mkdir(parents=True)
+    assert _in_copy(copy / "render" / "a.mp4", copy, mine) == mine / "render" / "a.mp4"
+    assert _in_copy(tmp_path / "b.mp4", copy, mine) == tmp_path / "b.mp4"

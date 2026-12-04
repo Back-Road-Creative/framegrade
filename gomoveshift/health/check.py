@@ -40,6 +40,8 @@ _EVENTS = {
     "brand_time_zone_missing": "health_brand_time_zone_missing",
     "reel_flag_cannot_render": "health_reel_flag_cannot_render",
     "dispatch_stalled": "health_dispatch_stalled",
+    "first_comment_failing": "health_first_comment_failing",
+    "day_reel_hour_split": "health_day_reel_hour_split",
 }
 
 #: Kinds ``health sync-short-text`` owns end to end: it alone files, resolves and pushes them
@@ -94,6 +96,14 @@ HOLD_STALE_AFTER_H = 12
 #: ``DUE_WITHIN``: raised and pushed the first tick it is seen, so a drain whose cron
 #: stopped is known before its next slot, not after (the missed-slot check runs inside the
 #: drain and stops with it). Resolves when a pass writes a fresh heartbeat.
+#: Rule 24: a post's first comment has failed and is still not posted
+#: ``FIRST_COMMENT_TOLD_AFTER`` after the post went public (two hourly passes or more): the
+#: comment drains only print a count in the cron log. One row per delivery, pushed once;
+#: resolves when the comment posts.
+#: Rule 25: a queued day reel's YouTube Short has its slot hour held by another Short
+#: already uploaded or published there, so the drain will move it an hour or more past
+#: its Facebook and Instagram reels (one YouTube Short per hour). Raised and pushed before
+#: the slot; resolves once the reel is no longer split.
 #: Rule 22: the interpreter that draws day reels (the code root's ``.venv``, not the one running
 #: the check) cannot draw a flag (its stored flag pictures missing or unreadable, or no Pillow).
 #: Every day reel whose country has a flag is held until it can: raised and pushed the first
@@ -628,6 +638,92 @@ def dispatch_stalled_rows(config: Any, now: datetime, now_iso: str) -> List[Dict
             "dispatch_stalled", "dispatch_stalled", "dispatch_stalled.json", now_iso, **finding
         )
     ]
+
+
+#: Rule 24's grace: a comment failing this long after its post went public has been
+#: tried on two hourly passes at least (it is due five minutes after the publish).
+FIRST_COMMENT_TOLD_AFTER = timedelta(hours=2)
+
+
+def _read_queue(config: Any, sql: str, params: Tuple[Any, ...] = ()) -> List[Dict[str, Any]]:
+    """Rows of the live queue, read-only; empty when there is no queue."""
+    import sqlite3  # noqa: PLC0415
+
+    db = Path(str(config.seo.storage_path)) / "social_queue.sqlite3"
+    if not db.is_file():
+        return []
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        return [dict(r) for r in conn.execute(sql, params)]
+    finally:
+        conn.close()
+
+
+def first_comment_failing_rows(config: Any, now: datetime, now_iso: str) -> List[Dict[str, Any]]:
+    """Rule 24: one row per public post whose first comment failed and is not posted."""
+    rows = _read_queue(
+        config,
+        "SELECT id, project_name, short_index, platform, published_at, first_comment_error, "
+        "first_comment_attempts FROM deliveries WHERE shadow=0 AND status='published' "
+        "AND first_comment_text IS NOT NULL AND first_comment_text <> '' "
+        "AND first_comment_posted_at IS NULL AND first_comment_removed_at IS NULL "
+        "AND first_comment_error IS NOT NULL AND first_comment_error <> ''",
+    )
+    out = []
+    for row in rows:
+        try:
+            public = datetime.fromisoformat(str(row["published_at"]).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if public.tzinfo is None:
+            public = public.replace(tzinfo=timezone.utc)
+        if now - public < FIRST_COMMENT_TOLD_AFTER:
+            continue
+        detail = (
+            f"{row['platform']} {row['project_name']} short {row['short_index']}: its first "
+            f"comment has not posted since it went public at {row['published_at']} "
+            f"({row['first_comment_attempts'] or 0} refusal(s) counted): "
+            f"{str(row['first_comment_error'])[:300]}"
+        )
+        out.append(new_incident(
+            "first_comment_failing", f"first_comment_failing:{row['id']}",
+            f"first_comment_failing_{row['id']}.json", now_iso, detail=detail,
+            platform=row["platform"], project=row["project_name"],
+        ))  # fmt: skip
+    return out
+
+
+def day_reel_hour_split_rows(config: Any, now: datetime, now_iso: str) -> List[Dict[str, Any]]:
+    """Rule 25: one row per queued day reel whose YouTube slot hour another Short holds."""
+    from ..publishing.dispatch import youtube_hour_held  # noqa: PLC0415
+    from ..publishing.queue import TERMINAL_STATUSES  # noqa: PLC0415
+
+    marks = ",".join("?" * len(TERMINAL_STATUSES))  # placeholders only, never values
+    rows = _read_queue(
+        config,
+        "SELECT id, project_name, scheduled_at FROM deliveries WHERE shadow=0 "  # noqa: S608
+        f"AND platform='youtube' AND project_name LIKE 'day-reel-%' AND status NOT IN ({marks}) "
+        "AND status <> 'uploaded' AND scheduled_at IS NOT NULL",
+        TERMINAL_STATUSES,
+    )
+    out = []
+    for row in rows:
+        holder = youtube_hour_held(config, row["id"], row["scheduled_at"], now)
+        if holder is None:
+            continue
+        detail = (
+            f"day reel {row['project_name']}: its YouTube Short is booked for "
+            f"{row['scheduled_at']}, but {holder} already holds that hour on YouTube, so the "
+            "drain will post it an hour or more after its Facebook and Instagram reels. "
+            "Move the reel to an hour free on YouTube to keep the three together."
+        )
+        out.append(new_incident(
+            "day_reel_hour_split", f"day_reel_hour_split:{row['project_name']}",
+            f"day_reel_hour_split_{row['id']}.json", now_iso, detail=detail,
+            project=row["project_name"],
+        ))  # fmt: skip
+    return out
 
 
 def _accounting_rows(
@@ -1278,6 +1374,15 @@ def run_check(
             notes.append(f"rule 23 (dispatch_stalled) not evaluated: {type(exc).__name__}: {exc}")
     else:
         notes.append("seo.storage_path is relative; rule 23 (dispatch_stalled) not evaluated")
+    if Path(str(config.seo.storage_path)).is_absolute():
+        for number, kind, rule in (
+            (24, "first_comment_failing", first_comment_failing_rows),
+            (25, "day_reel_hour_split", day_reel_hour_split_rows),
+        ):
+            try:
+                found[kind] = rule(config, now, now_iso)
+            except Exception as exc:  # noqa: BLE001 -- a broken rule is reported, never fatal
+                notes.append(f"rule {number} ({kind}) not evaluated: {type(exc).__name__}: {exc}")
     try:
         found["reel_flag_cannot_render"] = reel_flag_rows(now_iso, code_root)
     except Exception as exc:  # noqa: BLE001 -- a broken rule is reported, never fatal

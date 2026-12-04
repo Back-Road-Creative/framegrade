@@ -699,8 +699,8 @@ class InstagramShortsAdapter:
                 earlier.append(str(exc)[:_RUPLOAD_MESSAGE_MAX])
                 self._sleep(UPLOAD_RETRY_BACKOFF_S * attempt)
                 continue
-            except Exception as exc:
-                # The upload broke off with something rupload did not answer: the
+            except OSError as exc:  # requests' errors are OSErrors; a refusal is not
+                # The connection broke off with nothing rupload answered: the
                 # container may hold part of the bytes and can never finish. Nothing
                 # was published from it, so the row lets it go and the next pass
                 # uploads to a fresh one (counted as an ordinary retry).

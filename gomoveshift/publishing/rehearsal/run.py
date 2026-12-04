@@ -319,7 +319,10 @@ class Rehearsal:
 
     def about_this_reel(self, alerts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """The alerts that name this reel or its day (the rest are the copy's other work)."""
-        marks = [m for m in (self.project, self.day_link) if m]
+        # A request is named by its clip (``local:<clip>.json``) before it is queued as
+        # ``day-reel-<clip>``: either names this reel.
+        clip = (self.project or "").removeprefix("day-reel-")
+        marks = [m for m in (self.project, clip, self.day_link) if m]
         return [a for a in alerts if any(m in f"{a['project']} {a['reason']}" for m in marks)]
 
     def health(self, label: str) -> None:

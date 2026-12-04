@@ -32,6 +32,15 @@ def _fixture(root: Path, start: datetime):
     return build_fixture_day(root, today=today, tz_name=zone)
 
 
+def _in_copy(render: Path, data_root: Path, root: Path) -> Path:
+    """A render inside the copy is read from the drill's own copy, so a drill that
+    edits it (its receipt) never touches the copy the next drill starts from."""
+    try:
+        return root / render.resolve().relative_to(data_root.resolve())
+    except ValueError:
+        return render
+
+
 def cmd_rehearse(args, config) -> int:
     """Exit 0 when every step passed, 1 when one failed, 2 when it could not run."""
     try:
@@ -87,7 +96,9 @@ def cmd_drill(args, config) -> int:
         if args.data_root:
             # Every drill gets its own copy of the copy: a fault never leaks into the next.
             shutil.copytree(args.data_root, root, symlinks=True)
-            render = Path(args.render) if args.render else None
+            render = (
+                _in_copy(Path(args.render), Path(args.data_root), root) if args.render else None
+            )
             return drills_mod.Day(root, args.day_link, render, start, drain_minute=minute)
         day = _fixture(root, start)
         return drills_mod.Day(day.root, day.day_link, day.render, start, drain_minute=minute)
