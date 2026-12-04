@@ -366,6 +366,9 @@ def run(
     reel_video_id: str = "",
     recording_date: str = "",
     reel_quote: str = "",
+    reel_place: str = "",
+    reel_at: str | None = None,
+    reel_photo_post_at: str | None = None,
     used: um.UsedMedia | None = None,
     client=None,
     runner=None,
@@ -478,8 +481,10 @@ def run(
             when = recording_date or (dates[0].strftime("%Y-%m-%d") if dates else "")
             from ..publishing.day_reels import reel_caption
 
-            # No "at" and no platforms: day-reels books it about 3 h after the day's
-            # photo post went live, at a calendar slot, on all three (R11, R2, R10).
+            # No platforms, and no "at" unless one is given: day-reels books it about 3 h
+            # after the day's photo post went live, at a calendar slot, on all three
+            # (R11, R2, R10). "photo_post_at" is the owner's word on that time for a
+            # photo post published outside the media bridge.
             # Over Instagram's limit the body is cut, never the bio line; day-reels
             # gives Facebook and YouTube the words without that line (R15).
             reel = {
@@ -491,11 +496,23 @@ def run(
             }
             if reel_quote.strip():
                 reel["quote"] = " ".join(reel_quote.split())
+            if reel_place.strip():
+                reel["place"] = reel_place.strip()
+            if reel_at is not None:
+                reel["at"] = reel_at
+            if reel_photo_post_at is not None:
+                reel["photo_post_at"] = reel_photo_post_at
+            from ..publishing.day_reel_schedule import owner_stated_time
             from ..publishing.day_reels import parse_request
 
-            # Refuse a quote day-reels would refuse now, not an hour from now.
+            # Refuse what day-reels would refuse (or hold) now, not an hour from now.
             try:
                 parse_request("day-reel-request.json", json.dumps(reel))
+                if reel_photo_post_at is not None:
+                    try:
+                        owner_stated_time(reel_photo_post_at)
+                    except ValueError as exc:
+                        raise ValueError(f"photo_post_at {exc}") from None
             except ValueError as exc:
                 result.errors.append(f"day-reel request not written: {exc}")
             else:

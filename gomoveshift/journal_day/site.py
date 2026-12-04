@@ -8,6 +8,9 @@ Signing matches ``svc-media-bridge/approval-app/JournalServer.gs``:
 ``fetch_trips`` reads the site's public ``/journal-trips.json`` (no signing) and
 ``resolve_trip_day`` turns it and the photos' capture dates into the journey
 slug and day number, so neither is ever hardcoded.
+
+Every request names its agent (``site_http.site_headers``): the site answers HTTP 403
+to Python's default agents.
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from PIL import Image
+
+from ..site_http import site_headers
 
 MAX_BASE64 = 1_400_000
 MAX_PHOTOS = 10
@@ -97,7 +102,7 @@ class JournalClient:
             method,
             self.origin + path,
             data=body.encode() if body else None,
-            headers=headers,
+            headers=site_headers(headers),
             timeout=60,
         )
         if not 200 <= response.status_code <= 299:
@@ -171,7 +176,7 @@ def fetch_trips(origin: str, session=None, timeout: float = 20.0) -> str:
         session = requests.Session()
     url = origin.rstrip("/") + "/journal-trips.json"
     try:
-        response = session.get(url, timeout=timeout, allow_redirects=False)
+        response = session.get(url, timeout=timeout, allow_redirects=False, headers=site_headers())
     except Exception as exc:  # any network failure: the caller asks for --trip/--day
         raise JournalError(f"could not read {url} ({type(exc).__name__}: {exc})") from exc
     if response.status_code != 200:

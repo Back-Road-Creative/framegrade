@@ -28,6 +28,8 @@ from typing import Optional
 
 import tomllib
 
+from ..site_http import site_headers
+
 # Drive ``…/file/d/<ID>/view`` sharing URL -> ``uc?export=download`` direct form.
 _DRIVE_VIEW_RE = re.compile(r"https://drive\.google\.com/file/d/([^/]+)/view")
 
@@ -206,7 +208,8 @@ def verify_image_url(
     import requests
 
     try:
-        response = session.get(url, timeout=timeout, allow_redirects=True)
+        # A named agent: the site answers HTTP 403 to Python's default ones (site_http).
+        response = session.get(url, timeout=timeout, allow_redirects=True, headers=site_headers())
     except requests.RequestException as exc:
         return ImageUrlVerification(False, f"{UNREACHABLE}: {exc}")
     if response.status_code == 404:

@@ -114,12 +114,17 @@ def instagram_photo_attempt(conn, delivery_id: int) -> dict | None:
 
 
 def fetch_image(url: str) -> bytes:
-    """Download one public image the way Instagram will: no redirects, size-capped."""
+    """Download one public image the way Instagram will: no redirects, size-capped.
+    With a named agent (``site_http``): the site answers HTTP 403 to Python's default ones."""
     import requests
+
+    from ..site_http import site_headers
 
     session = requests.Session()
     session.trust_env = False
-    with session.get(url, allow_redirects=False, timeout=(10, 30), stream=True) as response:
+    with session.get(
+        url, allow_redirects=False, timeout=(10, 30), stream=True, headers=site_headers()
+    ) as response:
         if response.status_code != 200:
             raise ValueError("image URL did not answer 200")
         if not response.headers.get("content-type", "").startswith("image/jpeg"):
