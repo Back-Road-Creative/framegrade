@@ -946,13 +946,13 @@ def _add_drive_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--lf-time",
         default=None,
-        help="Long-form publish time HH:MM 24h EST for this run "
+        help="Long-form publish time HH:MM 24h in the brand's time zone for this run "
         "(overrides Waypost's time for the day).",
     )
     p.add_argument(
         "--shorts-times",
         default=None,
-        help="Comma-separated shorts publish times HH:MM 24h EST for this "
+        help="Comma-separated shorts publish times HH:MM 24h in the brand's time zone for this "
         "run, e.g. '14:00,18:00' (overrides "
         "config.drive.shorts_publish_times).",
     )
@@ -1779,9 +1779,13 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--replace", action="store_true", help="With --apply: overwrite a day already on the site."
     )
     p.add_argument(
-        "--draft",
+        "--public",
         action="store_true",
-        help="With --apply: save the day as a draft; it goes public on approval (default: public).",
+        help=(
+            "With --apply: save the day public at once. By default it is saved as a draft "
+            "that goes public on the day's Approve (a site without drafts saves it public "
+            "and says so in a WARNING line)."
+        ),
     )
     p.add_argument("--origin", default="https://gomoveshift.com", help="Journal API origin.")
     p.add_argument(

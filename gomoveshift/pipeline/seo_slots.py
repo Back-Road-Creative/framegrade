@@ -62,9 +62,9 @@ class CadenceSourceUnreadableError(RuntimeError):
 
 
 def _brand_yaml() -> Path:
-    from ..publishing.brand_policy import brand_dir
+    from ..publishing.brand_policy import BRAND_SLUG, brand_dir
 
-    return brand_dir("gomoveshift") / "brand.yaml"
+    return brand_dir(BRAND_SLUG) / "brand.yaml"
 
 
 def waypost_cadence(config) -> Cadence:

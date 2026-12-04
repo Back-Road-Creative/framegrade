@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -426,6 +427,70 @@ def _fetch_trips(timeout_s: float = 20.0) -> Tuple[Optional[str], str]:
     if len(data) > MAX_JOURNAL_TRIPS_BYTES:
         return None, f"over {MAX_JOURNAL_TRIPS_BYTES // 1024} KB"
     return data.decode("utf-8", errors="replace"), ""
+
+
+#: One trip's public read can carry every day's text and photo keys; far below this.
+MAX_JOURNAL_TRIP_BYTES = 4 * 1024 * 1024
+_DAY_LINK = re.compile(
+    r"https://(?:www\.)?gomoveshift\.com/journeys/([a-z0-9-]{1,60})/#day-([1-9][0-9]{0,2})"
+)
+
+
+class JournalDayUnknownError(LookupError):
+    """Whether a journal day is public can't be told this run; the message says why."""
+
+
+def journal_day_public(link: str, timeout_s: float = 20.0) -> bool:
+    """True when the journal day ``link`` points at is public on the site, False while
+    it is not (a draft waiting for the day's Approve, or not saved yet).
+
+    It reads the trip as any visitor does: an unsigned ``GET /api/journal/<trip>``,
+    which never shows a draft day (and on a site without drafts shows every day).
+    A trip the site does not know (404) is not public. Anything else that can't be
+    read, a redirect included, raises :class:`JournalDayUnknownError`: the reel waits
+    rather than link to a page that may not be there."""
+    match = _DAY_LINK.fullmatch((link or "").strip())
+    if not match:
+        raise JournalDayUnknownError(f"{link!r} names no /journeys/<trip>/#day-N page")
+    slug, n = match.groups()
+    url = f"{JOURNAL_SITE}/api/journal/{slug}"
+    opener = urllib.request.build_opener(_NoRedirect())
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    try:
+        with opener.open(request, timeout=timeout_s) as response:
+            if response.status != 200:
+                raise JournalDayUnknownError(f"{url} answered HTTP {response.status}")
+            data = response.read(MAX_JOURNAL_TRIP_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        raise JournalDayUnknownError(f"{url} answered HTTP {exc.code}") from None
+    except JournalDayUnknownError:
+        raise
+    except Exception as exc:  # any network failure only means "can't tell": the reel waits
+        raise JournalDayUnknownError(f"reading {url} failed ({type(exc).__name__}: {exc})")
+    if len(data) > MAX_JOURNAL_TRIP_BYTES:
+        raise JournalDayUnknownError(f"{url} is over {MAX_JOURNAL_TRIP_BYTES // 1024} KB")
+    try:
+        days = json.loads(data.decode("utf-8", errors="replace")).get("days")
+    except (ValueError, AttributeError):
+        raise JournalDayUnknownError(f"{url} did not answer a JSON trip") from None
+    if not isinstance(days, dict):
+        raise JournalDayUnknownError(f"{url} answered no days")
+    return bool(days.get(n))
+
+
+def _day_public_or_why(day_public: Callable[[str], bool], link: str) -> str:
+    """Empty when the reel's day is public; otherwise why the reel holds."""
+    try:
+        if day_public(link):
+            return ""
+    except JournalDayUnknownError as exc:
+        return f"can't tell whether its day is public on the site: {exc}"
+    return (
+        f"its day ({link}) is not public on the site yet: a draft day goes public on "
+        "the day's Approve"
+    )
 
 
 def lookup_journal_link(recording_date: str) -> str:
@@ -1705,8 +1770,9 @@ def _raise_link_hold_incident(
     else:
         detail = (
             f"Day reel {request.name} (filmed {request.recording_date}) has waited over "
-            f"24 h for its journal day link: {why}. Publish the journal day (and its trip "
-            "in gomoveshift.com/journal-trips.json), or give the request a journal_url."
+            f"24 h for its journal day link: {why}. Publish the journal day (a draft day goes "
+            "public on the day's Approve; its trip must be in gomoveshift.com/journal-trips"
+            ".json), or give the request a journal_url."
         )
     try:
         incidents_dir = default_incidents_dir(default_data_root())
@@ -1768,6 +1834,7 @@ def process_requests(
     cadence: Callable = day_reel_schedule.default_cadence,
     cpu_renderer: Callable = None,
     place_check: Callable[[Path, str], Tuple[str, str]] = None,
+    day_public: Callable[[str], bool] = None,
 ) -> list:
     """Handle every request in the folder once. Returns one :class:`Outcome`
     per request. A dry run (``apply=False``) reads and validates requests
@@ -1779,8 +1846,12 @@ def process_requests(
     ``PhotoPostUnknownError`` saying why, holds the reel); ``cadence()`` is the brand
     cadence its slot comes from. While ``gpu_lock`` is busy (a backlog render) the
     reel renders through ``cpu_renderer`` instead of waiting. ``place_check(source,
-    place)`` gives the place to burn and a note (:func:`checked_place`)."""
+    place)`` gives the place to burn and a note (:func:`checked_place`).
+    ``day_public(link)`` says whether the reel's journal day is public on the site
+    (:func:`journal_day_public`); a draft day, or one that can't be read, holds the
+    reel, so its link never goes out before the page it points at."""
     cpu_renderer = cpu_renderer or render_on_cpu
+    day_public = day_public or journal_day_public
     place_check = place_check or checked_place
     state_dir = Path(state_dir)
     outcomes = []
@@ -1827,6 +1898,10 @@ def process_requests(
         except JournalLinkMissingError as exc:
             link, why = None, str(exc)
         if not link:
+            outcomes.append(_hold_for_link(state_dir, request, now_utc, why))
+            continue
+        why = _day_public_or_why(day_public, link)
+        if why:
             outcomes.append(_hold_for_link(state_dir, request, now_utc, why))
             continue
         try:

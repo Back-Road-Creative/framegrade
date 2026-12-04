@@ -145,12 +145,20 @@ It reads the day first, refuses to overwrite one already there unless
 photo's description as `photos[].alt` (at most 200 characters) and a `place`
 object (`line`, `country`, `region`, `area`, up to 8 `hashtags`), each field
 only when it has something in it.
-`--draft` adds `"draft": true`: the site stores the day but keeps it off the public
-page until the owner approves it (gomoveshiftsite drafts). The output then says
-"saved as draft (goes public on approval)", but only when the signed read-back shows
-the day still a draft: an edit of a day already public stays public (a note says so),
-and a site that drops the flag published the day at once, which is an error (exit 3).
-Without `--draft` every save is public, as before.
+Every `--apply` save is a draft by default: it adds `"draft": true`, and the site
+stores the day but keeps it off the public page until the day's one Approve on the
+phone, which makes the website day public and then posts the photos to Facebook and
+Instagram (the media bridge's day approval). The output says "saved as draft, not
+public yet", but only when the signed read-back shows the day still a draft. An
+edit of a day already public stays public (a note says so). Whether the site has
+drafts is the site's own answer, never a host name: a site that knows drafts answers
+the save with a `draft` field; one that does not drops the flag and shows the day at
+once, and the output says so in one `WARNING:` line (exit 0, so a day is never stuck
+waiting for a site that can't hold it). `--public` saves the day public at once.
+
+The output after a draft save says the photo post waits for the day's Approve, and a
+reel handed over with `--reel-video` waits too: `day-reels` holds a reel whose day is
+not public on the site yet (see below), so its `#day-N` link never goes out first.
 
 The used-photo ledger records the day's picks only after a successful
 `--apply` save, so a dry run never marks photos as used. Building the same day
@@ -175,7 +183,11 @@ One command then does the rest, with nothing posted by hand:
    as the Facebook and YouTube first comment. No route can queue a reel to fewer
    than the three. It is booked about 3 h after the day's photo post went live,
    at the first brand shorts hour after that (never "now"), and waits until that
-   post is live.
+   post is live. It also waits while its day is not public on the site: before
+   booking, `day-reels` reads the trip's public days (an unsigned
+   `GET /api/journal/<trip>`, which never shows a draft) and holds the reel when its
+   day is not among them, or when that read fails, so a reel never links to a draft
+   day.
 3. **Clips used once.** The reel's frames (one every 2 s) go into the
    used-photo ledger as `reel:<trip>/day-N`; a later reel made mostly of the same
    clips is refused.

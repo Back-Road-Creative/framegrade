@@ -277,12 +277,17 @@ A relative `seo.storage_path` skips rules 2, 4, 7, 8, 9, 10, 13 and 15 (it would
    schedule refuse such a brand rather than guess a zone, so no slot is planned. Key
    `brand_time_zone_missing` (`brand_yaml`, `why`), pushed once as
    `health_brand_time_zone_missing` the first tick it is seen; resolves when the zone reads.
-22. **Day reel flag cannot render** (`reel_flag_cannot_render`). `day_reels.flag_render_problem`,
-   run in the interpreter running the check, draws the emoji font's "unknown flag" (no country
-   named) and names every missing piece: Pillow, raqm text shaping, the colour emoji font
-   (`$GMS_EMOJI_FONT`, else `fonts-noto-color-emoji`'s path). Every day reel whose country has a flag
-   is held while this is so. Key `reel_flag_cannot_render` (`why`, `python`), pushed once as
-   `health_reel_flag_cannot_render` the first tick it is seen; resolves when a flag draws.
+22. **Day reel flag cannot render** (`reel_flag_cannot_render`). `day_reels.flag_render_problem`
+   runs in the interpreter that draws day reels, not the one running the check: the code root's
+   `.venv` (the hourly dispatch cron runs `day-reels` with it, and a render's child is the same
+   interpreter; the venv directory is resolved, never its `bin/python` symlink), else
+   `.venvs/current`, else the check's own interpreter, said so in the row. It draws the emoji
+   font's "unknown flag" (no country named) and names every missing piece: Pillow, raqm text
+   shaping, the colour emoji font (`$GMS_EMOJI_FONT`, else `fonts-noto-color-emoji`'s path). A probe
+   that cannot start, fails or times out (60 s) is the same incident. Every day reel whose country
+   has a flag is held while this is so. Key `reel_flag_cannot_render` (`why`, `python` the
+   interpreter checked, `python_from`), pushed once as `health_reel_flag_cannot_render` the first
+   tick it is seen; resolves when a flag draws.
 
 ### The operator hold (`gomoveshift/operator_hold.py`)
 

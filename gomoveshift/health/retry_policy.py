@@ -265,6 +265,26 @@ def service_python(code_root: Path) -> str:
     return str(root / ".venv" / "bin" / "python")
 
 
+def reels_python(code_root: Path) -> Tuple[str, str]:
+    """``(interpreter, where it came from)`` for the one that draws day reels, for health
+    rule 22. The hourly dispatch cron runs ``day-reels`` from the code root with its ``.venv``
+    (the crons call ``.venv/bin/python``), and a render's child process is that same
+    ``sys.executable``. So: ``.venv``, its directory resolved but never its ``bin/python``
+    symlink (a venv's ``bin/python`` points at the base interpreter, which runs without the
+    venv); else :func:`service_python` when it exists; else the interpreter running this,
+    and the second value says so."""
+    root = Path(code_root)
+    venv = root / ".venv"
+    if (venv / "bin" / "python").is_file():
+        return str(venv.resolve() / "bin" / "python"), ".venv"
+    python = service_python(root)
+    if Path(python).is_file():
+        return python, ".venvs/current"
+    import sys  # noqa: PLC0415
+
+    return sys.executable, f"the check's own interpreter (no .venv under {root})"
+
+
 def running_python(code_root: Path) -> Optional[str]:
     """The interpreter the code root's services RUN right now, resolved: ``.venv`` (media-bridge
     and the crons call ``.venv/bin/python`` by that path), else ``None``. Never a launch's

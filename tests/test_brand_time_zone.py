@@ -188,3 +188,61 @@ def test_the_brand_zone_follows_an_edit(tokyo_brand, monkeypatch):
     os.utime(yaml_path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
     assert brand_policy.brand_time_zone().key == "Pacific/Auckland"
     assert datetime.fromisoformat(_INSTANT).astimezone(brand_policy.brand_time_zone()).hour == 9
+
+
+# 2026-12-04 follow-up: ``EST``/``BRAND_TZ`` were bound to a ``ZoneInfo`` once at import, so a
+# long-running process (the console, a drive run) kept the old zone after ``brand.yaml``
+# changed. They now read the brand's zone at each use; every ``from ... import EST`` follows.
+def test_the_schedule_zone_follows_a_brand_edit_without_a_restart(tokyo_brand):
+    from gomoveshift.pipeline import content_ledger, schedule_constants
+    from gomoveshift.pipeline.schedule_constants import EST
+
+    yaml_path = Path(os.environ["GMS_BRANDS_DIR"]) / "gomoveshift" / "brand.yaml"
+    instant = datetime.fromisoformat(_INSTANT)
+    assert EST.key == "Asia/Tokyo" and str(schedule_constants.BRAND_TZ) == "Asia/Tokyo"
+    assert instant.astimezone(EST).isoformat() == "2026-12-05T05:00:00+09:00"
+    yaml_path.write_text(
+        yaml_path.read_text(encoding="utf-8").replace("Asia/Tokyo", "Pacific/Auckland"),
+        encoding="utf-8",
+    )
+    stat = yaml_path.stat()
+    os.utime(yaml_path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+    for zone in (EST, schedule_constants.BRAND_TZ, content_ledger.EST):
+        assert zone.key == "Pacific/Auckland"
+        assert instant.astimezone(zone).isoformat() == "2026-12-05T09:00:00+13:00"
+    assert datetime(2026, 12, 5, 9, 0, tzinfo=EST) == instant
+
+
+def test_the_live_zone_behaves_as_the_zone_it_stands_for(tokyo_brand):
+    import pickle
+    from zoneinfo import ZoneInfo
+
+    from gomoveshift.publishing.brand_policy import LiveBrandZone
+
+    live = LiveBrandZone()
+    tokyo = ZoneInfo("Asia/Tokyo")
+    assert live == tokyo and tokyo == live and hash(live) == hash(tokyo)
+    assert live != ZoneInfo("Europe/Dublin")
+    stamp = datetime(2026, 12, 5, 5, 0, tzinfo=live)
+    assert stamp.utcoffset() == tokyo.utcoffset(stamp) and stamp.tzname() == "JST"
+    assert pickle.loads(pickle.dumps(stamp)) == stamp  # noqa: S301 -- our own bytes
+    # A fold in a zone that has one is kept both ways.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv(
+            "GMS_BRANDS_DIR",
+            str(_brand_dir(tokyo_brand / "dub", "{}timezone: Europe/Dublin")),
+        )
+        back = datetime(2026, 10, 25, 0, 30, tzinfo=timezone.utc).astimezone(live)
+        assert (back.hour, back.fold) == (1, 0)
+        later = datetime(2026, 10, 25, 1, 30, tzinfo=timezone.utc).astimezone(live)
+        assert (later.hour, later.fold) == (1, 1)
+
+
+def test_the_brand_yaml_is_found_by_the_brand_slug_not_a_literal():
+    """``seo_slots._brand_yaml`` and the schedule seed name the brand by ``BRAND_SLUG``."""
+    found = []
+    for path in sorted((REPO / "gomoveshift").rglob("*.py")):
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if re.search(r"""brand_dir\(\s*["']gomoveshift["']""", line):
+                found.append(f"{path.relative_to(REPO)}:{n}: {line.strip()}")
+    assert not found, "use brand_policy.BRAND_SLUG:\n" + "\n".join(found)

@@ -9,10 +9,9 @@ Configurable cadence
 
 Long-form publish days and time are **configurable** via
 ``config.drive.long_form_publish_days`` / ``long_form_publish_time``.
-Historically these were hardwired to Wed @ 11:00 EST; that remains the
-default so existing callers and tests stay green, but future cohorts
-(e.g. a Friday launch) override via
-``~/.config/gomoveshift/config.yaml``.
+Their defaults come from the brand's own cadence (``brand.yaml``), in the
+brand's configured zone (``BRAND_TZ``); a cohort (e.g. a Friday launch)
+overrides them via ``~/.config/gomoveshift/config.yaml``.
 
 Two access patterns live side-by-side:
 
@@ -31,15 +30,18 @@ Two access patterns live side-by-side:
 import logging
 from datetime import datetime as dt_datetime
 from datetime import time as dt_time
+from datetime import tzinfo
 from typing import Optional
-from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 
 # The brand's own zone (``brand.yaml``'s ``seo: cadence: timezone:``) is the zone of every
-# schedule: ``BRAND_TZ`` below, read from the same seed as the long-form days. ``EST`` is its
-# old name, kept for the importers; it is whatever zone the brand configures, never a fixed one.
+# schedule: ``BRAND_TZ`` below, a ``LiveBrandZone`` that reads that file at each use (again when
+# it changes), so a running process follows an edit. ``EST`` is its old name, kept for the
+# importers; it is whatever zone the brand configures, never a fixed one.
 from gomoveshift.publishing.brand_policy import (  # noqa: E402,F401 -- re-exported
+    BRAND_SLUG,
+    LiveBrandZone,
     require_brand_time_zone,
 )
 
@@ -74,7 +76,7 @@ _DEFAULT_DRIVE = _default_drive_config()
 def _seed_cadence():
     """Waypost's seed cadence (``brand.yaml``), read with no decision db.
 
-    The file comes from ``brand_policy.brand_dir("gomoveshift")``: the host's
+    The file comes from ``brand_policy.brand_dir(BRAND_SLUG)``: the host's
     ``GMS_BRANDS_DIR`` template when it holds that brand, else the packaged one.
 
     Import-time only: the mirrors below start from the seed so no hand-set default is
@@ -84,7 +86,7 @@ def _seed_cadence():
 
     from gomoveshift.publishing.brand_policy import brand_dir
 
-    brand_yaml = brand_dir("gomoveshift") / "brand.yaml"
+    brand_yaml = brand_dir(BRAND_SLUG) / "brand.yaml"
     require_brand_time_zone(brand_yaml)
     return load_cadence(brand_yaml)
 
@@ -101,8 +103,9 @@ def _waypost_time(cadence, days) -> dt_time:
 
 _SEED = _seed_cadence()
 
-#: The brand's configured zone (``require_brand_time_zone`` refused a brand.yaml naming none).
-BRAND_TZ: ZoneInfo = _SEED.tz
+#: The brand's configured zone, read at each use (``brand_policy.LiveBrandZone``): a change to
+#: ``brand.yaml`` is seen without a restart. The seed above already refused a brand naming none.
+BRAND_TZ: tzinfo = LiveBrandZone(BRAND_SLUG)
 EST = BRAND_TZ  # the old name: the brand's zone, whatever it is
 
 # Long form publish days (0=Mon .. 6=Sun): the seed's all-regions union, until
@@ -199,7 +202,7 @@ def long_form_time(config: Optional[object] = None) -> dt_time:
             returned.
 
     Returns:
-        ``datetime.time`` in EST: the run's ``--lf-time`` transport when set, else
+        ``datetime.time`` in the brand's zone (``BRAND_TZ``): the run's ``--lf-time`` transport when set, else
         Waypost's time for the run's day in the all-regions view (the first region's
         default when no region publishes that day).
     """
@@ -221,7 +224,7 @@ def shorts_times(config: Optional[object] = None) -> list:
             (same monkeypatch contract as ``long_form_days``/``time``).
 
     Returns:
-        ``list[datetime.time]`` in EST.
+        ``list[datetime.time]`` in the brand's zone (``BRAND_TZ``).
     """
     if config is None:
         return list(SHORTS_TIMES)

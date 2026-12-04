@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, tzinfo
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
@@ -103,6 +103,59 @@ def brand_time_zone(slug: str = BRAND_SLUG):
         _ZONE_CACHE.clear()
         _ZONE_CACHE[stamp] = zone
     return zone
+
+
+class LiveBrandZone(tzinfo):
+    """A ``tzinfo`` that is always the brand's configured zone, :func:`brand_time_zone` read at
+    each use (again whenever ``brand.yaml`` changes). A name bound once at import, such as
+    ``schedule_constants.EST`` and every ``from ... import EST``, then follows an edit of the
+    brand's zone in a long-running process without a restart. It is equal to the ``ZoneInfo``
+    it stands for, and ``key`` and ``str()`` are that zone's name. A brand naming no zone
+    raises ``ValueError`` at use, as :func:`brand_time_zone` does: nothing falls back."""
+
+    def __init__(self, slug: str = BRAND_SLUG):
+        self._slug = slug
+
+    def zone(self):
+        return brand_time_zone(self._slug)
+
+    @property
+    def key(self) -> str:
+        return self.zone().key
+
+    def utcoffset(self, dt):
+        return self.zone().utcoffset(dt)
+
+    def dst(self, dt):
+        return self.zone().dst(dt)
+
+    def tzname(self, dt):
+        return self.zone().tzname(dt)
+
+    def fromutc(self, dt):
+        if dt.tzinfo is not self:
+            raise ValueError("fromutc: dt.tzinfo is not self")
+        zone = self.zone()
+        return zone.fromutc(dt.replace(tzinfo=zone)).replace(tzinfo=self)
+
+    def __eq__(self, other):
+        if isinstance(other, LiveBrandZone):
+            return self._slug == other._slug
+        if isinstance(other, tzinfo):
+            return self.zone() == other
+        return NotImplemented
+
+    def __hash__(self):
+        return hash(self.zone())
+
+    def __str__(self) -> str:
+        return self.key
+
+    def __repr__(self) -> str:
+        return f"LiveBrandZone({self._slug!r})"
+
+    def __reduce__(self):
+        return (LiveBrandZone, (self._slug,))
 
 
 def display_time_zone(slug: str = BRAND_SLUG):

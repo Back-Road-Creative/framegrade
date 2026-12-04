@@ -133,7 +133,7 @@ class JournalClient:
         draft: bool = False,
     ) -> dict:
         """Save day ``n``; ``draft`` saves it as a draft the site keeps off the public page until
-        it is approved (default: public, as before)."""
+        the day's Approve. Returns the site's answer (a site with drafts names ``draft`` in it)."""
         photos = []
         for i, k in enumerate(keys):
             alt = " ".join(str((alts or [])[i] if i < len(alts or []) else "").split())
@@ -294,14 +294,18 @@ def publish(
     replace: bool = False,
     alts: dict[str, str] | None = None,
     place: dict | None = None,
-    draft: bool = False,
+    draft: bool = True,
 ) -> dict:
     """Upload the picks folder's photos and save the day, with each photo's
-    description (``alts``, by file name) and the ``place`` when given, as a draft
-    when ``draft`` (it goes public on approval). Refuses an existing day without
-    ``replace``. The result's ``draft`` is what the site's signed read-back says,
-    never what was asked: the site keeps an already public day public on an edit,
-    and a site without drafts drops the flag and shows the day at once."""
+    description (``alts``, by file name) and the ``place`` when given: as a draft by
+    default (the site keeps it off the public page until the day's Approve), public
+    with ``draft=False``. Refuses an existing day without ``replace``.
+
+    The result's ``draft`` is what the site's signed read-back says, never what was
+    asked: the site keeps an already public day public on an edit, and a site
+    without drafts drops the flag and shows the day at once. ``site_has_drafts`` is
+    the site's own word on that: a site that knows drafts answers a save with a
+    ``draft`` field, one that does not answers without it. No host is assumed."""
     if not SLUG.match(slug):
         raise JournalError(f"bad trip slug {slug!r}")
     lines = (picks / "post.txt").read_text(encoding="utf-8").strip().split("\n")
@@ -316,7 +320,7 @@ def publish(
             "use --replace to overwrite it"
         )
     keys = [client.upload(slug, p) for p in photos]
-    client.save_day(
+    answer = client.save_day(
         slug,
         n,
         heading,
@@ -335,4 +339,5 @@ def publish(
         "replaced": bool(existing),
         "draft": saved.get("draft") is True,
         "was_public": bool(existing) and existing.get("draft") is not True,
+        "site_has_drafts": isinstance((answer or {}).get("draft"), bool),
     }

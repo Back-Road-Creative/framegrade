@@ -88,9 +88,10 @@ HOLD_STALE_AFTER_H = 12
 #: Rule 21: the brand's ``brand.yaml`` names no known ``seo: cadence: timezone:``. Slot seeding,
 #: the Waypost cadence and every schedule refuse such a brand rather than guess a zone, so no slot
 #: is planned and nothing new is scheduled: raised and pushed the first tick it is seen.
-#: Rule 22: this host cannot draw a day reel's flag (no colour emoji font, or Pillow without raqm
-#: text shaping). Every day reel whose country has a flag is held until it can: raised and pushed
-#: the first tick it is seen, naming what is missing.
+#: Rule 22: the interpreter that draws day reels (the code root's ``.venv``, not the one running
+#: the check) cannot draw a flag (no colour emoji font, or Pillow without raqm text shaping).
+#: Every day reel whose country has a flag is held until it can: raised and pushed the first
+#: tick it is seen, naming what is missing and the interpreter it checked.
 
 _BACKFILL = ("resume_recipe", "log_path")
 #: Fields of an already-open grouped ``seo_feedback_stale`` row that follow the live finding.
@@ -223,7 +224,8 @@ def _line(row: Dict[str, Any]) -> str:
     if row["kind"] == "reel_flag_cannot_render":
         return (
             f"This host cannot draw a day reel's flag ({row['why']}; checked with "
-            f"{row['python']}): every day reel whose country has a flag is held until it can."
+            f"{row['python']}, {row.get('python_from') or 'the reels interpreter'}): every day "
+            "reel whose country has a flag is held until it can."
         )
     if row["kind"] == "social_queue_gap":
         return (
@@ -972,24 +974,65 @@ def brand_time_zone_rows(now_iso: str) -> List[Dict[str, Any]]:
     return []
 
 
-def flag_problem() -> Optional[str]:
-    """``day_reels.flag_render_problem`` in this interpreter: what stops a flag being drawn."""
-    from ..publishing.day_reels import flag_render_problem  # noqa: PLC0415
+#: Runs IN the reels interpreter: ``day_reels.flag_render_problem``'s answer as JSON, last line.
+_FLAG_PROBE = (
+    "import json\n"
+    "from gomoveshift.publishing.day_reels import flag_render_problem\n"
+    "print(json.dumps({'why': flag_render_problem()}))\n"
+)
+FLAG_PROBE_TIMEOUT_S = 60
 
-    return flag_render_problem()
+
+def reels_python(code_root: Path) -> Tuple[str, str]:
+    """``(interpreter, where it came from)`` for the one that draws day reels
+    (``retry_policy.reels_python``, the one place a health module picks an interpreter)."""
+    from . import retry_policy  # noqa: PLC0415
+
+    return retry_policy.reels_python(code_root)
 
 
-def reel_flag_rows(now_iso: str) -> List[Dict[str, Any]]:
-    """Rule 22: one ``reel_flag_cannot_render`` row when this host cannot draw a flag."""
-    import sys  # noqa: PLC0415
+def flag_problem(python: str, code_root: Path) -> Optional[str]:
+    """What stops ``python`` drawing a day reel's flag, or None: ``day_reels.flag_render_problem``
+    run IN that interpreter, from the code root, since its Pillow and fonts may not be those of
+    the interpreter running the check. A probe that cannot start, fails, times out or answers
+    nothing readable is the problem too: a reel could not draw its card there either."""
+    import subprocess  # noqa: PLC0415
 
-    why = flag_problem()
+    try:
+        done = subprocess.run(  # noqa: S603 -- the reels interpreter, fixed code
+            [python, "-c", _FLAG_PROBE],
+            cwd=str(code_root),
+            capture_output=True,
+            text=True,
+            timeout=FLAG_PROBE_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"the flag check could not run in {python} ({type(exc).__name__}: {exc})"
+    lines = (done.stdout or "").strip().splitlines()
+    if done.returncode != 0:
+        tail = ((done.stderr or "").strip().splitlines() or lines or [""])[-1][:300]
+        return f"the flag check failed in {python} (exit {done.returncode}: {tail})"
+    try:
+        why = json.loads(lines[-1])["why"]
+    except (IndexError, ValueError, KeyError, TypeError):
+        return f"the flag check in {python} answered nothing readable"
+    if why is None:
+        return None
+    return str(why) or f"the flag check in {python} answered an empty reason"
+
+
+def reel_flag_rows(now_iso: str, code_root: Path) -> List[Dict[str, Any]]:
+    """Rule 22: one ``reel_flag_cannot_render`` row when the interpreter that draws day reels
+    (:func:`reels_python`) cannot draw a flag; the row names that interpreter and why."""
+    python, python_from = reels_python(code_root)
+    why = flag_problem(python, code_root)
     if why is None:
         return []
     return [
         new_incident(
             "reel_flag_cannot_render", "reel_flag_cannot_render", "reel_flag_cannot_render.json",
-            now_iso, why=why, python=sys.executable,
+            now_iso, why=why, python=python, python_from=python_from,
         )
     ]  # fmt: skip
 
@@ -1186,7 +1229,7 @@ def run_check(
         notes.append(f"rule 20 (operator_hold_stale) not evaluated: {type(exc).__name__}: {exc}")
     found["brand_time_zone_missing"] = brand_time_zone_rows(now_iso)
     try:
-        found["reel_flag_cannot_render"] = reel_flag_rows(now_iso)
+        found["reel_flag_cannot_render"] = reel_flag_rows(now_iso, code_root)
     except Exception as exc:  # noqa: BLE001 -- a broken rule is reported, never fatal
         notes.append(
             f"rule 22 (reel_flag_cannot_render) not evaluated: {type(exc).__name__}: {exc}"
