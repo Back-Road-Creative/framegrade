@@ -347,6 +347,10 @@ def youtube_description(caption: str, journal_url: str) -> str:
 
 JOURNAL_SITE = "https://gomoveshift.com"
 JOURNAL_TRIPS_URL = JOURNAL_SITE + "/journal-trips.json"
+# The site answers HTTP 403 to urllib's default "Python-urllib/3.x" agent (2026-12-04:
+# every day reel held as "no journal day link"), so its reads name themselves.
+SITE_USER_AGENT = "gomoveshift-day-reels"
+_SITE_HEADERS = {"Accept": "application/json", "User-Agent": SITE_USER_AGENT}
 MAX_JOURNAL_TRIPS_BYTES = 256 * 1024
 _TRIP_SLUG = re.compile(r"[a-z0-9-]{1,60}")
 
@@ -416,7 +420,7 @@ def fetch_journal_trips(timeout_s: float = 20.0) -> Optional[str]:
 def _fetch_trips(timeout_s: float = 20.0) -> Tuple[Optional[str], str]:
     """``(text, "")``, or ``(None, why the fetch failed)``."""
     opener = urllib.request.build_opener(_NoRedirect())
-    request = urllib.request.Request(JOURNAL_TRIPS_URL, headers={"Accept": "application/json"})
+    request = urllib.request.Request(JOURNAL_TRIPS_URL, headers=_SITE_HEADERS)
     try:
         with opener.open(request, timeout=timeout_s) as response:
             if response.status != 200:
@@ -455,7 +459,7 @@ def journal_day_public(link: str, timeout_s: float = 20.0) -> bool:
     slug, n = match.groups()
     url = f"{JOURNAL_SITE}/api/journal/{slug}"
     opener = urllib.request.build_opener(_NoRedirect())
-    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    request = urllib.request.Request(url, headers=_SITE_HEADERS)
     try:
         with opener.open(request, timeout=timeout_s) as response:
             if response.status != 200:
