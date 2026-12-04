@@ -1,0 +1,620 @@
+"""Every post and reel lands exactly once on each Meta surface the brand lists.
+
+The four surfaces are the Facebook feed, the Instagram feed, the Facebook story
+and the Instagram story (owner, 2026-12-04). ``surfaces:`` in ``brand.yaml``
+says, per content type, which the pipeline posts (``pipeline``) and which Meta
+makes by itself (``auto``). The default: a photo post's four are all the
+pipeline's; a reel's Facebook story is Facebook's own card (it adds one for
+every Facebook reel, pipeline-posted ones included), so it is never posted here,
+only checked to have appeared exactly once (``/{page}/stories``).
+
+A story goes out only after its feed post on the same platform is confirmed
+live. Before each story request, at reserve and again at claim, this module
+looks for the content on that surface: the recorded mark first, then a read of
+the surface itself (``/{page}/stories`` and ``/{ig}/stories``). A match is
+recorded ``already_live`` and nothing is posted. A request whose answer was lost
+is ``unconfirmed`` and is never sent again by itself.
+
+A second feed post carrying the same content (Meta's "Crossposted" copy, from
+posting by hand in Business Suite or the app) or a story this pipeline did not
+post right when a photo post went live means a Meta auto-share is on: that is said loudly (journal line and phone push,
+once per content and surface). Nothing is ever deleted here.
+
+The Graph story clients are ``publishing/meta_story_clients.py``; this module
+takes any client with ``read_stories``, ``read_feed`` and ``publish_story`` (or
+``start_story``/``finish_story``).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+
+import yaml
+
+FACEBOOK, INSTAGRAM = "facebook", "instagram"
+SURFACES = ("facebook_feed", "instagram_feed", "facebook_story", "instagram_story")
+FEED = {FACEBOOK: "facebook_feed", INSTAGRAM: "instagram_feed"}
+STORY = {FACEBOOK: "facebook_story", INSTAGRAM: "instagram_story"}
+
+#: A story this pipeline did not post, made this close to the feed post going
+#: live, is Meta's auto-share (owner saw them "at the same minute", 2026-12-03).
+AUTO_SHARE_WINDOW = timedelta(minutes=15)
+CLOCK_SKEW = timedelta(minutes=2)
+#: Stories vanish from the read after 24 h. Past this, a story could have come
+#: and gone unseen, so none is posted automatically: the owner is told.
+STORY_POST_WINDOW = timedelta(hours=12)
+#: The caption's first words identify a feed post; tags may differ.
+MATCH_CHARS, MIN_MATCH_CHARS = 100, 20
+#: Container still processing: read again on a later pass, at most this often.
+CONTAINER_TRIES = 12
+CONTAINER_RETRY_AFTER = timedelta(minutes=5)
+
+RESERVED, CONTAINER, LIVE = "reserved", "container", "live"
+ALREADY_LIVE, UNCONFIRMED, REFUSED, MISSED = "already_live", "unconfirmed", "refused", "missed"
+#: Meta's own story: one seen (``auto_verified``), none or several (``auto_wrong``,
+#: pushed), or no read possible before the window closed (``auto_unverified``).
+AUTO_VERIFIED, AUTO_WRONG, AUTO_UNVERIFIED = "auto_verified", "auto_wrong", "auto_unverified"
+#: Marks that stop any further request for that content on that surface.
+FINAL = (LIVE, ALREADY_LIVE, UNCONFIRMED, REFUSED, MISSED, RESERVED)
+AUTO_FINAL = (AUTO_VERIFIED, AUTO_WRONG, AUTO_UNVERIFIED)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta_surface_posts (
+    content_key TEXT NOT NULL, surface TEXT NOT NULL, state TEXT NOT NULL,
+    post_id TEXT, source TEXT NOT NULL DEFAULT '', tries INTEGER NOT NULL DEFAULT 0,
+    retry_after TEXT, noted_at TEXT NOT NULL,
+    PRIMARY KEY (content_key, surface)
+);
+CREATE TABLE IF NOT EXISTS meta_surface_alerts (
+    content_key TEXT NOT NULL, surface TEXT NOT NULL, kind TEXT NOT NULL,
+    noted_at TEXT NOT NULL, PRIMARY KEY (content_key, surface, kind)
+);
+"""
+
+
+class SurfaceConfigError(ValueError):
+    """A ``surfaces:`` block naming an unknown type, surface or mode, or a story without its feed."""
+
+
+#: Content types: a photo post (``Content.kind`` "photo") and a reel ("video").
+CONTENT_TYPES = ("photo", "reel")
+TYPE_OF_KIND = {"photo": "photo", "video": "reel"}
+#: ``pipeline``: this pipeline posts the surface. ``auto``: Meta makes it by
+#: itself; the pipeline never posts it and only checks that exactly one appeared.
+PIPELINE, AUTO = "pipeline", "auto"
+#: Owner's Business Suite, 2026-12-04: Facebook adds a Page story card for every
+#: Facebook reel by itself (pipeline-posted ones included) and none for a photo
+#: post; pipeline-posted reels are never auto-crossposted between FB and IG.
+DEFAULT_SURFACES: Mapping[str, Mapping[str, str]] = {
+    "photo": {s: PIPELINE for s in SURFACES},
+    "reel": {
+        "facebook_feed": PIPELINE,
+        "instagram_feed": PIPELINE,
+        "facebook_story": AUTO,
+        "instagram_story": PIPELINE,
+    },
+}
+
+
+def _parse_type(name: str, raw: Any) -> Dict[str, str]:
+    if isinstance(raw, list):
+        if len(set(raw)) != len(raw):
+            raise SurfaceConfigError(f"surfaces.{name}: repeated {raw}")
+        raw = {s: PIPELINE for s in raw}
+    if not isinstance(raw, dict) or not raw:
+        raise SurfaceConfigError(
+            f"surfaces.{name}: a non-empty list of {', '.join(SURFACES)}, or surface: pipeline|auto"
+        )
+    for surface, mode in raw.items():
+        if surface not in SURFACES or mode not in (PIPELINE, AUTO):
+            raise SurfaceConfigError(f"surfaces.{name}: unknown {surface!r}: {mode!r}")
+        if mode == AUTO and surface not in STORY.values():
+            raise SurfaceConfigError(f"surfaces.{name}: only a story can be auto ({surface})")
+    for platform, story in STORY.items():
+        if story in raw and FEED[platform] not in raw:
+            raise SurfaceConfigError(
+                f"surfaces.{name}: {story} needs {FEED[platform]} (a story follows its feed post)"
+            )
+    return {s: raw[s] for s in SURFACES if s in raw}
+
+
+def parse_surfaces(raw: Any) -> Dict[str, Dict[str, str]]:
+    """``surfaces:`` from a brand config, per content type (``photo``, ``reel``):
+    each a list of surfaces the pipeline posts, or ``surface: pipeline|auto``. A
+    type left out keeps its default (:data:`DEFAULT_SURFACES`); absent altogether
+    means the defaults. An unknown type, surface or mode, an empty list, a repeat,
+    an auto feed or a story without its own feed is refused: a typo must never
+    quietly drop or add a surface."""
+    parsed = {t: dict(v) for t, v in DEFAULT_SURFACES.items()}
+    if raw is None:
+        return parsed
+    if not isinstance(raw, dict) or not raw:
+        raise SurfaceConfigError(f"surfaces: a mapping of {', '.join(CONTENT_TYPES)}")
+    unknown = [t for t in raw if t not in CONTENT_TYPES]
+    if unknown:
+        raise SurfaceConfigError(
+            f"surfaces: unknown content type {unknown}; known: {CONTENT_TYPES}"
+        )
+    for name, value in raw.items():
+        parsed[name] = _parse_type(name, value)
+    return parsed
+
+
+def brand_surfaces(
+    slug: Optional[str] = None, brands_dir: Optional[Path] = None
+) -> Dict[str, Dict[str, str]]:
+    """The brand's ``surfaces:`` (``brand.yaml``, host overlay first)."""
+    from gomoveshift.publishing.brand_policy import BRAND_SLUG, brand_dir
+
+    path = brand_dir(slug or BRAND_SLUG, brands_dir) / "brand.yaml"
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None
+    return parse_surfaces(raw.get("surfaces") if isinstance(raw, dict) else None)
+
+
+def init_ledger(conn: sqlite3.Connection) -> None:
+    conn.executescript(SCHEMA)
+    conn.commit()
+
+
+def _iso(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).isoformat()
+
+
+def _when(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            moment = datetime.strptime(value, "%Y-%m-%dT%H:%M:%S%z")
+        except ValueError:
+            return None
+    return moment if moment.tzinfo else None
+
+
+def _norm(text: Any) -> str:
+    return " ".join(str(text or "").split()).casefold()
+
+
+def recorded(conn: sqlite3.Connection, key: str, surface: str) -> Optional[Dict[str, Any]]:
+    row = conn.execute(
+        "SELECT state, post_id, source, tries, retry_after FROM meta_surface_posts "
+        "WHERE content_key=? AND surface=?",
+        (key, surface),
+    ).fetchone()
+    if row is None:
+        return None
+    return dict(zip(("state", "post_id", "source", "tries", "retry_after"), tuple(row)))
+
+
+def _set(conn, key, surface, state, post_id=None, source="", *, now, tries=None, retry_after=None):
+    with conn:
+        conn.execute(
+            "INSERT INTO meta_surface_posts (content_key, surface, state, post_id, source, tries, "
+            "retry_after, noted_at) VALUES (?,?,?,?,?,COALESCE(?,0),?,?) "
+            "ON CONFLICT(content_key, surface) DO UPDATE SET state=excluded.state, "
+            "post_id=COALESCE(excluded.post_id, post_id), source=excluded.source, "
+            "tries=COALESCE(?, tries), retry_after=excluded.retry_after, noted_at=excluded.noted_at",
+            (key, surface, state, post_id, source, tries, retry_after, _iso(now), tries),
+        )
+
+
+def _noter(conn, key, surface, now) -> Callable[..., None]:
+    """``note(state, post_id, source, **kw)``: this content's mark on this surface."""
+
+    def note(state, post_id=None, source="", **kw):
+        _set(conn, key, surface, state, post_id, source, now=now(), **kw)
+
+    return note
+
+
+def _reserve(conn, key, surface, now) -> bool:
+    """Claim the surface for this content; False when any mark already exists."""
+    with conn:
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO meta_surface_posts (content_key, surface, state, source, noted_at) "
+            "VALUES (?,?,?,?,?)",
+            (key, surface, RESERVED, "reserved before the request", _iso(now)),
+        )
+    return cursor.rowcount == 1
+
+
+@dataclass(frozen=True)
+class FeedPost:
+    """A feed post confirmed live: its Graph id and when it went live."""
+
+    post_id: str
+    live_at: datetime
+
+
+@dataclass(frozen=True)
+class Content:
+    """One photo post or reel. ``key`` is stable for the content (a job or reel id);
+    ``match_texts`` are its journal link, caption and day key, as posted."""
+
+    key: str
+    kind: str  # "photo" | "video"
+    feed: Mapping[str, FeedPost]
+    match_texts: Tuple[str, ...] = ()
+    image_url: Optional[str] = None
+    video_path: Optional[Path] = None
+    video_seconds: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class Found:
+    surface: str
+    post_id: str
+    source: str
+    unattributed: bool = False
+
+
+def _matches(content: Content, text: str) -> bool:
+    body = _norm(text)
+    for raw in content.match_texts:
+        probe = _norm(raw)
+        if probe.startswith("https://") and probe in body:
+            return True
+        probe = probe[:MATCH_CHARS]
+        if len(probe) >= MIN_MATCH_CHARS and probe in body:
+            return True
+    return False
+
+
+def feed_matches(content: Content, platform: str, posts: Iterable[Mapping[str, Any]]) -> List[str]:
+    """Ids of the feed posts on ``platform`` that carry this content: its recorded
+    id, or its link/caption/day key. Only posts made after the content was ready."""
+    own = content.feed.get(platform)
+    since = (own.live_at if own else None) or datetime.min.replace(tzinfo=timezone.utc)
+    found = []
+    for post in posts:
+        pid = str(post.get("id") or "")
+        if own and pid and (pid == own.post_id or own.post_id.endswith("_" + pid)):
+            found.append(pid)
+            continue
+        created = post.get("created")
+        if isinstance(created, datetime) and created < since - timedelta(days=3):
+            continue
+        if pid and _matches(content, str(post.get("text") or "")):
+            found.append(pid)
+    return found
+
+
+def crossposted_copies(
+    content: Content, platform: str, posts: Iterable[Mapping[str, Any]]
+) -> List[str]:
+    """Feed posts carrying this content that are not the one this pipeline posted:
+    Meta's auto-share made them ("Crossposted" in Business Suite)."""
+    own = content.feed.get(platform)
+    return [
+        pid
+        for pid in feed_matches(content, platform, posts)
+        if not own or (pid != own.post_id and not own.post_id.endswith("_" + pid))
+    ]
+
+
+def _claimed_elsewhere(conn, story_id: str, surface: str, key: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM meta_surface_posts WHERE surface=? AND post_id=? AND content_key<>?",
+            (surface, story_id, key),
+        ).fetchone()
+        is not None
+    )
+
+
+def story_match(
+    conn: sqlite3.Connection, content: Content, platform: str, stories: Iterable[Mapping[str, Any]]
+) -> Optional[Found]:
+    """The live story that is this content's: the recorded story id; a story whose
+    media is the feed post; else one this pipeline did not post, made right when
+    the feed post went live (Meta's auto-share)."""
+    surface, feed = STORY[platform], content.feed.get(platform)
+    mark = recorded(conn, content.key, surface)
+    mine = (mark or {}).get("post_id") or ""
+    unattributed = None
+    for story in stories:
+        sid = str(story.get("id") or "")
+        if not sid:
+            continue
+        if mine and sid == mine:
+            return Found(surface, sid, f"live {platform} story (recorded id)")
+        if feed and str(story.get("media_id") or "") in (feed.post_id, feed.post_id.split("_")[-1]):
+            return Found(surface, sid, f"live {platform} story of the feed post")
+        created = story.get("created")
+        if (
+            unattributed is None
+            and feed
+            and isinstance(created, datetime)
+            and feed.live_at - CLOCK_SKEW <= created <= feed.live_at + AUTO_SHARE_WINDOW
+            and not _claimed_elsewhere(conn, sid, surface, content.key)
+        ):
+            unattributed = Found(surface, sid, f"{platform} story not posted by the pipeline", True)
+    return unattributed
+
+
+class StoryNotSentError(Exception):
+    """Nothing was created on Meta: the reservation is released, or refused for good."""
+
+    def __init__(self, message: str, *, permanent: bool = False):
+        super().__init__(message)
+        self.permanent = permanent
+
+
+class StoryPendingError(Exception):
+    """An Instagram story container is still processing; a later pass resumes it."""
+
+    def __init__(self, container_id: str):
+        super().__init__(f"story container {container_id} still processing")
+        self.container_id = container_id
+
+
+@dataclass
+class StoryResult:
+    posted: int = 0
+    already_live: int = 0
+    waiting: int = 0
+    held: List[str] = field(default_factory=list)
+    alerts: List[str] = field(default_factory=list)
+
+
+def _alert_once(
+    conn, key, surface, kind, message, alert, result, now, prefix="META AUTO-SHARE"
+) -> None:
+    with conn:
+        new = conn.execute(
+            "INSERT OR IGNORE INTO meta_surface_alerts VALUES (?,?,?,?)",
+            (key, surface, kind, _iso(now)),
+        ).rowcount
+    line = f"{prefix}: {message}"
+    result.alerts.append(line)
+    if new:
+        alert(line)
+
+
+AUTO_SHARE_HINT = (
+    "Meta auto-share looks on: turn off sharing to Facebook/Instagram and to the story "
+    "in Accounts Center and the Page settings; nothing was deleted"
+)
+
+
+def post_stories(
+    conn: sqlite3.Connection,
+    contents: Iterable[Content],
+    *,
+    surfaces: Mapping[str, Mapping[str, str]],
+    clients: Mapping[str, Any],
+    alert: Callable[[str], None],
+    now: Callable[[], datetime],
+) -> StoryResult:
+    """For each content, each platform whose story its type lists (``surfaces``,
+    from :func:`parse_surfaces`), once its feed post there is confirmed live:
+    ``pipeline`` posts the story once; ``auto`` posts nothing and checks that
+    Meta's own story appeared exactly once. ``clients`` maps a platform to its
+    story client (``read_stories``, ``read_feed`` and ``publish_story`` or
+    ``start_story``/``finish_story``). A failed read holds that story; nothing
+    is posted without a clean read."""
+    init_ledger(conn)
+    result = StoryResult()
+    for content in contents:
+        chosen = surfaces[TYPE_OF_KIND[content.kind]]
+        for platform in (FACEBOOK, INSTAGRAM):
+            surface = STORY[platform]
+            mode = chosen.get(surface)
+            if mode is None or platform not in clients or platform not in content.feed:
+                continue
+            step = _verify_auto if mode == AUTO else _one
+            try:
+                step(conn, content, platform, clients[platform], alert, now, result)
+            except Exception as exc:  # noqa: BLE001 -- one story never stops the others
+                result.held.append(f"{content.key} {surface}: held ({type(exc).__name__}: {exc})")
+    return result
+
+
+def _auto_stories(conn, content, platform, stories) -> List[str]:
+    """The stories that are Meta's own for this content: its media is the feed
+    post, or it appeared right when the feed post went live and is no other
+    content's."""
+    surface, feed = STORY[platform], content.feed[platform]
+    found = []
+    for story in stories:
+        sid = str(story.get("id") or "")
+        created = story.get("created")
+        if not sid or _claimed_elsewhere(conn, sid, surface, content.key):
+            continue
+        media = str(story.get("media_id") or "")
+        timely = isinstance(created, datetime) and (
+            feed.live_at - CLOCK_SKEW <= created <= feed.live_at + AUTO_SHARE_WINDOW
+        )
+        if timely or (media and media in (feed.post_id, feed.post_id.split("_")[-1])):
+            found.append(sid)
+    return found
+
+
+def _crosspost_check(conn, content, platform, posts, alert, now, result) -> None:
+    """A second feed post of this content on ``platform`` (Business Suite shows
+    it "Crossposted") is one loud line and one push; nothing is deleted."""
+    copies = crossposted_copies(content, platform, posts)
+    if copies:
+        _alert_once(
+            conn, content.key, FEED[platform], "crossposted",
+            f"Crossposted copy detected: {content.key} has {len(copies)} extra {platform} feed "
+            f"post(s) ({', '.join(copies[:3])}). " + AUTO_SHARE_HINT, alert, result, now(),
+        )  # fmt: skip
+
+
+def _verify_auto(conn, content, platform, client, alert, now, result) -> None:
+    """A story Meta makes by itself (Facebook's card for a reel): never posted
+    here. Exactly one seen is recorded; none or several is pushed once; no read
+    before the story window closes is recorded ``auto, unverified``."""
+    surface, feed = STORY[platform], content.feed[platform]
+    note = _noter(conn, content.key, surface, now)
+    mark = recorded(conn, content.key, surface)
+    if mark and mark["state"] in AUTO_FINAL + FINAL:
+        return
+    elapsed = now() - feed.live_at
+    stories = None
+    if callable(getattr(type(client), "read_stories", None)):
+        try:
+            stories = client.read_stories()
+        except Exception as exc:  # noqa: BLE001 -- a failed read is retried
+            if elapsed <= STORY_POST_WINDOW:
+                result.held.append(f"{content.key} {surface}: auto story not yet checked ({exc})")
+                return
+    if stories is None:
+        note(AUTO_UNVERIFIED, source="auto, unverified")
+        result.held.append(
+            f"{content.key} {surface}: Meta's own story, auto, unverified (no read of the "
+            "Page's stories); the pipeline posts none"
+        )
+        return
+    ours = _auto_stories(conn, content, platform, stories)
+    if len(ours) < 2 and elapsed < AUTO_SHARE_WINDOW:
+        result.waiting += 1  # Meta may still be making it
+        return
+    try:  # the feed is still checked for a crossposted copy; a failed read skips only this
+        _crosspost_check(
+            conn, content, platform, client.read_feed(content.kind), alert, now, result
+        )
+    except Exception as exc:  # noqa: BLE001
+        result.held.append(f"{content.key} {FEED[platform]}: crosspost check not run ({exc})")
+    if len(ours) == 1:
+        note(AUTO_VERIFIED, ours[0], "auto, verified")
+        result.already_live += 1
+        return
+    what = (
+        f"{len(ours)} {platform} stories ({', '.join(ours[:3])})"
+        if ours
+        else f"no {platform} story"
+    )
+    note(AUTO_WRONG, source=f"auto: {what}")
+    _alert_once(
+        conn, content.key, surface, "auto_count",
+        f"{content.key}: Meta should add exactly one {platform} story by itself; "
+        f"{what} appeared. The pipeline posted none and deleted nothing.",
+        alert, result, now(), prefix="META STORY CHECK",
+    )  # fmt: skip
+
+
+def _one(conn, content, platform, client, alert, now, result) -> None:
+    surface, feed = STORY[platform], content.feed[platform]
+    note = _noter(conn, content.key, surface, now)
+    mark = recorded(conn, content.key, surface)
+    if mark and mark["state"] == CONTAINER:
+        return _resume(conn, content, surface, client, mark, now, result)
+    if mark and mark["state"] in FINAL:
+        if mark["state"] in (UNCONFIRMED, RESERVED):
+            # Asked once and the answer was lost: never asked again by itself.
+            found = story_match(conn, content, platform, client.read_stories())
+            if found:
+                note(LIVE, found.post_id, found.source)
+                return
+            result.held.append(
+                f"{content.key} {surface}: a story request's answer was lost and no story "
+                "reads back; not sent again (check the account)"
+            )
+        return
+    if now() - feed.live_at > STORY_POST_WINDOW:
+        note(MISSED, None, "feed post live too long ago; story not posted")
+        result.held.append(
+            f"{content.key} {surface}: feed post went live over {STORY_POST_WINDOW} ago; story not posted"
+        )
+        return
+    # Reserve-time check: the surface itself, then the feed for a crossposted copy.
+    if _found_live(conn, content, platform, client, alert, now, result):
+        return
+    _crosspost_check(conn, content, platform, client.read_feed(content.kind), alert, now, result)
+    if not _reserve(conn, content.key, surface, now()):
+        return  # another pass holds it
+    # Claim-time check, a fresh read, right before the one request.
+    if _found_live(conn, content, platform, client, alert, now, result):
+        return
+    try:
+        if callable(getattr(type(client), "start_story", None)):
+            container = client.start_story(content)
+            note(CONTAINER, container, "container created", tries=0)
+            return _resume(
+                conn, content, surface, client, recorded(conn, content.key, surface), now, result
+            )
+        story_id = client.publish_story(content)
+    except StoryNotSentError as exc:
+        _not_sent(conn, content, surface, exc, now, result)
+        return
+    except Exception as exc:  # noqa: BLE001 -- the answer was lost: never retried by itself
+        note(UNCONFIRMED, None, f"answer lost: {type(exc).__name__}")
+        result.held.append(
+            f"{content.key} {surface}: request sent, answer lost ({exc}); not sent again"
+        )
+        return
+    _posted(conn, content.key, surface, story_id, now, result)
+
+
+def _found_live(conn, content, platform, client, alert, now, result) -> bool:
+    found = story_match(conn, content, platform, client.read_stories())
+    if not found:
+        return False
+    _set(conn, content.key, found.surface, ALREADY_LIVE, found.post_id, found.source, now=now())
+    result.already_live += 1
+    if found.unattributed:
+        _alert_once(
+            conn, content.key, found.surface, "auto_story",
+            f"{content.key}: a {platform} story appeared with the feed post that the pipeline "
+            f"did not post ({found.post_id}); not posting another. " + AUTO_SHARE_HINT,
+            alert, result, now(),
+        )  # fmt: skip
+    return True
+
+
+def _posted(conn, key, surface, story_id, now, result) -> None:
+    _set(conn, key, surface, LIVE, story_id, "posted by the pipeline", now=now())
+    result.posted += 1
+
+
+def _not_sent(conn, content, surface, exc, now, result) -> None:
+    note = _noter(conn, content.key, surface, now)
+    if exc.permanent:
+        note(REFUSED, source=str(exc)[:300])
+    else:
+        with conn:  # nothing was created: the next pass may ask again
+            conn.execute(
+                "DELETE FROM meta_surface_posts WHERE content_key=? AND surface=?",
+                (content.key, surface),
+            )
+    result.held.append(f"{content.key} {surface}: not sent ({exc})")
+
+
+def _resume(conn, content, surface, client, mark, now, result) -> None:
+    note = _noter(conn, content.key, surface, now)
+    retry = _when(mark.get("retry_after"))
+    if retry and now() < retry:
+        result.waiting += 1
+        return
+    try:
+        story_id = client.finish_story(mark["post_id"])
+    except StoryPendingError:
+        tries = int(mark.get("tries") or 0) + 1
+        if tries >= CONTAINER_TRIES:
+            note(REFUSED, None, "container never finished processing")
+            result.held.append(
+                f"{content.key} {surface}: story container never finished; not posted"
+            )
+            return
+        later = _iso(now() + CONTAINER_RETRY_AFTER * tries)
+        note(CONTAINER, None, "container processing", tries=tries, retry_after=later)
+        result.waiting += 1
+        return
+    except StoryNotSentError as exc:
+        _not_sent(conn, content, surface, exc, now, result)
+        return
+    except Exception as exc:  # noqa: BLE001
+        note(UNCONFIRMED, None, f"publish answer lost: {type(exc).__name__}")
+        result.held.append(
+            f"{content.key} {surface}: story publish answer lost ({exc}); not sent again"
+        )
+        return
+    _posted(conn, content.key, surface, story_id, now, result)
