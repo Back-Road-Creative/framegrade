@@ -75,7 +75,7 @@ def test_call_llm_scrubs_api_key_env(mock_popen, tmp_path, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "tok-should-not-leak")
     monkeypatch.setenv("GMS_ENV_PASSTHROUGH_SENTINEL", "keep-me")
     mock_popen.return_value = MagicMock(returncode=0)
-    mock_popen.return_value.communicate.return_value = ("ok", "")
+    mock_popen.return_value.communicate.return_value = ('{"result": "ok"}', "")
 
     CaptionGenerator(caption_dir=tmp_path)._call_llm("prompt")
 
@@ -90,7 +90,7 @@ def test_call_llm_scrubs_api_key_env(mock_popen, tmp_path, monkeypatch):
 def test_call_llm_passes_configured_model(mock_popen, tmp_path):
     """self.model must reach argv — the recorded model is otherwise a lie."""
     mock_popen.return_value = MagicMock(returncode=0)
-    mock_popen.return_value.communicate.return_value = ("ok", "")
+    mock_popen.return_value.communicate.return_value = ('{"result": "ok"}', "")
     CaptionGenerator(model="opus", caption_dir=tmp_path)._call_llm("prompt")
 
     argv = mock_popen.call_args[0][0]
