@@ -383,6 +383,9 @@ _NO_TOKEN_CATCH = {
     "publishing/post_receipt.py:_youtube_description_sent": (
         "rebuilds the reviewed description from local files; no platform call"
     ),
+    "publishing/post_receipt_store.py:_push_due": (
+        "the local phone-push outbox; no platform token"
+    ),
     "publishing/anti_spam_gate.py:queued_youtube_records": "local plan sidecars",
     "publishing/anti_spam_gate.py:recent_text_entries": "local plan sidecars",
     "publishing/day_reel_cpu.py:main": (
