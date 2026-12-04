@@ -359,3 +359,47 @@ def test_a_crossposted_reel_copy_is_pushed_even_though_facebooks_story_is_its_ow
         at=LIVE + timedelta(minutes=20), alerts=alerts)  # fmt: skip
     assert len(alerts) == 1 and alerts[0].startswith("META AUTO-SHARE: Crossposted copy detected")
     assert "fbcopy2" in alerts[0] and "publish_story" not in fb.calls
+
+
+# --- a refused access token ---------------------------------------------------
+
+
+class RefusedTokenError(Exception):
+    queue_state = "auth_blocked"
+
+
+def test_a_refused_token_pauses_the_platform_and_the_story_is_asked_again_once_it_works(conn):
+    def refuse(client, _content):
+        raise RefusedTokenError("Meta access token expired or revoked; reauthorize")
+
+    fb = StrictClient("facebook", publish=refuse)
+    paused = []
+    two = [content(kind="photo", key="job-1", image_url="https://x/1.jpg"),
+           content(kind="photo", key="job-2", image_url="https://x/2.jpg")]  # fmt: skip
+    got = ms.post_stories(
+        conn, two, surfaces=ALL, clients={"facebook": fb}, alert=[].append,
+        now=Clock(LIVE + timedelta(minutes=20)), pause=lambda p, e: paused.append(p),
+    )  # fmt: skip
+    assert paused == ["facebook"]
+    assert fb.calls.count("publish_story") == 1  # the second content is left alone
+    assert got.posted == 0 and any("access token refused" in h for h in got.held)
+    assert ms.recorded(conn, "job-1", "facebook_story") is None  # not reserved, not lost
+
+    fb._publish = None  # reauthorized
+    got = run(conn, two, {"facebook": fb})
+    assert got.posted == 2 and fb.calls.count("publish_story") == 3
+
+
+def test_a_refused_token_on_a_read_is_no_held_story_but_a_pause(conn):
+    class RefusingReads(StrictClient):
+        def read_stories(self):
+            raise RefusedTokenError("token revoked")
+
+    ig = RefusingReads("instagram")
+    paused = []
+    got = ms.post_stories(
+        conn, [content()], surfaces=ALL, clients={"instagram": ig}, alert=[].append,
+        now=Clock(LIVE + timedelta(minutes=20)), pause=lambda p, e: paused.append(p),
+    )  # fmt: skip
+    assert paused == ["instagram"] and "publish_story" not in ig.calls
+    assert ms.recorded(conn, "day-reel-abc", "instagram_story") is None

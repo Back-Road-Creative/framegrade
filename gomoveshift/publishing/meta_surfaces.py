@@ -35,6 +35,8 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import yaml
 
+from gomoveshift.publishing.queue import is_auth_blocked
+
 FACEBOOK, INSTAGRAM = "facebook", "instagram"
 SURFACES = ("facebook_feed", "instagram_feed", "facebook_story", "instagram_story")
 FEED = {FACEBOOK: "facebook_feed", INSTAGRAM: "instagram_feed"}
@@ -391,6 +393,7 @@ def post_stories(
     clients: Mapping[str, Any],
     alert: Callable[[str], None],
     now: Callable[[], datetime],
+    pause: Optional[Callable[[str, BaseException], Any]] = None,
 ) -> StoryResult:
     """For each content, each platform whose story its type lists (``surfaces``,
     from :func:`parse_surfaces`), once its feed post there is confirmed live:
@@ -398,9 +401,13 @@ def post_stories(
     Meta's own story appeared exactly once. ``clients`` maps a platform to its
     story client (``read_stories``, ``read_feed`` and ``publish_story`` or
     ``start_story``/``finish_story``). A failed read holds that story; nothing
-    is posted without a clean read."""
+    is posted without a clean read. A platform that refuses its access token is
+    left alone for the rest of the pass and handed to ``pause`` (the drain's
+    ``queue.pause_for_auth``); a story it refused stays unsent, to be asked again
+    once the token works."""
     init_ledger(conn)
     result = StoryResult()
+    refused: set = set()
     for content in contents:
         chosen = surfaces[TYPE_OF_KIND[content.kind]]
         for platform in (FACEBOOK, INSTAGRAM):
@@ -408,10 +415,21 @@ def post_stories(
             mode = chosen.get(surface)
             if mode is None or platform not in clients or platform not in content.feed:
                 continue
+            if platform in refused:
+                continue
             step = _verify_auto if mode == AUTO else _one
             try:
                 step(conn, content, platform, clients[platform], alert, now, result)
             except Exception as exc:  # noqa: BLE001 -- one story never stops the others
+                if is_auth_blocked(exc):
+                    refused.add(platform)
+                    if pause is not None:
+                        pause(platform, exc)
+                    result.held.append(
+                        f"{platform}: access token refused ({exc}); no {platform} story "
+                        "this pass" + (", platform paused" if pause is not None else "")
+                    )
+                    continue
                 result.held.append(f"{content.key} {surface}: held ({type(exc).__name__}: {exc})")
     return result
 
@@ -463,6 +481,8 @@ def _verify_auto(conn, content, platform, client, alert, now, result) -> None:
         try:
             stories = client.read_stories()
         except Exception as exc:  # noqa: BLE001 -- a failed read is retried
+            if is_auth_blocked(exc):
+                raise
             if elapsed <= STORY_POST_WINDOW:
                 result.held.append(f"{content.key} {surface}: auto story not yet checked ({exc})")
                 return
@@ -482,6 +502,8 @@ def _verify_auto(conn, content, platform, client, alert, now, result) -> None:
             conn, content, platform, client.read_feed(content.kind), alert, now, result
         )
     except Exception as exc:  # noqa: BLE001
+        if is_auth_blocked(exc):
+            raise
         result.held.append(f"{content.key} {FEED[platform]}: crosspost check not run ({exc})")
     if len(ours) == 1:
         note(AUTO_VERIFIED, ours[0], "auto, verified")
@@ -546,6 +568,9 @@ def _one(conn, content, platform, client, alert, now, result) -> None:
         _not_sent(conn, content, surface, exc, now, result)
         return
     except Exception as exc:  # noqa: BLE001 -- the answer was lost: never retried by itself
+        if is_auth_blocked(exc):  # refused, so nothing was made: asked again once it works
+            _release(conn, content.key, surface)
+            raise
         note(UNCONFIRMED, None, f"answer lost: {type(exc).__name__}")
         result.held.append(
             f"{content.key} {surface}: request sent, answer lost ({exc}); not sent again"
@@ -579,13 +604,16 @@ def _not_sent(conn, content, surface, exc, now, result) -> None:
     note = _noter(conn, content.key, surface, now)
     if exc.permanent:
         note(REFUSED, source=str(exc)[:300])
-    else:
-        with conn:  # nothing was created: the next pass may ask again
-            conn.execute(
-                "DELETE FROM meta_surface_posts WHERE content_key=? AND surface=?",
-                (content.key, surface),
-            )
+    else:  # nothing was created: the next pass may ask again
+        _release(conn, content.key, surface)
     result.held.append(f"{content.key} {surface}: not sent ({exc})")
+
+
+def _release(conn, key, surface) -> None:
+    with conn:
+        conn.execute(
+            "DELETE FROM meta_surface_posts WHERE content_key=? AND surface=?", (key, surface)
+        )
 
 
 def _resume(conn, content, surface, client, mark, now, result) -> None:
@@ -612,6 +640,8 @@ def _resume(conn, content, surface, client, mark, now, result) -> None:
         _not_sent(conn, content, surface, exc, now, result)
         return
     except Exception as exc:  # noqa: BLE001
+        if is_auth_blocked(exc):  # the container stays, resumed once the token works
+            raise
         note(UNCONFIRMED, None, f"publish answer lost: {type(exc).__name__}")
         result.held.append(
             f"{content.key} {surface}: story publish answer lost ({exc}); not sent again"

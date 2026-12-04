@@ -18,7 +18,7 @@ import pytest
 from gomoveshift.cli.handlers import dispatch_queue
 from gomoveshift.publishing import meta_story_clients as clients_mod
 from gomoveshift.publishing import meta_surfaces as ms
-from gomoveshift.publishing.queue import enqueue, open_queue_db
+from gomoveshift.publishing.queue import AUTH_BLOCKED_PAUSE_REASON, enqueue, open_queue_db
 
 GRAPH = "https://graph.facebook.com/v21.0"
 CREDS = dict(page_id="111", ig_user_id="222", page_access_token="tok", graph_version="v21.0")  # noqa: S106
@@ -45,7 +45,8 @@ class StrictSession:
         self.sent.append(key)
         queue = self.answers.get(key)
         assert queue, f"unexpected outbound call {key}"
-        return Response(queue.pop(0))
+        answer = queue.pop(0)
+        return answer if isinstance(answer, Response) else Response(answer)
 
     def post(self, url, **kwargs):
         return self._call("POST", url, kwargs)
@@ -190,6 +191,25 @@ def test_an_auto_shared_instagram_story_stops_ours_and_raises_the_alarm(tmp_path
     result = _drain(conn, session, monkeypatch, alerts)
     assert _story_posts(session) == []
     assert result.already_live == 2 and len(alerts) == 1 and "auto-share" in alerts[0].lower()
+
+
+def test_a_refused_token_pauses_instagram_and_the_next_drain_leaves_it_alone(tmp_path, monkeypatch):
+    conn, session, _ = _world(tmp_path, lambda live: [_card(live)], lambda _: [EMPTY, EMPTY])
+    refused = {"error": {"code": 190, "message": "Error validating access token"}}
+    session.answers[("POST", f"{GRAPH}/222/media_publish")] = [Response(refused, 400)]
+    alerts = []
+    result = _drain(conn, session, monkeypatch, alerts)
+    assert result.posted == 0 and any("access token refused" in h for h in result.held)
+    reason = conn.execute("SELECT reason FROM platform_pauses WHERE platform='instagram'")
+    assert reason.fetchone()[0].startswith(AUTH_BLOCKED_PAUSE_REASON)
+    mark = conn.execute(
+        "SELECT state FROM meta_surface_posts WHERE surface='instagram_story'"
+    ).fetchone()
+    assert mark is None or mark[0] == "container"  # never "answer lost": asked again later
+
+    before = [k for k in session.sent if "/222/" in k[1]]
+    _drain(conn, session, monkeypatch, alerts)
+    assert [k for k in session.sent if "/222/" in k[1]] == before  # paused: not one request
 
 
 def test_a_facebook_video_story_over_sixty_seconds_is_refused_before_any_request():

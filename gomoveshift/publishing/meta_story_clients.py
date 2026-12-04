@@ -4,12 +4,9 @@
   ``/{page}/photos`` upload first), ``POST /{page}/video_stories`` (start,
   upload to rupload, finish), ``GET /{page}/stories``; pages_manage_posts,
   pages_read_engagement, pages_show_list.
-  https://developers.facebook.com/docs/page-stories-api/
 - Instagram stories: a ``media_type=STORIES`` container, its status, then
   ``media_publish`` (the publishing limit checked first); ``GET /{ig}/stories``;
   instagram_basic, instagram_content_publish.
-  https://developers.facebook.com/documentation/instagram-platform/content-publishing
-  https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/stories
 """
 
 from __future__ import annotations
@@ -29,6 +26,7 @@ from gomoveshift.publishing.meta_surfaces import (
     StoryPendingError,
     _when,
 )
+from gomoveshift.publishing.queue import is_auth_blocked
 
 #: Page stories API: "a video story can't exceed 60 seconds", at least 3.
 FB_VIDEO_STORY_SECONDS = (3.0, 60.0)
@@ -102,6 +100,8 @@ class FacebookStoryClient(FacebookReelsAdapter):
                     },
                 )
             except Exception as exc:  # noqa: BLE001
+                if is_auth_blocked(exc):
+                    raise
                 raise StoryNotSentError(f"unpublished photo upload failed: {exc}") from exc
             body = self._post(
                 f"{self._base}/{self._page_id}/photo_stories",
@@ -123,6 +123,8 @@ class FacebookStoryClient(FacebookReelsAdapter):
                 )
                 self.upload_video(start["upload_url"], Path(content.video_path).read_bytes())
             except Exception as exc:  # noqa: BLE001 -- an upload session is no story
+                if is_auth_blocked(exc):
+                    raise
                 raise StoryNotSentError(f"video story upload failed: {exc}") from exc
             body = self._post(
                 f"{self._base}/{self._page_id}/video_stories",
@@ -196,6 +198,8 @@ class InstagramStoryClient(InstagramReelsAdapter):
         except StoryNotSentError:
             raise
         except Exception as exc:  # noqa: BLE001 -- a container is never public by itself
+            if is_auth_blocked(exc):
+                raise
             raise StoryNotSentError(f"story container not created: {exc}") from exc
 
     def finish_story(self, container_id: str) -> str:

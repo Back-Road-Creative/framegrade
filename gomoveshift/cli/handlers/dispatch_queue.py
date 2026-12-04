@@ -948,6 +948,7 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
     fails the drain."""
     from ...operator_hold import publish_hold
     from ...publishing import meta_surfaces
+    from ...publishing.queue import pause_for_auth
 
     try:
         surfaces = surfaces or meta_surfaces.brand_surfaces()
@@ -958,6 +959,9 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
             for p in ("facebook", "instagram")
             if p in routed and meta_surfaces.STORY[p] in surfaces["reel"]
         ]
+        # A paused platform (a refused token among the reasons) is left alone.
+        paused = {r[0] for r in conn.execute("SELECT platform FROM platform_pauses")}
+        platforms = [p for p in platforms if p not in paused]
         if not platforms:
             return None
         contents = _day_reel_contents(conn, load_publish_plan)
@@ -993,6 +997,7 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
             clients={p: c for p, c in clients.items() if p in platforms},
             alert=_alert,
             now=lambda: datetime.now(timezone.utc),
+            pause=lambda platform, exc: pause_for_auth(conn, platform, exc),
         )
     except Exception as exc:  # noqa: BLE001 -- a story pass never fails the drain
         print(f"  error: reel stories: not attempted ({exc.__class__.__name__}: {exc})")
