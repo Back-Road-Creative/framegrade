@@ -5,6 +5,17 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.214] - 2026-12-04
+
+### Fixed
+
+- Burned text with an apostrophe, a backslash or a `%` now shows exactly as written. The
+  drawtext escaper escaped one level where FFmpeg reads the text three times, so a day
+  reel quote like "There's hope with the sea." broke the filter and burned the filter's
+  own options across the top of the frame, and `100%` or `A\B` burned wrongly. This
+  covers day reel title cards and quotes, Shorts location text and long-form on-screen
+  text, which share the one escaper.
+
 ## [0.3.213] - 2026-12-04
 
 ### Added
@@ -2408,7 +2419,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.213...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.214...HEAD
+[0.3.214]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.213...v0.3.214
 [0.3.213]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.212...v0.3.213
 [0.3.212]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.211...v0.3.212
 [0.3.211]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.210...v0.3.211
