@@ -45,6 +45,8 @@ PUBLISH_GATES = {
     ("pipeline/journal_git_ops.py", "commit_paths"): "the website push (publish-journal)",
     ("publishing/day_reels.py", "process_requests"): "day reels from Drive (global hold)",
     ("health/publish.py", "run_publish"): "health publish (its own drive's recipe hold)",
+    ("cli/handlers/dispatch_queue.py", "_post_reel_stories"): "each published day reel's "
+    "Facebook and Instagram story (global hold)",
 }
 #: Gates whose check is in an open PR, not yet on the base branch: verified once present.
 PENDING = {("health/publish.py", "run_publish"): "framegrade PR #763 (resume.is_held)"}
@@ -60,9 +62,18 @@ SINKS = {
     "publishing/tiktok_adapter.py": "drain_queue (pack mode writes files for the owner; no post)",
     "pipeline/journal_git_ops.py": "commit_paths itself",
     "tracking/collector.py": "none needed: reads the Page's reels (GET), posts nothing",
+    "publishing/meta_story_clients.py": "_post_reel_stories here; media-bridge's story pass asks "
+    "its own operator hold before any story",
 }
 
-_META_SEGMENTS = {"/video_reels", "/media_publish", "/photos", "/feed"}
+_META_SEGMENTS = {
+    "/video_reels",
+    "/media_publish",
+    "/photos",
+    "/feed",
+    "/photo_stories",
+    "/video_stories",
+}
 
 
 def _tree(rel: str) -> ast.Module:
