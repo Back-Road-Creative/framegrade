@@ -18,6 +18,7 @@ from typing import List, Optional
 
 import yaml
 
+from ... import spend
 from ..._process_group import kill_group, popen_kwargs
 from .._atomic_write import atomic_write_yaml
 from ..content_validator import ContentValidator
@@ -1186,7 +1187,7 @@ Return ONLY valid JSON with the field(s) {fields_list}:
         """
         import subprocess
 
-        argv = ["claude", "-p", "--model", self.model, "--output-format", "text"]
+        argv = ["claude", "-p", "--model", self.model, "--output-format", "json"]
         argv += ["--permission-mode", "default"]
 
         # A stray ANTHROPIC_API_KEY/AUTH_TOKEN silently flips the CLI from
@@ -1224,10 +1225,14 @@ Return ONLY valid JSON with the field(s) {fields_list}:
                 if proc.returncode != 0:
                     raise RuntimeError(f"claude -p exit {proc.returncode}: {stderr[:500]}")
 
-                content = stdout.strip()
+                # JSON output carries the call's usage for the spend ledger.
+                envelope = json.loads(stdout)
+                usage = {"usd": envelope.get("total_cost_usd"), **(envelope.get("usage") or {})}
+                spend.record_usage("photo_captions", self.model, usage)
+                content = str(envelope.get("result", "")).strip()
                 logger.debug(f"LLM response length: {len(content)} chars")
                 return content
-            except (subprocess.TimeoutExpired, RuntimeError, OSError) as e:
+            except (subprocess.TimeoutExpired, RuntimeError, OSError, ValueError) as e:
                 last_error = e
                 if attempt == 0:
                     logger.warning(f"LLM call failed ({e}), retrying in 2s...")

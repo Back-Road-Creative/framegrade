@@ -49,6 +49,7 @@ from .handlers.route_story_prepare import cmd_route_story_prepare
 from .handlers.route_story_proof import cmd_route_story_proof
 from .handlers.route_story_verify import cmd_route_story_verify
 from .handlers.schedule import cmd_schedule
+from .handlers.spend import cmd_spend
 from .handlers.status import cmd_status
 from .handlers.sync_site import cmd_sync_site
 from .handlers.upload import cmd_upload
@@ -85,6 +86,7 @@ __all__ = [
     "cmd_day_reels",
     "cmd_journal_captions",
     "cmd_journal_day",
+    "cmd_spend",
     "cmd_journal_secret",
     "cmd_reel_audio",
     "cmd_used_media",
@@ -143,6 +145,7 @@ _COMMAND_MAP = {
     "journal-captions": cmd_journal_captions,
     "journal-secret": cmd_journal_secret,
     "used-media": cmd_used_media,
+    "spend": cmd_spend,
     "reel-audio": cmd_reel_audio,
     "publishing-status": cmd_publishing_status,
     "catalog-classify": cmd_catalog_classify,
