@@ -66,7 +66,14 @@ SINKS = {
     "its own operator hold before any story",
 }
 
-_META_SEGMENTS = {"/video_reels", "/media_publish", "/photos", "/feed", "/photo_stories", "/video_stories"}
+_META_SEGMENTS = {
+    "/video_reels",
+    "/media_publish",
+    "/photos",
+    "/feed",
+    "/photo_stories",
+    "/video_stories",
+}
 
 
 def _tree(rel: str) -> ast.Module:
