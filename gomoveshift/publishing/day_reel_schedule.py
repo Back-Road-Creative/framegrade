@@ -146,12 +146,24 @@ def reel_slot(
 
 
 def taken_slots(conn, besides: str = "") -> Set[datetime]:
-    """Every slot another day reel (not ``besides``) holds in the queue, in UTC."""
-    rows = conn.execute(
-        "SELECT DISTINCT scheduled_at FROM deliveries WHERE project_name LIKE 'day-reel-%' "
-        "AND project_name != ? AND shadow=0 AND status NOT IN ('cancelled', 'failed_permanent')",
-        (besides,),
-    ).fetchall()
+    """Every slot another day reel (not ``besides``) holds in the queue, in UTC. A reel
+    still waiting for its photo post holds no slot yet (its time is a placeholder)."""
+    waiting = "awaiting_photo_post"
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT scheduled_at FROM deliveries WHERE project_name LIKE 'day-reel-%' "
+            "AND project_name != ? AND shadow=0 AND status NOT IN ('cancelled', "
+            "'failed_permanent') AND project_name NOT IN (SELECT project_name FROM "
+            "day_reel_slot_basis WHERE basis=?)",
+            (besides, waiting),
+        ).fetchall()
+    except sqlite3.OperationalError:  # no booking recorded yet: none waits
+        rows = conn.execute(
+            "SELECT DISTINCT scheduled_at FROM deliveries WHERE project_name LIKE 'day-reel-%' "
+            "AND project_name != ? AND shadow=0 AND status NOT IN ('cancelled', "
+            "'failed_permanent')",
+            (besides,),
+        ).fetchall()
     out = set()
     for (at,) in rows:
         try:
@@ -166,9 +178,80 @@ def local_label(when: datetime, cadence) -> str:
     return _aware(when).astimezone(cadence.tz).strftime("%a %d %b %Y %H:%M %Z")
 
 
+def meta_photo_post_time(meta_live: Callable[[str], Optional[datetime]], link: str):
+    """The day's photo post time read from Meta (``day_reel_live.build_photo_post_lookup``),
+    or None when Meta shows no post linking ``link``. Any failed read raises
+    :class:`PhotoPostUnknownError` saying so: the reel waits, loudly, never guessed."""
+    try:
+        found = meta_live(link)
+    except PhotoPostUnknownError:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- a failed read is unknown, never "not live"
+        raise PhotoPostUnknownError(
+            f"the photo post's live time could not be read from Meta: {exc}"
+        ) from exc
+    return _aware(found) if found is not None else None
+
+
+def booking_slot_finder(
+    photo_live: Callable[[str], Optional[datetime]] = photo_post_live_at,
+    meta_live: Optional[Callable[[str], Optional[datetime]]] = None,
+    cadence: Optional[Callable] = None,
+) -> Callable[..., Optional[Tuple[str, str, str, str, str]]]:
+    """``find(link, now, taken, basis)`` for a reel queued ahead of its photo post
+    (``day_reel_gate.book_awaiting``): None while the photo post is not live, else
+    ``(slot UTC ISO, slot in the brand zone, basis, photo live UTC ISO, note)``.
+
+    The photo post's time comes, in order, from the media bridge spool, then (when the
+    spool was read and has no row) from Meta (``meta_live``), then from the request's
+    owner-stated ``photo_post_at`` (in the booking ``basis``), never guessed: a spool or
+    Meta read that fails, or a stated time that can't be used, raises
+    :class:`PhotoPostUnknownError`; a stated time still in the future is "not live yet".
+    The slot is the first free brand slot at least :data:`PHOTO_POST_GAP` after it, not
+    before ``now`` nor the request's own ``at`` (``basis['floor_at']``)."""
+    read_cadence = cadence or default_cadence
+
+    def find(link: str, now: datetime, taken: Iterable[datetime], basis: Optional[dict] = None):
+        basis = basis or {}
+        how, note = "spool", ""
+        live = photo_live(link)
+        if live is None and meta_live is not None:
+            live = meta_photo_post_time(meta_live, link)
+            how, note = "meta", f"photo post live time {{}} read from Meta ({link})"
+        if live is None and basis.get("photo_post_at") is not None:
+            try:
+                live = owner_stated_time(basis["photo_post_at"])
+            except ValueError as exc:
+                raise PhotoPostUnknownError(f"photo_post_at can't be used: {exc}") from None
+            if live > _aware(now):
+                return None
+            how = "owner_stated"
+            note = "photo post live time {} is owner-stated (photo_post_at)"
+        if live is None:
+            return None
+        floor = None
+        if basis.get("floor_at"):
+            try:
+                floor = _aware(datetime.fromisoformat(str(basis["floor_at"])))
+            except ValueError:
+                raise PhotoPostUnknownError(
+                    f"the reel's own time {basis['floor_at']!r} is unreadable"
+                ) from None
+        brand = read_cadence()
+        slot = reel_slot(live, now, brand, requested=floor, taken=taken)
+        live_iso = _aware(live).astimezone(timezone.utc).isoformat()
+        return (
+            slot.isoformat(), local_label(slot, brand), how, live_iso,
+            note.format(live_iso) if note else "",
+        )  # fmt: skip
+
+    return find
+
+
 def late_slot_finder(
     photo_live: Callable[[str], Optional[datetime]] = photo_post_live_at,
     cadence: Optional[Callable] = None,
+    meta_live: Optional[Callable[[str], Optional[datetime]]] = None,
 ) -> Callable[..., Tuple[str, str]]:
     """``find(link, now, taken, basis=None) -> (slot UTC ISO, slot in the brand zone)``
     for a reel approved after its slot: the next free slot at least
@@ -181,7 +264,8 @@ def late_slot_finder(
     has no UTC offset, is not a time or is after ``now``, which holds; with none, a
     booking made on the spool's own time is used again, never before its original slot.
     Raises (the reel holds) when the spool can't be read, nothing above applies, or the
-    cadence can't be read."""
+    cadence can't be read. With ``meta_live``, a spool with no row asks Meta first
+    (:func:`meta_photo_post_time`; a failed read raises)."""
     read_cadence = cadence or default_cadence
 
     def find(
@@ -189,6 +273,9 @@ def late_slot_finder(
     ) -> Tuple[str, str]:
         live = photo_live(link)
         requested, how = None, ""
+        if live is None and meta_live is not None:
+            live = meta_photo_post_time(meta_live, link)
+            how = " (photo post time read from Meta)" if live is not None else ""
         if live is None:
             live, requested, how = _late_basis(link, now, basis)
         brand = read_cadence()
@@ -215,14 +302,15 @@ def _late_basis(
                 f"photo_post_at {live.isoformat()} is in the future: the photo post is not live yet"
             )
         return live, None, " (photo post time owner-stated, photo_post_at)"
-    if (basis or {}).get("basis") == "spool" and basis and basis.get("photo_live_at"):
+    if (basis or {}).get("basis") in ("spool", "meta") and basis and basis.get("photo_live_at"):
         try:
             live = _aware(datetime.fromisoformat(str(basis["photo_live_at"])))
             original = basis.get("original_slot")
             floor = _aware(datetime.fromisoformat(str(original))) if original else None
         except ValueError:
             raise PhotoPostUnknownError(f"the reel's booking for {link} is unreadable") from None
-        return live, floor, " (photo post time as booked from the media bridge spool)"
+        source = "Meta" if basis["basis"] == "meta" else "the media bridge spool"
+        return live, floor, f" (photo post time as booked from {source})"
     raise PhotoPostUnknownError(f"no published photo post links {link}")
 
 
