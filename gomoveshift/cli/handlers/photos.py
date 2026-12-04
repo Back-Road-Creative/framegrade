@@ -936,24 +936,75 @@ def _cmd_photos_develop(args) -> int:
     return 1 if failed else 0
 
 
+def _parse_reel_focus(values, count):
+    """``--focus N=X,Y`` (1-based still, fractions of its frame) -> {index: (x, y)}."""
+    focus = {}
+    for value in values or ():
+        try:
+            still, point = value.split("=", 1)
+            x, y = (float(v) for v in point.split(","))
+            index = int(still) - 1
+        except ValueError:
+            raise ValueError(f"--focus {value!r}: expected N=X,Y, e.g. 2=0.4,0.6") from None
+        if not 0 <= index < count:
+            raise ValueError(f"--focus {value!r}: still {index + 1} is not one of 1-{count}")
+        if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+            raise ValueError(f"--focus {value!r}: X and Y are fractions from 0 to 1")
+        focus[index] = (x, y)
+    return focus
+
+
 def _cmd_photos_reel(args) -> int:
-    """Stills -> one vertical Ken Burns MP4, cut (never crossfaded) between them.
+    """Stills -> one vertical MP4, each still moved for what is in it.
 
     A local working render like ``photos develop``: given files in, one video
-    out, touching neither the develop/grade chain nor the publish path.
+    out, touching neither the develop/grade chain nor the publish path. Prints
+    the move it chose for every still, so a reviewer sees the plan.
     """
-    from ...pipeline.photos.reel import REEL_SECONDS_PER_STILL, ReelError, render_reel
+    from ...pipeline.photos.reel import (
+        REEL_FPS,
+        REEL_SECONDS_PER_STILL,
+        ReelError,
+        crossfade_frames,
+        reel_frame_count,
+        render_reel,
+    )
 
     seconds = args.seconds if args.seconds is not None else REEL_SECONDS_PER_STILL
     if not (math.isfinite(seconds) and seconds > 0):
         print(f"--seconds must be a positive number (got {seconds})", file=sys.stderr)
         return 1
     try:
-        out = render_reel(args.paths, args.out, seconds=seconds)
+        focus = _parse_reel_focus(args.focus, len(args.paths))
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    plan = []
+
+    def show(rows):
+        plan.extend(rows)
+        for n, (path, a, shot) in enumerate(rows, 1):
+            print(
+                f"  {n}. {path.name}: {shot.move} {shot.duration:.1f}s, subject "
+                f"({a.subject_x:.2f}, {a.subject_y:.2f}), sharpness {a.sharpness:.2f}"
+            )
+
+    try:
+        out = render_reel(
+            args.paths,
+            args.out,
+            seconds=seconds,
+            focus=focus,
+            allow_low_quality=args.allow_low_quality,
+            on_plan=show,
+        )
     except ReelError as e:
         print(f"Reel failed: {e}", file=sys.stderr)
         return 1
-    print(f"Rendered {len(args.paths)} still(s) x {seconds}s -> {out}")
+    shots = [shot for _p, _a, shot in plan]
+    total = reel_frame_count(shots, REEL_FPS) / REEL_FPS
+    fade = crossfade_frames(shots, REEL_FPS) / REEL_FPS
+    print(f"Rendered {len(shots)} still(s), {total:.1f}s with {fade:.1f}s dissolves -> {out}")
     return 0
 
 

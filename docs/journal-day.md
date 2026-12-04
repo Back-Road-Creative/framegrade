@@ -120,8 +120,11 @@ The reply also carries:
   an error here and no request is written.
 
 A day with photos but no video gets its reel from the photos:
-`gomoveshift photos reel <stills...> --out reel.mp4` renders a vertical pan-zoom
-MP4, which then goes in as `--reel-video reel.mp4` like any other reel.
+`gomoveshift photos reel <stills...> --out reel.mp4` renders a vertical MP4 with a
+move chosen per photo (drift, push, rise or a closing pull-back) and dissolves
+between them; it prints the plan, refuses soft photos, and takes
+`--focus N=X,Y` where photo N's subject needs a human eye. The MP4 then goes in
+as `--reel-video reel.mp4` like any other reel.
 
 ## Publishing
 
