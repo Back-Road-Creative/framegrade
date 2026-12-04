@@ -13,9 +13,8 @@ from gomoveshift.pipeline.ffmpeg_filters import build_crop_filter, escape_ffmpeg
 def test_escape_percent():
     """% must be escaped so FFmpeg doesn't parse `%{...}` specifiers."""
     result = escape_ffmpeg_text("Hwy 17 at 100%")
-    assert "\\%" in result
-    # And not an unescaped `%` remaining
-    assert "100\\%" in result
+    # `\\%`: the option parser takes one backslash, drawtext's expansion the other.
+    assert "100\\\\%" in result
 
 
 def test_escape_braces():
@@ -30,17 +29,9 @@ def test_escape_combined():
     # Realistic-ish mixed string touching every special char the escaper handles.
     src = "A\\B:C'D%E{F}"
     result = escape_ffmpeg_text(src)
-    # Backslash first so subsequent escapes aren't re-escaped.
-    assert "\\\\" in result  # the original `\` became `\\`
-    assert "\\:" in result
-    assert "'\\''" in result
-    assert "\\%" in result
-    assert "\\{" in result
-    assert "\\}" in result
-    # No triple-backslash before %, { or } (would indicate double-escape).
-    assert "\\\\%" not in result
-    assert "\\\\{" not in result
-    assert "\\\\}" not in result
+    # Three levels (expansion, option parser, quoted graph); this used to pin one level,
+    # which burned the wrong text: tests/test_drawtext_escape_render.py renders it.
+    assert result == "A\\\\\\\\B\\:C\\'\\''D\\\\%E\\\\{F\\\\}"
 
 
 def test_no_false_positives_on_normal_text():
