@@ -1891,6 +1891,16 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "is missing or zeroed. Default: gps-sidecar.json in the photos folder, if there.",
     )
     p.add_argument(
+        "--gps-originals",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Google Photos full-original downloads (may be the photos folder itself): the "
+        "only files whose EXIF GPS is used. Coordinates in any other copy (an email "
+        "attachment, a Drive or Media Bridge upload) are ignored. Default: none, so only "
+        "gps-sidecar.json map pins refine the notes-and-capture-order placement.",
+    )
+    p.add_argument(
         "--gps-bounds",
         default=None,
         metavar="S,W,N,E",
