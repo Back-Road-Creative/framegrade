@@ -576,3 +576,17 @@ def test_a_caller_with_no_incidents_dir_still_only_refuses(tmp_path):
     _stale(rig)
     res = rig.run()
     assert res["action"] == "refused" and "heal_registered" not in res
+
+
+def test_an_operator_hold_refuses_the_publish_before_any_write(tmp_path):
+    # 2026-12-03, Galley Head: two long-forms landed on YouTube with no receipt (#752); the hourly
+    # tick's publish retry would upload them again once the re-audit passed. The operator's
+    # ``no-auto-resume`` hold, which health heal already honours, now refuses the publish too.
+    rig = Rig(tmp_path)
+    _failed_publish(rig)
+    (rig.stages / "day-a" / "day-a" / "_stages" / "no-auto-resume").write_text("receipts first\n")
+    before = rig.snapshot()
+    res = rig.run()
+    assert res["action"] == "refused" and "no-auto-resume" in res["reason"], res
+    assert rig.snapshot() == before and not rig.launches
+    assert rig.store.drive("day-a").status == "failed"

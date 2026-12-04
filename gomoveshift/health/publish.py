@@ -3,7 +3,8 @@ Waypost, and the hourly reconcile that closes its claim.
 
 Order, each a stop that leaves the store as it was: the drive must be ``auditing`` in
 ``schedule.sqlite3`` (or ``failed`` -- a publish job that died before uploading -- which is
-reopened to ``auditing`` at the first write) with no upload receipt; no live drive on its own stages or project
+reopened to ``auditing`` at the first write) with no upload receipt and no operator ``no-auto-resume`` hold beside any of its
+recipes (an upload that landed with no receipt goes up again otherwise); no live drive on its own stages or project
 dir (``heal.drive_conflict``: a render of any other drive never holds a publish back); its ``resume.json`` recipe must
 rebind to the code root's venv, which must hold the version the code root pins
 (``heal.install_pending``), and its checkpoint hold no phase the current code re-runs (Phase D
@@ -142,6 +143,11 @@ def run_publish(
         return _refuse(res, f"{project} is {d.status}; only an auditing drive can be approved")
     if _uploaded(d.output_dir):
         return _refuse(res, f"{project} already has an upload receipt under {d.output_dir}")
+    # The operator's hold refuses a publish as it refuses a heal: an upload that landed with no
+    # receipt (#752, Galley Head 2026-12-03) would otherwise go up again on the next retry.
+    held = [r for r in resume.drive_recipes(stages_root, project) if resume.is_held(r)]
+    if held:
+        return _refuse(res, f"operator hold: {held[0].parent / resume.HOLD_NAME}")
     recipe_path = find_recipe(stages_root, project)
     recipe = resume.read_recipe(recipe_path) if recipe_path else None
     if recipe is None:
