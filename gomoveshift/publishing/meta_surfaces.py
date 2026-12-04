@@ -424,6 +424,8 @@ def post_stories(
             step = _verify_auto if mode == AUTO else _one
             try:
                 if platform in content.hand_closed:
+                    if now() - content.feed[platform].live_at > STORY_POST_WINDOW:
+                        continue  # closed long ago: past the story window, never read or noted
                     resolved = _resolve_hand_closed(conn, content, platform, clients[platform])
                     if resolved is None:
                         result.held.append(

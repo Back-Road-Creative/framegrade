@@ -162,3 +162,25 @@ def test_two_facebook_cards_are_pushed_not_topped_up(tmp_path, n):
     _pass(conn, _reel(live), client, live + timedelta(minutes=30))
     assert client.sent == []
     assert ms.recorded(conn, "day-reel-abc", "facebook_story")["state"] == ms.AUTO_WRONG
+
+
+class CountingClient(FakeClient):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.feed_reads = 0
+
+    def read_feed(self, kind):
+        self.feed_reads += 1
+        return super().read_feed(kind)
+
+
+def test_an_old_hand_closed_reel_is_skipped_on_every_drain(tmp_path, monkeypatch):
+    old = datetime.now(timezone.utc) - ms.STORY_POST_WINDOW - timedelta(hours=1)
+    conn = _closed_queue(tmp_path, old)
+    fb, ig = CountingClient([], []), CountingClient([], [])
+    for _ in range(2):
+        result = _run(conn, tmp_path, monkeypatch, {"facebook": fb, "instagram": ig})
+        assert result is None or not result.held
+    assert fb.feed_reads == 0 and ig.feed_reads == 0
+    assert fb.sent == [] and ig.sent == []
+    assert conn.execute("SELECT COUNT(*) FROM meta_surface_posts").fetchone()[0] == 0
