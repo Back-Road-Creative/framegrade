@@ -1699,7 +1699,9 @@ def names_county_or_broader(
     if unbroad:
         return False, f"the geocoder has it as {', '.join(unbroad) or 'a place'}"
     if not kinds:
-        return False, "the geocoder knows no county or broader area of that name"
+        # The forward geocoder answers [] for an unreachable server too (it logs that),
+        # so this never claims the place is unknown.
+        return False, "the geocoder gave no county or broader area of that name, or was unreachable"
     return True, ""
 
 
