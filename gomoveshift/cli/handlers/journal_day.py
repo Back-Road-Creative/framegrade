@@ -146,6 +146,9 @@ def cmd_journal_day(args, config=None) -> int:
         "region": args.region or "",
         "area": args.area or "",
     }
+    site_root = getattr(getattr(config, "photos", None), "site_root", "") or ""
+    hints["base_region"], base_how = site.journey_base_region(site_root, args.trip)
+    print(f"journey base county: {hints['base_region'] or 'none'} ({base_how})")
     try:
         _build_options(args)
     except ValueError as exc:
@@ -165,9 +168,13 @@ def _build_options(args) -> dict:
     from ...journal_day import gps
 
     bounds = getattr(args, "gps_bounds", None)
+    originals = getattr(args, "gps_originals", None)
+    if originals is not None and not Path(originals).is_dir():
+        raise ValueError(f"--gps-originals {originals}: not a folder")
     return {
         "gps_sidecar": getattr(args, "gps_sidecar", None),
         "gps_bounds": gps.parse_bounds(bounds) if bounds else None,
+        "gps_originals": originals,
     }
 
 

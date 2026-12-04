@@ -478,6 +478,7 @@ def without_ai(notes, candidates, hints=None) -> Draft:
     """Zero tokens: the notes as written. Photos go where the notes' ``[photo N]``
     lines put them; with no such lines, the best photos are spread in time order."""
     from .checks import add_units
+    from .photos import in_capture_order
 
     hints = hints or {}
     lines = add_units(notes.strip()).replace("\r\n", "\n").split("\n")
@@ -485,7 +486,7 @@ def without_ai(notes, candidates, hints=None) -> Draft:
     if lines and lines[0].startswith("#"):
         heading = lines.pop(0).lstrip("#").strip()
     paras = [p.strip() for p in "\n".join(lines).split("\n\n") if p.strip()]
-    in_time = sorted(candidates, key=lambda p: (p.taken is None, p.taken, p.id))
+    in_time = in_capture_order(candidates)
     out, marked = _placed_by_markers(paras, in_time)
     pick_note = "the notes' [photo N] line (photo N is the Nth candidate in time order)"
     if not marked:

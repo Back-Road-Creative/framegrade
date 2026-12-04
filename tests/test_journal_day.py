@@ -1134,7 +1134,10 @@ We stayed in and looked back over the week."""
 
 def test_recap_day_with_no_place_takes_the_county_from_gps(day, counties_gaz, tmp_path):
     out = tmp_path / "recap"
-    result = build.run(day.folder, RECAP_NOTES, 15, out, "ireland-2026-11", gazetteer=counties_gaz)
+    result = build.run(
+        day.folder, RECAP_NOTES, 15, out, "ireland-2026-11", gazetteer=counties_gaz,
+        gps_originals=day.folder,
+    )  # fmt: skip
     assert result.errors == [], result.errors
     assert result.draft.place_line == "County Cork" and result.draft.region == "Cork"
     assert result.draft.country == "Ireland"  # from the gazetteer's country code
@@ -1175,6 +1178,7 @@ def test_place_given_in_the_notes_is_left_alone(day, counties_gaz, tmp_path):
             "county": "Cork",
             "area": "Sheep's Head",
         },
+        gps_originals=day.folder,
     )
     assert result.draft.place_line == "Kilcrohane, Sheep's Head" and result.draft.more_regions == []
     # No region fill from GPS; the pre-Approve GPS alerts (no GPS, not the original) aside.
@@ -1290,6 +1294,7 @@ def _us_run(us_day, out, notes=US_NOTES, **over):
         backend="claude-cli",
         gazetteer=us_day.gaz,
         runner=_cli(_us_model(**over)),
+        gps_originals=us_day.folder,  # the fixture's photos stand for the originals
     )
 
 

@@ -113,7 +113,7 @@ def _placed_points(draft: ai.Draft, candidates) -> list:
 
 
 def _fill_place(
-    draft: ai.Draft, candidates, gazetteer: Path | None, hints: dict
+    draft: ai.Draft, candidates, gazetteer: Path | None, hints: dict, county_only: bool = False
 ) -> tuple[list[str], list[str]]:
     """Settle the country and region, and fill a missing place line.
 
@@ -124,6 +124,11 @@ def _fill_place(
     any others go in the hashtags too. A day with no place line (a recap day)
     gets the region line, or just the country. Returns (notes, errors); every
     note is a warning, so the review page shows where each fill came from.
+
+    The journey's base county (``hints["base_region"]``, ``site.journey_base_region``)
+    fills a region nothing else gave. With ``county_only`` (the notes name no place and
+    no photo has GPS) nothing is guessed: the region is ``--region`` or that base
+    county, and the place line is its region line unless ``--place`` gave one.
     """
     notes: list[str] = []
     errors: list[str] = []
@@ -140,8 +145,19 @@ def _fill_place(
 
     admin = places.admin_names(gazetteer, country) if gazetteer and country else set()
     hinted = (hints.get("region") or hints.get("county") or "").strip()
+    base = rg.bare(country, (hints.get("base_region") or "").strip())
+    if base and rg.valid_region(country, base, admin):
+        notes.append(f"the journey's base county left out: {rg.valid_region(country, base, admin)}")
+        base = ""
     if hinted:
         draft.region = hinted
+    elif county_only:
+        if draft.region and rg.bare(country, draft.region) != base:
+            notes.append(
+                f"the model's region {draft.region!r} left out: the notes name no place and no "
+                "photo has GPS, so the journey's base county stands"
+            )
+        draft.region = base
     draft.region = rg.bare(country, draft.region)
     problem = rg.valid_region(country, draft.region, admin)
     if problem and hinted:
@@ -157,11 +173,18 @@ def _fill_place(
         draft.region, draft.more_regions = found[0], found[1:3]
         labels = ", ".join(rg.label(country, r) for r in found[:3])
         notes.append(f"region from the photos' GPS: {labels}")
+    if not draft.region and base:
+        draft.region = base
+        notes.append(f"region from the journey's base county: {rg.label(country, base)}")
 
+    if county_only and not (hints.get("place") or "").strip():
+        draft.place_line = ""
     if not draft.place_line:
         draft.place_line = rg.place_line(country, [draft.region, *draft.more_regions])
         if found:
             source = "the photos' GPS"
+        elif draft.region and draft.region == base:
+            source = "the journey's base county"
         elif draft.region:
             source = "the region"
         else:
@@ -381,7 +404,7 @@ def pick_record(measured, skipped, candidates, numbering, draft, limit) -> dict:
     if draft:
         how = draft.pick_note or f"the {draft.backend} draft's photo placement"
     rows = []
-    for p in sorted(measured, key=lambda p: (p.taken or datetime.max, p.id)):
+    for p in ph.in_capture_order(measured):
         row = {"file": p.id, "sha256": p.sha256, "number": numbering.get(p.id)}
         if p.used_in:
             row.update(picked=False, rule="used-elsewhere", reason=f"already used in {p.used_in}")
@@ -442,6 +465,7 @@ def run(
     facts_file: str = "",
     gps_sidecar: Path | None = None,
     gps_bounds: tuple | None = None,
+    gps_originals: Path | None = None,
 ) -> Result:
     out.mkdir(parents=True, exist_ok=True)
     result = Result(out=out)
@@ -457,8 +481,11 @@ def run(
         (out / "run.json").write_text(json.dumps({"errors": result.errors}, indent=2))
         return result
 
-    # GPS before anything places a photo: EXIF when present and non-zero, else the
-    # sidecar's map pin. A copy with neither GPS nor a camera make/model is a re-encoded
+    # Capture order first (EXIF time and offset, else file time, else input order):
+    # the floor every placement stands on.
+    result.warnings += ph.capture_order(measured)
+    # GPS before anything places a photo: EXIF from a Google Photos full original when
+    # present and non-zero, else the sidecar's map pin. A copy with neither GPS nor a camera make/model is a re-encoded
     # or stripped download, not the original: said before the Approve.
     stripped = sorted(p.id for p in measured if ph.not_original(p))
     if stripped:
@@ -473,12 +500,15 @@ def run(
     except ValueError as exc:
         result.errors.append(f"GPS sidecar: {exc}")
         entries, sidecar_warnings = [], []
-    gps_records, gps_warnings = gp.resolve(measured, entries, gps_bounds)
+    originals = gp.read_originals(gps_originals)
+    gps_records, gps_warnings = gp.resolve(measured, entries, gps_bounds, originals)
     for pid in stripped:
         gps_records[pid]["original"] = False
     result.warnings += sidecar_warnings + gps_warnings
     (out / gp.RECORD_NAME).write_text(
-        json.dumps(gp.record_doc(gps_records, sidecar), indent=2, ensure_ascii=False),
+        json.dumps(
+            gp.record_doc(gps_records, sidecar, gps_originals), indent=2, ensure_ascii=False
+        ),
         encoding="utf-8",
     )
 
@@ -491,7 +521,13 @@ def run(
     note_places = places.places_in_notes(gazetteer, notes) if gazetteer else []
     places.base_assign(measured, note_places)  # always works: notes + time order
     places.assign(measured, note_places)  # refined where a photo has real GPS
+    for p in measured:
+        if not p.place and not p.place_source:
+            p.place_source = places.BY_COUNTY
     candidates = ph.choose_candidates(measured, limit)
+    # The floor: no place in the notes and no GPS. Every photo takes the county of the
+    # journey's base (or --region), in capture order, and the preview says so plainly.
+    county_only = not note_places and not any(p.gps for p in measured)
 
     try:
         if backend == "api":
@@ -512,7 +548,7 @@ def run(
     inserted: list[str] = []
     if draft:
         place_names = " ".join(p.name for p in note_places)
-        fill_notes, fill_errors = _fill_place(draft, candidates, gazetteer, hints)
+        fill_notes, fill_errors = _fill_place(draft, candidates, gazetteer, hints, county_only)
         named = "\n".join([notes, facts, place_names])
         place_notes = fill_notes + _verify_place(draft, candidates, gazetteer, named, hints)
         result.place_notes = place_notes
@@ -551,6 +587,15 @@ def run(
             result.place_notes.append(note)
             result.warnings.append(note)
 
+    places_flag = ""
+    if draft and county_only:
+        why = "no GPS, no places in notes" if gazetteer else "no GPS, no gazetteer for the notes"
+        places_flag = (
+            f"Places: county only ({why})"
+            if draft.region
+            else f"Places: country only ({why}, no base county for the journey)"
+        )
+        result.warnings.insert(0, places_flag)
     caps = captions(draft, trip, day, numbering) if draft else {}
     if draft and not result.errors:
         for key in ("facebook", "instagram"):
@@ -642,6 +687,7 @@ def run(
         encoding="utf-8",
     )
     cost = draft.usage if draft else {}
+    day_label = (rg.label(draft.country, draft.region) or draft.country) if draft else ""
     _review(out / "review.html", measured, numbering, result, {"backend": backend, **cost}, notes)
     record = {
         "day": day,
@@ -652,6 +698,7 @@ def run(
         "errors": result.errors,
         "warnings": result.warnings,
         "place_notes": result.place_notes,
+        "places_flag": places_flag,
         "inserted_words": inserted,
         "draft": asdict(draft) if draft else None,
         "captions": caps,
@@ -664,6 +711,8 @@ def run(
                 "colour": p.colour,
                 "faces": p.faces,
                 "taken": p.taken.isoformat() if p.taken else None,
+                "time_source": p.time_source,
+                "order": p.order,
                 "gps": p.gps,
                 "gps_source": p.gps_source,
                 "camera": p.camera,
@@ -671,6 +720,7 @@ def run(
                 "pick_rule": p.pick_rule,
                 "place": p.place,
                 "place_source": p.place_source,
+                "place_label": p.place or day_label,
                 "duplicate_of": p.duplicate_of,
                 "used_in": p.used_in,
                 "candidate": p in candidates,
@@ -684,4 +734,3 @@ def run(
         json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     return result
-

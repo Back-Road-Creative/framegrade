@@ -231,6 +231,33 @@ def _trips(text: str) -> list[tuple[str, date, int | None, timezone | ZoneInfo]]
     return out
 
 
+BASE_REGION_KEY = "base_region"
+
+
+def journey_base_region(site_root: Path | None, slug: str) -> tuple[str, str]:
+    """``(region, note)``: the county (or broader region) of the journey's base, from
+    ``trip.base_region`` in the journey's own file
+    (``<photos.site_root>/content/journeys/<slug>.md``), set per journey. A day whose
+    notes name no place and whose photos have no GPS is labelled with it. ``("", why)``
+    when it is not set or cannot be read; never a guess."""
+    if not site_root:
+        return "", "photos.site_root is not configured, so the journey's base county is unknown"
+    path = Path(site_root).expanduser() / "content" / "journeys" / f"{slug}.md"
+    if not SLUG.match(slug or "") or not path.is_file():
+        return "", f"no journey file {path}, so the journey's base county is unknown"
+    from ..pipeline.journal_publisher import load_journey
+
+    try:
+        doc, _ = load_journey(path)
+    except Exception as exc:  # a broken file must not stop the day: said instead
+        return "", f"{path.name} unreadable ({type(exc).__name__}: {exc})"
+    trip = doc.get("trip") if isinstance(doc, dict) else None
+    value = trip.get(BASE_REGION_KEY) if isinstance(trip, dict) else None
+    if not isinstance(value, str) or not value.strip():
+        return "", f"{path.name} sets no trip.{BASE_REGION_KEY} (the journey's base county)"
+    return " ".join(value.split()), f"trip.{BASE_REGION_KEY} in {path.name}"
+
+
 def resolve_trip_day(trips_text: str, slug: str | None, dates, day: int | None) -> tuple[str, int]:
     """The journey slug and day number for photos taken at ``dates``.
 
