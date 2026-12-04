@@ -5,6 +5,52 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.212] - 2026-12-04
+
+### Added
+
+- `journal-day --apply` saves the day as a draft by default, so the day's one Approve on the phone makes it public and then posts the photos; the output says the photo post and any reel wait for that Approve. Whether the site has drafts is its own answer (a `draft` field on the save), never a host name: a site without drafts saves the day public and the output says so in one `WARNING:` line (exit 0). `--public` saves it public at once.
+
+- `health check` rule 21 (`brand_time_zone_missing`) and rule 22 (`reel_flag_cannot_render`): a brand with no readable time zone, or a host that cannot draw a day reel's flag (it names what is missing), is an incident pushed the first tick it is seen, instead of posts silently stopping. Rule 22 runs its probe in the interpreter that draws reels (the code root's `.venv`) and records which one it checked.
+- `publishing/meta_surfaces.py`: each photo post and reel lands exactly once on each Meta surface. Per content type, `brand.yaml` `surfaces:` says which the pipeline posts (`pipeline`) and which Meta makes itself (`auto`). Default: a photo post's four by the pipeline; a reel's Facebook story is Facebook's own card, never posted, checked through `/{page}/stories`: one is `auto_verified`; none or several after 15 minutes is a `META STORY CHECK` push; no read in 12 hours is `auto, unverified`. A pipeline story goes out only after its feed post is live, after the recorded mark and the surface itself are checked at reserve and at claim; a lost answer is never resent. A "Crossposted" feed copy or an auto-shared story is one `META AUTO-SHARE` push; nothing is deleted. Wired to the drain in a follow-up.
+- `dispatch-queue --apply` now runs each published day reel through `meta_surfaces` after the first comments: the Instagram story is posted once (`publishing/meta_story_clients.py`, the Graph story clients), and Facebook's own reel story card is checked to appear exactly once. The operator hold stops it; a failure is said in the drain output and never fails the drain. A `META AUTO-SHARE` or `META STORY CHECK` line is also a phone push.
+
+### Changed
+
+- A day reel posts only after the owner approves that render on the day page: Approve sends it to Facebook, Instagram and YouTube together; Discard cancels all three. Until then every due row is held, said in the journal and pushed to the phone once per reason.
+- A day reel is never posted to fewer than all three platforms: a reel missing a platform's row, or with one cancelled or failed before any went out, is held.
+- A day reel already live on a platform (posted by hand or another route) is found before the upload, each platform on its own, and closed with that post's link instead of posted again; a read that fails holds it, and a refused token on that read also pauses the platform. `day-reels already-posted` records one by hand.
+- A day reel's journal day is checked public again at the moment it goes out.
+- A Meta rate limit (codes 4, 17, 32, 613, and Instagram's publishing limit) is a throttle: no attempt charged, 15 minutes' wait, and Facebook and Instagram both stop for the rest of the pass.
+- A day reel approved after its slot is not posted at once: at approval, or when the drain reaches it, it moves to the next free brand slot at least 3 h after its day's photo post, in the brand calendar's zone. The new slot shows on the day page and is journaled and pushed once; if no slot can be found it is held.
+- Two day reels never share a slot: queuing and moving both skip a slot another day reel holds.
+- The place burned on a day reel is checked against the clip's GPS with the Shorts' rule; a place not at the clip, a bare country or no place at all shows the clip's county.
+- Every day reel opens with its Day N card: `title_card: false` and a journal link without `#day-N` are refused, and custom card words must name the day.
+- A day reel with no country gets no flag, never the Irish one.
+- A day reel's Instagram caption carries "Full story at the link in our bio."; over 2200 characters the body is cut, never that line or the hashtags. Facebook and YouTube get the same words without that line.
+- A day reel request no longer needs `platforms` (ignored if present): every reel goes to Facebook, Instagram and YouTube.
+- A day reel is booked about 3 hours after its day's photo post went live, at the first brand shorts hour after that (`seo.cadence`, its own time zone), never "now"; it waits, held with a reason and a health incident after a day, while that post is not live or its time can't be read (`GMS_PHOTO_POST_QUEUE_DB`). A Drive request's `at` is only the earliest time.
+- A day reel no longer waits behind a backlog render's GPU lock: its privacy render runs on the CPU in a child process, and the render keeps the card.
+- The trusted cleanliness workflow no longer runs when a PR is marked ready or its title or body is edited; only a new or changed head (or a reopen) runs it.
+
+### Fixed
+
+- Every schedule, report and page uses the brand's configured time zone (`seo: cadence: timezone:` in `brand.yaml`): the slot store mirror, the Facebook plays series, the evidence export, the console's queue days, Schedule and Status pages, the phone push and the publish plan no longer carry a fixed New York zone. A guard test fails on any fixed zone in package or tool code. `schedule_constants.EST`/`BRAND_TZ` read that zone at each use, so a running process follows a `brand.yaml` edit without a restart.
+- A day reel waits while its journal day is not public on the site (a draft day waiting for its Approve, or one the site can't be read for), so its `#day-N` link never goes out before the page.
+- The operator hold also stops the `publishAt` writes on private scheduled long-forms (Phase D's read-back, health rule 18 and a replace's advance): a held one is left as it is and reported held.
+- `health publish`, and the hourly tick's publish retry, now refuse a drive under an operator `no-auto-resume` hold, as `health heal` already does. Galley Head's two long-forms landed on YouTube with no receipt (#752), and the retry would have uploaded them again as soon as its re-audit passed. The hold now keeps it where it is until the receipts are recorded.
+- A day reel's flag comes from its country (any country with a two-letter code), drawn from the colour emoji font; no country still means no flag, and a flag that can't be drawn holds the reel with the reason instead of burning a wrong one.
+- A brand with no `seo: cadence: timezone:` is refused when shorts slots are seeded or read, instead of silently using New York.
+- An Instagram caption over 2200 characters keeps its trailing hashtags and the bio line; only the body is cut.
+- Facebook photo and Instagram errors carry Meta's HTTP status and error code (and subcode) in the raised error and the delivery's recorded error.
+- The operator hold also stops changes to posts already live: first comments and their stale-comment corrections, Facebook caption edits, YouTube title syncs (`tools/retitle_apply.py`) and library hygiene. A guard test fails when a new live-edit call skips it.
+- A website commit kept local by the hold is pushed by the next `publish-journal --auto-push` run once the hold clears, even a run with nothing new to write.
+- A hold met inside the YouTube adapter is counted as a hold: the row stays queued, with no attempt or failure charged.
+- An operator hold now stops every publish path, not only `health heal` and `health backlog`: the social queue drain (every platform), every YouTube insert, Phase D's long-form upload, the website push and day reels all ask one check (`gomoveshift/operator_hold.py`). `no-auto-resume` beside a drive's recipe holds that drive; `publish-hold` in the GMS config home holds everything. A guard test fails when a new publish path skips it.
+- `health check` raises a hung job at once: a job jobwatch marks `stalled` is a `job_stalled` incident, pushed the tick it is seen (it was shown only on the digest and board).
+- `health check` raises an operator hold left on for over 12 hours (`operator_hold_stale`); a held drive was a note only.
+- Rule 14 (`install_deferred`) also reads the `.venv` the services actually run (launches still use the published `.venvs/current`), and alarms 30 minutes after the pin landed instead of 6 hours after a check first saw it.
+
 ## [0.3.211] - 2026-12-03
 
 ### Fixed
@@ -2354,7 +2400,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.211...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.212...HEAD
+[0.3.212]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.211...v0.3.212
 [0.3.211]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.210...v0.3.211
 [0.3.210]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.209...v0.3.210
 [0.3.209]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.208...v0.3.209
