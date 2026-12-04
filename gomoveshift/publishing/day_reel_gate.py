@@ -27,9 +27,8 @@ it to the owner's phone once per reason (:func:`holds_to_push`).
 from __future__ import annotations
 
 import re
-import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 PROJECT_PREFIX = "day-reel-"
 #: Every day reel goes to all three, or nowhere (owner, R10/R16).
@@ -70,36 +69,14 @@ CREATE TABLE IF NOT EXISTS day_reel_holds (
     since TEXT NOT NULL,
     pushed_reason TEXT
 );
-CREATE TABLE IF NOT EXISTS day_reel_renders (
-    project_name TEXT NOT NULL,
-    media_sha256 TEXT NOT NULL,
-    inputs_sha256 TEXT NOT NULL,
-    rendered_at TEXT NOT NULL,
-    PRIMARY KEY (project_name, media_sha256)
-);
-CREATE TABLE IF NOT EXISTS day_reel_approval_carries (
-    project_name TEXT NOT NULL,
-    from_sha256 TEXT NOT NULL,
-    to_sha256 TEXT NOT NULL,
-    inputs_sha256 TEXT NOT NULL,
-    evidence TEXT NOT NULL,
-    carried_at TEXT NOT NULL,
-    PRIMARY KEY (project_name, to_sha256)
-);
-"""
-_SLOT_BASIS = """
-CREATE TABLE IF NOT EXISTS {name} (
+CREATE TABLE IF NOT EXISTS day_reel_slot_basis (
     project_name TEXT PRIMARY KEY,
-    basis TEXT NOT NULL CHECK (basis IN ('spool', 'owner_stated', 'meta', 'awaiting_photo_post')),
+    basis TEXT NOT NULL CHECK (basis IN ('spool', 'owner_stated')),
     photo_live_at TEXT NOT NULL,
     photo_post_at TEXT,
-    recorded_at TEXT NOT NULL,
-    floor_at TEXT
-)
+    recorded_at TEXT NOT NULL
+);
 """
-#: The slot basis of a reel queued before its day's photo post is live: rendered and
-#: queued now, its slot booked once the photo post's time is known (:func:`book_awaiting`).
-AWAITING_PHOTO_POST = "awaiting_photo_post"
 
 
 class LiveCheckError(RuntimeError):
@@ -109,41 +86,6 @@ class LiveCheckError(RuntimeError):
 def ensure_schema(conn) -> None:
     with conn:
         conn.executescript(SCHEMA)
-    _slot_basis_table(conn)
-
-
-def _slot_basis_table(conn) -> None:
-    """``day_reel_slot_basis``. A queue made before the ``meta`` and
-    ``awaiting_photo_post`` bases keeps its rows; only the table's check is widened
-    (SQLite cannot alter a CHECK in place), in one transaction."""
-    row = conn.execute(
-        "SELECT sql FROM sqlite_master WHERE type='table' AND name='day_reel_slot_basis'"
-    ).fetchone()
-    if row is not None and AWAITING_PHOTO_POST in str(row[0]):
-        return
-    conn.commit()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        row = conn.execute(  # again, under the write lock: another process may have won
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name='day_reel_slot_basis'"
-        ).fetchone()
-        if row is not None and AWAITING_PHOTO_POST in str(row[0]):
-            pass
-        elif row is None:
-            conn.execute(_SLOT_BASIS.format(name="day_reel_slot_basis"))
-        else:
-            conn.execute(_SLOT_BASIS.format(name="day_reel_slot_basis_wide"))
-            conn.execute(
-                "INSERT INTO day_reel_slot_basis_wide (project_name, basis, photo_live_at, "
-                "photo_post_at, recorded_at) SELECT project_name, basis, photo_live_at, "
-                "photo_post_at, recorded_at FROM day_reel_slot_basis"
-            )
-            conn.execute("DROP TABLE day_reel_slot_basis")
-            conn.execute("ALTER TABLE day_reel_slot_basis_wide RENAME TO day_reel_slot_basis")
-    except BaseException:
-        conn.rollback()
-        raise
-    conn.commit()
 
 
 def is_day_reel(row: Mapping[str, Any]) -> bool:
@@ -178,12 +120,7 @@ def render_sha256(row: Mapping[str, Any]) -> str:
 
 def journal_link(row: Mapping[str, Any]) -> Optional[str]:
     """The journal day the reel links: the link in its YouTube description."""
-    return record_journal_link(_record(row))
-
-
-def record_journal_link(record) -> Optional[str]:
-    """:func:`journal_link` of a typed publish record."""
-    payload = record.payloads.youtube
+    payload = _record(row).payloads.youtube
     found = _JOURNAL_URL.search(payload.description if payload else "")
     return found[0] if found else None
 
@@ -251,15 +188,10 @@ def approve(
     for row in rows:
         if render_sha256(row) != media_sha256:
             raise ValueError(f"{project}: the approved render is not the one queued")
-    evidence = evidence.strip()
-    decided = now
-    if approval_source(evidence) == "chat":
-        # A chat approval is decided when the owner said so (``record_chat_approval``).
-        decided = chat_said_at(evidence)
     with conn:
         conn.execute(
             "INSERT OR REPLACE INTO day_reel_approvals VALUES (?,?,?,?,?)",
-            (project, APPROVED, media_sha256, evidence, decided),
+            (project, APPROVED, media_sha256, evidence.strip(), now),
         )
     return reslot_late(conn, project, now=now, slot_for=slot_for) if slot_for else None
 
@@ -271,28 +203,17 @@ SlotFinder = Callable[..., Tuple[str, str]]
 
 
 def record_slot_basis(
-    conn,
-    project: str,
-    *,
-    basis: str,
-    photo_live_at: str,
-    photo_post_at: Optional[str],
-    now: str,
-    floor_at: Optional[str] = None,
+    conn, project: str, *, basis: str, photo_live_at: str, photo_post_at: Optional[str], now: str
 ) -> None:
     """Record what the reel's slot was booked on: the spool's photo post time
-    (``basis='spool'``), the time read from Meta (``'meta'``) or the owner's stated one
-    (``'owner_stated'``), with the request's own ``photo_post_at`` as given (None without
-    one); or that its slot waits for the photo post (:data:`AWAITING_PHOTO_POST`, with an
-    empty ``photo_live_at``). A reel approved after its slot is moved by it when the
-    spool no longer shows the photo post (:func:`reslot_late`). ``floor_at`` is the
-    request's own ``at`` (its slot is never before it)."""
+    (``basis='spool'``) or the owner's stated one (``'owner_stated'``), with the request's
+    own ``photo_post_at`` as given (None without one). A reel approved after its slot is
+    moved by it when the spool no longer shows the photo post (:func:`reslot_late`)."""
     ensure_schema(conn)
     with conn:
         conn.execute(
-            "INSERT OR REPLACE INTO day_reel_slot_basis (project_name, basis, photo_live_at, "
-            "photo_post_at, recorded_at, floor_at) VALUES (?,?,?,?,?,?)",
-            (project, basis, photo_live_at, photo_post_at, now, floor_at),
+            "INSERT OR REPLACE INTO day_reel_slot_basis VALUES (?,?,?,?,?)",
+            (project, basis, photo_live_at, photo_post_at, now),
         )
 
 
@@ -301,151 +222,24 @@ def slot_basis(conn, project: str) -> Optional[Dict[str, Any]]:
     before bookings were recorded)."""
     ensure_schema(conn)
     row = conn.execute(
-        "SELECT basis, photo_live_at, photo_post_at, floor_at FROM day_reel_slot_basis "
-        "WHERE project_name=?",
+        "SELECT basis, photo_live_at, photo_post_at FROM day_reel_slot_basis WHERE project_name=?",
         (project,),
     ).fetchone()
     if row is None:
         return None
-    return {"basis": row[0], "photo_live_at": row[1], "photo_post_at": row[2], "floor_at": row[3]}
-
-
-def awaiting_photo_post(conn, project: str) -> bool:
-    """True while the reel is queued but its slot waits for the day's photo post."""
-    try:
-        row = conn.execute(
-            "SELECT basis FROM day_reel_slot_basis WHERE project_name=?", (project,)
-        ).fetchone()
-    except sqlite3.OperationalError:  # no basis table yet: nothing waits on it
-        return False
-    return bool(row) and row[0] == AWAITING_PHOTO_POST
-
-
-def awaiting_since(conn, project: str) -> Optional[str]:
-    """When the reel was queued to wait for its photo post, or None."""
-    row = conn.execute(
-        "SELECT basis, recorded_at FROM day_reel_slot_basis WHERE project_name=?", (project,)
-    ).fetchone()
-    return row[1] if row and row[0] == AWAITING_PHOTO_POST else None
-
-
-#: ``find(link, now, taken, basis) -> None`` while the photo post is not live, else
-#: ``(slot UTC ISO, slot in the brand zone, basis, photo live UTC ISO, note)``
-#: (``day_reel_schedule.booking_slot_finder``); raises when its time can't be read.
-BookingFinder = Callable[..., Optional[Tuple[str, str, str, str, str]]]
-
-
-def book_awaiting(
-    conn, project: str, *, now: str, find: BookingFinder
-) -> Optional[Tuple[str, str, str]]:
-    """Book the slot of a reel queued ahead of its day's photo post: once ``find`` has
-    the photo post's live time, every queued row moves to its slot (about three hours
-    after it, at a free brand slot, never before ``now``) and the basis is recorded.
-    Returns ``(slot UTC ISO, slot in the brand zone, note)`` when booked, None while the
-    photo post is not live (or the reel is not waiting). Raises when the time can't be
-    read (spool or Meta): the reel keeps waiting, nothing is guessed."""
-    from .day_reel_schedule import taken_slots
-
-    if not awaiting_photo_post(conn, project):
-        return None
-    rows = [r for r in _rows(conn, project) if r["status"] == "queued"]
-    if not rows:
-        return None
-    link = journal_link(rows[0])
-    if not link:
-        raise LookupError(f"day reel {project} has no journal link to find its photo post")
-    basis = slot_basis(conn, project)
-    found = find(link, _when(now), taken_slots(conn, besides=project), basis)
-    if found is None:
-        return None
-    slot, label, how, live_at, note = found
-    with conn:
-        conn.execute(
-            "UPDATE deliveries SET scheduled_at=? WHERE project_name=? AND shadow=0 "
-            "AND status='queued'",
-            (slot, project),
-        )
-        conn.execute(
-            "UPDATE day_reel_slot_basis SET basis=?, photo_live_at=?, recorded_at=? "
-            "WHERE project_name=?",
-            (how, live_at, now, project),
-        )
-    return slot, label, note
-
-
-def record_render(conn, project: str, *, media_sha256: str, inputs_sha256: str, now: str) -> None:
-    """Note which plan inputs (``day_reels.render_inputs_sha256``) made this render."""
-    ensure_schema(conn)
-    with conn:
-        conn.execute(
-            "INSERT OR REPLACE INTO day_reel_renders VALUES (?,?,?,?)",
-            (project, media_sha256, inputs_sha256, now),
-        )
-
-
-def rerendered(
-    conn, project: str, *, media_sha256: str, inputs_sha256: str, now: str
-) -> Optional[Tuple[str, str]]:
-    """At render time: was this reel approved as another render? Returns None when not
-    (no approval, or this very render), else ``(outcome, approved sha)``:
-
-    * ``"carried"`` -- the approved render was made from the same plan inputs (the
-      same source video, words, title card, place, flag and links: a re-encode). The
-      approval moves to this render with its evidence verbatim and its time unchanged,
-      and the carry is recorded with both shas (``day_reel_approval_carries``);
-    * ``"approval"`` -- the inputs changed (or the approved render's are not on
-      record): a real content change, so it needs a new approval; nothing is moved."""
-    ensure_schema(conn)
-    decision = _decision(conn, project)
-    if not decision or decision["state"] != APPROVED or decision["media_sha256"] == media_sha256:
-        return None
-    old = decision["media_sha256"]
-    made = conn.execute(
-        "SELECT inputs_sha256 FROM day_reel_renders WHERE project_name=? AND media_sha256=?",
-        (project, old),
-    ).fetchone()
-    if not made or made[0] != inputs_sha256:
-        return "approval", old
-    with conn:
-        conn.execute(
-            "INSERT OR REPLACE INTO day_reel_approval_carries VALUES (?,?,?,?,?,?)",
-            (project, old, media_sha256, inputs_sha256, decision["evidence"], now),
-        )
-        conn.execute(
-            "UPDATE day_reel_approvals SET media_sha256=? WHERE project_name=? AND media_sha256=?",
-            (media_sha256, project, old),
-        )
-    return "carried", old
-
-
-def _late_cause(conn, project: str, rows) -> str:
-    """Why an approved reel is being released after its slot: the hold the drain last
-    noted, else the last failure, else that no pass sent it in time."""
-    held = conn.execute(
-        "SELECT reason FROM day_reel_holds WHERE project_name=?", (project,)
-    ).fetchone()
-    if held:
-        return f"held until now: {held[0]}"
-    for row in rows:
-        if row["error_class"]:
-            return f"{row['platform']} failed ({row['error_class']}: {row['error_detail'] or ''})"
-    return "no drain pass sent it in time"
+    return {"basis": row[0], "photo_live_at": row[1], "photo_post_at": row[2]}
 
 
 def reslot_late(conn, project: str, *, now: str, slot_for: SlotFinder) -> Optional[Tuple[str, str]]:
-    """A reel released late never posts at once: approved after its slot, or released
-    after its slot plus ``queue_time.SLOT_MISSED_GRACE`` for any other cause (a day
-    made public late, a 403, a drain that did not run: ``queue_time.is_late``), every
-    row moves to the next free brand slot at least the photo gap after the day's photo
-    post and not before ``now`` (``slot_for``, which skips slots other day reels hold),
-    with an alert saying why (``queue_time.RESLOTTED_LATE``). Returns ``(slot UTC ISO,
-    slot in the brand zone)`` when it moved, None when it was not late or a row already
-    started. Raises when the new slot can't be found: the reel holds, nothing is
-    guessed. A reel whose booking was recorded (:func:`slot_basis`) hands it to
-    ``slot_for``, so a photo post published from a browser (no spool row) still moves
-    it, on the owner's stated time or the booking's own photo post time
-    (``late_slot_finder``)."""
-    from . import queue_time
+    """A reel approved after its slot never posts at once: every row moves to the
+    next free brand slot at least the photo gap after the day's photo post and not
+    before ``now`` (``slot_for``, which skips slots other day reels hold). Returns
+    ``(slot UTC ISO, slot in the brand zone)`` when it moved, None when it was not
+    late (approved before its slot, or already moved) or a row already started.
+    Raises when the new slot can't be found: the reel holds, nothing is guessed.
+    A reel whose booking was recorded (:func:`slot_basis`) hands it to ``slot_for``, so
+    a photo post published from a browser (no spool row) still moves it, on the owner's
+    stated time or the booking's own photo post time (``late_slot_finder``)."""
     from .day_reel_schedule import taken_slots
 
     decision = _decision(conn, project)
@@ -457,15 +251,7 @@ def reslot_late(conn, project: str, *, now: str, slot_for: SlotFinder) -> Option
     ):
         return None
     slot = min(_when(r["scheduled_at"]) for r in rows)
-    if _when(decision["decided_at"]) > slot:
-        why = "was approved after its slot"
-    elif queue_time.is_late(conn, slot.isoformat(), now):
-        late = _when(now) - slot
-        why = (
-            f"was released {int(late.total_seconds() // 60)} min after its slot "
-            f"({_late_cause(conn, project, rows)})"
-        )
-    else:
+    if _when(decision["decided_at"]) <= slot:
         return None
     link = journal_link(rows[0])
     if not link:
@@ -483,15 +269,12 @@ def reslot_late(conn, project: str, *, now: str, slot_for: SlotFinder) -> Option
             "AND status='queued'",
             (new, project),
         )
-    said = (
-        f"day reel {project} {why}, so it was not posted at once: moved to {label}, "
-        "the next free slot after its photo post"
-    )
     # Said on the day page (``pending``'s hold) and pushed to the owner's phone once.
-    note_hold(conn, project, said, now)
-    queue_time.record_alert(
-        conn, queue_time.RESLOTTED_LATE, project, said, cause="late_release", now=now,
-        slot_at=slot.isoformat(),
+    note_hold(
+        conn, project,
+        f"day reel {project} was approved after its slot, so it was not posted at once: "
+        f"moved to {label}, the next free slot after its photo post",
+        now,
     )  # fmt: skip
     return new, label
 
@@ -515,48 +298,9 @@ PAGE_EVIDENCE = re.compile(
 )
 
 
-#: An owner approval given in a chat with Claude, as the session that queues the reel
-#: records it: the message's id, its time (with its UTC offset) and the owner's words
-#: quoted verbatim. Bound to the exact render's sha256 like a day-page approval.
-CHAT_EVIDENCE = re.compile(
-    r"chat message (?P<id>[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}) by owner at "
-    r"(?P<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?"
-    r'(?:Z|[+-][0-9]{2}:[0-9]{2})): "(?P<words>[^"\r\n]{1,1000})"'
-)
-CHAT_EVIDENCE_FORMAT = 'chat message <message id> by owner at <ISO time>: "<quoted words>"'
-
-
-def chat_evidence(text: str) -> str:
-    """``text`` verbatim when it names the owner's approval in a chat, else ValueError."""
-    found = CHAT_EVIDENCE.fullmatch(text or "")
-    if not found:
-        raise ValueError(f"a chat approval must read exactly: {CHAT_EVIDENCE_FORMAT}")
-    _when(found["at"])  # a time that does not exist is no evidence
-    return text
-
-
-def chat_said_at(evidence: str) -> str:
-    """When the owner gave a chat approval, ISO-8601 UTC: the approval's ``decided_at``."""
-    found = CHAT_EVIDENCE.fullmatch(chat_evidence(evidence))
-    return _when(found["at"]).astimezone(timezone.utc).isoformat()
-
-
-def approval_evidence(text: str) -> str:
-    """``text`` verbatim when it is any kind of approval evidence: the day page's signed
-    reel entry (:data:`PAGE_EVIDENCE`), the day's own signed Approve
-    (:data:`DAY_APPROVAL_EVIDENCE`) or the owner's words in a chat (:data:`CHAT_EVIDENCE`)."""
-    if PAGE_EVIDENCE.fullmatch(text or "") or DAY_APPROVAL_EVIDENCE.fullmatch(text or ""):
-        return text
-    if (text or "").startswith("chat message "):
-        return chat_evidence(text)
-    return page_evidence(text)
-
-
 def approval_source(evidence: Optional[str]) -> Optional[str]:
-    """``"chat"`` or ``"day_page"`` for a recorded approval's evidence, None for none."""
-    if not evidence:
-        return None
-    return "chat" if str(evidence).startswith("chat message ") else "day_page"
+    """``"day_page"`` for a recorded approval's evidence, None for none."""
+    return "day_page" if evidence else None
 
 
 def decision_source(conn, project: str) -> Optional[str]:
@@ -568,27 +312,6 @@ def decision_source(conn, project: str) -> Optional[str]:
     return approval_source(decision["evidence"])
 
 
-def record_chat_approval(conn, project: str, *, media_sha256: str, evidence: str):
-    """Record the owner's chat approval of this render, verbatim, INSIDE the caller's
-    transaction (no schema write, no commit): the enqueue that carries it writes the
-    rows and the approval together or not at all. ValueError for a bad evidence line,
-    a discarded reel or a render that is not a sha256. ``decided_at`` is the chat
-    message's own time."""
-    if not project.startswith(PROJECT_PREFIX):
-        raise ValueError(f"{project!r} is not a day reel; --approved-in-chat names a day reel")
-    chat_evidence(evidence)
-    _sha_arg(media_sha256)
-    prior = _decision(conn, project)
-    if prior and prior["state"] == DISCARDED:
-        raise ValueError(f"{project} was discarded; it cannot be approved")
-    # Decided when the owner said so, not when a session got round to queuing it: an
-    # approval given before the slot posts in that slot (``reslot_late``).
-    conn.execute(
-        "INSERT OR REPLACE INTO day_reel_approvals VALUES (?,?,?,?,?)",
-        (project, APPROVED, media_sha256, evidence, chat_said_at(evidence)),
-    )
-
-
 def page_evidence(text: str) -> str:
     """``text`` when it names a verified day-page entry, else ValueError: an
     approval recorded from the box carries the signed tap it came from."""
@@ -598,91 +321,6 @@ def page_evidence(text: str) -> str:
             "('day page <day>: signed approve at <time> by <owner> (entry sha256 <hex>)')"
         )
     return text
-
-
-#: The day's own Approve on the day page (or the email's Approve button, which opens the
-#: same signed page), as the media bridge verified it: the journal day, the signer, the
-#: time, and the sha256 of each signed receipt (the day's Facebook and Instagram posts).
-#: One approval per day: it covers the day's reel too, for the render the page showed.
-DAY_APPROVAL_EVIDENCE = re.compile(
-    r"day page (?P<day>(?P<slug>[a-z0-9-]{1,60})-(?P<n>[0-9]{1,3})): signed day approve at "
-    r"[0-9]{1,12} by [^\s@]{1,64}@[^\s@]{1,190} \(receipts sha256 [0-9a-f]{64}"
-    r"(?:, [0-9a-f]{64})?\)"
-)
-DAY_APPROVAL_FORMAT = (
-    "day page <slug>-<n>: signed day approve at <time> by <owner> (receipts sha256 <hex>[, <hex>])"
-)
-
-
-def day_approval_evidence(text: str) -> "re.Match[str]":
-    """The match when ``text`` is the day's own verified Approve, else ValueError."""
-    found = DAY_APPROVAL_EVIDENCE.fullmatch(text or "")
-    if not found:
-        raise ValueError(f"--from-day-approval needs the day's evidence: {DAY_APPROVAL_FORMAT}")
-    return found
-
-
-def _of_day(link: Optional[str], slug: str, n: str) -> bool:
-    return bool(link) and bool(re.search(rf"/journeys/{re.escape(slug)}/#day-{int(n)}$", str(link)))
-
-
-def approve_from_day(
-    conn,
-    *,
-    evidence: str,
-    shown: Sequence[str],
-    now: str,
-) -> List[Dict[str, Any]]:
-    """The day's one Approve covers its reel: approve every reel of that journal day
-    (:data:`DAY_APPROVAL_EVIDENCE` names it) still waiting for the owner whose queued
-    render is one the day page showed at the tap (``shown``, the render sha256s), with
-    the day's evidence. A reel whose render is not one the page showed (re-rendered
-    since, or rendered after the tap) is NOT approved: it is said, and alerted
-    (``queue_time.RERENDERED``, pushed), and waits for the day page's next Approve.
-
-    Returns one ``{project, outcome, detail}`` per reel of that day: ``approved``,
-    ``already_approved``, ``discarded``, ``not_shown`` or ``refused`` (``approve``'s
-    own refusal, e.g. not queued on all three). ValueError for bad evidence or shas.
-    A reel approved after its slot is moved by the next drain pass (``reslot_late``),
-    which reads the photo post's time; nothing here talks to a platform."""
-    from . import queue_time
-
-    found = day_approval_evidence(evidence)
-    shown = [_sha_arg(sha) for sha in shown]
-    out: List[Dict[str, Any]] = []
-    for reel in pending(conn, now=now):
-        if not _of_day(reel.get("journal_link"), found["slug"], found["n"]):
-            continue
-        project, sha = reel["project"], reel.get("media_sha256") or ""
-        if reel["state"] == DISCARDED:
-            out.append(dict(project=project, outcome="discarded", detail="it was discarded"))
-            continue
-        if (
-            reel["state"] == APPROVED
-            and (_decision(conn, project) or {}).get("media_sha256") == sha
-        ):
-            out.append(dict(project=project, outcome="already_approved", detail=sha))
-            continue
-        if sha not in shown:
-            detail = (
-                f"day reel {project}: the day's Approve ({found['day']}) covered the reel "
-                f"render{'s' if len(shown) > 1 else ''} the page showed "
-                f"({', '.join(shown) or 'none'}), not the one queued ({sha or 'unreadable'}); "
-                "it waits for the day page's next Approve"
-            )
-            queue_time.record_alert(
-                conn, queue_time.RERENDERED, project, detail, cause="approval", now=now,
-                replace=False,
-            )  # fmt: skip
-            out.append(dict(project=project, outcome="not_shown", detail=detail))
-            continue
-        try:
-            approve(conn, project, media_sha256=sha, evidence=evidence, now=now)
-        except ValueError as exc:
-            out.append(dict(project=project, outcome="refused", detail=str(exc)))
-            continue
-        out.append(dict(project=project, outcome="approved", detail=sha))
-    return out
 
 
 def _sha_arg(value: str) -> str:
@@ -744,7 +382,7 @@ def mark_already_live(conn, project: str, platform: str, url: str, *, source: st
 # --- the checks ----------------------------------------------------------------
 
 
-#: Why a day reel cannot go out that only the owner can change: the first three are
+#: Why a day reel cannot go out that only the owner can change: the first two are
 #: an approval to give (or give again), the last two are not (``owner_problem``).
 APPROVAL_CODES = ("not_approved", "rerendered")
 OWNER_CODES = APPROVAL_CODES + ("discarded", "not_on_all_three")
@@ -798,12 +436,6 @@ def owner_problem(conn, project: str, row: Optional[Mapping[str, Any]] = None):
     return None
 
 
-AWAITING_REASON = (
-    "day reel {project}: its slot waits for the day's photo post to go live (it posts "
-    "about 3 h after it, at a calendar slot)"
-)
-
-
 def hold_reason(
     conn,
     row: Mapping[str, Any],
@@ -817,8 +449,6 @@ def hold_reason(
     problem = owner_problem(conn, project, row)
     if problem is not None:
         return problem[1]
-    if awaiting_photo_post(conn, project):
-        return AWAITING_REASON.format(project=project)
     try:
         link = journal_link(row)
     except Exception as exc:  # noqa: BLE001 -- an unreadable sidecar is no approval
@@ -970,13 +600,11 @@ def pending(conn, now: Optional[str] = None) -> List[Dict[str, Any]]:
     """Every day reel not yet finished, for the day page and ``day-reels pending``:
     its render, its words on each platform, its slot, its state and any hold.
 
-    ``slot_at`` is the reel's slot in UTC (null when none can be read, or while
-    ``slot_waits_for_photo_post``: queued, its slot booked once the day's photo post is
-    live), ``hold_reason``
+    ``slot_at`` is the reel's slot in UTC (null when none can be read), ``hold_reason``
     the gate's reason now -- an owner reason (``owner_problem``) first, else the last
     hold the drain noted -- or null, ``slot_missed`` true once the slot plus
     ``queue_time.SLOT_MISSED_GRACE`` has passed with the reel not out everywhere, and
-    ``approval_source`` where its approval came from (``"day_page"``/``"chat"``/null)."""
+    ``approval_source`` where its approval came from (``"day_page"``/null)."""
     from .queue_time import SLOT_MISSED_GRACE
 
     ensure_schema(conn)
@@ -1007,21 +635,14 @@ def pending(conn, now: Optional[str] = None) -> List[Dict[str, Any]]:
             hold=hold[0] if hold else "",
         )
         open_rows = [r for r in rows if r["status"] not in ("published", "cancelled")]
-        waits = awaiting_photo_post(conn, project)
-        slot_at = (
-            None
-            if waits
-            else slot_iso(min((r["scheduled_at"] or "" for r in open_rows), default=""))
-        )
+        slot_at = slot_iso(min((r["scheduled_at"] or "" for r in open_rows), default=""))
         try:
             owner = owner_problem(conn, project)
         except Exception as exc:  # noqa: BLE001 -- listed, never approvable unread
             owner = ("content", f"day reel {project}: {exc}")
-        waiting = AWAITING_REASON.format(project=project) if waits else None
         entry.update(
             slot_at=slot_at,
-            slot_waits_for_photo_post=waits,
-            hold_reason=owner[1] if owner else (waiting or (hold[0] if hold else None)),
+            hold_reason=owner[1] if owner else (hold[0] if hold else None),
             slot_missed=bool(
                 slot_at and open_rows and _when(slot_at) + SLOT_MISSED_GRACE <= moment
             ),

@@ -29,11 +29,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple, Union
 
-from . import day_reel_gate, queue_time
+from . import queue_time
 from .dynamic_schedule import staggered_by_platform
 from .first_comment import COMMENT_PLATFORMS, full_drive_comment_text, parent_is_public_at
 from .models import KNOWN_PLATFORMS
-from .queue import content_twin, enqueue_row, find_delivery, is_auth_blocked
+from .queue import content_twin, enqueue_row, find_delivery
 
 logger = logging.getLogger(__name__)
 
@@ -339,8 +339,6 @@ def enqueue_from_plan_sidecar(
     review: bool = True,
     route: str = queue_time.PIPELINE,
     await_approval: bool = False,
-    approved_in_chat: Optional[str] = None,
-    day_public: Optional[Callable[[str], bool]] = None,
 ) -> EnqueueResult:
     """Enqueue every ``routes.selected`` platform of every short in the
     sidecar at ``sidecar_path``. Returns a summary of new vs. already-present
@@ -392,17 +390,11 @@ def enqueue_from_plan_sidecar(
     :class:`queue_time.QueueCheckRefusedError` and writes nothing for that record;
     ``route="pipeline"`` (the default, for ``day-reels process`` and the drive pipeline)
     keeps the rows and records an alert. ``await_approval`` lets a hand route queue a
-    day reel still waiting for its approval (with a ``queued_unapproved`` alert);
-    ``approved_in_chat`` records the owner's chat approval of the record's exact render
-    in that same transaction. A shadow row is a rehearsal and is not checked.
-    ``day_public(link)`` (``day_reels.journal_day_public``) is asked, BEFORE the write,
-    whether each day reel's journal day is public; one that is not (or can't be read)
-    is queued with a ``day_not_public`` alert recorded at once, never found at the slot.
+    day reel still waiting for its approval (with a ``queued_unapproved`` alert).
+    A shadow row is a rehearsal and is not checked.
     """
     path = Path(sidecar_path)
     payload = _load_sidecar(path)
-    if approved_in_chat:
-        day_reel_gate.chat_evidence(approved_in_chat)  # a bad line refuses before any write
     if not shadow:
         queue_time.ensure_schema(conn)
 
@@ -419,166 +411,16 @@ def enqueue_from_plan_sidecar(
         sidecar_review_refusals(path, [r for r in capped if isinstance(r, dict)]) if review else {}
     )
 
-    # Read before the write transaction: a site read never holds the queue's lock.
-    day_notes = _day_not_public(path, capped, day_public) if day_public and not shadow else {}
     channel = _ChannelTexts(conn, path)
     # Every row of this plan and every record's queue-time check commit together, or
     # nothing is written: a refusal (or a plan conflict) rolls the whole plan back.
     with conn:
-        for record in capped:
-            if not isinstance(record, dict):
-                raise PublishPlanSidecarError(
-                    f"publish-plan sidecar {path}: a 'shorts' entry is not an object"
-                )
-            project_name = _field(record, "project_name", str, path, "record identity")
-            short_index = _field(record, "short_index", int, path, "record identity")
-            reason = refusals.get((project_name, short_index))
-            if reason:
-                _raise_refusal_incident(project_name, short_index, reason, path)
-                refused.append((project_name, short_index, reason))
-                continue
-            context = f"project={project_name!r} short_index={short_index}"
-            plan_hash = _field(record, "reviewed_plan_hash", str, path, context)
-            # The plan's publish time goes ONTO the row: `dispatch._select_due`
-            # gates on it, so a short cannot be published before its slot by any
-            # drain path. A sidecar without one is refused rather than spooled as
-            # publish-immediately -- three of the four platforms post the moment
-            # they are called.
-            schedule = record.get("schedule")
-            if not isinstance(schedule, dict) or not isinstance(
-                schedule.get("scheduled_at_utc"), str
-            ):
-                raise PublishPlanSidecarError(
-                    f"publish-plan sidecar {path}: record missing schedule.scheduled_at_utc "
-                    f"({context}); without it the delivery would publish immediately"
-                )
-            scheduled_at = schedule["scheduled_at_utc"]
-            # A platform whose own best-time window moved it off the shared
-            # slot carries its own instant here. Absent platform -> the shared
-            # slot, never NULL: `dispatch._select_due` treats a NULL as "due
-            # now", so a missing entry must not become publish-immediately.
-            by_platform = schedule.get("scheduled_at_utc_by_platform") or {}
-            if not isinstance(by_platform, dict):
-                raise PublishPlanSidecarError(
-                    f"publish-plan sidecar {path}: schedule.scheduled_at_utc_by_platform "
-                    f"is not an object ({context})"
-                )
-            if stagger_hours:
-                try:
-                    base_dt = datetime.fromisoformat(scheduled_at.replace("Z", "+00:00"))
-                except ValueError as exc:
-                    raise PublishPlanSidecarError(
-                        f"publish-plan sidecar {path}: schedule.scheduled_at_utc is not a "
-                        f"parseable timestamp ({context}): {exc}"
-                    ) from exc
-                computed = staggered_by_platform(
-                    base_dt, stagger_hours=stagger_hours, platforms=_STAGGERABLE_PLATFORMS
-                )
-                by_platform = {
-                    **{platform: dt.isoformat() for platform, dt in computed.items()},
-                    **by_platform,
-                }
-            routes = record.get("routes")
-            if not isinstance(routes, dict) or not isinstance(routes.get("selected"), list):
-                raise PublishPlanSidecarError(
-                    f"publish-plan sidecar {path}: record missing routes.selected list ({context})"
-                )
-
-            for platform in routes["selected"]:
-                if not isinstance(platform, str) or platform not in KNOWN_PLATFORMS:
-                    raise PublishPlanSidecarError(
-                        f"publish-plan sidecar {path}: unknown platform {platform!r} ({context}); "
-                        f"known platforms: {sorted(KNOWN_PLATFORMS)}"
-                    )
-            # The same footage under another project or index (a day reel and the
-            # drive Short of the same clip) is refused on every platform, before
-            # any row is written, through the same path as a review refusal.
-            identities = {p: _content_identity(record, p) for p in routes["selected"]}
-            reason = _twin_refusal(conn, project_name, short_index, identities)
-            if reason:
-                _raise_refusal_incident(
-                    project_name,
-                    short_index,
-                    reason,
-                    path,
-                    kind="duplicate_content_refused",
-                    why="another queued or published delivery already carries the same content",
-                )
-                refused.append((project_name, short_index, reason))
-                continue
-            # A YouTube text near-identical to a live row on the channel is refused the
-            # same way (``youtube_distinct``); a refused Short never takes a slot.
-            text = channel.text_of(record) if "youtube" in routes["selected"] else None
-            reason = channel.refusal(text)
-            if reason:
-                _raise_refusal_incident(
-                    project_name,
-                    short_index,
-                    reason,
-                    path,
-                    kind="near_duplicate_text_refused",
-                    why="its YouTube title or description is near-identical to a live post",
-                )
-                refused.append((project_name, short_index, reason))
-                continue
-            if text is not None and not shadow:
-                channel.add(text)
-
-            for platform in routes["selected"]:
-                sha, title_key = identities[platform]
-                existing_row = conn.execute(
-                    "SELECT id FROM deliveries WHERE project_name=? AND short_index=? "
-                    "AND platform=? AND plan_hash=?",
-                    (project_name, short_index, platform, plan_hash),
-                ).fetchone()
-
-                platform_at = _platform_scheduled_at(
-                    by_platform, platform, scheduled_at, path, context
-                )
-                try:
-                    delivery_id = enqueue_row(
-                        conn,
-                        project_name,
-                        short_index,
-                        platform,
-                        plan_hash,
-                        shadow=shadow,
-                        sidecar_path=str(path),
-                        scheduled_at=platform_at,
-                        first_comment_text=_first_comment_for(
-                            record, platform, platform_at, context
-                        ),
-                        content_sha256=sha,
-                        content_title_key=title_key,
-                    )
-                except sqlite3.IntegrityError as exc:
-                    active = find_delivery(conn, project_name, short_index, platform)
-                    active_hash = active["plan_hash"] if active else "<unknown>"
-                    raise DeliveryPlanConflictError(
-                        "publish-plan CONFLICT: an ACTIVE delivery already exists for "
-                        f"project={project_name!r} short_index={short_index} "
-                        f"platform={platform!r} with plan_hash={active_hash!r}, but this "
-                        f"sidecar carries a DIFFERENT plan_hash={plan_hash!r} ({path}). The "
-                        "plan changed under an in-flight delivery -- resolve before "
-                        "re-enqueuing."
-                    ) from exc
-
-                key = (project_name, short_index, platform, delivery_id)
-                if existing_row is not None:
-                    already_present.append(key)
-                else:
-                    enqueued.append(key)
-            if not shadow:
-                checks.append(
-                    queue_time.check_item(
-                        conn, project_name, short_index, route=route,
-                        record=_plan_record(path, short_index), await_approval=await_approval,
-                        approved_in_chat=approved_in_chat
-                        if project_name.startswith(day_reel_gate.PROJECT_PREFIX)
-                        else None,
-                        day_not_public=day_notes.get((project_name, short_index)),
-                    )
-                )  # fmt: skip
+        _enqueue_records(
+            conn, path, capped, refusals=refusals, channel=channel, shadow=shadow,
+            stagger_hours=stagger_hours, route=route, await_approval=await_approval,
+            enqueued=enqueued,
+            already_present=already_present, refused=refused, checks=checks,
+        )  # fmt: skip
 
     return EnqueueResult(
         enqueued=tuple(enqueued),
@@ -588,37 +430,168 @@ def enqueue_from_plan_sidecar(
     )
 
 
-def _day_not_public(path: Path, records: list, day_public: Callable[[str], bool]) -> dict:
-    """``{(project, short_index): why}`` for each day reel in ``records`` whose journal
-    day is not public, or can't be read, or can't be found in its plan."""
-    out = {}
-    for raw in records:
-        if not isinstance(raw, dict):
-            continue
-        project, index = raw.get("project_name"), raw.get("short_index")
-        if not isinstance(project, str) or not project.startswith(day_reel_gate.PROJECT_PREFIX):
-            continue
-        record = _plan_record(path, index)
-        link = day_reel_gate.record_journal_link(record) if record is not None else None
-        if not link:
-            out[(project, index)] = f"day reel {project} links no journal day to check"
-            continue
-        try:
-            public = day_public(link)
-        except Exception as exc:  # noqa: BLE001 -- unreadable is not public
-            if is_auth_blocked(exc):
-                raise  # a refused platform token is the pass's to pause, never "not public"
-            out[(project, index)] = (
-                f"day reel {project}: could not read whether its journal day {link} is "
-                f"public ({exc}); it holds at its slot until it is"
+def _enqueue_records(
+    conn: sqlite3.Connection,
+    path: Path,
+    capped: list,
+    *,
+    refusals: dict,
+    channel: "_ChannelTexts",
+    shadow: bool,
+    stagger_hours: Optional[int],
+    route: str,
+    await_approval: bool,
+    enqueued: list,
+    already_present: list,
+    refused: list,
+    checks: list,
+) -> None:
+    """:func:`enqueue_from_plan_sidecar`'s record loop, run inside its transaction:
+    it appends to ``enqueued``, ``already_present``, ``refused`` and ``checks``."""
+    for record in capped:
+        if not isinstance(record, dict):
+            raise PublishPlanSidecarError(
+                f"publish-plan sidecar {path}: a 'shorts' entry is not an object"
             )
+        project_name = _field(record, "project_name", str, path, "record identity")
+        short_index = _field(record, "short_index", int, path, "record identity")
+        reason = refusals.get((project_name, short_index))
+        if reason:
+            _raise_refusal_incident(project_name, short_index, reason, path)
+            refused.append((project_name, short_index, reason))
             continue
-        if not public:
-            out[(project, index)] = (
-                f"day reel {project}: its journal day {link} is not public yet; it holds at "
-                "its slot until the day is approved (public)"
+        context = f"project={project_name!r} short_index={short_index}"
+        plan_hash = _field(record, "reviewed_plan_hash", str, path, context)
+        # The plan's publish time goes ONTO the row: `dispatch._select_due`
+        # gates on it, so a short cannot be published before its slot by any
+        # drain path. A sidecar without one is refused rather than spooled as
+        # publish-immediately -- three of the four platforms post the moment
+        # they are called.
+        schedule = record.get("schedule")
+        if not isinstance(schedule, dict) or not isinstance(schedule.get("scheduled_at_utc"), str):
+            raise PublishPlanSidecarError(
+                f"publish-plan sidecar {path}: record missing schedule.scheduled_at_utc "
+                f"({context}); without it the delivery would publish immediately"
             )
-    return out
+        scheduled_at = schedule["scheduled_at_utc"]
+        # A platform whose own best-time window moved it off the shared
+        # slot carries its own instant here. Absent platform -> the shared
+        # slot, never NULL: `dispatch._select_due` treats a NULL as "due
+        # now", so a missing entry must not become publish-immediately.
+        by_platform = schedule.get("scheduled_at_utc_by_platform") or {}
+        if not isinstance(by_platform, dict):
+            raise PublishPlanSidecarError(
+                f"publish-plan sidecar {path}: schedule.scheduled_at_utc_by_platform "
+                f"is not an object ({context})"
+            )
+        if stagger_hours:
+            try:
+                base_dt = datetime.fromisoformat(scheduled_at.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise PublishPlanSidecarError(
+                    f"publish-plan sidecar {path}: schedule.scheduled_at_utc is not a "
+                    f"parseable timestamp ({context}): {exc}"
+                ) from exc
+            computed = staggered_by_platform(
+                base_dt, stagger_hours=stagger_hours, platforms=_STAGGERABLE_PLATFORMS
+            )
+            by_platform = {
+                **{platform: dt.isoformat() for platform, dt in computed.items()},
+                **by_platform,
+            }
+        routes = record.get("routes")
+        if not isinstance(routes, dict) or not isinstance(routes.get("selected"), list):
+            raise PublishPlanSidecarError(
+                f"publish-plan sidecar {path}: record missing routes.selected list ({context})"
+            )
+
+        for platform in routes["selected"]:
+            if not isinstance(platform, str) or platform not in KNOWN_PLATFORMS:
+                raise PublishPlanSidecarError(
+                    f"publish-plan sidecar {path}: unknown platform {platform!r} ({context}); "
+                    f"known platforms: {sorted(KNOWN_PLATFORMS)}"
+                )
+        # The same footage under another project or index (a day reel and the
+        # drive Short of the same clip) is refused on every platform, before
+        # any row is written, through the same path as a review refusal.
+        identities = {p: _content_identity(record, p) for p in routes["selected"]}
+        reason = _twin_refusal(conn, project_name, short_index, identities)
+        if reason:
+            _raise_refusal_incident(
+                project_name,
+                short_index,
+                reason,
+                path,
+                kind="duplicate_content_refused",
+                why="another queued or published delivery already carries the same content",
+            )
+            refused.append((project_name, short_index, reason))
+            continue
+        # A YouTube text near-identical to a live row on the channel is refused the
+        # same way (``youtube_distinct``); a refused Short never takes a slot.
+        text = channel.text_of(record) if "youtube" in routes["selected"] else None
+        reason = channel.refusal(text)
+        if reason:
+            _raise_refusal_incident(
+                project_name,
+                short_index,
+                reason,
+                path,
+                kind="near_duplicate_text_refused",
+                why="its YouTube title or description is near-identical to a live post",
+            )
+            refused.append((project_name, short_index, reason))
+            continue
+        if text is not None and not shadow:
+            channel.add(text)
+
+        for platform in routes["selected"]:
+            sha, title_key = identities[platform]
+            existing_row = conn.execute(
+                "SELECT id FROM deliveries WHERE project_name=? AND short_index=? "
+                "AND platform=? AND plan_hash=?",
+                (project_name, short_index, platform, plan_hash),
+            ).fetchone()
+
+            platform_at = _platform_scheduled_at(by_platform, platform, scheduled_at, path, context)
+            try:
+                delivery_id = enqueue_row(
+                    conn,
+                    project_name,
+                    short_index,
+                    platform,
+                    plan_hash,
+                    shadow=shadow,
+                    sidecar_path=str(path),
+                    scheduled_at=platform_at,
+                    first_comment_text=_first_comment_for(record, platform, platform_at, context),
+                    content_sha256=sha,
+                    content_title_key=title_key,
+                )
+            except sqlite3.IntegrityError as exc:
+                active = find_delivery(conn, project_name, short_index, platform)
+                active_hash = active["plan_hash"] if active else "<unknown>"
+                raise DeliveryPlanConflictError(
+                    "publish-plan CONFLICT: an ACTIVE delivery already exists for "
+                    f"project={project_name!r} short_index={short_index} "
+                    f"platform={platform!r} with plan_hash={active_hash!r}, but this "
+                    f"sidecar carries a DIFFERENT plan_hash={plan_hash!r} ({path}). The "
+                    "plan changed under an in-flight delivery -- resolve before "
+                    "re-enqueuing."
+                ) from exc
+
+            key = (project_name, short_index, platform, delivery_id)
+            if existing_row is not None:
+                already_present.append(key)
+            else:
+                enqueued.append(key)
+        if not shadow:
+            checks.append(
+                queue_time.check_item(
+                    conn, project_name, short_index, route=route,
+                    record=_plan_record(path, short_index), await_approval=await_approval,
+                )
+            )  # fmt: skip
 
 
 def _plan_record(path: Path, short_index: int):
