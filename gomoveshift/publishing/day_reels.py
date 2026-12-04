@@ -864,17 +864,12 @@ _SITE_FONT_SIZE = 0.032
 #: first seconds of every day reel. It can't be turned off (owner, R26).
 TITLE_CARD_SECONDS = 3.0
 MAX_TITLE_CARD_CHARS = 40
-#: The flag is the country's own emoji flag (its ISO 3166-1 alpha-2 code as two regional
-#: indicator letters, :func:`flag_code`), drawn from a colour emoji font: no country is listed
-#: here, so any trip's country gets its flag. No country, or one with no known code: no flag.
-EMOJI_FONT_ENV = "GMS_EMOJI_FONT"
-#: Where a colour emoji font is looked for when ``$GMS_EMOJI_FONT`` names none (Debian/Ubuntu's
-#: ``fonts-noto-color-emoji``).
-EMOJI_FONT_PATHS = ("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",)
-_EMOJI_FONT_SIZE = 109  # the one bitmap size Noto Color Emoji carries
-#: A user-assigned code no country ever gets: the font draws it as its "unknown flag", so a
-#: code that draws the same picture has no flag in the font.
-_NO_COUNTRY_CODE = "ZZ"
+#: The flag is the country's own flag picture, stored with this package: one PNG per ISO 3166-1
+#: alpha-2 code in :data:`FLAGS_DIR` (the Noto Color Emoji flags, see its ``NOTICE.md``), looked
+#: up by :func:`flag_code`. No font and no text shaping are needed on the host, so a posting
+#: machine without an emoji font still draws it. No country is listed here, so any trip's
+#: country gets its flag. No country, or one with no known code or no picture: no flag.
+FLAGS_DIR = Path(__file__).resolve().parent / "flags"
 _FLAG_W = 0.24  # the flag's width, as a fraction of the frame width
 _FLAG_TOP = 0.26  # flag's top edge, as a fraction of the frame height
 _SAFE_FILTER_PATH = re.compile(r"[A-Za-z0-9_./-]+")
@@ -950,8 +945,8 @@ REEL_AUDIO_BITRATE = "192k"
 
 
 class FlagUnavailableError(RuntimeError):
-    """The country has a flag but this host cannot draw it (no colour emoji font, or no text
-    shaping to join the two letters): the reel is held, never sent without its flag."""
+    """The country has a flag but this install cannot draw it (the stored flag pictures are
+    missing or unreadable, or Pillow is absent): the reel is held, never sent without its flag."""
 
 
 def flag_code(country: Optional[str]) -> Optional[str]:
@@ -971,69 +966,46 @@ def flag_code(country: Optional[str]) -> Optional[str]:
     return code or None
 
 
-def flag_emoji(code: str) -> str:
-    """``code`` (``"IE"``) as its emoji flag: two regional indicator symbols."""
+def _flag_path(code: str) -> Optional[Path]:
+    """The stored picture of ``code``'s flag, or ``None`` when there is none (a code with no
+    flag). Raises :class:`FlagUnavailableError` when the stored pictures are missing altogether,
+    so a broken install holds the reel rather than dropping every flag."""
     if not re.fullmatch(r"[A-Z]{2}", code):
         raise ValueError(f"not an ISO 3166-1 alpha-2 code: {code!r}")
-    return "".join(chr(0x1F1E6 + ord(letter) - ord("A")) for letter in code)
-
-
-def _emoji_font_path() -> Path:
-    named = os.environ.get(EMOJI_FONT_ENV, "").strip()
-    for candidate in (named,) if named else EMOJI_FONT_PATHS:
-        if candidate and os.path.isfile(candidate):
-            return Path(candidate)
-    where = f"${EMOJI_FONT_ENV}={named}" if named else ", ".join(EMOJI_FONT_PATHS)
-    raise FlagUnavailableError(
-        f"no colour emoji font to draw the flag ({where}); install fonts-noto-color-emoji "
-        f"or set {EMOJI_FONT_ENV}"
-    )
+    if not FLAGS_DIR.is_dir() or not any(FLAGS_DIR.glob("??.png")):
+        raise FlagUnavailableError(f"the stored flag pictures are missing ({FLAGS_DIR})")
+    path = FLAGS_DIR / f"{code}.png"
+    return path if path.is_file() else None
 
 
 def _flag_image(code: str):
-    """The emoji flag for ``code`` as an RGBA image cropped to the flag."""
-    from PIL import Image, ImageDraw, ImageFont, features
-
-    if not features.check("raqm"):
-        raise FlagUnavailableError("Pillow has no text shaping (raqm) to draw an emoji flag")
+    """``code``'s stored flag as an RGBA image, or ``None`` when it has none."""
+    path = _flag_path(code)
+    if path is None:
+        return None
     try:
-        font = ImageFont.truetype(
-            str(_emoji_font_path()), _EMOJI_FONT_SIZE, layout_engine=ImageFont.Layout.RAQM
-        )
+        from PIL import Image
+    except ImportError:
+        raise FlagUnavailableError("Pillow is not installed, so no flag can be drawn") from None
+    try:
+        with Image.open(path) as image:
+            return image.convert("RGBA")
     except OSError as exc:
-        raise FlagUnavailableError(f"the colour emoji font could not be read: {exc}") from None
-    text = flag_emoji(code)
-    left, top, right, bottom = font.getbbox(text)
-    if right - left <= 0 or bottom - top <= 0 or right - left > 1.5 * (bottom - top):
-        raise FlagUnavailableError(f"the emoji font did not join {code} into one flag")
-    image = Image.new("RGBA", (right - left, bottom - top), (0, 0, 0, 0))
-    ImageDraw.Draw(image).text((-left, -top), text, font=font, embedded_color=True)
-    box = image.getbbox()
-    if box is None:
-        raise FlagUnavailableError(f"the emoji font drew nothing for {code}")
-    return image.crop(box)
+        raise FlagUnavailableError(
+            f"the stored flag {path.name} could not be read: {exc}"
+        ) from None
 
 
 def flag_render_problem() -> Optional[str]:
-    """What stops this host (this interpreter) drawing a day reel's flag, every missing piece
-    named, or ``None`` when it can. Draws the font's "unknown flag" (:data:`_NO_COUNTRY_CODE`), so
-    the probe names no country. ``health check`` rule 22 raises it before any reel is held for it
-    (:func:`check_flag` holds a reel whose flag this host cannot draw)."""
+    """What stops this install (this interpreter) drawing a day reel's flag, or ``None`` when it
+    can. Opens one stored flag picture, so the probe names no country. ``health check`` rule 22
+    raises it before any reel is held for it (:func:`check_flag` holds a reel whose flag this
+    install cannot draw)."""
     try:
-        from PIL import features
-    except ImportError:
-        return "Pillow is not installed, so no flag can be drawn"
-    missing = []
-    if not features.check("raqm"):
-        missing.append("Pillow has no text shaping (raqm): install libraqm, then reinstall Pillow")
-    try:
-        _emoji_font_path()
-    except FlagUnavailableError as exc:
-        missing.append(str(exc))
-    if missing:
-        return "; ".join(missing)
-    try:
-        _flag_image(_NO_COUNTRY_CODE)
+        pictures = sorted(FLAGS_DIR.glob("??.png")) if FLAGS_DIR.is_dir() else []
+        if not pictures:
+            return f"the stored flag pictures are missing ({FLAGS_DIR})"
+        _flag_image(pictures[0].stem)
     except FlagUnavailableError as exc:
         return str(exc)
     except Exception as exc:  # noqa: BLE001 -- any failure to draw is the finding
@@ -1043,15 +1015,13 @@ def flag_render_problem() -> Optional[str]:
 
 def check_flag(country: Optional[str]) -> Optional[str]:
     """The flag code ``country`` gets, or ``None`` for no flag (no country, no known code, or a
-    code the font has no flag for). Raises :class:`FlagUnavailableError` when the country has a
-    flag this host cannot draw."""
+    code with no stored flag). Raises :class:`FlagUnavailableError` when the country has a flag
+    this install cannot draw."""
     code = flag_code(country)
     if code is None:
         return None
-    if _flag_image(code).tobytes() == _flag_image(_NO_COUNTRY_CODE).tobytes():
-        logger.warning(
-            "day reel flag: %s (%r) has no flag in the emoji font: no flag", code, country
-        )
+    if _flag_image(code) is None:
+        logger.warning("day reel flag: %s (%r) has no stored flag: no flag", code, country)
         return None
     return code
 

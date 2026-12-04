@@ -190,7 +190,7 @@ def isolate_media_admission_from_operator(tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def host_can_draw_reel_flags(monkeypatch):
-    """``health check`` rule 22 probes the reels interpreter's emoji font and Pillow, which a
+    """``health check`` rule 22 probes the reels interpreter's Pillow and flag pictures, which a
     test runner may lack: every ``run_check`` sees a host that can draw a flag unless a test says
     otherwise (``test_health_host_preflight.py`` drives the real probe and the failing one)."""
     if not HAS_GOMOVESHIFT:

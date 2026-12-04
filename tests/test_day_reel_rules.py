@@ -55,7 +55,7 @@ _REAL_CHECK_FLAG = day_reels.check_flag
 
 @pytest.fixture(autouse=True)
 def flag_without_a_font(monkeypatch):
-    """The plumbing tests need no colour emoji font: the flag is the country's code. A test that
+    """The plumbing tests need no flag picture: the flag is the country's code. A test that
     draws a real flag puts :func:`day_reels.check_flag` back."""
     monkeypatch.setattr(day_reels, "check_flag", day_reels.flag_code)
 
@@ -510,28 +510,20 @@ def test_a_reel_with_no_country_gets_no_flag(tmp_path, probe):
 
 
 def test_the_flag_comes_from_the_country_itself_for_any_country():
-    """No country is listed in the day-reel code: the flag is the country's ISO code drawn as
-    its emoji flag, so a trip anywhere gets its own flag (owner: no hardcoded places)."""
+    """No country is listed in the day-reel code: the flag is the country's ISO code looked up
+    in the stored flag pictures, so a trip anywhere gets its own flag (owner: no hardcoded
+    places), and every country the shared table knows has one."""
     from gomoveshift.journal_day.regions import COUNTRIES
 
     assert not hasattr(day_reels, "FLAGS"), "a per-country flag table is back"
     for code, name in COUNTRIES.items():
         assert day_reels.flag_code(name) == code
-    assert day_reels.flag_emoji("JP") == "\U0001f1ef\U0001f1f5"
+    missing = [c for c in COUNTRIES if not (day_reels.FLAGS_DIR / f"{c}.png").is_file()]
+    assert not missing, f"no stored flag for {missing}"
     assert day_reels.flag_code(None) is None and day_reels.flag_code("  ") is None
 
 
-def _emoji_font():
-    try:
-        return day_reels._emoji_font_path()
-    except day_reels.FlagUnavailableError:
-        return None
-
-
-@pytest.mark.skipif(
-    not (shutil.which("ffmpeg") and shutil.which("ffprobe") and _emoji_font()),
-    reason="needs ffmpeg and a colour emoji font",
-)
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="needs ffmpeg")
 def test_a_reel_from_any_country_burns_that_countrys_flag(tmp_path, monkeypatch):
     from PIL import Image
 
@@ -559,11 +551,38 @@ def test_a_reel_from_any_country_burns_that_countrys_flag(tmp_path, monkeypatch)
 
 def test_a_country_whose_flag_cannot_be_drawn_holds_the_reel(tmp_path, probe, monkeypatch):
     monkeypatch.setattr(day_reels, "check_flag", _REAL_CHECK_FLAG)
-    monkeypatch.setenv(day_reels.EMOJI_FONT_ENV, str(tmp_path / "no-such-font.ttf"))
+    monkeypatch.setattr(day_reels, "FLAGS_DIR", tmp_path / "no-flags")
     live = datetime(2026, 11, 25, 6, tzinfo=UTC)
     outcomes, seen = _process(tmp_path, _Drive(r=_request(country="Japan")), live=lambda link: live)
     assert outcomes[0].state == "held" and "flag" in outcomes[0].reason
     assert seen == [], "nothing rendered without its flag"
+
+
+def test_the_flag_never_needs_a_font_or_text_shaping(tmp_path, monkeypatch):
+    """Guard (2026-12-04): #774 drew the flag from a colour emoji font, the posting host had
+    none, and the Day 19 reel was held with no flag. The flag is a stored picture now: with no
+    font anywhere, no raqm and every font load failing, the Irish tricolour still draws."""
+    from PIL import Image, ImageFont, features
+
+    monkeypatch.setattr(day_reels, "check_flag", _REAL_CHECK_FLAG)
+    monkeypatch.setenv("GMS_EMOJI_FONT", str(tmp_path / "no-such-font.ttf"))
+    monkeypatch.setattr(features, "check", lambda name: False if name == "raqm" else True)
+
+    def no_fonts(*args, **kwargs):
+        raise AssertionError("the flag reached for a font")
+
+    monkeypatch.setattr(ImageFont, "truetype", no_fonts)
+    assert day_reels.flag_render_problem() is None
+    path = day_reels.draw_flag("Ireland", tmp_path)
+    assert path is not None and path.name == "flag-IE.png"
+    with Image.open(path) as image:
+        rgb = image.convert("RGB")
+        w, h = rgb.size
+        green, white, orange = (rgb.getpixel((x, h // 2)) for x in (w // 6, w // 2, 5 * w // 6))
+    assert green[1] > 130 and green[0] < 80, f"no green band: {green}"
+    assert min(white) > 230, f"no white band: {white}"
+    assert orange[0] > 230 and orange[2] < 90, f"no orange band: {orange}"
+    assert day_reels.check_flag("ZZ") is None, "a code with no flag gets no flag"
 
 
 # --- R15: the bio line on every Instagram reel caption, and only there -----------
