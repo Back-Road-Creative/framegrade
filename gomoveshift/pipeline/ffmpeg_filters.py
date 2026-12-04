@@ -147,28 +147,25 @@ def shorten_ost_for_shorts(location: str) -> str:
 
 
 def escape_ffmpeg_text(text: str) -> str:
-    """Escape text for FFmpeg drawtext filter.
+    """Escape ``text`` for ``drawtext=...:text='<here>'`` inside a filter graph.
 
-    Escapes the five characters drawtext treats specially:
-      * ``\\`` — escape char itself (must be first to avoid double-escaping)
-      * ``:``  — option separator
-      * ``'``  — string delimiter
-      * ``%``  — format-specifier prefix (``%{pts}``, ``%{n}``, etc.)
-      * ``{`` / ``}`` — specifier framing
+    FFmpeg reads that text three times, so it is escaped three times, innermost first:
 
-    Without escaping ``%`` / ``{`` / ``}``, a literal like ``"100%"`` or
-    ``"Route {A}"`` in a location/caption would be interpreted as a render-time
-    specifier and burn as a timestamp or frame number.
+      1. drawtext's own expansion: ``\\`` and ``%`` (``%{pts}``, ``%{n}`` would burn a
+         timestamp or frame number), plus ``{`` / ``}`` for good measure;
+      2. the filter's option parser: ``\\``, ``'`` and ``:`` (the option separator);
+      3. the filter graph, where the text sits in single quotes: a ``'`` closes the quote,
+         so it is written ``'\\''`` (close, escaped quote, reopen).
 
-    Brings this helper into parity with
-    ``ost_applier._escape_drawtext``.
+    One level too few burns a backslash or ``%`` wrongly and, for ``'``, breaks the graph so
+    the filter's own options burn as text. ``tests/test_drawtext_escape_render.py`` renders
+    each special character and compares it with the original string.
     """
-    text = text.replace("\\", "\\\\")
-    text = text.replace(":", "\\:")
-    text = text.replace("'", "'\\''")
-    text = text.replace("%", "\\%")
-    text = text.replace("{", "\\{").replace("}", "\\}")
-    return text
+    for char in ("\\", "%", "{", "}"):
+        text = text.replace(char, "\\" + char)
+    for char in ("\\", "'", ":"):
+        text = text.replace(char, "\\" + char)
+    return text.replace("'", "'\\''")
 
 
 def get_video_dimensions(video_path: Path) -> tuple[int, int]:

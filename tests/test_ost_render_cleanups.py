@@ -137,8 +137,8 @@ class TestEscapeConsolidation:
     def test_long_form_escapes_curly_braces(self):
         """Long-form path now escapes { } (was a render-time specifier
         injection on a literal 'Route {A}')."""
-        assert ost_applier._escape_drawtext("Route {A}") == "Route \\{A\\}"
+        assert ost_applier._escape_drawtext("Route {A}") == "Route \\\\{A\\\\}"
 
     def test_apostrophe_uses_standard_ffmpeg_escape(self):
-        """The divergent '-escape collapses to the documented '\\'' form."""
-        assert ost_applier._escape_drawtext("O'Brien") == "O'\\''Brien"
+        """The divergent '-escape collapses to the shared three-level form."""
+        assert ost_applier._escape_drawtext("O'Brien") == "O\\'\\''Brien"
