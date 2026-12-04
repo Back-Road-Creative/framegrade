@@ -208,6 +208,7 @@ def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
         reel_place=getattr(args, "reel_place", None) or "",
         reel_at=getattr(args, "reel_at", None),
         reel_photo_post_at=getattr(args, "reel_photo_post_at", None),
+        reel_approved_in_chat=getattr(args, "reel_approved_in_chat", None),
         recording_date=args.recording_date or "",
         used=ledger,
         facts_file=str(facts_path or ""),
@@ -387,6 +388,7 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
         place=getattr(args, "reel_place", None) or "",
         at=getattr(args, "reel_at", None),
         photo_post_at=getattr(args, "reel_photo_post_at", None),
+        approved_in_chat=getattr(args, "reel_approved_in_chat", None),
     )
     if not args.reel_video:
         # A photo reel: its plan and the developed stills it renders from, both
@@ -419,6 +421,8 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
         finally:
             if ledger is not None:
                 ledger.close()
+    if getattr(args, "reel_approved_in_chat", None):
+        print(f"reel: approved in chat, recorded when it is queued: {args.reel_approved_in_chat}")
     if day_public:
         print(
             f"reel: handed to day-reels ({request.name}); it goes to Facebook, Instagram and "

@@ -18,6 +18,7 @@ import json
 import sys
 from pathlib import Path
 
+from ...publishing import queue_time
 from ...publishing.asset_plan import build_asset_sidecar, write_asset_bundle
 from ...publishing.enqueue_from_plan import enqueue_from_plan_sidecar
 from ...publishing.media_fingerprint import MediaVerificationError, verify_media
@@ -126,7 +127,17 @@ def cmd_enqueue_asset(args, config) -> int:
 
     conn = open_queue_db(config.seo.storage_path)
     try:
-        result = enqueue_from_plan_sidecar(conn, sidecar_path, shadow=bool(args.shadow))
+        result = enqueue_from_plan_sidecar(
+            conn,
+            sidecar_path,
+            shadow=bool(args.shadow),
+            route=queue_time.HAND,
+            await_approval=bool(getattr(args, "await_approval", False)),
+            approved_in_chat=getattr(args, "approved_in_chat", None),
+        )
+    except (queue_time.QueueCheckRefusedError, ValueError) as exc:
+        print(f"Error: {exc}")
+        return 2
     finally:
         conn.close()
 
@@ -136,7 +147,21 @@ def cmd_enqueue_asset(args, config) -> int:
     )
     for project_name, short_index, platform, delivery_id in result.enqueued:
         print(f"  id={delivery_id} platform={platform}")
+    print_checks(result.checks)
     return 0
+
+
+def print_checks(checks) -> None:
+    """One line per queued item's queue-time check: its approval, its alerts, its notes."""
+    for check in checks:
+        source = check.approval_source or "none yet"
+        print(f"  queue check {check.project} short {check.short_index}: approval {source}")
+        for alert in check.alerts:
+            print(f"    alert recorded: {alert}")
+        for problem in check.problems:
+            print(f"    held at its slot unless cleared: {problem.reason}")
+        for note in check.notes:
+            print(f"    note: {note}")
 
 
 def build_enqueue_asset_argv(

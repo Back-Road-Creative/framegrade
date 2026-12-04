@@ -359,6 +359,12 @@ def _readable(event: str, identity: Dict[str, Any], status: str) -> Tuple[str, s
             _clip(str(identity.get("question") or "A review gate needs an answer."), 500),
             {},
         )
+    if event == "queue_slot_missed":
+        project = str(identity.get("project") or "A post")
+        body = _clip(_redact(str(status)), _DETAIL_MAX)
+        slot = _brand_local(identity.get("slot_at"))
+        head = f"{project} missed its {slot} slot" if slot else f"{project} missed its slot"
+        return head, body, {"priority": 4, "tags": ["warning"]}
     if event == "day_reel_held":
         body = _clip(_redact(str(status)), _DETAIL_MAX)
         return "Day reel not posted yet", body, {"priority": 4}

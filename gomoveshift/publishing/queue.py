@@ -682,45 +682,80 @@ def enqueue(
 
     ``content_sha256`` / ``content_title_key`` are what the row publishes (the
     plan's media sha256, and on YouTube its normalised title), stored for
-    ``content_twin``. Neither is checked here: the caller refuses a twin first."""
-    now = _now_iso()
+    ``content_twin``. Neither is checked here: the caller refuses a twin first.
+
+    Every row ``enqueue_from_plan_sidecar`` writes goes through :func:`enqueue_row`
+    instead, inside the transaction that runs the queue-time check
+    (``queue_time.check_item``); ``tests/test_queue_time_guard.py`` keeps it that way."""
     with conn:
-        existing = conn.execute(
-            "SELECT id FROM deliveries WHERE project_name=? AND short_index=? "
-            "AND platform=? AND plan_hash=?",
-            (project_name, short_index, platform, plan_hash),
-        ).fetchone()
-        if existing is not None:
-            return int(existing["id"])
-        published = conn.execute(
-            "SELECT id FROM deliveries WHERE project_name=? AND short_index=? "
-            "AND platform=? AND status IN ('published', ?)",
-            (project_name, short_index, platform, STATUS_MISSING_REMOTE),
-        ).fetchone()
-        if published is not None:
-            return int(published["id"])
-        cur = conn.execute(
-            "INSERT INTO deliveries "
-            "(project_name, short_index, platform, plan_hash, status, "
-            " attempt_count, shadow, sidecar_path, scheduled_at, first_comment_text, "
-            " content_sha256, content_title_key, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                project_name,
-                short_index,
-                platform,
-                plan_hash,
-                1 if shadow else 0,
-                sidecar_path,
-                scheduled_at,
-                first_comment_text,
-                content_sha256,
-                content_title_key,
-                now,
-                now,
-            ),
+        return enqueue_row(
+            conn,
+            project_name,
+            short_index,
+            platform,
+            plan_hash,
+            shadow=shadow,
+            sidecar_path=sidecar_path,
+            scheduled_at=scheduled_at,
+            first_comment_text=first_comment_text,
+            content_sha256=content_sha256,
+            content_title_key=content_title_key,
         )
-        return int(cur.lastrowid)
+
+
+def enqueue_row(
+    conn: sqlite3.Connection,
+    project_name: str,
+    short_index: int,
+    platform: str,
+    plan_hash: str,
+    *,
+    shadow: bool = False,
+    sidecar_path: Optional[str] = None,
+    scheduled_at: Optional[str] = None,
+    first_comment_text: Optional[str] = None,
+    content_sha256: Optional[str] = None,
+    content_title_key: Optional[str] = None,
+) -> int:
+    """:func:`enqueue`'s write, in the CALLER's transaction (no commit): the caller runs
+    the queue-time check (``queue_time.check_item``) before it commits."""
+    now = _now_iso()
+    existing = conn.execute(
+        "SELECT id FROM deliveries WHERE project_name=? AND short_index=? "
+        "AND platform=? AND plan_hash=?",
+        (project_name, short_index, platform, plan_hash),
+    ).fetchone()
+    if existing is not None:
+        return int(existing["id"])
+    published = conn.execute(
+        "SELECT id FROM deliveries WHERE project_name=? AND short_index=? "
+        "AND platform=? AND status IN ('published', ?)",
+        (project_name, short_index, platform, STATUS_MISSING_REMOTE),
+    ).fetchone()
+    if published is not None:
+        return int(published["id"])
+    cur = conn.execute(
+        "INSERT INTO deliveries "
+        "(project_name, short_index, platform, plan_hash, status, "
+        " attempt_count, shadow, sidecar_path, scheduled_at, first_comment_text, "
+        " content_sha256, content_title_key, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            project_name,
+            short_index,
+            platform,
+            plan_hash,
+            1 if shadow else 0,
+            sidecar_path,
+            scheduled_at,
+            first_comment_text,
+            content_sha256,
+            content_title_key,
+            now,
+            now,
+        ),
+    )
+    return int(cur.lastrowid)
 
 
 def content_twin(
@@ -2335,6 +2370,8 @@ def recover_terminal_delivery(
     scheduled_at: Optional[str] = None,
     statuses: Tuple[str, ...] = _RECOVERABLE_STATUSES,
     action: str = "recover_terminal",
+    route: str = "hand",
+    await_approval: bool = False,
 ) -> int:
     """Insert ONE new ``queued`` delivery for the same short/platform, linked
     to the terminal row by ``recovers_delivery_id``; returns its
@@ -2343,11 +2380,18 @@ def recover_terminal_delivery(
     ``cli/handlers/queue_recover.py``); this re-checks status and
     single-recovery inside the write so a stale caller cannot double-insert.
     Also appends an audit row to ``response_log``. The new row is due ``now`` unless
-    ``scheduled_at`` names its slot (a re-slotted YouTube Short books its new time)."""
+    ``scheduled_at`` names its slot (a re-slotted YouTube Short books its new time).
+
+    The new row passes the queue-time check (``queue_time.check_item``, ``route``: a
+    person's ``hand`` or the slot refill's ``pipeline``) in the same transaction: on a
+    hand route a failure refuses (RecoveryRefusedError) and nothing is written."""
+    from . import queue_time
+
     if not (authorized_by or "").strip():
         raise RecoveryRefusedError("--authorized-by must be a non-empty statement")
     now = now or _now_iso()
     evidence_json = json.dumps(evidence, sort_keys=True, default=str)
+    queue_time.ensure_schema(conn)
     try:
         with conn:
             old = check_recoverable(conn, delivery_id, statuses)
@@ -2393,6 +2437,13 @@ def recover_terminal_delivery(
                     ),
                 ),
             )
+            try:
+                queue_time.check_item(
+                    conn, old["project_name"], old["short_index"],
+                    route=route, await_approval=await_approval, now=now,
+                )  # fmt: skip
+            except queue_time.QueueCheckRefusedError as exc:
+                raise RecoveryRefusedError(str(exc)) from exc
             return int(cur.lastrowid)
     except sqlite3.IntegrityError as exc:
         raise RecoveryRefusedError(

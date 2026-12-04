@@ -287,6 +287,7 @@ def refill_slots(
                     evidence={"slot": slot.isoformat(), "final_text_review": "agree"},
                     now=now.isoformat(),
                     scheduled_at=slot.isoformat(),
+                    route="pipeline",  # the drain's own refill: a failed check alerts
                 )
             except (OSError, ValueError, KeyError, RecoveryRefusedError) as exc:
                 out.append(SlotAction("skipped", rid, reason=_one_line(exc)))
