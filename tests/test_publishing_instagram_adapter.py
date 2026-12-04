@@ -19,6 +19,7 @@ from gomoveshift.publishing.instagram_adapter import (
     UPLOAD_RETRY_BACKOFF_S,
     ContainerHandle,
     InstagramAuthBlockedError,
+    InstagramContainerPendingError,
     InstagramPermanentError,
     InstagramPublishingLimitError,
     InstagramReelsAdapter,
@@ -27,6 +28,7 @@ from gomoveshift.publishing.instagram_adapter import (
     InstagramUploadError,
     InstagramUploadTimeoutError,
     UnsafeUploadHostError,
+    _mark_delivered,
     _raise_for_graph_error,
 )
 from gomoveshift.publishing.models import InstagramPayload
@@ -623,8 +625,9 @@ class _FakeReels:
         return {"media_id": "m-1", "permalink": "https://instagram.com/reel/m-1"}
 
 
-def _run(queue_conn, reels, *, resume_from=None):
-    """Publish one record. ``resume_from`` seeds an 'uploaded' row holding that container."""
+def _run(queue_conn, reels, *, resume_from=None, delivered=True):
+    """Publish one record. ``resume_from`` seeds an 'uploaded' row holding that container,
+    whose bytes an earlier pass delivered unless ``delivered`` is False."""
     clock = _Clock()
     adapter = InstagramShortsAdapter(
         reels, worker_id="w1", sleep=clock.sleep, monotonic=clock.monotonic
@@ -636,6 +639,8 @@ def _run(queue_conn, reels, *, resume_from=None):
         transition(
             queue_conn, delivery_id, "submitting", "uploaded", platform_upload_id=resume_from
         )
+        if delivered:
+            _mark_delivered(queue_conn, delivery_id, resume_from)
 
     def publish():
         return adapter.publish(record, conn=queue_conn, delivery_id=delivery_id, video_bytes=b"x")
@@ -734,6 +739,45 @@ def test_a_resumed_container_that_expires_while_waiting_starts_over(queue_conn):
     assert publish().media_id == "m-1"
     assert len(reels.created) == 1 and reels.published == ["c-new"]
     assert row()["platform_upload_id"] == "c-new" and row()["status"] == "published"
+
+
+# --- A container whose upload never completed (rehearsal, 2026-12-04) --------
+#
+# A pass that died or broke off mid-upload left the row holding a container
+# with no bytes. It can never finish, and every later pass polled it for five
+# minutes and ended "pending" outside the row's tries until Meta expired it a
+# day later: the reel missed its slot with nothing counting the passes.
+
+
+@pytest.mark.parametrize("code", ["IN_PROGRESS", "ERROR"])
+def test_a_container_whose_upload_never_completed_is_dropped_for_a_fresh_one(queue_conn, code):
+    reels = _FakeReels(code, "FINISHED")
+    publish, row, _ = _run(queue_conn, reels, resume_from="c-old", delivered=False)
+    assert publish().media_id == "m-1"
+    assert len(reels.created) == 1 and reels.published == ["c-new"]
+    assert row()["platform_upload_id"] == "c-new" and row()["status"] == "published"
+
+
+def test_a_delivered_container_still_processing_is_kept_not_dropped(queue_conn):
+    reels = _FakeReels("IN_PROGRESS")
+    publish, row, _ = _run(queue_conn, reels, resume_from="c-old", delivered=True)
+    with pytest.raises(InstagramContainerPendingError):
+        publish()
+    assert reels.created == [] and reels.published == []
+    assert row()["platform_upload_id"] == "c-old"
+
+
+def test_an_upload_that_breaks_off_unanswered_drops_its_container_and_is_retryable(queue_conn):
+    class Broken(_FakeReels):
+        def upload_video(self, upload_url, video_bytes):
+            raise TypeError("the send broke off")
+
+    reels = Broken("FINISHED")
+    publish, row, _ = _run(queue_conn, reels)
+    with pytest.raises(InstagramRetryableError, match="broke off.*fresh one"):
+        publish()
+    assert reels.published == []
+    assert row()["status"] == "queued" and row()["platform_upload_id"] is None
 
 
 # --- The Graph error's own code/subcode/fbtrace survive into error_detail ----
