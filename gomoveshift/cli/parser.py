@@ -1825,6 +1825,22 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     )
 
 
+def _add_journal_captions_parser(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser(
+        "journal-captions",
+        help="The saved journal days' captions waiting for the media bridge (read-only)",
+    )
+    p.add_argument(
+        "action",
+        nargs="?",
+        choices=("pending",),
+        default="pending",
+        help="pending (default): each day's Facebook caption and first comment and "
+        "Instagram caption, as journal-day --apply left them (--json for the media bridge).",
+    )
+    p.add_argument("--json", action="store_true", help="Print JSON.")
+
+
 def _add_used_media_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "used-media",
@@ -4344,7 +4360,7 @@ command groups (run `gomoveshift <command> --help` for any of them):
   review and console server, console, doctor, health, status, library-hygiene
   analyze a video    analyze, process, scan, review-set
   route story        route-story-prepare, route-story-proof, route-story-verify, route-story-film
-  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, journal-secret, used-media, reel-audio, dispatch-queue, queue, publishing-status,
+  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, journal-captions, journal-secret, used-media, reel-audio, dispatch-queue, queue, publishing-status,
                      publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
   catalog            catalog-inventory, catalog-classify, catalog-fetch, catalog-retire-title
@@ -4421,6 +4437,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_enqueue_asset_parser(subparsers)
     _add_day_reels_parser(subparsers)
     _add_journal_day_parser(subparsers)
+    _add_journal_captions_parser(subparsers)
     _add_journal_secret_parser(subparsers)
     _add_used_media_parser(subparsers)
     _add_reel_audio_parser(subparsers)

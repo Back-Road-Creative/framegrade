@@ -183,7 +183,15 @@ One command then does the rest, with nothing posted by hand:
    `Full story at the link in our bio.`. Every journal day gets both, always
    (owner rule, 2026-11-30); each waits for its phone approval. The photos'
    descriptions go with them as alt text (Instagram `alt_text`, Facebook
-   `alt_text_custom`) when the bridge sends them.
+   `alt_text_custom`) when the bridge sends them. Their words are this run's
+   `captions.json`: once the site has saved the day, `--apply` leaves the
+   Facebook caption and first comment and the Instagram caption in
+   `$GMS_DATA_HOME/journal_captions/inbox/<trip>-day<N>.json` (written atomically;
+   saving the day again replaces it), and the bridge reads them each cycle with
+   `gomoveshift journal-captions pending --json` (schema
+   `gms.journal_captions_pending/v1`, read-only) and puts exactly those words on
+   both drafts before the one Approve. A day saved on the phone has no such file,
+   and its posts carry words built from the website entry.
 2. **Reel, Facebook, Instagram and YouTube Shorts.** With
    `--reel-video <file>`, `--apply` leaves the reel in the day-reels local inbox
    (`$GMS_DATA_HOME/day_reels/inbox`). The next hourly `day-reels --apply` blurs
