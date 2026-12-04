@@ -407,6 +407,28 @@ def queued_short_refused_incidents(
     return out
 
 
+def _remeasure_refused(db_path: Path, delivery_id: int) -> bool:
+    """True when the final-text review refuses the row, so ``dispatch-queue``'s repair
+    runs on it (and re-measures its route once the tags are fixed). A row the review
+    passes is never repaired and needs no stages: a day reel, which carries no route
+    record, posts as it is. An unreadable row proves nothing: counted as refused."""
+    import sqlite3
+
+    from ..publishing.queue_repair import row_refusal
+
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            row = conn.execute("SELECT * FROM deliveries WHERE id=?", (delivery_id,)).fetchone()
+        finally:
+            conn.close()
+        refusal = row_refusal(row) if row is not None else "gone"
+    except Exception:  # noqa: BLE001 -- an unreadable record holds, as remeasure_holds does
+        return True
+    return refusal is not None
+
+
 def stages_gone_incidents(
     db_path: Path, stages_dir_for: Callable[[Path, str], Path], now_iso: str
 ) -> List[Dict[str, Any]]:
@@ -425,7 +447,7 @@ def stages_gone_incidents(
         missing: List[str] = []
         stages: Optional[Path] = None
         for hold in holds:
-            if hold.date is None:
+            if hold.date is None or not _remeasure_refused(db_path, hold.delivery_id):
                 continue
             where = stages_dir_for(Path(hold.sidecar), project)
             gone = [p.name for p in remeasure_inputs(where, hold.date).values() if not p.is_file()]

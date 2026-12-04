@@ -25,6 +25,9 @@ _INSERT = re.compile(r"\bINSERT\s+(?:OR\s+\w+\s+)?INTO\s+deliveries\b", re.I)
 ROW_WRITERS = {
     "gomoveshift/publishing/queue.py:enqueue_row",
     "gomoveshift/publishing/queue.py:recover_terminal_delivery",
+    # Writes the photo post into the rehearsal's copy of the media bridge's spool (its
+    # own database, which shares the schema), never the publishing queue.
+    "gomoveshift/publishing/rehearsal/fixture.py:simulate_photo_post",
 }
 #: Who may call each row writer: each of these runs ``queue_time.check_item`` in the
 #: same transaction (``queue.enqueue`` is the legacy wrapper; no product code calls it).

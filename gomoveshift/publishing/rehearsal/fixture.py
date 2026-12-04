@@ -103,3 +103,22 @@ def brand_now(now: datetime):
 
     tz = default_cadence().tz
     return now.astimezone(tz).date(), getattr(tz, "key", str(tz))
+
+
+def simulate_photo_post(spool: Path, day_link: str, when: datetime) -> None:
+    """Write the day's photo post, live at ``when``, into the rehearsal's COPY of the
+    media bridge's spool (its own database, never the publishing queue), for a copy
+    whose spool has none."""
+    from ..queue import open_queue_db
+
+    conn = open_queue_db(spool.parent)
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO deliveries (project_name, short_index, platform, plan_hash, status, "
+                "first_comment_text, published_at, created_at, updated_at) "
+                "VALUES ('rehearsal-photo-post', 1, 'facebook', 'rehearsal', 'published', ?, ?, ?, ?)",
+                (day_link, when.isoformat(), when.isoformat(), when.isoformat()),
+            )
+    finally:
+        conn.close()

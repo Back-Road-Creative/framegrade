@@ -54,6 +54,10 @@ QUEUE_DB = "social_queue.sqlite3"
 #: Where a phone push goes during a rehearsal: recorded as an alert, never sent.
 PUSH_URL = "https://push.rehearsal.invalid/alerts"
 #: Path-valued variables the sandbox sets itself; every other one naming a path is dropped.
+#: Standard-library plumbing that keeps real time inside the simulated clock.
+_REAL_TIME_MODULES = ("subprocess", "selectors", "threading", "concurrent", "asyncio")
+_REAL_SLEEP = time.sleep
+
 _HOMES = {
     "GMS_DATA_HOME": "home",
     "GMS_CACHE_HOME": "cache",
@@ -223,6 +227,14 @@ class Sandbox:
         self._frozen.move_to(when)
 
     def _sleep(self, seconds: float) -> None:
+        """A wait in the code under rehearsal moves the simulated clock instead of
+        stalling; a wait inside the standard library's process and thread plumbing
+        (``subprocess`` polling ffprobe, say) really waits, on the real clock, or a
+        30-second ffprobe timeout would expire in a few spins of a busy loop."""
+        caller = sys._getframe(1).f_globals.get("__name__", "")
+        if caller.split(".")[0] in _REAL_TIME_MODULES:
+            _REAL_SLEEP(seconds)
+            return
         if seconds and seconds > 0:
             self._frozen.tick(float(seconds))
 
@@ -356,7 +368,7 @@ class Sandbox:
             (self.root / sub).mkdir(parents=True, exist_ok=True)
         queue_dir(self.root).mkdir(parents=True, exist_ok=True)
         stack.enter_context(mock.patch.dict(os.environ, self._environment(), clear=True))
-        freezer = freezegun.freeze_time(self.start, tick=True)
+        freezer = freezegun.freeze_time(self.start, tick=True, ignore=list(_REAL_TIME_MODULES))
         self._frozen = freezer.start()
         stack.callback(freezer.stop)
         stack.enter_context(mock.patch.object(time, "sleep", self._sleep))

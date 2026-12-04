@@ -368,7 +368,7 @@ class Rehearsal:
         """The day's photo post: the copy's spool says when it went live; with none,
         a simulated row (the media bridge's own) at ``photo_live`` or the start."""
         from ..day_reel_schedule import photo_post_live_at
-        from ..queue import open_queue_db
+        from .fixture import simulate_photo_post
 
         spool = spool_db(self.root)
         live = None
@@ -381,17 +381,7 @@ class Rehearsal:
             self.step("photo post", True, f"the copy's spool has the day's photo post live at {live.isoformat()}")  # fmt: skip
             return
         when = self.options.photo_live or self.box.now()
-        conn = open_queue_db(spool.parent)
-        try:
-            with conn:
-                conn.execute(
-                    "INSERT INTO deliveries (project_name, short_index, platform, plan_hash, status, "
-                    "first_comment_text, published_at, created_at, updated_at) "
-                    "VALUES ('rehearsal-photo-post', 1, 'facebook', 'rehearsal', 'published', ?, ?, ?, ?)",
-                    (self.day_link, when.isoformat(), when.isoformat(), when.isoformat()),
-                )
-        finally:
-            conn.close()
+        simulate_photo_post(spool, self.day_link, when)
         self.simulated.append(f"photo post live at {when.isoformat()} (the copy's spool had none)")
         self.step("photo post", True, f"simulated: the day's photo post live at {when.isoformat()}")
 
