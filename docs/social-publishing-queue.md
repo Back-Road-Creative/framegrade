@@ -1087,7 +1087,8 @@ the request is read, never shrunk. Outline, shadow and box padding scale with th
 render then measures the video's brightness (95th percentile of luma) under the quote at that spot
 over its time window and uses the weakest box opacity, from 0.45 up to 0.85, that gives the white
 text a 4.5:1 WCAG contrast; if even 0.85 cannot, the render fails rather than ship an unreadable
-reel. `journal-day` does not write one;
+reel. `journal-day --reel-quote "..."` writes it into the request (with
+`--reel-video` or `--reel-video-id`) and refuses one this check would refuse;
 the request names it. The render evidence records it.
 
 **First comment.** On Facebook and YouTube the first comment is `Day N in full: <journal day

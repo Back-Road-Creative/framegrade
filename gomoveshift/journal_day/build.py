@@ -365,6 +365,7 @@ def run(
     limit: int = 16,
     reel_video_id: str = "",
     recording_date: str = "",
+    reel_quote: str = "",
     used: um.UsedMedia | None = None,
     client=None,
     runner=None,
@@ -488,9 +489,19 @@ def run(
                 "recording_date": when,
                 "journal_url": journal_url(trip, day),
             }
-            (out / "day-reel-request.json").write_text(
-                json.dumps(reel, indent=2, ensure_ascii=False), encoding="utf-8"
-            )
+            if reel_quote.strip():
+                reel["quote"] = " ".join(reel_quote.split())
+            from ..publishing.day_reels import parse_request
+
+            # Refuse a quote day-reels would refuse now, not an hour from now.
+            try:
+                parse_request("day-reel-request.json", json.dumps(reel))
+            except ValueError as exc:
+                result.errors.append(f"day-reel request not written: {exc}")
+            else:
+                (out / "day-reel-request.json").write_text(
+                    json.dumps(reel, indent=2, ensure_ascii=False), encoding="utf-8"
+                )
 
     cost = draft.usage if draft else {}
     _review(out / "review.html", measured, numbering, result, {"backend": backend, **cost}, notes)

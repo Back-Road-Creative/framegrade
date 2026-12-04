@@ -1692,3 +1692,68 @@ def test_picks_folder_carries_the_phone_review(day, tmp_path):
     caps = json.loads((out / "captions.json").read_text())
     assert review["alts"] == caps["alts"]
     assert any(w.startswith("words not in your notes") for w in review["warnings"])
+
+
+def _quote_day(day, tmp_path, quote):
+    out = tmp_path / "out"
+    result = build.run(
+        day.folder,
+        NOTES,
+        12,
+        out,
+        "ireland-2026-11",
+        gazetteer=day.gaz,
+        hints={"place": "Kilcrohane", "country": "Ireland", "county": "Cork"},
+        reel_video_id="1AbCdEfGhIjK",
+        reel_quote=quote,
+    )
+    return out, result
+
+
+def test_a_reel_quote_goes_into_the_day_reel_request(day, tmp_path):
+    out, result = _quote_day(day, tmp_path, "  There's hope   with the sea.  ")
+    assert result.errors == [], result.errors
+    reel = json.loads((out / "day-reel-request.json").read_text())
+    assert reel["quote"] == "There's hope with the sea."
+
+
+def test_a_reel_quote_day_reels_would_refuse_is_an_error_not_a_request(day, tmp_path):
+    out, result = _quote_day(day, tmp_path, "x" * 200)
+    assert any("day-reel request not written" in e for e in result.errors)
+    assert not (out / "day-reel-request.json").exists()
+
+
+def test_a_handed_over_reel_carries_its_quote(tmp_path, monkeypatch):
+    from gomoveshift.cli.handlers import day_reels as dr_cli
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "captions.json").write_text(json.dumps({"instagram": {"caption": "Day 19."}}))
+    video = tmp_path / "reel.mp4"
+    video.write_bytes(b"reel")
+    inbox = tmp_path / "inbox"
+    monkeypatch.setattr(dr_cli, "local_inbox_dir", lambda: inbox)
+    args = SimpleNamespace(
+        trip="ireland-2026-11",
+        day=19,
+        reel_video=video,
+        reel_title=None,
+        reel_quote="There's hope with the sea.",
+        recording_date="2026-12-04",
+        no_used_ledger=True,
+    )
+    assert jd._hand_over_reel(build, args, out) == 0
+    doc = json.loads((inbox / "ireland-2026-11-day19.json").read_text())
+    assert doc["quote"] == "There's hope with the sea."
+
+
+def test_parser_accepts_a_reel_quote(tmp_path):
+    from gomoveshift.cli.parser import _build_parser
+
+    a = _build_parser().parse_args(
+        ["journal-day", str(tmp_path), "--notes", "n.txt", "--reel-quote", "A walk is a story."]
+    )
+    assert a.reel_quote == "A walk is a story."
+    b = _build_parser().parse_args(["journal-day", str(tmp_path), "--notes", "n.txt"])
+    assert b.reel_quote is None

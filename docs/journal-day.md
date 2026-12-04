@@ -115,6 +115,13 @@ The reply also carries:
 - `day-reel-request.json`, only with `--reel-video-id`: a
   `gms.day_reel_request/v1` request for every platform (Facebook, Instagram,
   YouTube Shorts) with the day link.
+  `--reel-quote "..."` adds the one-line quote the reel shows after its
+  title card (also with `--reel-video`); a quote `day-reels` would refuse is
+  an error here and no request is written.
+
+A day with photos but no video gets its reel from the photos:
+`gomoveshift photos reel <stills...> --out reel.mp4` renders a vertical pan-zoom
+MP4, which then goes in as `--reel-video reel.mp4` like any other reel.
 
 ## Publishing
 
