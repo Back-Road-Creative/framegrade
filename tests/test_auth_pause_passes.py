@@ -399,12 +399,17 @@ _NO_TOKEN_CATCH = {
         "the local brand cadence (brand.yaml seo.cadence); an unreadable one holds the reel"
     ),
     "publishing/day_reels.py:_register_tracking_safely": "local tracking files",
+    "publishing/day_reels.py:_record_slot_basis_safely": "the local queue database",
     "publishing/day_reels.py:_trip_country_or_none": (
         "the site's own public trip list, for the title card's flag; no platform token"
     ),
     "publishing/day_reels.py:checked_place": (
         "the reverse geocoder, for the county a reel's place is checked against; no platform "
         "token (a failed lookup burns no place)"
+    ),
+    "publishing/day_reels.py:names_county_or_broader": (
+        "the forward geocoder, for whether a no-GPS reel's place is a county or broader; no "
+        "platform token (a failed lookup burns no place)"
     ),
     "publishing/dispatch.py:drain_queue": (
         "local privacy-attestation and place-label reads; every handler is wrapped in "

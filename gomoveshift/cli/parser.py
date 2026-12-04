@@ -1790,6 +1790,28 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--reel-video or --reel-video-id; day-reels refuses one that cannot fit.",
     )
     p.add_argument(
+        "--reel-place",
+        default=None,
+        help="The place line the reel burns (day-reel request 'place'). Checked against "
+        "the clip's GPS; a reel with no GPS (e.g. from 'photos reel') shows it only when "
+        "it is a county or broader area, never a town. Goes into the request from "
+        "--reel-video or --reel-video-id.",
+    )
+    p.add_argument(
+        "--reel-at",
+        default=None,
+        help="The earliest the reel may post, ISO-8601 with a UTC offset "
+        "(day-reel request 'at'); it still waits for its calendar slot.",
+    )
+    p.add_argument(
+        "--reel-photo-post-at",
+        default=None,
+        help="When the day's photo post went live, ISO-8601 with a UTC offset, for a photo "
+        "post published outside the media bridge (e.g. from Meta Business Suite) "
+        "(day-reel request 'photo_post_at'). Used only while the media bridge has no "
+        "published row for the day; the reel's outcome says the time was owner-stated.",
+    )
+    p.add_argument(
         "--recording-date",
         default=None,
         help="Reel recording date YYYY-MM-DD (default: first photo's date).",

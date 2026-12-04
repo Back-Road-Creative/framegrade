@@ -122,6 +122,12 @@ def _nominatim_places(location_str: str, limit: int = 5) -> list[tuple[str, floa
 # as that landmark.
 TOWN_KINDS = frozenset({"city", "town", "village", "hamlet", "suburb"})
 
+# Administrative kinds that are a county or a broader area inside a country (never a
+# settlement, never the country itself): a label naming one claims only that the
+# footage is somewhere inside it. ``kind`` as ``_nominatim_place_hits`` reads it (a
+# boundary's ``addresstype``, a place node's ``type``).
+BROAD_AREA_KINDS = frozenset({"county", "state_district", "state", "province", "region"})
+
 # Search-hit classes that name a landmark a viewer expects to see on screen.
 LANDMARK_CLASSES = frozenset({"natural", "leisure", "tourism", "waterway"})
 

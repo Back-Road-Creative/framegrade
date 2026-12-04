@@ -169,6 +169,9 @@ def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
         limit=args.candidates,
         reel_video_id=args.reel_video_id or "",
         reel_quote=getattr(args, "reel_quote", None) or "",
+        reel_place=getattr(args, "reel_place", None) or "",
+        reel_at=getattr(args, "reel_at", None),
+        reel_photo_post_at=getattr(args, "reel_photo_post_at", None),
         recording_date=args.recording_date or "",
         used=ledger,
         facts_file=str(facts_path or ""),
@@ -353,6 +356,9 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
             title_card=args.reel_title,
             country=country,
             quote=getattr(args, "reel_quote", None) or "",
+            place=getattr(args, "reel_place", None) or "",
+            at=getattr(args, "reel_at", None),
+            photo_post_at=getattr(args, "reel_photo_post_at", None),
         )
         for h in hashes:
             ledger.record(h, use, Path(args.reel_video).name)

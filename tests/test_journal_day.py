@@ -1734,6 +1734,44 @@ def test_a_reel_quote_day_reels_would_refuse_is_an_error_not_a_request(day, tmp_
     assert not (out / "day-reel-request.json").exists()
 
 
+def test_a_drive_reel_request_carries_place_at_and_the_stated_photo_post_time(day, tmp_path):
+    out = tmp_path / "out"
+    result = build.run(
+        day.folder,
+        NOTES,
+        12,
+        out,
+        "ireland-2026-11",
+        gazetteer=day.gaz,
+        hints={"place": "Kilcrohane", "country": "Ireland", "county": "Cork"},
+        reel_video_id="1AbCdEfGhIjK",
+        reel_place="County Cork",
+        reel_at="2026-12-04T19:00:00+00:00",
+        reel_photo_post_at="2026-12-04T09:30:00+00:00",
+    )
+    assert result.errors == [], result.errors
+    reel = json.loads((out / "day-reel-request.json").read_text())
+    assert reel["place"] == "County Cork" and reel["at"] == "2026-12-04T19:00:00+00:00"
+    assert reel["photo_post_at"] == "2026-12-04T09:30:00+00:00"
+
+
+def test_a_naive_stated_photo_post_time_is_an_error_not_a_request(day, tmp_path):
+    out = tmp_path / "out"
+    result = build.run(
+        day.folder,
+        NOTES,
+        12,
+        out,
+        "ireland-2026-11",
+        gazetteer=day.gaz,
+        hints={"place": "Kilcrohane", "country": "Ireland", "county": "Cork"},
+        reel_video_id="1AbCdEfGhIjK",
+        reel_photo_post_at="2026-12-04T09:30:00",
+    )
+    assert any("photo_post_at" in e and "UTC offset" in e for e in result.errors)
+    assert not (out / "day-reel-request.json").exists()
+
+
 def test_a_handed_over_reel_carries_its_quote(tmp_path, monkeypatch):
     from gomoveshift.cli.handlers import day_reels as dr_cli
     from gomoveshift.cli.handlers import journal_day as jd
