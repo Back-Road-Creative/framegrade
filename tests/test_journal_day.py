@@ -600,7 +600,18 @@ def _save_cli(tmp_path, monkeypatch, argv, publish_result):
     )
     out = tmp_path / "out"
     out.mkdir(exist_ok=True)
-    (out / "captions.json").write_text("{}")
+    (out / "captions.json").write_text(
+        json.dumps(
+            {
+                "facebook": {"caption": "Words\n\n#Tag", "first_comment": "Day 12 in full"},
+                "instagram": {"caption": "Words\n\nFull story at the link in our bio."},
+                "journal_url": build.journal_url("ireland-2026-11", 12),
+            }
+        )
+    )
+    from gomoveshift.journal_day import captions_inbox
+
+    monkeypatch.setattr(captions_inbox, "inbox_dir", lambda: tmp_path / "captions-inbox")
     args.trip, args.reel_video = "ireland-2026-11", None
     result = SimpleNamespace(
         warnings=[], errors=[], picks=tmp_path / "picks", draft=None, picked=[]

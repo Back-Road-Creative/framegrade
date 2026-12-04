@@ -227,6 +227,7 @@ def _report(build, site, args, out, result, ledger=None) -> int:
         )
     else:
         print(f"website: day {args.day} saved ({done['photos']} photos): {url}")
+    handed = _hand_over_captions(caps, args, url)
     if want_draft and not done.get("draft"):
         if done.get("was_public"):
             print(
@@ -260,7 +261,55 @@ def _report(build, site, args, out, result, ledger=None) -> int:
             "saved day; approve both on the phone"
         )
     if args.reel_video:
-        return _hand_over_reel(build, args, out, day_public=not done.get("draft"))
+        reel = _hand_over_reel(build, args, out, day_public=not done.get("draft"))
+        return reel or handed
+    return handed
+
+
+def _hand_over_captions(caps: dict, args, url: str) -> int:
+    """Leave the day's captions for the media bridge, which puts them on the day's
+    Facebook and Instagram drafts before the one Approve (``journal-captions``)."""
+    from ...journal_day import captions_inbox
+
+    try:
+        path = captions_inbox.drop(captions_inbox.inbox_dir(), caps, args.trip, args.day, url)
+    except (OSError, ValueError) as exc:
+        print(
+            f"ERROR: captions not handed over: {exc}; the posts keep words built from the "
+            "website entry until this day is saved again with --apply --replace"
+        )
+        return 5
+    print(
+        f"captions: handed to the media bridge ({path.name}); its Facebook and Instagram "
+        "drafts carry exactly these words"
+    )
+    return 0
+
+
+def cmd_journal_captions(args, config=None) -> int:
+    """``journal-captions pending [--json]``: the saved days' captions waiting in the
+    inbox for the media bridge. Read-only."""
+    import json
+
+    from ...journal_day import captions_inbox
+
+    inbox = captions_inbox.inbox_dir()
+    entries, skipped = captions_inbox.pending(inbox)
+    if args.json:
+        print(
+            json.dumps(
+                {"schema": captions_inbox.PENDING_SCHEMA, "days": entries, "skipped": skipped},
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        )
+        return 0
+    if not entries and not skipped:
+        print(f"no journal day captions in {inbox}")
+    for e in entries:
+        print(f"{e['trip']} day {e['day']}: {e['journal_url']}")
+    for name in skipped:
+        print(f"skipped {name}: not a journal day's captions")
     return 0
 
 
