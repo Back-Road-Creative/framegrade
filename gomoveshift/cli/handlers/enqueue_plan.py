@@ -649,6 +649,7 @@ def cmd_enqueue_plan(args, config) -> int:
                     route=route,
                     await_approval=bool(getattr(args, "await_approval", False)),
                     approved_in_chat=getattr(args, "approved_in_chat", None),
+                    day_public=queue_time.site_day_public,
                 )
             except queue_time.QueueCheckRefusedError as exc:
                 # This plan wrote nothing; plans already queued above stay (one per line).
