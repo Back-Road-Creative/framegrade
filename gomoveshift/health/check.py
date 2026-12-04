@@ -39,6 +39,7 @@ _EVENTS = {
     "operator_hold_stale": "health_operator_hold_stale",
     "brand_time_zone_missing": "health_brand_time_zone_missing",
     "reel_flag_cannot_render": "health_reel_flag_cannot_render",
+    "dispatch_stalled": "health_dispatch_stalled",
 }
 
 #: Kinds ``health sync-short-text`` owns end to end: it alone files, resolves and pushes them
@@ -88,6 +89,11 @@ HOLD_STALE_AFTER_H = 12
 #: Rule 21: the brand's ``brand.yaml`` names no known ``seo: cadence: timezone:``. Slot seeding,
 #: the Waypost cadence and every schedule refuse such a brand rather than guess a zone, so no slot
 #: is planned and nothing new is scheduled: raised and pushed the first tick it is seen.
+#: Rule 23: the publishing drain (``dispatch-queue --apply``) has left no heartbeat for
+#: ``dispatch_heartbeat.STALE_AFTER`` (or none at all) while a post is due within
+#: ``DUE_WITHIN``: raised and pushed the first tick it is seen, so a drain whose cron
+#: stopped is known before its next slot, not after (the missed-slot check runs inside the
+#: drain and stops with it). Resolves when a pass writes a fresh heartbeat.
 #: Rule 22: the interpreter that draws day reels (the code root's ``.venv``, not the one running
 #: the check) cannot draw a flag (its stored flag pictures missing or unreadable, or no Pillow).
 #: Every day reel whose country has a flag is held until it can: raised and pushed the first
@@ -585,6 +591,21 @@ def placeless_label_incidents(rows: List[Any], now_iso: str) -> List[Dict[str, A
             )
         )
     return out
+
+
+def dispatch_stalled_rows(config: Any, now: datetime, now_iso: str) -> List[Dict[str, Any]]:
+    """Rule 23: one ``dispatch_stalled`` row when the drain's heartbeat is stale while a post
+    is due (:func:`publishing.dispatch_heartbeat.stalled_finding`)."""
+    from ..publishing.dispatch_heartbeat import stalled_finding  # noqa: PLC0415
+
+    finding = stalled_finding(Path(config.seo.storage_path), now)
+    if finding is None:
+        return []
+    return [
+        new_incident(
+            "dispatch_stalled", "dispatch_stalled", "dispatch_stalled.json", now_iso, **finding
+        )
+    ]
 
 
 def _accounting_rows(
@@ -1228,6 +1249,13 @@ def run_check(
     except Exception as exc:  # noqa: BLE001 -- a broken rule is reported, never fatal
         notes.append(f"rule 20 (operator_hold_stale) not evaluated: {type(exc).__name__}: {exc}")
     found["brand_time_zone_missing"] = brand_time_zone_rows(now_iso)
+    if Path(str(config.seo.storage_path)).is_absolute():
+        try:
+            found["dispatch_stalled"] = dispatch_stalled_rows(config, now, now_iso)
+        except Exception as exc:  # noqa: BLE001 -- a broken rule is reported, never fatal
+            notes.append(f"rule 23 (dispatch_stalled) not evaluated: {type(exc).__name__}: {exc}")
+    else:
+        notes.append("seo.storage_path is relative; rule 23 (dispatch_stalled) not evaluated")
     try:
         found["reel_flag_cannot_render"] = reel_flag_rows(now_iso, code_root)
     except Exception as exc:  # noqa: BLE001 -- a broken rule is reported, never fatal
