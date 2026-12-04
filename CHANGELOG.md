@@ -5,6 +5,14 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.219] - 2026-12-04
+
+### Fixed
+
+- `day_reel_gate.approve()` now checks the signed day-page receipt itself (`page_evidence`), so a caller other than `day-reels record-approval` can no longer approve a reel with free-text evidence.
+- A queued day reel with no Approve now pushes "needs your Approve on the day page" with its journal day link on the first drain that sees it, and once more when its slot is two hours or less away. It uses the existing `day_reel_held` push and is marked only when delivered.
+- Day reels: the place line and the website URL now sit on the bottom edge of the app safe zone (x 65..888, y 288..1248 at 1080x1920), stacked place over site, each on the same dark backing box as the quote, and the site text is as large as the place line. The title and quote were narrowed and the quote starts no higher than 15% so every burned element stays inside the zone; a box that would cross it refuses the burn before any encode.
+
 ## [0.3.218] - 2026-12-04
 
 ### Fixed
@@ -2452,7 +2460,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.218...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.219...HEAD
+[0.3.219]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.218...v0.3.219
 [0.3.218]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.217...v0.3.218
 [0.3.217]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.216...v0.3.217
 [0.3.216]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.215...v0.3.216
