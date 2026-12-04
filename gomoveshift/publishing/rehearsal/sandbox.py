@@ -128,7 +128,9 @@ def refuse_live(root: Path, config) -> Path:
     if copy_db.is_symlink():
         raise LiveRefusedError(f"{copy_db} is a link; the rehearsal needs a real copy")
     for name in ("queue_db", "photo_post_spool"):
-        if name in live and (_same(copy_db, live[name]) or _same(resolved / SPOOL_NAME, live[name])):
+        if name in live and (
+            _same(copy_db, live[name]) or _same(resolved / SPOOL_NAME, live[name])
+        ):
             raise LiveRefusedError(f"{copy_db} is the live {name}; use a copy")
     return resolved
 
@@ -151,7 +153,9 @@ def mirror_credentials(config, root: Path) -> List[str]:
     for name in sorted(set(_CREDENTIAL_FILENAMES.values())):
         target = copy / name
         if not target.exists() and (live / name).exists():
-            target.write_text("rehearsal placeholder: the live file exists; no token here\n", encoding="utf-8")
+            target.write_text(
+                "rehearsal placeholder: the live file exists; no token here\n", encoding="utf-8"
+            )
             mirrored.append(name)
     return mirrored
 
@@ -251,7 +255,9 @@ class Sandbox:
             return
         if not self._inside(path):
             self.refused_writes.append(f"{what} {os.fspath(path)}")
-            raise WriteRefusedError(f"rehearsal: {what} outside the copy refused: {os.fspath(path)}")
+            raise WriteRefusedError(
+                f"rehearsal: {what} outside the copy refused: {os.fspath(path)}"
+            )
 
     def _guarded_open(self, real: Callable) -> Callable:
         def opener(file, mode="r", *args, **kwargs):
@@ -342,10 +348,17 @@ class Sandbox:
     def _environment(self) -> Dict[str, str]:
         env = {}
         for name, value in os.environ.items():
-            if name.startswith("GMS_") and name not in _HOMES and (os.sep in value or value.startswith("~")):
+            if (
+                name.startswith("GMS_")
+                and name not in _HOMES
+                and (os.sep in value or value.startswith("~"))
+            ):
                 self.dropped_env.append(name)
                 continue
-            if name.startswith("GMS_") and name in ("GMS_CONSOLE_NOTIFY_URL", "GMS_PHOTO_POST_QUEUE_DB"):
+            if name.startswith("GMS_") and name in (
+                "GMS_CONSOLE_NOTIFY_URL",
+                "GMS_PHOTO_POST_QUEUE_DB",
+            ):
                 continue
             env[name] = value
         for name, sub in _HOMES.items():

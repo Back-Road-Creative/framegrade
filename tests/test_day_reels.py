@@ -976,7 +976,9 @@ def test_site_text_is_small_bottom_right_and_clear_of_the_button_column(
     ys, xs = lit[:, 0] / height, lit[:, 1] / width
     assert len(lit), "the site text is drawn"
     assert xs.min() > 0.3 and xs.max() < 0.822, "right half, left of the button column"
-    assert ys.min() > 0.55 and ys.max() < 0.65, "bottom edge of the app safe zone, above the caption"
+    assert ys.min() > 0.55 and ys.max() < 0.65, (
+        "bottom edge of the app safe zone, above the caption"
+    )
     assert ys.max() - ys.min() < 0.03, "small: one short line"
 
 

@@ -710,8 +710,11 @@ class InstagramShortsAdapter:
                 raise InstagramRetryableError(
                     f"the upload to container {handle.container_id} broke off "
                     f"({type(exc).__name__}: {exc}); "
-                    + ("container dropped, the next pass uploads to a fresh one" if dropped
-                       else "the row changed meanwhile; the next pass reconciles it")
+                    + (
+                        "container dropped, the next pass uploads to a fresh one"
+                        if dropped
+                        else "the row changed meanwhile; the next pass reconciles it"
+                    )
                 ) from exc
             _mark_delivered(conn, delivery_id, handle.container_id)
             return handle.container_id

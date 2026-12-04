@@ -34,7 +34,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from .fakes import Fault, FakeSite, Recorder, sha256_of
+from .fakes import FakeSite, Fault, Recorder, sha256_of
 from .sandbox import Sandbox, mirror_credentials, queue_dir, refuse_live, rehearsal_config, spool_db
 
 REPORT_SCHEMA = "gms.rehearsal/v1"
@@ -100,6 +100,10 @@ class Options:
     expect_quiet: bool = True
     #: Leave the copy without the day's photo post when its spool has none.
     photo_post: bool = True
+    #: The render sha256 the simulated approval names; the queued render's when None.
+    approval_sha: Optional[str] = None
+    #: Wraps the queue step's renderer (a drill's failing render).
+    wrap_renderer: Optional[Callable[[Callable], Callable]] = None
 
 
 @dataclass
@@ -401,7 +405,9 @@ class Rehearsal:
             self.step("photo post", True, f"the copy's spool has the day's photo post live at {live.isoformat()}")  # fmt: skip
             return
         if not self.options.photo_post:
-            self.step("photo post", None, "the copy's spool has no photo post for the day (left so)")
+            self.step(
+                "photo post", None, "the copy's spool has no photo post for the day (left so)"
+            )
             return
         when = self.options.photo_live or self.box.now()
         simulate_photo_post(spool, self.day_link, when)
@@ -439,6 +445,8 @@ class Rehearsal:
         from ..day_reels import process_requests
 
         renderer, privacy = self._renderer()
+        if self.options.wrap_renderer:
+            renderer = self.options.wrap_renderer(renderer)
         outcomes = process_requests(
             _OneRequest(self.inbox, self.request_file),
             state_dir=self.home / "day_reels",
@@ -449,6 +457,10 @@ class Rehearsal:
             privacy_reporter=privacy,
             gpu_lock=day_reels.no_gpu_lock,
         )
+        # As ``day-reels --apply`` does: a refused or long-held reel reaches the phone.
+        from ...cli.handlers.day_reels import _push_request_alerts
+
+        _push_request_alerts(self.home / "day_reels", outcomes, self.box.now().isoformat())
         text = "; ".join(f"{o.state} {o.name}: {o.reason}" for o in outcomes) or "no outcome"
         rows = self.rows()
         platforms = sorted({r["platform"] for r in rows})
@@ -503,15 +515,29 @@ class Rehearsal:
         finally:
             conn.close()
         if decision is not None:
-            ok = decision["state"] == day_reel_gate.APPROVED and decision["media_sha256"] == self.sha
-            return self.step("approval", ok, f"on record: {decision['state']} ({decision['evidence']})")
+            ok = (
+                decision["state"] == day_reel_gate.APPROVED and decision["media_sha256"] == self.sha
+            )
+            return self.step(
+                "approval", ok, f"on record: {decision['state']} ({decision['evidence']})"
+            )
         if not self.options.approve:
             return self.step("approval", None, "no approval on record and none simulated")
         self.box.at(self.box.now() + timedelta(minutes=1))
-        evidence = self.options.approval_evidence or page_evidence_for(self.day_link, self.box.now())
+        evidence = self.options.approval_evidence or page_evidence_for(
+            self.day_link, self.box.now()
+        )
         args = _build_parser().parse_args(
-            ["day-reels", "record-approval", "--project", self.project, "--sha256", self.sha,
-             "--evidence", evidence]  # fmt: skip
+            [
+                "day-reels",
+                "record-approval",
+                "--project",
+                self.project,
+                "--sha256",
+                self.options.approval_sha or self.sha,
+                "--evidence",
+                evidence,
+            ]  # fmt: skip
         )
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -635,10 +661,16 @@ class Rehearsal:
             except Exception:  # noqa: BLE001 -- the raw status still says it
                 message = str(push.get("status", ""))
             found.append(
-                {"kind": event, "project": push.get("project") or push.get("incident") or "",
-                 "day_link": self.day_link,
-                 "slot_at": self.slot_or_deadline().isoformat() if self.slot_or_deadline() else "",
-                 "reason": " ".join(str(message).split()), "at": push.get("at", "")}  # fmt: skip
+                {
+                    "kind": event,
+                    "project": push.get("project") or push.get("incident") or "",
+                    "day_link": self.day_link,
+                    "slot_at": self.slot_or_deadline().isoformat()
+                    if self.slot_or_deadline()
+                    else "",
+                    "reason": " ".join(str(message).split()),
+                    "at": push.get("at", ""),
+                }  # fmt: skip
             )
         return found
 
@@ -647,12 +679,24 @@ class Rehearsal:
 
         rows, _ = load_all(self.root / "incidents")
         return [
-            {k: r.get(k) for k in ("kind", "key", "detected_at", "pushed", "pushed_at",
-                                   "resolved_at", "detail")}  # fmt: skip
+            {
+                k: r.get(k)
+                for k in (
+                    "kind",
+                    "key",
+                    "detected_at",
+                    "pushed",
+                    "pushed_at",
+                    "resolved_at",
+                    "detail",
+                )
+            }  # fmt: skip
             for r in rows
         ]
 
-    def alerted_before(self, deadline: Optional[datetime] = None, kinds=None) -> List[Dict[str, Any]]:
+    def alerted_before(
+        self, deadline: Optional[datetime] = None, kinds=None
+    ) -> List[Dict[str, Any]]:
         """Alerts pushed before ``deadline`` (the slot), optionally only of ``kinds``."""
         deadline = deadline or self.slot_or_deadline()
         return [

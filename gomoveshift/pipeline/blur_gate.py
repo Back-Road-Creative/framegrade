@@ -979,7 +979,9 @@ def blur_inputs(config) -> str:
         value = getattr(drive, name, None)
         if callable(value):
             continue
-        values[name] = value if isinstance(value, (bool, int, float, str, type(None))) else repr(value)
+        values[name] = (
+            value if isinstance(value, (bool, int, float, str, type(None))) else repr(value)
+        )
     doc = {"settings": values, "renderer": renderer_identity()}
     return hashlib.sha256(json.dumps(doc, sort_keys=True, default=str).encode()).hexdigest()
 

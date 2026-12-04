@@ -75,7 +75,9 @@ def build_fixture_day(root: Path, *, today: date, tz_name: str) -> FixtureDay:
         "evidence": {"masked_frames": 0, "face_detections": 0, "plate_detections": 0},
         "privacy_classes": classes,
     }
-    (render_dir / "day_reel_receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+    (render_dir / "day_reel_receipt.json").write_text(
+        json.dumps(receipt, indent=2), encoding="utf-8"
+    )
 
     # The posting machine's credential files exist (placeholders: the fakes need no token).
     from ...cli.handlers.pub_status import _CREDENTIAL_FILENAMES
@@ -89,8 +91,14 @@ def build_fixture_day(root: Path, *, today: date, tz_name: str) -> FixtureDay:
     site.mkdir(parents=True, exist_ok=True)
     trips = {
         "trips": [
-            {"slug": FIXTURE_SLUG, "title": "Rehearsal trip", "start": start.isoformat(),
-             "days": 30, "timezone": tz_name, "finished": False}  # fmt: skip
+            {
+                "slug": FIXTURE_SLUG,
+                "title": "Rehearsal trip",
+                "start": start.isoformat(),
+                "days": 30,
+                "timezone": tz_name,
+                "finished": False,
+            }  # fmt: skip
         ]
     }
     (site / "journal-trips.json").write_text(json.dumps(trips, indent=2), encoding="utf-8")

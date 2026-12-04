@@ -28,6 +28,9 @@ ROW_WRITERS = {
     # Writes the photo post into the rehearsal's copy of the media bridge's spool (its
     # own database, which shares the schema), never the publishing queue.
     "gomoveshift/publishing/rehearsal/fixture.py:simulate_photo_post",
+    # A drill's setup: a sibling Short already published, in the rehearsal's COPY of the
+    # queue (never the live one: the rehearsal refuses the live data root).
+    "gomoveshift/publishing/rehearsal/drills.py:seed_youtube_sibling",
 }
 #: Who may call each row writer: each of these runs ``queue_time.check_item`` in the
 #: same transaction (``queue.enqueue`` is the legacy wrapper; no product code calls it).

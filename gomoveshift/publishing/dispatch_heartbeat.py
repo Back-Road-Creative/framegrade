@@ -119,15 +119,13 @@ def due_rows(storage_path: Any, now: datetime) -> List[Dict[str, Any]]:
         return []
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
+    marks = ",".join("?" * len(TERMINAL_STATUSES))  # placeholders only, never values
+    sql = (
+        f"SELECT id, project_name, platform, status, scheduled_at FROM deliveries "  # noqa: S608
+        f"WHERE shadow=0 AND status NOT IN ({marks})"
+    )
     try:
-        rows = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT id, project_name, platform, status, scheduled_at FROM deliveries "
-                f"WHERE shadow=0 AND status NOT IN ({','.join('?' * len(TERMINAL_STATUSES))})",
-                TERMINAL_STATUSES,
-            )
-        ]
+        rows = [dict(r) for r in conn.execute(sql, TERMINAL_STATUSES)]
     finally:
         conn.close()
     due = []

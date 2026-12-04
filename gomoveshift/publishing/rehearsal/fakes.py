@@ -243,9 +243,13 @@ class FakeGraph:
             )  # fmt: skip
             if self.facebook_auto_story:
                 self.fb_stories.append(
-                    {"post_id": self._id(), "status": "PUBLISHED",
-                     "creation_time": str(int(when.timestamp())), "media_type": "video",
-                     "media_id": vid}  # fmt: skip
+                    {
+                        "post_id": self._id(),
+                        "status": "PUBLISHED",
+                        "creation_time": str(int(when.timestamp())),
+                        "media_type": "video",
+                        "media_id": vid,
+                    }  # fmt: skip
                 )
             return FakeResponse(200, {"success": True, "post_id": reel["post_id"]})
         if edge == "video_stories" and method == "post":
@@ -266,9 +270,13 @@ class FakeGraph:
                 return failed
             story_id = self._id()
             self.fb_stories.append(
-                {"post_id": story_id, "status": "PUBLISHED",
-                 "creation_time": str(int(_now().timestamp())), "media_type": "video",
-                 "media_id": vid}  # fmt: skip
+                {
+                    "post_id": story_id,
+                    "status": "PUBLISHED",
+                    "creation_time": str(int(_now().timestamp())),
+                    "media_type": "video",
+                    "media_id": vid,
+                }  # fmt: skip
             )
             self.rec.send(
                 "facebook", "story", target=story_id, media_sha256=self.uploads.get(vid, "")
@@ -280,8 +288,13 @@ class FakeGraph:
         if method == "get" and edge in ("video_reels", "videos", "posts"):
             self.rec.call("facebook", f"read_{edge}")
             rows = [
-                {"id": vid, "description": r.get("description", ""), "message": r.get("description", ""),
-                 "created_time": r.get("created"), "permalink_url": f"/reel/{vid}/"}  # fmt: skip
+                {
+                    "id": vid,
+                    "description": r.get("description", ""),
+                    "message": r.get("description", ""),
+                    "created_time": r.get("created"),
+                    "permalink_url": f"/reel/{vid}/",
+                }  # fmt: skip
                 for vid, r in reversed(list(self.fb_reels.items()))
                 if r.get("state") == "published"
             ]
@@ -340,8 +353,13 @@ class FakeGraph:
             self.rec.call("instagram", f"read_{edge}")
             want_story = edge == "stories"
             rows = [
-                {"id": mid, "caption": m["caption"], "timestamp": m["timestamp"],
-                 "permalink": m["permalink"], "media_product_type": m["product"]}  # fmt: skip
+                {
+                    "id": mid,
+                    "caption": m["caption"],
+                    "timestamp": m["timestamp"],
+                    "permalink": m["permalink"],
+                    "media_product_type": m["product"],
+                }  # fmt: skip
                 for mid, m in reversed(list(self.ig_media.items()))
                 if (m["product"] == "STORY") == want_story
             ]
@@ -520,8 +538,12 @@ class FakeYouTube:
             if publish_at and datetime.fromisoformat(publish_at.replace("Z", "+00:00")) <= _now():
                 status["privacyStatus"] = "public"
             items.append(
-                {"id": vid, "snippet": video["snippet"], "status": status,
-                 "contentDetails": {"duration": "PT20S"}}  # fmt: skip
+                {
+                    "id": vid,
+                    "snippet": video["snippet"],
+                    "status": status,
+                    "contentDetails": {"duration": "PT20S"},
+                }  # fmt: skip
             )
         return {"items": items}
 
@@ -542,7 +564,9 @@ class FakeYouTube:
         return {"id": self._id("pli")}
 
     def _playlists_list(self, **_: Any) -> dict:
-        return {"items": [{"id": pid, "snippet": {"title": t}} for t, pid in self.playlists.items()]}
+        return {
+            "items": [{"id": pid, "snippet": {"title": t}} for t, pid in self.playlists.items()]
+        }
 
     def _playlists_insert(self, body: Optional[dict] = None, **_: Any) -> dict:
         title = ((body or {}).get("snippet") or {}).get("title", "")
