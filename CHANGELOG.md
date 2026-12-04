@@ -5,6 +5,17 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.215] - 2026-12-04
+
+### Added
+
+- `photos reel` refuses a soft or undersized photo, naming it (`--allow-low-quality` renders it anyway), and prints the move, length, subject and sharpness it chose for each photo.
+
+### Changed
+
+- journal-day: the cleanup prompt treats the notes as free-flow dictation and rewrites them as a polished first-person entry, instead of keeping his phrasing sentence by sentence.
+- `photos reel`: each photo now gets a move chosen from what is in it (a drift that lands on the subject, a push toward it, a rise from foreground to horizon, or a closing pull-back), never the same move twice running, with durations set by the move and half-second dissolves between photos. Frames are resampled at sub-pixel precision, so slow moves glide. `--focus N=X,Y` sets a photo's subject by hand. The default base length per photo is 3.5 s.
+
 ## [0.3.214] - 2026-12-04
 
 ### Fixed
@@ -2419,7 +2430,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.214...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.215...HEAD
+[0.3.215]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.214...v0.3.215
 [0.3.214]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.213...v0.3.214
 [0.3.213]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.212...v0.3.213
 [0.3.212]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.211...v0.3.212
