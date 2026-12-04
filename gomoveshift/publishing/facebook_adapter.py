@@ -256,6 +256,20 @@ class FacebookReelsAdapter:
             found.extend(body.get("data") or [])
         return found
 
+    def list_recent_posts(self, limit: int = 50) -> list:
+        """Read-only: the Page's latest published posts (newest first) with their first
+        comments, for the day reel's photo post time when the media bridge spool has no
+        row for it. Publishes nothing."""
+        body = self._get(
+            f"{self._base}/{self._page_id}/published_posts",
+            params={
+                "fields": "id,message,created_time,comments.limit(5){message,from}",
+                "limit": limit,
+                "access_token": self._access_token,
+            },
+        )
+        return list(body.get("data") or [])
+
     def delete_comment(self, comment_id: str, object_id: str | None = None) -> None:
         """Delete the Page's own comment (``DELETE /{comment-id}``)."""
         delete_graph_comment(

@@ -272,39 +272,138 @@ def test_an_unapproved_reel_past_its_slot_is_alerted_and_never_posted(tmp_path):
         world.conn.close()
 
 
-def test_an_approved_reel_whose_drain_did_not_run_is_alerted_and_retried_in_the_pass(
+#: Two hours past the slot with no pass since: the drain did not run.
+WAY_LATE = "2026-11-26T10:05:00+00:00"
+NEW_SLOT = ("2026-11-26T18:00:00+00:00", "Thu 26 Nov 2026 18:00 GMT")
+
+
+def test_the_first_pass_after_a_slot_is_on_time_however_far_past_the_hour(rendered):
+    """An hourly drain at :05 (or :10) finds every slot ten minutes old: that is its
+    first chance, not a miss. Nothing is alerted and nothing is moved."""
+    enqueue_from_plan_sidecar(
+        rendered.conn, rendered.sidecar, route=queue_time.HAND, approved_in_chat=CHAT
+    )
+    result, recorded = _pass(rendered.conn, LATE, **_posting())
+    assert result.succeeded == 3, result.errors
+    assert recorded == [] and _alerts(rendered.conn) == []
+
+
+def test_an_approved_reel_whose_drain_did_not_run_is_moved_to_its_next_slot_with_an_alert(
     rendered,
 ):
     enqueue_from_plan_sidecar(
         rendered.conn, rendered.sidecar, route=queue_time.HAND, approved_in_chat=CHAT
     )
-    # No drain ran at the slot; the first pass comes ten minutes late.
-    result, recorded = _pass(rendered.conn, LATE, **_posting())
-    assert result.succeeded == 3, result.errors
-    [alert] = recorded
-    assert alert["kind"] == "slot_missed" and alert["cause"] == "not_run"
-    assert "posted, late" in alert["reason"] and alert["approval_source"] == "chat"
+    slot_for = Strict("late slot finder", NEW_SLOT)
+    # No pass ran for two hours past its slot: released now it would post hours late.
+    late = queue_time.before_drain(rendered.conn, WAY_LATE)
+    assert [(i.cause, i.approval_source) for i in late] == [("not_run", "chat")]
+    result = drain_queue(
+        rendered.conn,
+        {p: Strict(f"{p} upload") for p in day_reel_gate.PLATFORMS},
+        now=WAY_LATE,
+        reel_live_lookup=Strict("live"),
+        reel_day_public=Strict("site", *_all(True)),
+        reel_slot_for=slot_for,
+    )
+    assert result.succeeded == 0 and result.reslotted_day_reel == 1, result.errors
+    assert {r["scheduled_at"] for r in _rows(rendered.conn)} == {NEW_SLOT[0]}
+    [moved] = _alerts(rendered.conn, now=WAY_LATE, kinds=[queue_time.RESLOTTED_LATE])
+    assert moved["cause"] == "late_release" and moved["slot_at"] == NEXT_SLOT
+    assert "released 125 min after its slot" in moved["reason"]
+    assert "no drain pass sent it in time" in moved["reason"] and NEW_SLOT[1] in moved["reason"]
+    # Moved, not posted late: its new slot is ahead, so nothing is missed now.
+    recorded = queue_time.after_drain(rendered.conn, WAY_LATE, before=late, errors=result.errors)
+    assert recorded == []
 
 
-def test_an_approved_reel_waiting_out_a_backoff_past_its_slot_is_retried_now(rendered):
+def test_an_approved_reel_that_failed_at_its_slot_is_moved_never_posted_late(rendered):
     enqueue_from_plan_sidecar(
         rendered.conn, rendered.sidecar, route=queue_time.HAND, approved_in_chat=CHAT
     )
+    queue_time.record_pass(rendered.conn, AT_SLOT)  # the pass that tried it and failed
     rendered.conn.execute(
         "UPDATE deliveries SET error_class='ConnectionError', error_detail='reset', "
         "next_attempt_at='2026-11-26T09:00:00+00:00', next_attempt_reason='retry_backoff', "
         "attempt_count=1"
     )
     rendered.conn.commit()
-    result, recorded = _pass(rendered.conn, LATE, **_posting())
-    assert result.succeeded == 3, result.errors
-    [alert] = recorded
-    assert alert["cause"] == "error" and "posted, late" in alert["reason"]
+    late = queue_time.before_drain(rendered.conn, LATE)
+    assert [(i.cause, i.retried) for i in late] == [("error", True)]
+    result = drain_queue(
+        rendered.conn,
+        {p: Strict(f"{p} upload") for p in day_reel_gate.PLATFORMS},
+        now=LATE,
+        reel_live_lookup=Strict("live"),
+        reel_day_public=Strict("site", *_all(True)),
+        reel_slot_for=Strict("late slot finder", NEW_SLOT),
+    )
+    assert result.succeeded == 0 and result.reslotted_day_reel == 1, result.errors
+    [moved] = _alerts(rendered.conn, kinds=[queue_time.RESLOTTED_LATE])
+    assert "facebook failed (ConnectionError: reset)" in moved["reason"]
+
+
+def test_the_late_release_grace_is_the_missed_slot_alarms_own_constant(rendered, monkeypatch):
+    enqueue_from_plan_sidecar(
+        rendered.conn, rendered.sidecar, route=queue_time.HAND, approved_in_chat=CHAT
+    )
+    queue_time.record_pass(rendered.conn, AT_SLOT)
+    # Eleven minutes after the slot, a second pass: past a ten-minute grace, it moves...
+    monkeypatch.setattr(queue_time, "SLOT_MISSED_GRACE", queue_time.timedelta(minutes=10))
+    assert day_reel_gate.reslot_late(
+        rendered.conn, PROJECT, now="2026-11-26T08:11:00+00:00",
+        slot_for=Strict("late slot finder", NEW_SLOT),
+    ) == NEW_SLOT  # fmt: skip
+
+
+def test_within_the_grace_a_second_pass_still_posts_the_reel_at_its_slot(rendered, monkeypatch):
+    enqueue_from_plan_sidecar(
+        rendered.conn, rendered.sidecar, route=queue_time.HAND, approved_in_chat=CHAT
+    )
+    queue_time.record_pass(rendered.conn, AT_SLOT)
+    monkeypatch.setattr(queue_time, "SLOT_MISSED_GRACE", queue_time.timedelta(minutes=15))
+    assert (
+        day_reel_gate.reslot_late(
+            rendered.conn,
+            PROJECT,
+            now="2026-11-26T08:11:00+00:00",
+            slot_for=Strict("late slot finder"),
+        )  # fmt: skip
+        is None
+    )
+
+
+def test_a_late_item_that_is_not_a_day_reel_is_retried_and_alerted_posted_late(tmp_path):
+    """Only an owner-approved day post has a next valid slot to move to; any other item
+    late for a cause a retry fixes is retried at once and alerted as posted late."""
+    from gomoveshift.publishing.queue import enqueue
+
+    conn = open_queue_db(tmp_path)
+    try:
+        enqueue(conn, "drive-a", 1, "facebook", "h" * 64, scheduled_at=NEXT_SLOT)
+        queue_time.record_pass(conn, AT_SLOT)
+        conn.execute(
+            "UPDATE deliveries SET error_class='ConnectionError', error_detail='reset', "
+            "next_attempt_at='2026-11-26T09:00:00+00:00', next_attempt_reason='retry_backoff'"
+        )
+        conn.commit()
+        late = queue_time.before_drain(conn, LATE)
+        assert [(i.cause, i.retried, i.approval_source) for i in late] == [
+            ("error", True, queue_time.PLAN_REVIEW)
+        ]
+        result = drain_queue(conn, {"facebook": lambda row: None}, now=LATE)
+        assert result.succeeded == 1, result.errors
+        [alert] = queue_time.after_drain(conn, LATE, before=late, errors=result.errors)
+        assert alert["cause"] == "error" and "retried at" in alert["reason"]
+        assert "posted, late" in alert["reason"]
+    finally:
+        conn.close()
 
 
 def test_an_unapproved_reel_in_backoff_is_never_retried_early(tmp_path):
     world = World(tmp_path)
     try:
+        queue_time.record_pass(world.conn, AT_SLOT)
         world.conn.execute(
             "UPDATE deliveries SET error_class='ConnectionError', "
             "next_attempt_at='2026-11-26T09:00:00+00:00', next_attempt_reason='retry_backoff'"
@@ -315,6 +414,23 @@ def test_an_unapproved_reel_in_backoff_is_never_retried_early(tmp_path):
         assert {r["next_attempt_at"] for r in world.rows()} == {"2026-11-26T09:00:00+00:00"}
     finally:
         world.conn.close()
+
+
+def test_a_paused_platform_still_alerts_its_missed_slot_with_the_pause_as_cause(rendered):
+    from gomoveshift.publishing.queue import pause_platform
+
+    enqueue_from_plan_sidecar(
+        rendered.conn, rendered.sidecar, route=queue_time.HAND, approved_in_chat=CHAT
+    )
+    pause_platform(rendered.conn, "instagram", reason="instagram refused its access token")
+    queue_time.record_pass(rendered.conn, AT_SLOT)
+    recorded = queue_time.after_drain(rendered.conn, LATE, before=[], errors=[])
+    [alert] = recorded
+    assert alert["kind"] == queue_time.SLOT_MISSED and alert["cause"] == "paused"
+    assert "instagram is paused (instagram refused its access token)" in alert["reason"]
+    assert [a["id"] for a in queue_time.to_push(rendered.conn)] == [alert["id"]]
+    # Never retried around the pause: the pause is the platform's, lifted by a person.
+    assert [i.retried for i in queue_time.before_drain(rendered.conn, LATE)] == [False]
 
 
 # --- the feeds --------------------------------------------------------------------

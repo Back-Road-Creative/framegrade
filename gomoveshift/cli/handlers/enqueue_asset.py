@@ -134,6 +134,7 @@ def cmd_enqueue_asset(args, config) -> int:
             route=queue_time.HAND,
             await_approval=bool(getattr(args, "await_approval", False)),
             approved_in_chat=getattr(args, "approved_in_chat", None),
+            day_public=queue_time.site_day_public,
         )
     except (queue_time.QueueCheckRefusedError, ValueError) as exc:
         print(f"Error: {exc}")
