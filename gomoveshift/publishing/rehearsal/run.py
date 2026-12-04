@@ -39,11 +39,16 @@ from .sandbox import Sandbox, mirror_credentials, queue_dir, refuse_live, rehear
 
 REPORT_SCHEMA = "gms.rehearsal/v1"
 PLATFORMS = ("facebook", "instagram", "youtube")
-#: The hourly drain's minute is not known here; a pass this long after the slot stands for it.
-PASS_AFTER_SLOT = timedelta(seconds=30)
-BEFORE_SLOT = timedelta(minutes=10)
+#: The drain's cron runs hourly at :05 (docs/social-publishing-dispatch.md); slots are
+#: hour-aligned, so a slot's own pass is five minutes after it.
+PASS_MINUTE = timedelta(minutes=5)
+#: Before the slot, the rehearsal runs the hourly cycle (day-reels, drain, health) for at
+#: most this long; earlier hours repeat the same checks.
+LEAD = timedelta(hours=4)
 #: YouTube's first comment is due a day after publish (youtube_comments).
-NEXT_DAY = timedelta(hours=24, minutes=10)
+NEXT_DAY = timedelta(hours=24)
+#: Hours of day-reels passes a reel held at queue time gets to clear (it is retried hourly).
+QUEUE_HOURS = 6
 
 
 @dataclass
@@ -73,13 +78,22 @@ class Options:
     site_status: Optional[int] = None
     faults: List[Fault] = field(default_factory=list)
     facebook_auto_story: bool = True
-    #: The posting machine's worker does not run at the slot: the first pass after it is
-    #: this long after the slot.
-    worker_down_for: Optional[timedelta] = None
+    #: The drain's cron does not run in this window ``(from, to)`` relative to the slot
+    #: (the health cron still does).
+    worker_down: Optional[tuple] = None
+    #: ``(installed, pinned)`` versions the health tick sees; the code root's own when None.
+    versions: Optional[tuple] = None
+    #: The code root the health tick reads (its venv, its pin); this package's when None.
+    code_root: Optional[Path] = None
+    #: When the slot the reel would book is known (a drill's control run): alerts are
+    #: judged against it even when the reel is never queued.
+    deadline: Optional[datetime] = None
     #: Called inside the sandbox before the queue step (a drill's own setup).
     before_queue: Optional[Callable[["Rehearsal"], None]] = None
     #: Called inside the sandbox right after the approval step.
     after_approval: Optional[Callable[["Rehearsal"], None]] = None
+    #: Called inside the sandbox at the start of every hourly tick.
+    on_tick: Optional[Callable[["Rehearsal"], None]] = None
 
 
 @dataclass
@@ -100,6 +114,8 @@ class Report:
     injected: List[Dict[str, Any]]
     #: Each ``dispatch-queue --apply`` pass's own output, by when it ran.
     passes: Dict[str, str] = field(default_factory=dict)
+    #: Health incidents on file at the end (an alert only once pushed: see ``alerts``).
+    incidents: List[Dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -125,6 +141,7 @@ class Rehearsal:
         self.request_file = ""
         #: Each dispatch pass's printed output, by its label (the report's evidence).
         self.outputs: Dict[str, str] = {}
+        self.queue_log: List[str] = []
 
     # --- helpers ---------------------------------------------------------------------
     @property
@@ -188,6 +205,7 @@ class Rehearsal:
             except Exception as exc:  # noqa: BLE001 -- the report says where it stopped
                 self.step("rehearsal", False, f"stopped: {type(exc).__name__}: {exc}")
             alerts = self.alerts()
+            self._incidents = self.incidents()
         return self.report(alerts)
 
     def _run(self) -> None:
@@ -198,15 +216,108 @@ class Rehearsal:
         self._photo_post()
         if self.options.before_queue:
             self.options.before_queue(self)
-        if not self._queue(request):
+        queued = self._queue_until_queued(request)
+        if queued:
+            self._queue_time_checks()
+            approved = self._approve()
+            if approved and self.options.after_approval:
+                self.options.after_approval(self)
+        self._cycles()
+
+    # --- the hourly cycle: day-reels, the drain, the health tick -----------------------
+    def tick(self, label: str) -> None:
+        """One hour on the posting machine: the drain's pass (unless its cron is down)
+        and the health check's tick, at the simulated now."""
+        if self.options.on_tick:
+            self.options.on_tick(self)
+        if not self._worker_down():
+            self.dispatch(label)
+        else:
+            self.outputs[label] = "(the drain's cron did not run)"
+        self.health(label)
+
+    def _worker_down(self) -> bool:
+        window = self.options.worker_down
+        if not window or self.slot_or_deadline() is None:
+            return False
+        start, end = window
+        now = self.box.now()
+        return self.slot_or_deadline() + start <= now < self.slot_or_deadline() + end
+
+    def slot_or_deadline(self) -> Optional[datetime]:
+        return self.slot or self.options.deadline
+
+    def _hour(self, when: datetime) -> datetime:
+        """The drain's next run at or after ``when`` (hourly at :05)."""
+        top = when.replace(minute=0, second=0, microsecond=0) + PASS_MINUTE
+        return top if top >= when else top + timedelta(hours=1)
+
+    def _cycles(self) -> None:
+        target = self.slot_or_deadline()
+        if target is None:
+            self.step("slot", False, "no slot was booked and none is known to judge alerts against")
             return
-        self._queue_time_checks()
-        if not self._approve():
-            self._passes()
+        now = self._hour(self.box.now() + timedelta(minutes=1))
+        if now < target - LEAD:
+            self.box.at(now)
+            self.tick("first hour after queueing")
+            now = self._hour(target - LEAD)
+        sent_before = len(self.rec.sent)
+        while now < target:
+            self.box.at(now)
+            self.tick(f"{now.isoformat()} (before the slot)")
+            now += timedelta(hours=1)
+        early = [s for s in self.rec.sent[sent_before:] if s.surface == "reel" and _mine(self, s)]
+        if self.slot is not None:
+            self.step(
+                "before the slot", not early,
+                f"hourly passes up to the slot: {len(early)} sent early" if early
+                else "hourly passes up to the slot sent nothing of this reel",
+            )  # fmt: skip
+        # The slot's own pass and the hours after it, until the reel is out (or 3 h late).
+        for hour in range(4):
+            self.box.at(now)
+            self.tick(f"{now.isoformat()} (slot +{hour} h)")
+            now += timedelta(hours=1)
+            if self.slot is not None and len(self.reels_sent()) == len(PLATFORMS) and hour >= 1:
+                break
+        if self.slot is None:
+            self.step("at the slot", False, "the reel was never queued")
             return
-        if self.options.after_approval:
-            self.options.after_approval(self)
-        self._passes()
+        self._verify_posts(_summary(self.outputs))
+        self._verify_stories()
+        self.box.at(self._hour(target + NEXT_DAY))
+        self.tick("next day")
+        self._verify_comments()
+        count = len(self.rec.sent)
+        self.box.at(self.box.now() + timedelta(hours=1))
+        self.tick("next cycle")
+        again = self.rec.sent[count:]
+        self.step(
+            "never twice", not again,
+            "one more pass sent nothing" if not again else f"sent again: {[s.as_dict() for s in again]}",
+        )  # fmt: skip
+
+    def health(self, label: str) -> None:
+        """``health check``'s tick (its own hourly cron): every rule, and the pushes."""
+        from ...health.check import run_check
+
+        code_root = self.options.code_root or Path(__file__).resolve().parents[3]
+        kwargs = {}
+        if self.options.versions is not None:
+            kwargs["versions_fn"] = lambda: tuple(self.options.versions)
+            kwargs["running_fn"] = lambda: (None, None)
+        try:
+            out = run_check(
+                self.config, incidents_dir=self.root / "incidents", jobs_dir=self.root / "jobs",
+                code_root=code_root, staging_sha="rehearsal", now=self.box.now(),
+                stages_root=self.root / "stages", youtube_fn=lambda: None, **kwargs,
+            )  # fmt: skip
+            self.outputs[f"health {label}"] = json.dumps(
+                {k: out[k] for k in ("new", "pushed", "resolved", "notes")}, default=str
+            )
+        except Exception as exc:  # noqa: BLE001 -- the report shows a tick that broke
+            self.outputs[f"health {label}"] = f"health check failed: {type(exc).__name__}: {exc}"
 
     def _find_request(self):
         from ..day_reels import parse_request
@@ -314,8 +425,6 @@ class Rehearsal:
         from .. import day_reels
         from ..day_reels import process_requests
 
-        if request is None:  # queued already: nothing to process
-            return self.step("queue", True, f"{self.project} is in the copy's queue already")
         renderer, privacy = self._renderer()
         outcomes = process_requests(
             _OneRequest(self.inbox, self.request_file),
@@ -330,11 +439,26 @@ class Rehearsal:
         text = "; ".join(f"{o.state} {o.name}: {o.reason}" for o in outcomes) or "no outcome"
         rows = self.rows()
         platforms = sorted({r["platform"] for r in rows})
-        ok = platforms == sorted(PLATFORMS)
         if rows:
             self.slot = _when(rows[0]["scheduled_at"])
             text += f"; rows on {', '.join(platforms)} for {rows[0]['scheduled_at']}"
-        return self.step("queue", ok, text)
+        self.queue_log.append(f"{self.box.now().isoformat()}: {text}")
+        return platforms == sorted(PLATFORMS)
+
+    def _queue_until_queued(self, request) -> bool:
+        """The hourly ``day-reels --apply``: a reel held at queue time is tried again
+        each hour (as on the posting machine) for ``QUEUE_HOURS``, the drain and the
+        health check running in between."""
+        if request is None:
+            return self.step("queue", True, f"{self.project} is in the copy's queue already")
+        for hour in range(QUEUE_HOURS + 1):
+            if hour:
+                self.box.at(self._hour(self.box.now()))
+                self.tick(f"{self.box.now().isoformat()} (while the reel waits to queue)")
+                self.box.at(self.box.now() + timedelta(minutes=50))
+            if self._queue(request):
+                return self.step("queue", True, " | ".join(self.queue_log))
+        return self.step("queue", False, " | ".join(self.queue_log))
 
     def _queue_time_checks(self) -> None:
         from .. import day_reel_gate
@@ -397,41 +521,6 @@ class Rehearsal:
         self.outputs[label] = text
         self.rec.call("rehearsal", f"dispatch {label}", rc=rc, at=self.box.now().isoformat())
         return text
-
-    def _passes(self) -> None:
-        if self.slot is None:
-            self.step("slot", False, "no slot was booked")
-            return
-        sent_before = len(self.rec.sent)
-        if self.box.now() < self.slot - BEFORE_SLOT:
-            self.box.at(self.slot - BEFORE_SLOT)
-            self.dispatch("before the slot")
-            early = [s for s in self.rec.sent[sent_before:] if s.surface == "reel" and _mine(self, s)]
-            self.step(
-                "before the slot", not early,
-                f"pass at {self.box.now().isoformat()}: " + (f"{len(early)} sent early" if early else "nothing of this reel sent"),
-            )  # fmt: skip
-        delay = self.options.worker_down_for or timedelta(0)
-        self.box.at(self.slot + PASS_AFTER_SLOT + delay)
-        if delay:
-            self.simulated.append(f"the posting machine's worker did not run for {delay} after the slot")
-        output = self.dispatch("at the slot")
-        summary = [line for line in output.splitlines() if line.startswith("attempted=")]
-        self._verify_posts(summary[-1] if summary else output.strip()[-300:])
-        self.box.at(self.box.now() + timedelta(hours=1))
-        self.dispatch("an hour after the slot")
-        self._verify_stories()
-        self.box.at(self.slot + NEXT_DAY + delay)
-        self.dispatch("next day")
-        self._verify_comments()
-        count = len(self.rec.sent)
-        self.box.at(self.box.now() + timedelta(hours=1))
-        self.dispatch("next cycle")
-        again = self.rec.sent[count:]
-        self.step(
-            "never twice", not again,
-            "one more pass sent nothing" if not again else f"sent again: {[s.as_dict() for s in again]}",
-        )  # fmt: skip
 
     def expected_words(self) -> Dict[str, str]:
         from ..day_reel_gate import _record, caption_for
@@ -521,28 +610,43 @@ class Rehearsal:
 
     # --- the report --------------------------------------------------------------
     def alerts(self) -> List[Dict[str, Any]]:
-        """Every alert the owner would have had: phone pushes and health incidents."""
+        """Every alert that reached the owner's phone, in the ``queue alerts --json`` shape:
+        the drain's and the health check's pushes (an incident is an alert once pushed)."""
+        from ...console.notify import _readable
+
         found = []
         for push in self.box.pushes:
-            reason = push.get("status") or push.get("message") or ""
-            found.append(
-                {"kind": push.get("event", ""), "project": push.get("project", ""),
-                 "day_link": self.day_link, "slot_at": self.slot.isoformat() if self.slot else "",
-                 "reason": reason, "at": push.get("at", ""), "source": "push"}  # fmt: skip
-            )
-        incidents = self.root / "incidents"
-        for path in sorted(incidents.glob("*.json")) if incidents.is_dir() else ():
+            event = str(push.get("event", ""))
             try:
-                row = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
+                _, message, _ = _readable(event, push, str(push.get("status", "")))
+            except Exception:  # noqa: BLE001 -- the raw status still says it
+                message = str(push.get("status", ""))
             found.append(
-                {"kind": row.get("kind", ""), "project": row.get("project", ""),
-                 "day_link": self.day_link, "slot_at": self.slot.isoformat() if self.slot else "",
-                 "reason": str(row.get("detail") or row.get("reason") or ""),
-                 "at": row.get("detected_at", ""), "source": "incident"}  # fmt: skip
+                {"kind": event, "project": push.get("project") or push.get("incident") or "",
+                 "day_link": self.day_link,
+                 "slot_at": self.slot_or_deadline().isoformat() if self.slot_or_deadline() else "",
+                 "reason": " ".join(str(message).split()), "at": push.get("at", "")}  # fmt: skip
             )
         return found
+
+    def incidents(self) -> List[Dict[str, Any]]:
+        from ...health.store import load_all
+
+        rows, _ = load_all(self.root / "incidents")
+        return [
+            {k: r.get(k) for k in ("kind", "key", "detected_at", "pushed", "pushed_at",
+                                   "resolved_at", "detail")}  # fmt: skip
+            for r in rows
+        ]
+
+    def alerted_before(self, deadline: Optional[datetime] = None, kinds=None) -> List[Dict[str, Any]]:
+        """Alerts pushed before ``deadline`` (the slot), optionally only of ``kinds``."""
+        deadline = deadline or self.slot_or_deadline()
+        return [
+            a for a in self.alerts()
+            if a["at"] and deadline and _when(a["at"]) < deadline
+            and (kinds is None or any(k in a["kind"] or k in a["project"] for k in kinds))
+        ]  # fmt: skip
 
     def report(self, alerts: List[Dict[str, Any]]) -> Report:
         posted = {p: s.at for p, s in self.reels_sent().items()}
@@ -563,6 +667,7 @@ class Rehearsal:
             dropped_env=list(self.box.dropped_env) if self.box else [],
             injected=list(self.rec.injected),
             passes=dict(self.outputs),
+            incidents=getattr(self, "_incidents", []),
         )
 
 
@@ -584,6 +689,15 @@ class _OneRequest:
 
     def download(self, file_id: str, dest_dir: Path) -> Path:
         return self._inbox.download(file_id, dest_dir)
+
+
+def _summary(outputs: Dict[str, str]) -> str:
+    """The last drain summary line printed (``attempted=...``)."""
+    for text in reversed(list(outputs.values())):
+        lines = [line for line in text.splitlines() if line.startswith("attempted=")]
+        if lines:
+            return lines[-1]
+    return ""
 
 
 def _mine(rehearsal: Rehearsal, sent) -> bool:
@@ -639,7 +753,7 @@ def render_text(report: Report) -> str:
             + (f" words {words[:120]!r}" if words else "")
         )
     for alert in report.alerts:
-        lines.append(f"  alert {alert['kind']} at {alert['at']} ({alert['source']}): {alert['reason']}")
+        lines.append(f"  alert {alert['kind']} at {alert['at']}: {alert['reason']}")
     for name, items in (("simulated", report.simulated), ("refused outbound", report.blocked_outbound),
                         ("refused write", report.refused_writes), ("dropped env", report.dropped_env)):  # fmt: skip
         for item in items:
