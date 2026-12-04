@@ -7,7 +7,11 @@ when the post went live: its Facebook row carries the journal day link as its
 first comment and a ``published_at`` once Facebook took it. ``GMS_PHOTO_POST_QUEUE_DB``
 names that spool; :func:`photo_post_live_at` reads it read-only. Until the photo
 post is live, or while the spool can't be read, the reel waits (``day_reels`` holds
-it and raises one health incident after a day); its time is never guessed.
+it and raises one health incident after a day); its time is never guessed. A photo
+post published outside the bridge (from a browser) never reaches the spool: the
+request's ``photo_post_at`` (:func:`owner_stated_time`) stands in for it, only while
+the spool can be read and has no published row for the day, and the outcome says the
+time was owner-stated.
 
 The slot is the first free brand shorts hour (every region's ``shorts_times`` in
 ``seo.cadence``, in the cadence's own time zone) at or after the latest of: photo
@@ -86,6 +90,21 @@ def photo_post_live_at(journal_url: str, db_path: Optional[Path] = None) -> Opti
                 f"the photo post queue {db_path} has an unreadable published_at {published!r}"
             ) from None
     return min(times) if times else None
+
+
+def owner_stated_time(value) -> datetime:
+    """A time the owner states (a request's ``photo_post_at``), in UTC. It must be
+    ISO-8601 with a UTC offset: a time with none is never read in any zone. Raises
+    ``ValueError`` saying what is wrong."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{value!r} is not an ISO-8601 time")
+    try:
+        parsed = datetime.fromisoformat(value.strip())
+    except ValueError:
+        raise ValueError(f"{value!r} is not an ISO-8601 time") from None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError(f"{value!r} has no UTC offset, so whose clock it is can't be told")
+    return parsed.astimezone(timezone.utc)
 
 
 def slot_hours(cadence):

@@ -996,7 +996,8 @@ The request is a JSON file in one private Drive folder: `{"schema": "gms.day_ree
 "video_file_id": "<Drive id>", "caption": "<verbatim on every platform>", "recording_date":
 "YYYY-MM-DD"}`, plus an optional `"at"` with a UTC offset (the earliest it may post; it still
 waits for its slot), an optional `"journal_url"` (must end in `#day-N`), an optional
-`"title_card"`, an optional `"place"`, an optional `"country"` and an optional `"quote"`.
+`"title_card"`, an optional `"place"`, an optional `"country"`, an optional `"quote"` and an
+optional `"photo_post_at"` (below).
 A `"platforms"` list is no longer needed and is ignored if present (every reel goes to all
 three). Unknown fields or bad values refuse it.
 
@@ -1012,6 +1013,17 @@ reels never share a slot). While the photo post is not live, the variable is uns
 the spool can't be read or the cadence has no shorts hour, the reel is `held` before any download
 (`not booked yet (...)`); held over 24 h it raises one `day_reel_held_for_photo_post` incident,
 closed once the reel is queued. Its time is never guessed.
+
+**A photo post published from a browser (#790).** One posted outside the media bridge (Meta
+Business Suite) never reaches the spool, so its reel would wait for ever. The request's
+`"photo_post_at"` is the owner's word on when it went live: ISO-8601 with a UTC offset (stored
+and compared as UTC; `2026-12-04T09:30:00-05:00` is 14:30 UTC). It is used only when the spool
+was read and has no published row for the day: a spool row always wins, and an unset or
+unreadable spool still holds. The slot is then found by the same rule, and the outcome line
+says the time was owner-stated (`photo post live time ... is owner-stated (photo_post_at)`). A
+value with no offset, one that is not a time, or one after now holds the reel saying why
+(`photo_post_at can't be used: ...`); the request is not refused, so fixing the file lets the
+next run book it.
 
 **The owner approves every reel, and it goes to all three or nowhere** (`publishing/day_reel_gate.py`,
 asked by `dispatch.drain_queue` about every due `day-reel-*` row, never injected). A row goes out
@@ -1068,7 +1080,13 @@ and recorded in the render evidence. It is checked against the clip's own GPS (i
 tag, read before the blur strips it) by the Shorts' rule (`settlement_trace_problem`, #730/#733):
 a named town stands only within 0.5 km of the fix, the clip's own county stands, a bare country
 never does. Anything else, or no `"place"` at all, burns the clip's county (reverse geocoded);
-with no GPS or no county found, no line. Any change is named on the outcome line.
+with no county found, no line. A clip with no GPS fix (a `photos reel` render) can't check a
+town, so a `"place"` stands without a fix only when it names a county or a broader area inside
+a country (a state, province or region): the geocoder's own kind for the name before the first
+comma decides (`names_county_or_broader`, kinds `forward_geocode.BROAD_AREA_KINDS`), never a
+list of places. A town, a townland, a name a town shares, a bare country, or a name the geocoder
+can't place is treated as a town: no line. Any change, and a place shown without a GPS check,
+is named on the outcome line.
 
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
 most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),
@@ -1089,7 +1107,9 @@ over its time window and uses the weakest box opacity, from 0.45 up to 0.85, tha
 text a 4.5:1 WCAG contrast; if even 0.85 cannot, the render fails rather than ship an unreadable
 reel. `journal-day --reel-quote "..."` writes it into the request (with
 `--reel-video` or `--reel-video-id`) and refuses one this check would refuse;
-the request names it. The render evidence records it.
+the request names it. The render evidence records it. Likewise `--reel-place`, `--reel-at`
+and `--reel-photo-post-at` write `"place"`, `"at"` and `"photo_post_at"`; a
+`--reel-photo-post-at` with no UTC offset is refused there, not an hour later.
 
 **First comment.** On Facebook and YouTube the first comment is `Day N in full: <journal day
 link>` when the link names a day (`#day-N`); a link without a day anchor is posted bare.

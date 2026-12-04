@@ -118,6 +118,14 @@ The reply also carries:
   `--reel-quote "..."` adds the one-line quote the reel shows after its
   title card (also with `--reel-video`); a quote `day-reels` would refuse is
   an error here and no request is written.
+  `--reel-place "County Donegal"` sets the reel's place line (checked against
+  the clip's GPS; a reel with no GPS, such as one from `photos reel`, shows it
+  only when it is a county or broader area). `--reel-at` sets the earliest
+  post time and `--reel-photo-post-at` the time the day's photo post went live
+  when it was published outside the media bridge (from a browser); both are
+  ISO-8601 with a UTC offset, and `day-reels` uses the photo post time only
+  while the media bridge has no published row for the day. All three also
+  work with `--reel-video`.
 
 A day with photos but no video gets its reel from the photos:
 `gomoveshift photos reel <stills...> --out reel.mp4` renders a vertical MP4 with a

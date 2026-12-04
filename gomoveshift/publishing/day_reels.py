@@ -33,6 +33,7 @@ from typing import Callable, Iterable, Iterator, Mapping, Optional, Tuple
 
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
+from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
 from . import day_reel_schedule
 from .asset_plan import build_asset_sidecar, write_asset_bundle
 from .dispatch import PRIVACY_REQUIRED_CLASSES, PRIVACY_VERIFIED
@@ -88,6 +89,7 @@ _FIELDS = {
     "place",
     "country",
     "quote",
+    "photo_post_at",
 }
 _JOURNAL_URL = re.compile(r"https://(?:www\.)?gomoveshift\.com/[^\s<>\"]{0,300}")
 _HASHTAG = re.compile(r"#(\w+)")
@@ -133,6 +135,11 @@ class DayReelRequest:
     country: Optional[str] = None
     #: A short line of words faded in after the title card; "" for none.
     quote: str = ""
+    #: When the owner says the day's photo post went live (UTC ISO), for a photo post
+    #: published outside the media bridge (from a browser). Used only while the spool
+    #: has no published row for the day (:func:`_reel_slot`). A value that is not a
+    #: time with a UTC offset is kept as given and holds the reel, saying why.
+    photo_post_at: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -241,6 +248,15 @@ def parse_request(name: str, text: str) -> DayReelRequest:
             "characters naming the day; every day reel opens with its Day N card"
         )
 
+    photo_post_at = doc.get("photo_post_at")
+    if photo_post_at is not None:
+        try:
+            photo_post_at = day_reel_schedule.owner_stated_time(photo_post_at).isoformat()
+        except ValueError:
+            # Held (not refused) by the slot step, so the owner can fix the file.
+            if not isinstance(photo_post_at, str):
+                photo_post_at = f"{photo_post_at!r} (not a string)"
+
     return DayReelRequest(
         name=name,
         video_file_id=video_file_id,
@@ -252,6 +268,7 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         place=place.strip() if place else "",
         country=country.strip() if country else None,
         quote=" ".join(quote.split()) if quote else "",
+        photo_post_at=photo_post_at,
     )
 
 
@@ -348,9 +365,9 @@ def youtube_description(caption: str, journal_url: str) -> str:
 JOURNAL_SITE = "https://gomoveshift.com"
 JOURNAL_TRIPS_URL = JOURNAL_SITE + "/journal-trips.json"
 # The site answers HTTP 403 to urllib's default "Python-urllib/3.x" agent (2026-12-04:
-# every day reel held as "no journal day link"), so its reads name themselves.
-SITE_USER_AGENT = "gomoveshift-day-reels"
-_SITE_HEADERS = {"Accept": "application/json", "User-Agent": SITE_USER_AGENT}
+# every day reel held as "no journal day link"), so its reads go through ``site_http``,
+# which names the agent (SITE_USER_AGENT) on every request to the site.
+_SITE_HEADERS = {"Accept": "application/json"}
 MAX_JOURNAL_TRIPS_BYTES = 256 * 1024
 _TRIP_SLUG = re.compile(r"[a-z0-9-]{1,60}")
 
@@ -419,10 +436,10 @@ def fetch_journal_trips(timeout_s: float = 20.0) -> Optional[str]:
 
 def _fetch_trips(timeout_s: float = 20.0) -> Tuple[Optional[str], str]:
     """``(text, "")``, or ``(None, why the fetch failed)``."""
-    opener = urllib.request.build_opener(_NoRedirect())
-    request = urllib.request.Request(JOURNAL_TRIPS_URL, headers=_SITE_HEADERS)
     try:
-        with opener.open(request, timeout=timeout_s) as response:
+        with open_site(
+            JOURNAL_TRIPS_URL, timeout=timeout_s, headers=_SITE_HEADERS, handlers=(_NoRedirect(),)
+        ) as response:
             if response.status != 200:
                 return None, f"HTTP {response.status}"
             data = response.read(MAX_JOURNAL_TRIPS_BYTES + 1)
@@ -458,10 +475,10 @@ def journal_day_public(link: str, timeout_s: float = 20.0) -> bool:
         raise JournalDayUnknownError(f"{link!r} names no /journeys/<trip>/#day-N page")
     slug, n = match.groups()
     url = f"{JOURNAL_SITE}/api/journal/{slug}"
-    opener = urllib.request.build_opener(_NoRedirect())
-    request = urllib.request.Request(url, headers=_SITE_HEADERS)
     try:
-        with opener.open(request, timeout=timeout_s) as response:
+        with open_site(
+            url, timeout=timeout_s, headers=_SITE_HEADERS, handlers=(_NoRedirect(),)
+        ) as response:
             if response.status != 200:
                 raise JournalDayUnknownError(f"{url} answered HTTP {response.status}")
             data = response.read(MAX_JOURNAL_TRIP_BYTES + 1)
@@ -779,13 +796,19 @@ def drop_local_request(
     title_card: Optional[str] = None,
     country: str = "",
     quote: str = "",
+    place: str = "",
+    at: Optional[str] = None,
+    photo_post_at: Optional[str] = None,
 ) -> Path:
     """Put a reel and its request in the local inbox for the next ``day-reels``
     run. It goes to every platform (Facebook, Instagram, YouTube) and opens
-    with its Day N card; ``title_card`` only changes the words. The
+    with its Day N card; ``title_card`` only changes the words. ``place``,
+    ``at`` and ``photo_post_at`` (the owner's word on when the day's photo post
+    went live, for one posted from a browser) go into the request as given. The
     video is copied first and the request written last, atomically, so a run
     never sees a request without its whole reel. Returns the request's path.
-    Raises ``ValueError`` for a request ``parse_request`` would refuse."""
+    Raises ``ValueError`` for a request ``parse_request`` would refuse, or a
+    ``photo_post_at`` that is not a time with a UTC offset."""
     video = Path(video)
     if video.suffix.lower() not in _LOCAL_VIDEO_SUFFIXES or not video.is_file():
         raise ValueError(f"{video}: not a reel video file (.mp4, .mov or .m4v)")
@@ -802,6 +825,16 @@ def drop_local_request(
         doc["country"] = country.strip()
     if quote.strip():
         doc["quote"] = quote.strip()
+    if place.strip():
+        doc["place"] = place.strip()
+    if at is not None:
+        doc["at"] = at
+    if photo_post_at is not None:
+        try:
+            day_reel_schedule.owner_stated_time(photo_post_at)
+        except ValueError as exc:
+            raise ValueError(f"{reel_id}.json: photo_post_at {exc}") from None
+        doc["photo_post_at"] = photo_post_at
     name = f"{reel_id}.json"
     parse_request(name, json.dumps(doc))  # refuse here, not an hour from now
     inbox = Path(inbox)
@@ -1572,8 +1605,10 @@ def checked_place(
     #730/#733): a named town stands only within ``SHORT_PLACE_KM`` of the clip's
     fix; a county the fix is in stands; a bare country never does. Anything else,
     or no place named, burns the clip's county. With no GPS or no county found,
-    nothing is burned. The note (``""`` when the named place stands) says what
-    changed and why; it goes on the outcome line, never silently."""
+    nothing is burned, except that with no GPS fix a named county or broader area
+    stands (:func:`_place_without_gps`; a town still needs the fix). The note (``""``
+    when the named place stands on the fix) says what changed and why; it goes on
+    the outcome line, never silently."""
     from ..pipeline.gopro_gps import extract_location_coords
     from ..pipeline.gps_enrichment import settlement_trace_problem
     from ..pipeline.validation.content_gates import _place_name_key, bare_country_problem
@@ -1581,7 +1616,7 @@ def checked_place(
     named = f"place {place!r}" if place else "no place named"
     fix = (locate or extract_location_coords)(Path(source))
     if fix is None:
-        return "", f"{named}; none shown: the clip has no GPS to check a place against"
+        return _place_without_gps(place, named, places_fn)
     lat, lon = float(fix[0]), float(fix[1])
     try:
         where = (county_of or _county_at)(lat, lon) or {}
@@ -1606,6 +1641,66 @@ def checked_place(
     if problem is None:
         return place, ""
     return county, f"{named} not at the clip ({problem}); {instead}"
+
+
+def _place_without_gps(
+    place: str, named: str, places_fn: Optional[Callable[[str], list]]
+) -> Tuple[str, str]:
+    """``(place to burn, note)`` for a clip with no GPS fix (a ``photos reel`` render).
+    A named county or broader area (:func:`names_county_or_broader`) stands: it claims
+    only that the footage is somewhere inside it. A town, or anything the geocoder
+    can't show is a county or broader, needs a fix, so nothing is burned. Either way
+    the note says so."""
+    from ..pipeline.validation.content_gates import bare_country_problem
+
+    no_gps = "the clip has no GPS"
+    if not place:
+        return "", f"{named}; none shown: {no_gps} to check a place against"
+    if bare_country_problem(place):
+        return "", f"{named} names only a country; none shown: {no_gps}"
+    broad, why = names_county_or_broader(place, places_fn)
+    if broad:
+        return (
+            place,
+            f"{named} shown without a GPS check: {no_gps}, and it names a county or broader area",
+        )
+    return "", f"{named}; none shown: {no_gps}, and a town needs it ({why})"
+
+
+def names_county_or_broader(
+    place: str, places_fn: Optional[Callable[[str], list]] = None
+) -> Tuple[bool, str]:
+    """``(True, "")`` when ``place`` names a county or a broader area inside a country
+    (a state, province or region), by the geocoder's own kind for it; else ``(False,
+    why)``. Any location: nothing here names a country's counties. The name before the
+    first comma must match a hit exactly (``"Sullivan County, Tennessee"``), every
+    exact hit that is a settlement or boundary must be such an area
+    (``forward_geocode.BROAD_AREA_KINDS``), and at least one must be. A town or
+    townland sharing the name, a hit of unknown kind, no hits or a failing geocoder:
+    not shown to be one (fail closed, treated as a town)."""
+    from ..pipeline.forward_geocode import BROAD_AREA_KINDS
+    from ..pipeline.validation.content_gates import _place_name_key
+
+    if places_fn is None:
+        from ..pipeline.forward_geocode import forward_geocode_place_hits as places_fn
+    key = _place_name_key(place.split(",")[0])
+    try:
+        hits = list(places_fn(place) or [])
+    except Exception as exc:  # noqa: BLE001 -- not shown to be a county: treated as a town
+        return False, f"the geocoder failed: {exc}"
+    exact = [h for h in hits if _place_name_key(h[0]) == key]
+    kinds = []
+    for hit in exact:
+        if len(hit) < 5:
+            return False, "the geocoder gave no kind for it"
+        if str(hit[3]) in ("place", "boundary"):
+            kinds.append(str(hit[4]))
+    unbroad = sorted({k for k in kinds if k not in BROAD_AREA_KINDS})
+    if unbroad:
+        return False, f"the geocoder has it as {', '.join(unbroad) or 'a place'}"
+    if not kinds:
+        return False, "the geocoder knows no county or broader area of that name"
+    return True, ""
 
 
 def _default_location_check(path: Path) -> bool:
@@ -1889,6 +1984,8 @@ def process_requests(
         if slot is None:
             outcomes.append(_hold_for_photo_post(state_dir, request, now_utc, why))
             continue
+        if why:  # booked on the owner's stated photo post time: said on the outcome line
+            logger.info("day reel %s: %s", name, why)
         country = request.country
         if country is None:
             country = _trip_country_or_none(trip_country_lookup, request, link)
@@ -1904,6 +2001,7 @@ def process_requests(
             country=country,
             scheduled_at_utc=slot,
             place_check=place_check,
+            slot_note=why,
         )
         try:
             with gpu_lock():
@@ -1941,12 +2039,33 @@ def _reel_slot(
     cadence: Callable,
     taken: Iterable[datetime] = (),
 ) -> Tuple[Optional[str], str]:
-    """``(slot UTC ISO, "")`` for the reel, or ``(None, why)`` to hold it: about three
-    hours after its photo post went live, at a free brand slot, never "now" (R11, R2)."""
+    """``(slot UTC ISO, note)`` for the reel, or ``(None, why)`` to hold it: about three
+    hours after its photo post went live, at a free brand slot, never "now" (R11, R2).
+
+    The live time is the spool's (``photo_post_live``). Only when the spool was read and
+    has no published row does the request's ``photo_post_at`` (the owner's word, for a
+    photo post published from a browser) stand in, and ``note`` then says so; it never
+    overrides a spool row, and a bad or future one holds the reel saying why."""
     try:
         live = photo_post_live(link)
     except day_reel_schedule.PhotoPostUnknownError as exc:
         return None, str(exc)
+    note = ""
+    if live is None and request.photo_post_at is not None:
+        stated = request.photo_post_at
+        try:
+            live = day_reel_schedule.owner_stated_time(stated)
+        except ValueError as exc:
+            return None, f"photo_post_at can't be used: {exc}"
+        now = datetime.fromisoformat(now_utc)
+        if live > (now if now.tzinfo else now.replace(tzinfo=timezone.utc)):
+            return None, (
+                f"photo_post_at {live.isoformat()} is in the future: the photo post is not live yet"
+            )
+        note = (
+            f"photo post live time {live.isoformat()} is owner-stated (photo_post_at): "
+            "no published row for the day in the media bridge spool"
+        )
     if live is None:
         return None, f"no published photo post links {link} yet"
     requested = datetime.fromisoformat(request.at) if request.at else None
@@ -1956,7 +2075,7 @@ def _reel_slot(
         )
     except Exception as exc:  # noqa: BLE001 -- an unreadable cadence holds, never posts "now"
         return None, f"no calendar slot for the reel: {exc}"
-    return slot.isoformat(), ""
+    return slot.isoformat(), note
 
 
 def _trip_country_or_none(lookup: Callable, request: DayReelRequest, link: str) -> Optional[str]:
@@ -1992,10 +2111,12 @@ def _process_one(
     scheduled_at_utc: str,
     place_check: Optional[Callable[[Path, str], Tuple[str, str]]] = None,
     route: str = "",
+    slot_note: str = "",
 ) -> Outcome:
     """One reel: download, place check, privacy render, queue at ``scheduled_at_utc``
-    (its calendar slot: there is no "now" default)."""
-    notes = [route] if route else []
+    (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
+    found, e.g. on an owner-stated photo post time) goes on the outcome line."""
+    notes = [n for n in (route, slot_note) if n]
     if work.exists():
         shutil.rmtree(work)
     incoming = work / "incoming"
