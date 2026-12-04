@@ -1783,6 +1783,13 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "name the day ('Day N Recap'). Every day reel opens with its Day N card.",
     )
     p.add_argument(
+        "--reel-quote",
+        default=None,
+        help="One line (a proverb or saying) the reel shows after its title card, "
+        "placed where it covers no scenery. Goes into the day-reel request from "
+        "--reel-video or --reel-video-id; day-reels refuses one that cannot fit.",
+    )
+    p.add_argument(
         "--recording-date",
         default=None,
         help="Reel recording date YYYY-MM-DD (default: first photo's date).",
