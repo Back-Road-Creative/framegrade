@@ -39,9 +39,9 @@ from .sandbox import Sandbox, mirror_credentials, queue_dir, refuse_live, rehear
 
 REPORT_SCHEMA = "gms.rehearsal/v1"
 PLATFORMS = ("facebook", "instagram", "youtube")
-#: The drain's cron runs hourly at :05 (docs/social-publishing-dispatch.md); slots are
-#: hour-aligned, so a slot's own pass is five minutes after it.
-PASS_MINUTE = timedelta(minutes=5)
+#: The drain's cron runs hourly, "for example at :05" (docs/social-publishing-dispatch.md);
+#: ``--drain-minute`` sets the posting machine's own minute.
+DRAIN_MINUTE = 5
 #: Before the slot, the rehearsal runs the hourly cycle (day-reels, drain, health) for at
 #: most this long; earlier hours repeat the same checks.
 LEAD = timedelta(hours=4)
@@ -94,6 +94,12 @@ class Options:
     after_approval: Optional[Callable[["Rehearsal"], None]] = None
     #: Called inside the sandbox at the start of every hourly tick.
     on_tick: Optional[Callable[["Rehearsal"], None]] = None
+    #: The minute past each hour the drain's cron runs at.
+    drain_minute: int = DRAIN_MINUTE
+    #: A plain run raises no alarm about the reel (a drill judges its own alarms).
+    expect_quiet: bool = True
+    #: Leave the copy without the day's photo post when its spool has none.
+    photo_post: bool = True
 
 
 @dataclass
@@ -248,8 +254,10 @@ class Rehearsal:
         return self.slot or self.options.deadline
 
     def _hour(self, when: datetime) -> datetime:
-        """The drain's next run at or after ``when`` (hourly at :05)."""
-        top = when.replace(minute=0, second=0, microsecond=0) + PASS_MINUTE
+        """The drain's next run at or after ``when`` (hourly, at ``drain_minute``)."""
+        top = when.replace(minute=0, second=0, microsecond=0) + timedelta(
+            minutes=self.options.drain_minute
+        )
         return top if top >= when else top + timedelta(hours=1)
 
     def _cycles(self) -> None:
@@ -297,6 +305,18 @@ class Rehearsal:
             "never twice", not again,
             "one more pass sent nothing" if not again else f"sent again: {[s.as_dict() for s in again]}",
         )  # fmt: skip
+        if self.options.expect_quiet:
+            noise = self.about_this_reel(self.alerts())
+            self.step(
+                "no false alarms", not noise,
+                "no alert named this reel" if not noise
+                else "; ".join(f"{a['kind']} at {a['at']}: {a['reason'][:200]}" for a in noise),
+            )  # fmt: skip
+
+    def about_this_reel(self, alerts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The alerts that name this reel or its day (the rest are the copy's other work)."""
+        marks = [m for m in (self.project, self.day_link) if m]
+        return [a for a in alerts if any(m in f"{a['project']} {a['reason']}" for m in marks)]
 
     def health(self, label: str) -> None:
         """``health check``'s tick (its own hourly cron): every rule, and the pushes."""
@@ -379,6 +399,9 @@ class Rehearsal:
                 live = None
         if live is not None:
             self.step("photo post", True, f"the copy's spool has the day's photo post live at {live.isoformat()}")  # fmt: skip
+            return
+        if not self.options.photo_post:
+            self.step("photo post", None, "the copy's spool has no photo post for the day (left so)")
             return
         when = self.options.photo_live or self.box.now()
         simulate_photo_post(spool, self.day_link, when)

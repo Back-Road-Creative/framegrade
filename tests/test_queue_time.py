@@ -399,3 +399,50 @@ def test_a_platform_throttle_is_never_cut_short_by_a_missed_slot(rendered):
     rendered.conn.commit()
     queue_time.before_drain(rendered.conn, LATE)
     assert {r["next_attempt_at"] for r in _rows(rendered.conn)} == {"2026-11-26T09:00:00+00:00"}
+
+
+def _pass_after(conn, now, previous_pass_at, **drain):
+    late = queue_time.before_drain(conn, now)
+    result, _ = _drain(conn, now, **drain)
+    recorded = queue_time.after_drain(
+        conn, now, before=late, errors=result.errors, previous_pass_at=previous_pass_at
+    )
+    return result, recorded
+
+
+def test_the_first_hourly_pass_after_the_slot_posts_it_on_time(rendered):
+    """An hourly drain (cron at :05) posts an on-the-hour slot five or more minutes after
+    it: the first pass after the slot is on time, not a missed slot (found by the
+    rehearsal, 2026-12-04: every day reel raised one)."""
+    enqueue_from_plan_sidecar(
+        rendered.conn, rendered.sidecar, route=queue_time.HAND, approved_in_chat=CHAT
+    )
+    before_slot = "2026-11-26T07:05:30+00:00"  # the previous hourly pass, before the slot
+    result, recorded = _pass_after(rendered.conn, LATE, before_slot, **_posting())
+    assert result.succeeded == 3, result.errors
+    assert recorded == []
+
+
+def test_a_pass_after_a_pass_that_missed_the_slot_still_alerts(rendered):
+    enqueue_from_plan_sidecar(
+        rendered.conn, rendered.sidecar, route=queue_time.HAND, approved_in_chat=CHAT
+    )
+    # A pass ran after the slot and did not take it: the slot was missed.
+    after_slot = "2026-11-26T08:06:00+00:00"
+    result, recorded = _pass_after(rendered.conn, LATE, after_slot, **_posting())
+    assert result.succeeded == 3
+    [alert] = recorded
+    assert alert["cause"] == "not_run" and "posted, late" in alert["reason"]
+
+
+def test_a_first_pass_hours_after_the_slot_still_alerts(rendered):
+    enqueue_from_plan_sidecar(
+        rendered.conn, rendered.sidecar, route=queue_time.HAND, approved_in_chat=CHAT
+    )
+    much_later = "2026-11-26T10:05:00+00:00"  # the drain stopped for two hours
+    result, recorded = _pass_after(
+        rendered.conn, much_later, "2026-11-26T07:05:30+00:00", **_posting()
+    )
+    assert result.succeeded == 3
+    [alert] = recorded
+    assert alert["cause"] == "not_run"
