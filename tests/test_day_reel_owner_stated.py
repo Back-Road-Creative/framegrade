@@ -157,32 +157,14 @@ def test_a_spool_row_always_wins_over_the_owner_stated_time(tmp_path, probe):
     assert "owner-stated" not in outcomes[0].reason
 
 
-def _basis(tmp_path):
-    conn = open_queue_db(tmp_path / "queue")
-    try:
-        return conn.execute("SELECT basis FROM day_reel_slot_basis").fetchone()[0]
-    finally:
-        conn.close()
-
-
 def test_an_unreadable_spool_is_not_replaced_by_the_owner_stated_time(tmp_path, probe):
     def unreadable(link):
         raise day_reel_schedule.PhotoPostUnknownError("GMS_PHOTO_POST_QUEUE_DB is not set")
 
     drive = _Drive(r=_request(photo_post_at="2026-12-04T06:00:00+00:00"))
     outcomes, seen = _process(tmp_path, drive, live=unreadable)
-    # Rendered and queued; its slot waits, never booked on the stated time.
-    assert outcomes[0].state == "enqueued" and "GMS_PHOTO_POST_QUEUE_DB" in outcomes[0].reason
-    assert "its slot waits" in outcomes[0].reason and "owner-stated" not in outcomes[0].reason
-    assert len(seen) == 1 and _basis(tmp_path) == "awaiting_photo_post"
-
-
-def test_a_stated_time_still_in_the_future_queues_the_reel_and_its_slot_waits(tmp_path, probe):
-    drive = _Drive(r=_request(photo_post_at="2026-12-04T17:00:00+00:00"))  # after NOW
-    outcomes, seen = _process(tmp_path, drive, live=_no_spool_row)
-    assert outcomes[0].state == "enqueued", outcomes[0].reason
-    assert "its slot waits" in outcomes[0].reason and len(seen) == 1
-    assert _basis(tmp_path) == "awaiting_photo_post"
+    assert outcomes[0].state == "held" and "GMS_PHOTO_POST_QUEUE_DB" in outcomes[0].reason
+    assert drive.downloads == [] and seen == [] and _scheduled(tmp_path) == []
 
 
 @pytest.mark.parametrize(
@@ -190,6 +172,7 @@ def test_a_stated_time_still_in_the_future_queues_the_reel_and_its_slot_waits(tm
     [
         ("2026-12-04T09:30:00", "UTC offset"),  # naive: whose 09:30?
         ("this morning", "not an ISO-8601"),
+        ("2026-12-04T17:00:00+00:00", "in the future"),  # after now: not live yet
         (1764840600, "not an ISO-8601"),
     ],
 )
@@ -204,9 +187,7 @@ def test_a_bad_owner_stated_time_holds_the_reel_and_says_why(tmp_path, probe, st
 
 def test_with_neither_a_spool_row_nor_a_stated_time_the_reel_still_waits(tmp_path, probe):
     outcomes, _ = _process(tmp_path, _Drive(r=_request()), live=_no_spool_row)
-    assert outcomes[0].state == "enqueued" and "its slot waits" in outcomes[0].reason
-    assert "no published photo post links" in outcomes[0].reason
-    assert _basis(tmp_path) == "awaiting_photo_post"
+    assert outcomes[0].state == "held" and "no published photo post links" in outcomes[0].reason
 
 
 def test_a_bad_stated_time_is_refused_when_the_reel_is_dropped_not_an_hour_later(tmp_path):
