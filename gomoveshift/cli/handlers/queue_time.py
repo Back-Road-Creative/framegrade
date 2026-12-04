@@ -8,8 +8,9 @@ written. A failed check exits 2 with the reason and the step that clears it.
 
 ``queue alerts [--json]``: every live queue alert, every kind of item
 (``publishing/queue_time.py``): an item queued before its approval, one that failed
-a queue-time check, one that missed its slot. Newest first. ``push`` says whether any
-alert can reach the phone (no notify URL is never silent).
+a queue-time check, one that missed its slot; and every red proof receipt of an item
+that has posted (``receipt_red``, ``publishing/post_receipt_store.py``). Newest first.
+``push`` says whether any alert can reach the phone (no notify URL is never silent).
 
 ``queue check --dry-run [--json]``: every queue-time check against every open item in
 the real queue database, opened read-only, with one verdict per item. Proof on the box
@@ -47,6 +48,22 @@ def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+#: A red proof receipt: one platform of an item that posted failed its read-back.
+RECEIPT_RED = "receipt_red"
+
+
+def receipt_alerts(conn, *, since: datetime) -> list:
+    """Every red proof receipt alert raised at or after ``since``, in the same field
+    shape. A receipt alert is about an item that has posted, so it is not dropped when
+    the item finishes; it lives out the same ``ALERT_TTL`` instead. Empty until the
+    proof receipt (``publishing/post_receipt_store.py``) is in this tree."""
+    try:
+        from ...publishing import post_receipt_store
+    except ImportError:
+        return []
+    return post_receipt_store.alerts(conn, since=since)
+
+
 def push_state() -> dict:
     """``{"configured": bool, "problem": str|None}``: whether alerts reach the phone at all
     (``notify.destination_problem``), in ``queue alerts`` and ``day-reels pending``."""
@@ -61,10 +78,13 @@ def cmd_queue_alerts(args, config) -> int:
     try:
         queue_time.ensure_schema(conn)
         kinds = tuple(args.kind) if getattr(args, "kind", None) else None
-        alerts = [
-            {k: a[k] for k in ALERT_FIELDS}
-            for a in queue_time.alerts(conn, now=_now(), kinds=kinds)
-        ]
+        now = _now()
+        found = list(queue_time.alerts(conn, now=now, kinds=kinds))
+        if kinds is None or RECEIPT_RED in kinds:
+            since = datetime.fromisoformat(now) - queue_time.ALERT_TTL
+            found += receipt_alerts(conn, since=since)
+        found.sort(key=lambda a: a.get("at") or "", reverse=True)
+        alerts = [{k: a.get(k) for k in ALERT_FIELDS} for a in found]
     finally:
         conn.close()
     push = push_state()

@@ -1271,7 +1271,8 @@ for a drain that stopped (see "One push per cause" below).
 approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
 `queue_check_failed`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` / `chat` /
 `plan_review` / null. An alert goes once its item is posted everywhere, discarded or cancelled, or 7
-days old. `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each reel adds
+days old; a `receipt_red` alert (a red proof receipt, one per red platform of an item that has
+posted, `cause` naming the failed field) is about a posted item, so it stays its 7 days. `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each reel adds
 `slot_at` (ISO-8601 UTC or null), `hold_reason` (the gate's owner reason now, else the drain's last
 hold, or null), `slot_missed` (bool) and `approval_source`, and the document adds `alerts`: the day
 reels' `queued_unapproved` and `slot_missed` alerts as `{kind, project, day_link, slot_at, reason, at}`.
@@ -1368,7 +1369,7 @@ the same slot.
 
 **Alert kinds** (`queue alerts --kind`): `queued_unapproved`, `queue_check_failed`, `slot_missed`,
 `day_not_public`, `photo_post_unknown`, `photo_post_waiting`, `reslotted_late`,
-`rerendered_after_approval`. Pushed at once: `slot_missed`, `photo_post_unknown`,
+`rerendered_after_approval`, `receipt_red`. Pushed at once: `slot_missed`, `photo_post_unknown`,
 `photo_post_waiting`, `rerendered_after_approval`, and `day_not_public` for an approved reel;
 `reslotted_late` reaches the phone as the reel's hold.
 
