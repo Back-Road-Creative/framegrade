@@ -146,6 +146,11 @@ def cmd_journal_day(args, config=None) -> int:
         "region": args.region or "",
         "area": args.area or "",
     }
+    try:
+        _build_options(args)
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 2
     ledger = None if args.no_used_ledger else um.UsedMedia(args.used_ledger)
     try:
         result = _build(build, args, notes, out, facts, hints, ledger, facts_path)
@@ -153,6 +158,17 @@ def cmd_journal_day(args, config=None) -> int:
     finally:
         if ledger is not None:
             ledger.close()
+
+
+def _build_options(args) -> dict:
+    """The GPS step's options for ``build.run``. Raises ``ValueError`` naming a bad flag."""
+    from ...journal_day import gps
+
+    bounds = getattr(args, "gps_bounds", None)
+    return {
+        "gps_sidecar": getattr(args, "gps_sidecar", None),
+        "gps_bounds": gps.parse_bounds(bounds) if bounds else None,
+    }
 
 
 def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
@@ -175,6 +191,7 @@ def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
         recording_date=args.recording_date or "",
         used=ledger,
         facts_file=str(facts_path or ""),
+        **_build_options(args),
     )
 
 

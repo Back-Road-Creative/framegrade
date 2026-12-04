@@ -30,6 +30,7 @@ CLIP_LEVEL_BLACK, CLIP_LEVEL_WHITE = 8, 247
 
 _EXIF_IFD, _GPS_IFD = 0x8769, 0x8825
 _DATETIME_ORIGINAL, _DATETIME = 36867, 306
+_MAKE, _MODEL = 271, 272
 
 
 @dataclass
@@ -47,6 +48,11 @@ class Photo:
     place: Optional[str] = None
     duplicate_of: Optional[str] = None
     used_in: Optional[str] = None  # where it already went (used_media ledger)
+    gps_source: str = ""  # exif | google-photos-pin | none (``gps.resolve``)
+    sha256: str = ""
+    pick_rule: str = ""  # why it is, or is not, a candidate (``choose_candidates``)
+    camera: str = ""  # EXIF Make and Model; "" when the file carries neither
+    place_source: str = ""  # places.BY_NOTES | places.BY_GPS | places.GPS_FAR
     parts: dict = field(default_factory=dict)
 
     @property
@@ -142,6 +148,30 @@ def read_exif(path: Path) -> tuple[Optional[datetime], Optional[tuple[float, flo
     return taken, point
 
 
+def read_camera(path: Path) -> str:
+    """``"<Make> <Model>"`` from the EXIF, or "" when the file has neither (a copy a
+    download or share re-encoded, which also drops the GPS)."""
+    try:
+        exif = Image.open(path).getexif()
+    except Exception:
+        return ""
+    parts = []
+    for tag in (_MAKE, _MODEL):
+        value = exif.get(tag)
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", "replace")
+        value = str(value or "").strip().strip("\x00").strip()
+        if value and value not in parts:
+            parts.append(value)
+    return " ".join(parts)
+
+
+def not_original(photo: "Photo") -> bool:
+    """No EXIF GPS and no camera make or model: the file is not the camera's
+    original (a re-encoded or stripped download, a Drive share), whatever else it is."""
+    return not photo.gps and not photo.camera
+
+
 def _bounded(rgb: np.ndarray) -> np.ndarray:
     h, w = rgb.shape[:2]
     if max(h, w) > MEASURE_MAX_DIM:
@@ -186,6 +216,7 @@ def measure(path: Path) -> Photo:
     im = open_upright(path)
     photo = Photo(path=path, width=im.width, height=im.height)
     photo.taken, photo.gps = read_exif(path)
+    photo.camera = read_camera(path)
     rgb = _bounded(np.asarray(im))
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     lap = float(cv2.Laplacian(gray, cv2.CV_64F).var())
@@ -232,7 +263,8 @@ def mark_duplicates(photos: list[Photo]) -> None:
 def choose_candidates(photos: list[Photo], limit: int = 16) -> list[Photo]:
     """The photos the AI step sees: no duplicates, every named place covered
     first by its best shot, then the best of the rest; returned in time order.
-    A photo already used elsewhere (``used_in``) is never a candidate."""
+    A photo already used elsewhere (``used_in``) is never a candidate. Each photo
+    in the pool gets the rule that put it in or left it out (``pick_rule``)."""
     pool = sorted(
         (p for p in photos if not p.duplicate_of and not p.used_in),
         key=lambda p: (-p.score, p.id),
@@ -243,11 +275,17 @@ def choose_candidates(photos: list[Photo], limit: int = 16) -> list[Photo]:
         if p.place and p.place not in seen_places and len(chosen) < limit:
             chosen.append(p)
             seen_places.add(p.place)
-    for p in pool:
-        if len(chosen) >= limit:
-            break
-        if p not in chosen:
+            p.pick_rule = f"best-scoring shot of {p.place}, a place the notes name"
+    for rank, p in enumerate(pool, 1):
+        if p in chosen:
+            continue
+        if len(chosen) < limit:
             chosen.append(p)
+            p.pick_rule = f"next best by score (rank {rank} of {len(pool)})"
+        else:
+            p.pick_rule = (
+                f"score rank {rank} of {len(pool)}: past the {limit}-photo candidate limit"
+            )
     return sorted(chosen, key=lambda p: (p.taken or datetime.max, p.id))
 
 

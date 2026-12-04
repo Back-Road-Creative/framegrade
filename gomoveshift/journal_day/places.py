@@ -43,6 +43,8 @@ class Place:
     name: str
     lat: float
     lon: float
+    #: Where the notes first name it (character offset in the normalised notes).
+    at: int = -1
 
 
 def haversine_km(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -80,17 +82,55 @@ def places_in_notes(gazetteer: Path, notes: str) -> list[Place]:
                 if f" {key} " in hay:
                     # Keep the first entry per spelling; a name shared by two
                     # townlands keeps both, keyed apart by position.
-                    found.setdefault(f"{key}@{lat:.2f},{lon:.2f}", Place(cols[1], lat, lon))
+                    at = hay.index(f" {key} ")
+                    found.setdefault(f"{key}@{lat:.2f},{lon:.2f}", Place(cols[1], lat, lon, at))
     return list(found.values())
 
 
+#: ``photo.place_source`` values.
+BY_NOTES = "notes and time order"
+BY_GPS = "gps"
+GPS_FAR = "gps: no place the notes name within 4 km"
+
+
+def notes_order(note_places: list[Place]) -> list[str]:
+    """The places' names in the order the notes first name them (each once)."""
+    names: list[str] = []
+    for pl in sorted(note_places, key=lambda pl: (pl.at, pl.name)):
+        if pl.name not in names:
+            names.append(pl.name)
+    return names
+
+
+def base_assign(photos, note_places: list[Place]) -> None:
+    """The placement that always works, with no GPS at all: the photos in capture-time
+    order, split into as many runs as the notes name places, each run under the next
+    place in the order the notes name them (one place: every photo under it). A photo
+    with no capture time goes last, by file name. No named place: nothing is placed and
+    the day falls back to its county."""
+    names = notes_order(note_places)
+    if not names:
+        return
+    ordered = sorted(photos, key=lambda p: (p.taken is None, p.taken or 0, p.id))
+    for i, p in enumerate(ordered):
+        p.place = names[i * len(names) // len(ordered)]
+        p.place_source = BY_NOTES
+
+
 def assign(photos, note_places: list[Place]) -> None:
+    """Refine with GPS: a photo with a real fix takes the nearest place the notes name
+    within ``NOTE_PLACE_KM``, or, when none is that near, no place (its county stands).
+    A photo without GPS keeps what :func:`base_assign` gave it."""
     for p in photos:
         if not p.gps or not note_places:
             continue
         best = min(note_places, key=lambda pl: haversine_km(p.gps, (pl.lat, pl.lon)))
         if haversine_km(p.gps, (best.lat, best.lon)) <= NOTE_PLACE_KM:
             p.place = best.name
+            p.place_source = BY_GPS
+        else:
+            p.place = None
+            p.place_source = GPS_FAR
 
 
 @dataclass
@@ -297,3 +337,22 @@ def check_place_names(
                     f"(more than {NOTE_PLACE_KM:g} km)"
                 )
     return problems
+
+
+def named_places(text: str, gazetteer: Path | None, exempt=(), skip_first_word: bool = False):
+    """The runs of capitalised words in ``text`` that the gazetteer knows as places
+    (``exempt`` names, such as the day's country and region, aside). A photo with no
+    GPS from either source may claim none of them."""
+    if not gazetteer or not text:
+        return []
+    exempt_keys = {" ".join(_norm(e).split()) for e in exempt if e}
+    runs = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        found = _NAME_RUN.findall(sentence.strip())
+        if skip_first_word and found and sentence.strip().startswith(found[0]):
+            first, _, rest = found[0].partition(" ")
+            found = ([rest] if rest else []) + found[1:]
+        runs += [r.strip(" .") for r in found if r.strip(" .")]
+    runs = [r for r in runs if " ".join(_norm(r).split()) not in exempt_keys]
+    known = entries_named(gazetteer, runs) if runs else {}
+    return [r for r in runs if r in known]

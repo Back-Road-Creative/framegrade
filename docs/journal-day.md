@@ -34,6 +34,33 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
   with no country at all is blocked. The region is the model's when it is a
   real region of that country, else the one most placed photos were taken in.
 
+## Placement and GPS, before the Approve
+
+- **The base always works.** Every photo is placed with no GPS at all: the
+  photos in capture-time order are split into as many runs as the notes name
+  places (the gazetteer's names, in the order the notes first name them), each
+  run under the next place, and the day keeps its county (`--region`, the notes
+  or the model). Notes that name no place leave the photos under the county.
+- **GPS refines it, only when it is real.** The primary source is the photo's
+  own EXIF GPS, so the folder must hold the camera's full originals (a Drive
+  share, a plain Google Photos download, the Photos Library API and the Picker
+  all strip or zero the location). The fallback is `gps-sidecar.json` in the
+  photos folder (or `--gps-sidecar FILE`): `{"schema": "gms.gps_sidecar/v1",
+  "photos": [{"file" or "sha256", "lat", "lon", "source": "exif" |
+  "google-photos-pin", "read_at": "<ISO-8601 with a UTC offset>"}]}`, written by
+  whatever read the fixes. EXIF wins over the sidecar; an entry whose sha256 is
+  another file's is not used. A fix of (0, 0), or outside `--gps-bounds S,W,N,E`
+  (the day's route, when known), is missing. A photo with a real fix takes the
+  nearest place the notes name within 4 km, or no named place (its county
+  stands) when none is that near.
+- **Said plainly before the Approve.** Picked photos with no GPS give the
+  warning `no GPS for N photo(s): time order and county used (...)`; a photo
+  with no EXIF GPS and no camera make or model gives `not the original: ...` (a
+  re-encoded or stripped copy, so the wrong download is caught). Both are on the
+  review page and in `review.json`, which the phone shows before the Approve. A
+  photo with no GPS may name no place in its description but its own
+  notes-and-time place. Nothing after the Approve reads GPS from anywhere.
+
 ## What runs, and what it costs
 
 | Step | How | Cost |
@@ -111,7 +138,17 @@ The reply also carries:
   changed shows as both), the words that are in neither the notes nor
   the facts, the suggested facts, and the post text. Read it before publishing.
 - `run.json`: the same as data, plus the model's draft and usage, `facts_file`,
-  `place_notes` and `inserted_words`.
+  `place_notes` and `inserted_words`; each photo row also has its `sha256`,
+  `gps_source`, `camera`, `place_source` and `pick_rule`.
+- `picks.json` (`gms.day_picks/v1`): every photo by file name and sha256,
+  whether it was picked, and why: `used-elsewhere`, `look-alike`,
+  `not-a-candidate` (its score rank past the candidate limit), `placed` (the
+  candidate rule, the paragraph, and what placed it: the model's draft or the
+  notes' `[photo N]` lines) or `candidate-not-placed`. Fixed before the Approve,
+  so the originals can be deleted after the run.
+- `gps.json` (`gms.day_gps/v1`): every photo's GPS and its source (`exif`,
+  `google-photos-pin` or `none`), `read_at` for a sidecar fix, and
+  `"original": false` for a copy that is not the camera's original.
 - `day-reel-request.json`, only with `--reel-video-id`: a
   `gms.day_reel_request/v1` request for every platform (Facebook, Instagram,
   YouTube Shorts) with the day link.

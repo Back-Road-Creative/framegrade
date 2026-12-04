@@ -1812,6 +1812,20 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "published row for the day; the reel's outcome says the time was owner-stated.",
     )
     p.add_argument(
+        "--gps-sidecar",
+        type=Path,
+        default=None,
+        help="GPS read from elsewhere (gms.gps_sidecar/v1: per photo file or sha256, lat, "
+        "lon, source exif or google-photos-pin, read_at), used where a photo's own EXIF GPS "
+        "is missing or zeroed. Default: gps-sidecar.json in the photos folder, if there.",
+    )
+    p.add_argument(
+        "--gps-bounds",
+        default=None,
+        metavar="S,W,N,E",
+        help="The day's route bounds in degrees: a GPS fix outside them is not used.",
+    )
+    p.add_argument(
         "--recording-date",
         default=None,
         help="Reel recording date YYYY-MM-DD (default: first photo's date).",

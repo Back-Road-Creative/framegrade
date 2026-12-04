@@ -1177,7 +1177,9 @@ def test_place_given_in_the_notes_is_left_alone(day, counties_gaz, tmp_path):
         },
     )
     assert result.draft.place_line == "Kilcrohane, Sheep's Head" and result.draft.more_regions == []
-    assert not any("GPS" in w for w in result.warnings)
+    # No region fill from GPS; the pre-Approve GPS alerts (no GPS, not the original) aside.
+    alerts = ("no GPS for ", "not the original: ")
+    assert not any("GPS" in w for w in result.warnings if not w.startswith(alerts))
 
 
 def test_without_ai_puts_photos_where_the_notes_mark_them(day):
