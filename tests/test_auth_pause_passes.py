@@ -406,6 +406,10 @@ _NO_TOKEN_CATCH = {
         "the reverse geocoder, for the county a reel's place is checked against; no platform "
         "token (a failed lookup burns no place)"
     ),
+    "publishing/day_reels.py:names_county_or_broader": (
+        "the forward geocoder, for whether a no-GPS reel's place is a county or broader; no "
+        "platform token (a failed lookup burns no place)"
+    ),
     "publishing/dispatch.py:drain_queue": (
         "local privacy-attestation and place-label reads; every handler is wrapped in "
         "_pause_on_auth"
