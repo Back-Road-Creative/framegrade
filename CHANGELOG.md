@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.217] - 2026-12-04
+
+### Added
+
+- `journal-day --apply` now hands the saved day's reviewed captions (the Facebook caption and first comment, the Instagram caption) to the media bridge: one file per day under `$GMS_DATA_HOME/journal_captions/inbox/` (`<trip>-day<N>.json`, written atomically; a later save of the same day replaces it). `gomoveshift journal-captions pending --json` prints them (schema `gms.journal_captions_pending/v1`), read-only, for the bridge to put those exact words on the day's posts before the one Approve. Until now the posts carried words built from the website entry instead.
+
 ## [0.3.216] - 2026-12-04
 
 ### Removed
@@ -2440,7 +2446,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.216...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.217...HEAD
+[0.3.217]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.216...v0.3.217
 [0.3.216]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.215...v0.3.216
 [0.3.215]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.214...v0.3.215
 [0.3.214]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.213...v0.3.214
