@@ -667,6 +667,10 @@ def cmd_dispatch_queue(args, config) -> int:
                     print(f"  error: {err}")
             comment_results.append(("meta", mc_result))
 
+        # Each published day reel's Facebook and Instagram story, once its feed
+        # post there is live (meta_surfaces: never twice on any surface).
+        _post_reel_stories(conn, config, routed)
+
         # This is the ONLY drain path that actually runs in production
         # (a scheduled drain invokes this command hourly) -- `check_missed_slots`
         # previously fired only from the console's in-process Ticker, which
@@ -934,6 +938,117 @@ def _meta_comment_factories(config, routed):
 
         factories["facebook"] = lambda: FacebookReelsAdapter(_meta(config))
     return factories
+
+
+def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfaces=None):
+    """Each published day reel's stories (``meta_surfaces.post_stories``) for the
+    routed Meta platforms the brand's ``surfaces: reel:`` lists: a ``pipeline``
+    story is posted once, an ``auto`` one (Facebook's own reel card) only
+    checked. The operator's hold stops it; any failure is said here and never
+    fails the drain."""
+    from ...operator_hold import publish_hold
+    from ...publishing import meta_surfaces
+
+    try:
+        surfaces = surfaces or meta_surfaces.brand_surfaces()
+        # ``surfaces: reel:``: a story posted here (``pipeline``) or only
+        # checked (``auto``: Facebook's own card for every reel).
+        platforms = [
+            p
+            for p in ("facebook", "instagram")
+            if p in routed and meta_surfaces.STORY[p] in surfaces["reel"]
+        ]
+        if not platforms:
+            return None
+        contents = _day_reel_contents(conn, load_publish_plan)
+        if not contents:
+            return None
+        held = publish_hold()
+        if held:
+            print(f"  error: reel stories held: {held}")
+            return None
+        if clients is None:
+            from ...publishing.meta_auth import load_meta_credentials
+
+            credentials = load_meta_credentials(Path(config.seo.credentials_dir))
+            from ...publishing.meta_story_clients import (
+                FacebookStoryClient,
+                InstagramStoryClient,
+            )
+
+            makers = {"facebook": FacebookStoryClient, "instagram": InstagramStoryClient}
+            clients = {p: makers[p](credentials) for p in platforms}
+
+        def _alert(line):
+            print(f"  error: {line}")
+            if alert is not None:
+                alert(line)
+            else:
+                notify.notify("meta_auto_share_on", {}, line)
+
+        result = meta_surfaces.post_stories(
+            conn,
+            contents,
+            surfaces=surfaces,
+            clients={p: c for p, c in clients.items() if p in platforms},
+            alert=_alert,
+            now=lambda: datetime.now(timezone.utc),
+        )
+    except Exception as exc:  # noqa: BLE001 -- a story pass never fails the drain
+        print(f"  error: reel stories: not attempted ({exc.__class__.__name__}: {exc})")
+        return None
+    if result.posted or result.already_live or result.waiting or result.held:
+        print(
+            f"reel stories: posted={result.posted} already_live={result.already_live} "
+            f"waiting={result.waiting} held={len(result.held)}"
+        )
+    for line in result.held:
+        print(f"  error: {line}")
+    return result
+
+
+def _day_reel_contents(conn, load_plan):
+    """Each day reel whose Facebook or Instagram feed delivery is confirmed
+    published, with what its stories need. A reel is published only after the
+    owner's approval (that gate sits before dispatch), so its story inherits it."""
+    from ...publishing import meta_surfaces
+
+    rows = conn.execute(
+        "SELECT project_name, platform, platform_post_id, published_at, sidecar_path, "
+        "first_comment_text FROM deliveries WHERE project_name LIKE ? AND shadow=0 "
+        "AND status='published' AND platform IN ('facebook','instagram') "
+        "AND platform_post_id IS NOT NULL AND published_at IS NOT NULL ORDER BY id",
+        ("day-reel-%",),
+    ).fetchall()
+    grouped = {}
+    for project, platform, post_id, published_at, sidecar, comment in (tuple(r) for r in rows):
+        live = meta_surfaces._when(published_at)
+        if live is None:
+            continue
+        entry = grouped.setdefault(project, dict(feed={}, sidecar=sidecar, texts=[]))
+        entry["feed"][platform] = meta_surfaces.FeedPost(str(post_id), live)
+        entry["sidecar"] = entry["sidecar"] or sidecar
+        if comment:
+            entry["texts"].append(comment)
+    contents = []
+    for project, entry in grouped.items():
+        record = load_plan(entry["sidecar"]).shorts[0]
+        payloads = record.payloads
+        texts = list(entry["texts"])
+        for payload, attr in ((payloads.facebook, "description"), (payloads.instagram, "caption")):
+            if payload is not None and getattr(payload, attr):
+                texts.append(getattr(payload, attr))
+        contents.append(
+            meta_surfaces.Content(
+                key=project,
+                kind="video",
+                feed=entry["feed"],
+                match_texts=tuple(texts),
+                video_path=Path(record.media.path),
+                video_seconds=float(record.media.duration_seconds),
+            )
+        )
+    return contents
 
 
 def _pause_tiktok_for_auth(conn, exc: BaseException) -> None:

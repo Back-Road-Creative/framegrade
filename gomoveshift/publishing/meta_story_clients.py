@@ -1,0 +1,223 @@
+"""The Graph story clients :mod:`meta_surfaces` posts and reads through.
+
+- Facebook Page stories: ``POST /{page}/photo_stories`` (an unpublished
+  ``/{page}/photos`` upload first), ``POST /{page}/video_stories`` (start,
+  upload to rupload, finish), ``GET /{page}/stories``; pages_manage_posts,
+  pages_read_engagement, pages_show_list.
+  https://developers.facebook.com/docs/page-stories-api/
+- Instagram stories: a ``media_type=STORIES`` container, its status, then
+  ``media_publish`` (the publishing limit checked first); ``GET /{ig}/stories``;
+  instagram_basic, instagram_content_publish.
+  https://developers.facebook.com/documentation/instagram-platform/content-publishing
+  https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/stories
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List
+
+from gomoveshift.publishing.facebook_adapter import FacebookReelsAdapter
+from gomoveshift.publishing.instagram_adapter import (
+    InstagramPublishingLimitError,
+    InstagramReelsAdapter,
+)
+from gomoveshift.publishing.meta_surfaces import (
+    Content,
+    StoryNotSentError,
+    StoryPendingError,
+    _when,
+)
+
+#: Page stories API: "a video story can't exceed 60 seconds", at least 3.
+FB_VIDEO_STORY_SECONDS = (3.0, 60.0)
+
+
+class FacebookStoryClient(FacebookReelsAdapter):
+    """Page stories: ``/{page}/photo_stories`` and ``/{page}/video_stories``
+    (pages_manage_posts, pages_read_engagement, pages_show_list), and the reads
+    the never-twice check needs."""
+
+    def read_stories(self) -> List[Dict[str, Any]]:
+        body = self._get(
+            f"{self._base}/{self._page_id}/stories",
+            params={
+                "fields": "post_id,status,creation_time,media_type,media_id",
+                "access_token": self._access_token,
+            },
+        )
+        rows = []
+        for row in body.get("data") or []:
+            created = row.get("creation_time")
+            when = (
+                datetime.fromtimestamp(int(created), timezone.utc)
+                if str(created).isdigit()
+                else _when(created)
+            )
+            rows.append(
+                dict(
+                    id=str(row.get("post_id") or ""),
+                    created=when,
+                    media_id=str(row.get("media_id") or ""),
+                )
+            )
+        return rows
+
+    def read_feed(self, kind: str) -> List[Dict[str, Any]]:
+        """Photos: ``/{page}/posts``. Reels: ``/{page}/video_reels`` and ``/posts``
+        (where an Instagram reel shared to the Page lands is not documented)."""
+        edges = [("posts", "id,message,created_time", "message")]
+        if kind == "video":
+            edges.insert(0, ("video_reels", "id,description,created_time", "description"))
+        rows = []
+        for edge, fields, text in edges:
+            body = self._get(
+                f"{self._base}/{self._page_id}/{edge}",
+                params={"fields": fields, "limit": 25, "access_token": self._access_token},
+            )
+            for row in body.get("data") or []:
+                rows.append(
+                    dict(
+                        id=str(row.get("id") or ""),
+                        created=_when(row.get("created_time")),
+                        text=row.get(text) or "",
+                    )
+                )
+        return rows
+
+    def publish_story(self, content: Content) -> str:
+        if content.kind == "photo":
+            if not content.image_url:
+                raise StoryNotSentError(
+                    "photo story needs the photo's public address", permanent=True
+                )
+            try:  # an unpublished upload is no story: a failure here sent nothing
+                photo = self._post(
+                    f"{self._base}/{self._page_id}/photos",
+                    data={
+                        "url": content.image_url,
+                        "published": "false",
+                        "access_token": self._access_token,
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise StoryNotSentError(f"unpublished photo upload failed: {exc}") from exc
+            body = self._post(
+                f"{self._base}/{self._page_id}/photo_stories",
+                data={"photo_id": str(photo["id"]), "access_token": self._access_token},
+            )
+        else:
+            low, high = FB_VIDEO_STORY_SECONDS
+            seconds = content.video_seconds
+            if seconds is None or not low <= seconds <= high:
+                raise StoryNotSentError(
+                    f"Facebook video stories run {low:.0f} to {high:.0f} s; this reel is "
+                    f"{seconds if seconds is not None else 'of unknown length'} s",
+                    permanent=True,
+                )
+            try:
+                start = self._post(
+                    f"{self._base}/{self._page_id}/video_stories",
+                    data={"upload_phase": "start", "access_token": self._access_token},
+                )
+                self.upload_video(start["upload_url"], Path(content.video_path).read_bytes())
+            except Exception as exc:  # noqa: BLE001 -- an upload session is no story
+                raise StoryNotSentError(f"video story upload failed: {exc}") from exc
+            body = self._post(
+                f"{self._base}/{self._page_id}/video_stories",
+                data={
+                    "upload_phase": "finish",
+                    "video_id": str(start["video_id"]),
+                    "access_token": self._access_token,
+                },
+            )
+        if body.get("success") is False or not body.get("post_id"):
+            raise RuntimeError("Facebook story publish answered without a post id")
+        return str(body["post_id"])
+
+
+class InstagramStoryClient(InstagramReelsAdapter):
+    """Instagram stories through the container flow (``media_type=STORIES``,
+    then ``media_publish``; instagram_basic, instagram_content_publish)."""
+
+    def read_stories(self) -> List[Dict[str, Any]]:
+        body = self._get(
+            f"{self._base}/{self._ig_user_id}/stories",
+            op="read_stories",
+            params={"fields": "id,timestamp,media_product_type"},
+            headers=self._auth_headers,
+        )
+        return [
+            dict(id=str(r.get("id") or ""), created=_when(r.get("timestamp")))
+            for r in body.get("data") or []
+        ]
+
+    def read_feed(self, kind: str) -> List[Dict[str, Any]]:
+        return [
+            dict(
+                id=str(r.get("id") or ""),
+                created=_when(r.get("timestamp")),
+                text=r.get("caption") or "",
+            )
+            for r in self.list_recent_media(limit=25)
+            if r.get("media_product_type") != "STORY"
+        ]
+
+    def start_story(self, content: Content) -> str:
+        """Create the container (and upload a video); nothing is public yet."""
+        try:
+            if content.kind == "photo":
+                if not content.image_url:
+                    raise StoryNotSentError(
+                        "photo story needs the photo's public address", permanent=True
+                    )
+                body = self._post(
+                    f"{self._base}/{self._ig_user_id}/media",
+                    op="create_story_container",
+                    data={
+                        "media_type": "STORIES",
+                        "image_url": content.image_url,
+                        "access_token": self._access_token,
+                    },
+                )
+                return str(body["id"])
+            body = self._post(
+                f"{self._base}/{self._ig_user_id}/media",
+                op="create_story_container",
+                data={
+                    "media_type": "STORIES",
+                    "upload_type": "resumable",
+                    "access_token": self._access_token,
+                },
+            )
+            self.upload_video(body["uri"], Path(content.video_path).read_bytes())
+            return str(body["id"])
+        except StoryNotSentError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- a container is never public by itself
+            raise StoryNotSentError(f"story container not created: {exc}") from exc
+
+    def finish_story(self, container_id: str) -> str:
+        status = self.check_container_status(container_id)
+        code = status.get("status_code")
+        if code == "PUBLISHED" and status.get("media_id"):
+            return str(status["media_id"])
+        if code in ("IN_PROGRESS", None):
+            raise StoryPendingError(container_id)
+        if code in ("ERROR", "EXPIRED"):
+            raise StoryNotSentError(
+                f"story container {container_id} {code}: {status.get('status') or ''}".strip()
+            )
+        try:
+            self._check_publishing_limit()
+        except InstagramPublishingLimitError as exc:
+            raise StoryNotSentError(str(exc)) from exc
+        body = self._post(
+            f"{self._base}/{self._ig_user_id}/media_publish",
+            op="publish_story",
+            data={"creation_id": container_id, "access_token": self._access_token},
+        )
+        if not body.get("id"):
+            raise RuntimeError("Instagram story publish answered without a media id")
+        return str(body["id"])
