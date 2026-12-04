@@ -1012,6 +1012,21 @@ the spool can't be read or the cadence has no shorts hour, the reel is `held` be
 (`not booked yet (...)`); held over 24 h it raises one `day_reel_held_for_photo_post` incident,
 closed once the reel is queued. Its time is never guessed.
 
+**The owner approves every reel, and it goes to all three or nowhere** (`publishing/day_reel_gate.py`,
+asked by `dispatch.drain_queue` about every due `day-reel-*` row, never injected). A row goes out
+only when the reel is queued on Facebook, Instagram and YouTube (none cancelled or failed before any
+went out), the owner approved this render (its media sha256), and its journal day is public at that
+moment. The approval is the owner's tap on the day page: the media bridge verifies the page's signed
+entry and records it with `day-reels record-approval` (evidence names the signed entry; there is no
+plain approve command). `day-reels discard --project day-reel-<id>` (or Discard on the day page)
+cancels all three, refused once any has started. `day-reels pending [--json]` lists what waits.
+Right before each upload the reel is looked for on that platform: a mark from `day-reels
+already-posted --project --platform --url`, else the account's latest 50 posts (Instagram media, the
+Page's reels and videos, the channel's uploads) whose words carry the reel's caption, from 3 days
+before it was queued. A match closes the row `published` with that link (`platform_reconciled`); a
+read that fails holds it. Every hold is journaled and pushed to the phone once per reason
+(`day_reel_held`); past its slot it raises the usual `delivery_held_past_slot` incident.
+
 **Caption (R15).** The Instagram caption carries `Full story at the link in our bio.` (appended
 when missing). Over Instagram's 2200 characters the words before that line are cut, at a word with
 an ellipsis; the line and anything after it (the hashtags) are kept whole. Facebook (whose first

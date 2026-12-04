@@ -26,6 +26,7 @@ from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Seq
 
 from ..console.settings import current_brand
 from ..operator_hold import PublishHeldError, publish_hold
+from . import day_reel_gate
 from .brand_policy import load_brand_policy
 from .ig_media_scan import SCAN_LIMIT, ScanUnprovableError, scan_for_post
 from .plan_title_sync import write_plan_slot
@@ -266,6 +267,22 @@ class ThrottledDeliveryError(Exception):
     for a state only a person can change."""
 
 
+#: How long a Meta rate limit (codes 4, 17, 32, 613, or Instagram's publishing
+#: limit) holds the row: Meta's own windows are minutes to an hour.
+META_RATE_LIMIT_BACKOFF_SECONDS = 15 * 60
+
+
+class MetaRateLimitedError(ThrottledDeliveryError):
+    """Meta refused for its rate limit. A throttle (no attempt charged, never failed
+    on ``max_attempts``) on ``META_RATE_LIMIT_BACKOFF_SECONDS``, and Facebook and
+    Instagram both stop for the rest of the pass: the limit is the app's, so asking
+    again on the other platform only extends it. The refusal's HTTP status and Meta
+    code stay in ``error_detail`` (``meta_auth.graph_error_tag``)."""
+
+    backoff_seconds = META_RATE_LIMIT_BACKOFF_SECONDS
+    throttles = ("facebook", "instagram")
+
+
 class ReconcilePendingError(Exception):
     """Raise when the platform holds this delivery's upload and has not decided
     it yet (an Instagram container still processing). Polled again on the
@@ -349,6 +366,14 @@ class DrainResult:
     #: past ``UNCOUNTED_RETRY_BOUND``, whether the pass tried them or their worker
     #: died holding them. Not in ``retried``; each has an incident.
     needs_operator: int = 0
+    #: Due day-reel rows left untouched by ``day_reel_gate`` (not on all three, not
+    #: approved, day not public, or already-live unproven). Same contract as the
+    #: privacy hold: no lease, no transition, no attempt charged; each is noted for
+    #: the owner's phone (``day_reel_gate.note_hold``).
+    held_day_reel: int = 0
+    #: Day-reel rows closed as published because the reel was already live on that
+    #: platform (posted another way): nothing was uploaded.
+    already_live: int = 0
     errors: List[str] = field(default_factory=list)
 
     @property
@@ -1182,6 +1207,19 @@ def _defer_same_hour(conn, row: Dict[str, Any], now: str, released_hours: set) -
     return True
 
 
+def _hold_day_reel(conn, result, row, now, reason, incidents_dir) -> None:
+    """A day-reel hold: counted, journaled, noted for the owner's phone, and past its
+    slot an incident. No lease, no transition, no attempt charged."""
+    result.held_day_reel += 1
+    result.errors.append(f"{row['platform']}#{row['id']}: held: {reason}")
+    logger.warning("dispatch: delivery %s held: %s", row["id"], reason)
+    try:
+        day_reel_gate.note_hold(conn, row["project_name"], reason, now)
+    except Exception:  # noqa: BLE001 -- the hold stands even if its note cannot be written
+        logger.exception("dispatch: could not note the day-reel hold for %s", row["id"])
+    _raise_held_incident(row, now, reason, incidents_dir)
+
+
 def drain_queue(
     conn,
     handlers: Mapping[str, Callable[[Dict[str, Any]], None]],
@@ -1198,6 +1236,8 @@ def drain_queue(
     incidents_dir: Optional[Path] = None,
     place_label_problem: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
     hold_roots: Sequence[Path] = (),
+    reel_live_lookup: Optional[Callable[[str, Dict[str, Any], Any], Optional[str]]] = None,
+    reel_day_public: Optional[Callable[[str], bool]] = None,
 ) -> DrainResult:
     """One drain pass. Never raises on an empty queue, an unavailable lease,
     or a single handler's exception — all recorded on ``DrainResult`` so one
@@ -1245,6 +1285,13 @@ def drain_queue(
     global ``publish-hold`` file holds every row, and a ``no-auto-resume`` marker on a row's
     drive (searched under ``hold_roots`` -- the config's ``intermediate_folder`` -- and the
     default roots) holds that drive's rows. Held like the privacy hold: no lease, no transition.
+
+    A day reel (``day_reel_gate``) is always gated too, never injected: it goes out only once
+    it is queued on Facebook, Instagram and YouTube, the owner approved this render, and its
+    journal day is public (``reel_day_public(link)``); right before the upload it is looked
+    for on that platform (``reel_live_lookup(platform, row, record)`` returns a live post's
+    link or None) and closed as published when already live. Either callable left ``None``
+    holds every day-reel row: a reel is never posted with an unproven check.
     """
     now = now or datetime.now(timezone.utc).isoformat()
     owner = owner or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
@@ -1334,6 +1381,16 @@ def drain_queue(
                 _raise_held_incident(row, now, reason, incidents_dir)
                 continue
 
+        reel = not photo_read and day_reel_gate.is_day_reel(row)
+        if reel:
+            try:
+                reel_hold = day_reel_gate.hold_reason(conn, row, day_public=reel_day_public)
+            except Exception as exc:  # noqa: BLE001 -- fail closed: unreadable is not approved
+                reel_hold = f"day reel check failed: {_detail(exc)}"
+            if reel_hold is not None:
+                _hold_day_reel(conn, result, row, now, reel_hold, incidents_dir)
+                continue
+
         if not photo_read and held_scopes and (platform, row["project_name"]) in held_scopes:
             result.held_validate += 1
             reason = (
@@ -1400,6 +1457,33 @@ def drain_queue(
                 result.spaced_one_per_pass += 1
                 continue
             sent_platforms.add(platform)
+
+        if reel:
+            # Last look before the upload, each platform on its own: a reel already live
+            # there (posted by hand, or by another route) is closed, never posted twice.
+            try:
+                live = day_reel_gate.live_elsewhere(conn, row, live_lookup=reel_live_lookup)
+            except day_reel_gate.LiveCheckError as exc:
+                _hold_day_reel(
+                    conn, result, row, now,
+                    f"day reel {row['project_name']}: could not prove it is not already live "
+                    f"on {platform}: {exc}",
+                    incidents_dir,
+                )  # fmt: skip
+                continue
+            if live is not None:
+                url, source = live
+                if day_reel_gate.close_already_live(conn, row, url, source):
+                    result.already_live += 1
+                    result.errors.append(
+                        f"{platform}#{delivery_id}: already live ({source}) at {url}; not posted"
+                    )
+                    logger.warning(
+                        "dispatch: day reel %s already live on %s (%s): %s; not posted",
+                        row["project_name"], platform, source, url,
+                    )  # fmt: skip
+                continue
+            day_reel_gate.clear_hold(conn, row["project_name"])
 
         if not acquire_lease(conn, delivery_id, owner, expires_at, now=now):
             result.skipped_leased += 1  # another worker holds a live lease
@@ -1468,7 +1552,11 @@ def drain_queue(
                     live_status,
                     now,
                     next_attempt_at=(
-                        datetime.fromisoformat(now) + timedelta(seconds=_THROTTLE_BACKOFF_SECONDS)
+                        datetime.fromisoformat(now)
+                        + timedelta(
+                            seconds=getattr(exc, "backoff_seconds", None)
+                            or _THROTTLE_BACKOFF_SECONDS
+                        )
                     ).isoformat(),
                     next_attempt_reason=PLATFORM_THROTTLE,
                     attempt_count=new_attempt_count,
@@ -1480,6 +1568,10 @@ def drain_queue(
                     result.retried += 1
                     result.throttled += 1
                     result.errors.append(f"{platform}#{delivery_id}: throttled: {exc}")
+                for shared in getattr(exc, "throttles", ()):
+                    # A Meta rate limit is the app's, not the post's: Facebook and
+                    # Instagram both stop for the rest of this pass.
+                    sent_platforms.add(shared)
             elif isinstance(exc, (TransientMediaError, ReconcilePendingError)) or _facebook_unknown(
                 live
             ):

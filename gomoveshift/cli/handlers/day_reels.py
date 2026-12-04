@@ -137,9 +137,58 @@ def _authorize(args) -> int:
     return 0
 
 
+def _queue_action(args, config, now: str) -> int:
+    """``pending``, ``discard`` and ``already-posted``: the reel's own queue rows."""
+    from ...publishing import day_reel_gate
+    from ...publishing.queue import open_queue_db
+
+    conn = open_queue_db(Path(config.seo.storage_path))
+    try:
+        if args.action == "pending":
+            reels = day_reel_gate.pending(conn)
+            if getattr(args, "json", False):
+                print(json.dumps({"schema": "gms.day_reels_pending/v1", "reels": reels}))
+                return 0
+            if not reels:
+                print("DAY_REELS nothing waiting")
+            for reel in reels:
+                platforms = ",".join(f"{k}={v}" for k, v in sorted(reel["platforms"].items()))
+                hold = f"; held: {reel['hold']}" if reel.get("hold") else ""
+                print(f"DAY_REEL {reel['state']} {reel['project']}: {platforms}{hold}")
+            return 0
+        project = getattr(args, "project", None) or ""
+        try:
+            if args.action == "discard":
+                evidence = getattr(args, "evidence", None) or "day-reels discard on the box"
+                gone = day_reel_gate.discard(conn, project, evidence=evidence, now=now)
+                print(f"DAY_REEL discarded {project}: cancelled {gone}")
+            elif args.action == "record-approval":
+                day_reel_gate.approve(
+                    conn, project, media_sha256=getattr(args, "sha256", None) or "",
+                    evidence=day_reel_gate.page_evidence(getattr(args, "evidence", None) or ""),
+                    now=now,
+                )  # fmt: skip
+                print(f"DAY_REEL approved {project}: posts to Facebook, Instagram and YouTube")
+            else:
+                day_reel_gate.mark_already_live(
+                    conn, project, args.platform or "", args.url or "",
+                    source="day-reels already-posted", now=now,
+                )  # fmt: skip
+                print(f"DAY_REEL already-posted {project} on {args.platform}: {args.url}")
+        except ValueError as exc:
+            print(f"Error: {exc}")
+            return 2
+        return 0
+    finally:
+        conn.close()
+
+
 def cmd_day_reels(args, config) -> int:
     if args.action == "authorize":
         return _authorize(args)
+    if args.action in ("pending", "discard", "already-posted", "record-approval"):
+        now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        return _queue_action(args, config, now)
 
     now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     state_dir = gms_data_home() / "day_reels"

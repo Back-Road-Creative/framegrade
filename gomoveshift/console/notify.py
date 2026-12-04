@@ -359,6 +359,9 @@ def _readable(event: str, identity: Dict[str, Any], status: str) -> Tuple[str, s
             _clip(str(identity.get("question") or "A review gate needs an answer."), 500),
             {},
         )
+    if event == "day_reel_held":
+        body = _clip(_redact(str(status)), _DETAIL_MAX)
+        return "Day reel not posted yet", body, {"priority": 4}
     if event == "console_error":
         detail = _clip(_redact(str(status)), _DETAIL_MAX)
         return "GoMoveShift console error", f"{identity.get('exc_type') or 'Error'}: {detail}", {}

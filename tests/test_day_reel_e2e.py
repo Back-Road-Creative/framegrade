@@ -1,0 +1,348 @@
+"""A day reel end to end, with fakes: render -> owner approval -> Facebook,
+Instagram and YouTube exactly once -> the next cycle does nothing.
+
+Mirrors the photo post's end-to-end test. Every fake fails the test on a call it
+did not expect, so a guard that lets one more call out (an upload, a platform read,
+a site read) shows up here as a failure, not as a silent double post.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+import pytest
+
+from gomoveshift.operator_hold import global_hold_path
+from gomoveshift.publishing import day_reel_gate
+from gomoveshift.publishing.dispatch import (
+    MetaRateLimitedError,
+    ThrottledDeliveryError,
+    drain_queue,
+)
+from gomoveshift.publishing.queue import open_queue_db
+from tests.test_day_reels import DAY_10, NEXT_SLOT, FakeDrive, _request, _run
+from tests.test_day_reels import _fake_ffprobe, flag_without_a_font  # noqa: F401 (autouse)
+
+PROJECT = "day-reel-1-XmsePdmWUzVZ5EVTXZbzet"
+AT_SLOT = "2026-11-26T08:00:30+00:00"
+
+
+class Strict:
+    """A fake outbound call: answers from a script, fails on any call beyond it."""
+
+    def __init__(self, name, *answers):
+        self.name, self.answers, self.calls = name, list(answers), []
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        if not self.answers:
+            pytest.fail(f"unexpected outbound call to {self.name}: {args!r}")
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+class World:
+    """One rendered day reel in a fresh queue, and the fakes around it."""
+
+    def __init__(self, tmp_path):
+        outcomes, _ = _run(tmp_path, FakeDrive({"day10.json": _request()}))
+        assert [o.state for o in outcomes] == ["enqueued"], outcomes
+        self.conn = open_queue_db(tmp_path / "queue")
+        rows = self.rows()
+        assert {r["platform"] for r in rows} == set(day_reel_gate.PLATFORMS)
+        assert {r["project_name"] for r in rows} == {PROJECT}
+        assert {r["scheduled_at"] for r in rows} == {NEXT_SLOT}
+        self.sha = day_reel_gate.render_sha256(rows[0])
+
+    def rows(self):
+        return [dict(r) for r in self.conn.execute("SELECT * FROM deliveries ORDER BY id")]
+
+    def status(self):
+        return {r["platform"]: r["status"] for r in self.rows()}
+
+    def approve(self):
+        day_reel_gate.approve(
+            self.conn, PROJECT, media_sha256=self.sha,
+            evidence="day page receipt (test)", now=AT_SLOT,
+        )  # fmt: skip
+
+    def drain(self, now=AT_SLOT, *, uploads=None, live=None, public=None):
+        """One cycle. ``uploads``: platform -> Strict; ``live``/``public``: Strict."""
+        uploads = uploads or {}
+        handlers = {p: uploads.get(p) or Strict(f"{p} upload") for p in day_reel_gate.PLATFORMS}
+        live = live or Strict("already-live read")
+        public = public or Strict("site read")
+        result = drain_queue(
+            self.conn,
+            {p: (lambda row, h=h: h(row["platform"])) for p, h in handlers.items()},
+            now=now,
+            reel_live_lookup=lambda platform, row, record: live(platform),
+            reel_day_public=lambda link: public(link),
+        )
+        return result, handlers
+
+
+@pytest.fixture
+def world(tmp_path):
+    w = World(tmp_path)
+    yield w
+    w.conn.close()
+
+
+def _all(answer):
+    return [answer] * 3
+
+
+def test_render_approve_post_to_all_three_once_then_nothing(world):
+    # Before the owner's approval nothing goes out and nothing is read.
+    result, handlers = world.drain()
+    assert result.held_day_reel == 3 and result.attempted == 0
+    assert all(h.calls == [] for h in handlers.values())
+    assert "waiting for your approval" in day_reel_gate.holds_to_push(world.conn)[0]["reason"]
+
+    world.approve()
+    uploads = {p: Strict(f"{p} upload", None) for p in day_reel_gate.PLATFORMS}
+    result, _ = world.drain(
+        uploads=uploads, live=Strict("live", *_all(None)), public=Strict("site", *_all(True))
+    )
+    assert result.succeeded == 3, result.errors
+    assert {p: len(u.calls) for p, u in uploads.items()} == dict.fromkeys(uploads, 1)
+    assert set(world.status().values()) == {"published"}
+
+    # The second cycle: every fake fails on any call.
+    result, _ = world.drain(now="2026-11-27T08:00:00+00:00")
+    assert result.attempted == 0 and result.held_day_reel == 0
+
+
+@pytest.mark.parametrize("live_on", [("facebook", "instagram", "youtube"), ("facebook",)])
+def test_a_reel_already_live_is_never_posted_twice_per_platform(world, live_on):
+    world.approve()
+    answers = {p: (f"https://example.com/{p}/live" if p in live_on else None) for p in
+               ("facebook", "instagram", "youtube")}  # fmt: skip
+    uploads = {p: Strict(f"{p} upload", *([] if p in live_on else [None])) for p in answers}
+    live = Strict("live", *[answers[p] for p in sorted(answers, key=_drain_order(world))])
+    result, _ = world.drain(uploads=uploads, live=live, public=Strict("site", *_all(True)))
+    assert result.already_live == len(live_on), result.errors
+    assert result.succeeded == 3 - len(live_on)
+    for platform in answers:
+        assert len(uploads[platform].calls) == (0 if platform in live_on else 1)
+    assert set(world.status().values()) == {"published"}
+    for row in world.rows():
+        if row["platform"] in live_on:
+            assert row["permalink"] == answers[row["platform"]]
+    result, _ = world.drain(now="2026-11-27T08:00:00+00:00")
+    assert result.attempted == 0 and result.already_live == 0
+
+
+def _drain_order(world):
+    order = [
+        r["platform"] for r in sorted(world.rows(), key=lambda r: (r["scheduled_at"], r["id"]))
+    ]
+    return order.index
+
+
+def test_a_recorded_mark_closes_that_platform_without_reading_it(world):
+    world.approve()
+    day_reel_gate.mark_already_live(
+        world.conn, PROJECT, "facebook", "https://www.facebook.com/reel/1/",
+        source="test", now=AT_SLOT,
+    )  # fmt: skip
+    uploads = {"instagram": Strict("ig", None), "youtube": Strict("yt", None)}
+    result, handlers = world.drain(
+        uploads=uploads, live=Strict("live", None, None), public=Strict("site", *_all(True))
+    )
+    assert result.already_live == 1 and result.succeeded == 2
+    assert handlers["facebook"].calls == []
+
+
+def test_a_live_check_that_cannot_read_holds_and_posts_nothing(world):
+    world.approve()
+    result, handlers = world.drain(
+        live=Strict("live", *_all(RuntimeError("HTTP 500"))), public=Strict("site", *_all(True))
+    )
+    assert result.held_day_reel == 3 and result.attempted == 0
+    assert all(h.calls == [] for h in handlers.values())
+    assert "could not prove it is not already live" in result.errors[0]
+
+
+def test_the_operator_hold_stops_the_reel_before_any_read(world):
+    world.approve()
+    global_hold_path().parent.mkdir(parents=True, exist_ok=True)
+    global_hold_path().write_text("owner stop", encoding="utf-8")
+    try:
+        result, handlers = world.drain()
+    finally:
+        global_hold_path().unlink()
+    assert result.held_operator == 3 and result.attempted == 0
+    assert all(h.calls == [] for h in handlers.values())
+
+
+def test_a_meta_rate_limit_waits_on_both_meta_platforms_without_a_charge(world):
+    world.approve()
+    order = sorted(world.rows(), key=lambda r: (r["scheduled_at"], r["id"]))
+    first_meta = next(r["platform"] for r in order if r["platform"] != "youtube")
+    other_meta = {"facebook": "instagram", "instagram": "facebook"}[first_meta]
+    refused = MetaRateLimitedError("[graph http=403 code=4 subcode=-] Meta rate limit")
+    uploads = {first_meta: Strict("meta", refused), "youtube": Strict("yt", None)}
+    reads = 2  # the throttled Meta platform and YouTube; the other Meta platform waits
+    result, handlers = world.drain(
+        uploads=uploads, live=Strict("live", *([None] * reads)),
+        public=Strict("site", *_all(True)),
+    )  # fmt: skip
+    assert result.throttled == 1 and handlers[other_meta].calls == []
+    row = {r["platform"]: r for r in world.rows()}[first_meta]
+    assert row["attempt_count"] == 1 and row["status"] == "queued"
+    assert "http=403 code=4" in row["error_detail"]
+    wait = datetime.fromisoformat(row["next_attempt_at"]) - datetime.fromisoformat(AT_SLOT)
+    assert wait == timedelta(minutes=15)
+
+    later = (datetime.fromisoformat(AT_SLOT) + timedelta(minutes=16)).isoformat()
+    uploads = {"facebook": Strict("fb", None), "instagram": Strict("ig", None)}
+    result, _ = world.drain(
+        later, uploads=uploads, live=Strict("live", None, None), public=Strict("s", True, True)
+    )
+    assert result.succeeded == 2
+    assert set(world.status().values()) == {"published"}
+
+
+def test_a_youtube_quota_refusal_waits_without_a_charge(world):
+    world.approve()
+    uploads = {
+        "facebook": Strict("fb", None),
+        "instagram": Strict("ig", None),
+        "youtube": Strict("yt", ThrottledDeliveryError("quotaExceeded")),
+    }
+    result, _ = world.drain(
+        uploads=uploads, live=Strict("live", *_all(None)), public=Strict("site", *_all(True))
+    )
+    assert result.succeeded == 2 and result.throttled == 1
+    row = {r["platform"]: r for r in world.rows()}["youtube"]
+    assert row["status"] == "queued" and row["next_attempt_reason"] == "platform_throttle"
+    # Inside its wait, nothing calls YouTube again.
+    result, _ = world.drain("2026-11-26T09:00:00+00:00")
+    assert result.attempted == 0
+
+
+def test_a_day_not_public_holds_the_reel(world):
+    world.approve()
+    result, handlers = world.drain(public=Strict("site", *_all(False)))
+    assert result.held_day_reel == 3 and result.attempted == 0
+    assert all(h.calls == [] for h in handlers.values())
+    assert DAY_10 in result.errors[0] and "not public yet" in result.errors[0]
+
+
+def test_discard_cancels_all_three_and_nothing_ever_goes_out(world):
+    assert day_reel_gate.discard(world.conn, PROJECT, evidence="day page", now=AT_SLOT)
+    assert set(world.status().values()) == {"cancelled"}
+    with pytest.raises(ValueError, match="discarded"):
+        world.approve()
+    result, _ = world.drain()
+    assert result.attempted == 0 and result.held_day_reel == 0
+
+
+def test_fewer_than_three_platforms_never_posts(world):
+    world.approve()
+    with world.conn:
+        world.conn.execute("DELETE FROM deliveries WHERE platform='youtube'")
+    result, handlers = world.drain()
+    assert result.held_day_reel == 2 and result.attempted == 0
+    assert "never fewer" in result.errors[0]
+    assert all(h.calls == [] for h in handlers.values())
+
+
+def test_an_approval_covers_only_the_render_it_saw(world):
+    with pytest.raises(ValueError, match="not the one queued"):
+        day_reel_gate.approve(
+            world.conn, PROJECT, media_sha256="0" * 64, evidence="day page", now=AT_SLOT
+        )
+    with pytest.raises(ValueError, match="evidence"):
+        day_reel_gate.approve(
+            world.conn, PROJECT, media_sha256=world.sha, evidence=" ", now=AT_SLOT
+        )
+    result, _ = world.drain()
+    assert result.attempted == 0 and result.held_day_reel == 3
+
+
+def test_a_discard_after_any_platform_started_is_refused(world):
+    world.approve()
+    uploads = {p: Strict(p, None) for p in day_reel_gate.PLATFORMS}
+    world.drain(uploads=uploads, live=Strict("l", *_all(None)), public=Strict("s", *_all(True)))
+    with pytest.raises(ValueError, match="already started"):
+        day_reel_gate.discard(world.conn, PROJECT, evidence="late", now=AT_SLOT)
+
+
+def test_every_hold_is_pushed_once_per_reason(world, monkeypatch, tmp_path):
+    from gomoveshift.cli.handlers import dispatch_queue
+    from gomoveshift.console import notify
+
+    pushed = []
+    monkeypatch.setattr(
+        notify, "notify", lambda event, identity, status: pushed.append(status) or True
+    )
+    world.drain()
+    assert dispatch_queue.push_day_reel_holds(world.conn, tmp_path / "notify") == 1
+    world.drain()  # the same reason again: no second push
+    assert dispatch_queue.push_day_reel_holds(world.conn, tmp_path / "notify") == 0
+    world.approve()
+    world.drain(public=Strict("site", *_all(False)))  # a new reason: pushed once
+    assert dispatch_queue.push_day_reel_holds(world.conn, tmp_path / "notify") == 1
+    assert len(pushed) == 2 and "approval" in pushed[0] and "not public" in pushed[1]
+
+
+def test_an_unwired_check_holds_every_day_reel(world):
+    world.approve()
+    result = drain_queue(world.conn, {p: Strict(p) for p in day_reel_gate.PLATFORMS}, now=AT_SLOT)
+    assert result.held_day_reel == 3 and result.attempted == 0
+
+
+# --- the box's commands -------------------------------------------------------------
+
+EVIDENCE = (
+    "day page ireland-2026-11-10: signed approve at 1764144000 by owner@example.com "
+    "(entry sha256 " + "a" * 64 + ")"
+)
+
+
+def _cli(world, tmp_path, *argv):
+    from types import SimpleNamespace
+
+    from gomoveshift.cli.handlers import day_reels as handler
+    from gomoveshift.cli.parser import _build_parser
+
+    args = _build_parser().parse_args(["day-reels", *argv])
+    config = SimpleNamespace(seo=SimpleNamespace(storage_path=str(tmp_path / "queue")))
+    return handler.cmd_day_reels(args, config)
+
+
+def test_pending_lists_the_reel_for_the_day_page(world, tmp_path, capsys):
+    import json
+
+    assert _cli(world, tmp_path, "pending", "--json") == 0
+    [reel] = json.loads(capsys.readouterr().out)["reels"]
+    assert reel["project"] == PROJECT and reel["state"] == "awaiting_approval"
+    assert reel["media_sha256"] == world.sha and reel["journal_link"] == DAY_10
+    assert set(reel["words"]) == set(day_reel_gate.PLATFORMS)
+    assert reel["words"]["instagram"].endswith("link in our bio.")
+
+
+def test_record_approval_needs_the_signed_page_entry(world, tmp_path, capsys):
+    assert _cli(world, tmp_path, "record-approval", "--project", PROJECT, "--sha256", world.sha,
+                "--evidence", "I approve") == 2  # fmt: skip
+    assert "signed entry" in capsys.readouterr().out
+    assert _cli(world, tmp_path, "record-approval", "--project", PROJECT, "--sha256", world.sha,
+                "--evidence", EVIDENCE) == 0  # fmt: skip
+    uploads = {p: Strict(p, None) for p in day_reel_gate.PLATFORMS}
+    result, _ = world.drain(
+        uploads=uploads, live=Strict("l", *_all(None)), public=Strict("s", *_all(True))
+    )
+    assert result.succeeded == 3
+
+
+def test_discard_and_already_posted_from_the_box(world, tmp_path):
+    assert _cli(world, tmp_path, "already-posted", "--project", PROJECT, "--platform",
+                "instagram", "--url", "https://www.instagram.com/reel/abc/") == 0  # fmt: skip
+    assert _cli(world, tmp_path, "discard", "--project", PROJECT) == 0
+    assert set(world.status().values()) == {"cancelled"}
+    assert _cli(world, tmp_path, "discard", "--project", PROJECT) == 0  # nothing left: no-op

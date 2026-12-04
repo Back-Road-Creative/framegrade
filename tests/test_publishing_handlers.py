@@ -198,11 +198,17 @@ def test_instagram_upload_timeout_stays_retryable(conn):
         handler(_row(conn, "instagram"))
 
 
-def test_instagram_publishing_limit_error_stays_retryable(conn):
+def test_instagram_publishing_limit_error_is_a_throttle_never_a_counted_retry(conn):
+    # Still retried, never permanent; but as a throttle it charges no attempt, so
+    # a full 24 h window can never fail a sound reel on max_attempts.
+    from gomoveshift.publishing.dispatch import MetaRateLimitedError, ThrottledDeliveryError
+
     adapter = _FakeAdapter(to_raise=InstagramPublishingLimitError("100/100 used"))
     handler = make_instagram_handler(adapter, conn, lambda p, i: _record(), _loader())
-    with pytest.raises(InstagramPublishingLimitError):
+    with pytest.raises(MetaRateLimitedError) as caught:
         handler(_row(conn, "instagram"))
+    assert isinstance(caught.value, ThrottledDeliveryError)
+    assert isinstance(caught.value.__cause__, InstagramPublishingLimitError)
 
 
 def test_instagram_unrecognised_exception_stays_retryable(conn):

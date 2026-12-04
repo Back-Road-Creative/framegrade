@@ -93,6 +93,11 @@ class InstagramPublishingLimitError(InstagramRetryableError):
     closed rather than assume quota is fine)."""
 
 
+class InstagramRateLimitedError(InstagramRetryableError):
+    """Meta's rate limit (codes 4, 17, 32, 613): the app or account must wait; the
+    post is fine. The handler turns it into a throttle that charges no attempt."""
+
+
 class InstagramContainerPendingError(InstagramRetryableError):
     """The container is still processing at the end of the poll. Kept on the
     row and polled again next pass, outside ``max_attempts`` (the handler maps
@@ -173,7 +178,9 @@ def _raise_for_graph_error(
         raise InstagramAuthBlockedError(f"{tag} Meta access token expired or revoked; reauthorize")
     if (code, subcode) == _MEDIA_NOT_READY:
         raise InstagramRetryableError(f"{tag} media container not ready for publishing: {message}")
-    if code in _RATE_LIMIT_CODES or status_code >= 500:
+    if code in _RATE_LIMIT_CODES:
+        raise InstagramRateLimitedError(f"{tag} Meta rate limit: {message}")
+    if status_code >= 500:
         raise InstagramRetryableError(f"{tag} transient Graph API error: {message}")
     raise InstagramPermanentError(
         f"{tag} Graph API permanently rejected the request: {message} — not "

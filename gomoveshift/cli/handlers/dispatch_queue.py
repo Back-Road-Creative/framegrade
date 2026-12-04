@@ -17,6 +17,7 @@ for a platform with no handler is left alone and counted as
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -608,7 +609,14 @@ def cmd_dispatch_queue(args, config) -> int:
             held_scopes=held_scopes,
             place_label_problem=row_place_label_check(loader),
             hold_roots=_hold_roots(config),
+            reel_live_lookup=build_reel_live_lookup(config),
+            reel_day_public=_reel_day_public,
         )
+        # Every day-reel hold reaches the owner's phone once per reason; never fails the pass.
+        try:
+            push_day_reel_holds(conn)
+        except Exception:  # noqa: BLE001 -- an observer must never fail the drain
+            logger.exception("dispatch-queue: day-reel hold push failed; continuing")
 
         # (who, result) for each first-comment drain that ran: added up onto
         # the summary line, the only line the cron log keeps (see below).
@@ -912,6 +920,114 @@ def build_ig_media_scanner(config):
 
     adapter = InstagramReelsAdapter(load_meta_credentials(Path(config.seo.credentials_dir)))
     return adapter.list_recent_media
+
+
+def _reel_day_public(link: str) -> bool:
+    """Is the reel's journal day public on the site now (a draft or unread day holds it)."""
+    from ...publishing.day_reels import journal_day_public
+
+    return journal_day_public(link)
+
+
+def build_reel_live_lookup(config):
+    """``lookup(platform, row, record)`` for ``drain_queue(reel_live_lookup=...)``: the
+    live post's link when the day reel is already on that platform, else None.
+
+    Reads the account's latest posts (Instagram media, the Facebook Page's reels and
+    videos, the YouTube channel's uploads) once per platform per pass, only when a due
+    day reel asks, and matches the reel's own words since it was queued
+    (``day_reel_gate.matches``/``recent_since``). Any failure raises, which holds the reel."""
+    from ...publishing import day_reel_gate
+    from ...publishing.ig_media_scan import parse_ts
+
+    cache: Dict[str, list] = {}
+
+    def _posts(platform: str) -> list:
+        if platform in cache:
+            return cache[platform]
+        if platform == "youtube":
+            from ...pipeline.drive_phases.youtube_uploader import YouTubeUploader
+            from ...publishing.youtube_uploads_listing import list_uploads
+
+            service = YouTubeUploader()._build_service()
+            posts = [
+                {
+                    "text": u.title,
+                    "at": u.published_at,
+                    "url": f"https://www.youtube.com/shorts/{u.video_id}",
+                }
+                for u in list_uploads(service, limit=day_reel_gate.SCAN_LIMIT)
+            ]
+        else:
+            from ...publishing.meta_auth import load_meta_credentials
+
+            meta = load_meta_credentials(Path(config.seo.credentials_dir))
+            if platform == "instagram":
+                from ...publishing.instagram_adapter import InstagramReelsAdapter
+
+                media = InstagramReelsAdapter(meta).list_recent_media(day_reel_gate.SCAN_LIMIT)
+                posts = [
+                    {"text": m.get("caption"), "at": m.get("timestamp"), "url": m.get("permalink")}
+                    for m in media
+                ]
+            else:
+                from ...publishing.facebook_adapter import FacebookReelsAdapter, reel_permalink
+
+                videos = FacebookReelsAdapter(meta).list_recent_videos(day_reel_gate.SCAN_LIMIT)
+                posts = [
+                    {
+                        "text": v.get("description"),
+                        "at": v.get("created_time"),
+                        "url": absolute_or(v.get("permalink_url"), reel_permalink(str(v["id"]))),
+                    }
+                    for v in videos
+                ]
+        cache[platform] = posts
+        return posts
+
+    def lookup(platform, row, record):
+        words = day_reel_gate.caption_for(record, platform)
+        since = day_reel_gate.recent_since(row)
+        for post in _posts(platform):
+            at = parse_ts(post.get("at"))
+            if at is not None and at.tzinfo is None:
+                at = at.replace(tzinfo=timezone.utc)
+            if at is not None and at < since:
+                continue
+            if day_reel_gate.matches(words, post.get("text")) and post.get("url"):
+                return str(post["url"])
+        return None
+
+    return lookup
+
+
+def absolute_or(url, fallback: str) -> str:
+    from ...publishing.facebook_adapter import absolute_permalink
+
+    return absolute_permalink(url) or fallback
+
+
+def push_day_reel_holds(conn, data_dir=None) -> int:
+    """Push each day-reel hold whose reason the phone has not had yet; returns how
+    many went out. A push that did not go out stays due for the next pass."""
+    from ...publishing import day_reel_gate
+
+    sent = 0
+    for hold in day_reel_gate.holds_to_push(conn):
+        digest = hashlib.sha256(hold["reason"].encode("utf-8")).hexdigest()[:16]
+        key = f"{hold['project']}#{digest}"
+        delivered = notify._deliver(  # noqa: SLF001 -- the outbox's own retry/backoff
+            data_dir,
+            "day_reel",
+            key,
+            lambda hold=hold: notify.notify(
+                "day_reel_held", {"project": hold["project"]}, hold["reason"]
+            ),
+        )
+        if delivered:
+            day_reel_gate.mark_pushed(conn, hold["project"], hold["reason"])
+            sent += 1
+    return sent
 
 
 def _meta_comment_factories(config, routed):

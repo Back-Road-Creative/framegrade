@@ -1658,9 +1658,14 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "action",
         nargs="?",
-        choices=("run", "authorize"),
+        choices=("run", "authorize", "pending", "discard", "already-posted", "record-approval"),
         default="run",
-        help="run (default): handle new requests. authorize: one-time Google sign-in.",
+        help="run (default): handle new requests. authorize: one-time Google sign-in. "
+        "pending: the reels waiting for the owner (--json for the day page). discard: "
+        "cancel one reel on all three platforms (--project). already-posted: record that "
+        "a reel is live on one platform already (--project --platform --url), so it is "
+        "never posted there again. record-approval: for the media bridge only, after it "
+        "verified the owner's signed Approve on the day page (--project --sha256 --evidence).",
     )
     p.add_argument(
         "--apply",
@@ -1672,6 +1677,18 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="With authorize: the Drive folder id that holds the request files.",
     )
+    p.add_argument("--json", action="store_true", help="With pending: print JSON.")
+    p.add_argument("--project", default=None, help="The reel's queue project (day-reel-<id>).")
+    p.add_argument(
+        "--platform", choices=("facebook", "instagram", "youtube"), default=None,
+        help="With already-posted: where it is live.",
+    )  # fmt: skip
+    p.add_argument("--url", default=None, help="With already-posted: the live post's link.")
+    p.add_argument("--sha256", default=None, help="With record-approval: the approved render.")
+    p.add_argument(
+        "--evidence", default=None,
+        help="With record-approval: the day page's signed entry, as the bridge verified it.",
+    )  # fmt: skip
 
 
 def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
