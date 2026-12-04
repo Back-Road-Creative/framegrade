@@ -84,15 +84,16 @@ def test_a_call_without_tokens_or_a_price_is_not_counted_never_estimated(tmp_pat
 
 
 def test_an_expected_step_with_no_record_is_not_counted(tmp_path):
-    path = _ledger(tmp_path, _line("journal_draft", 1000, 200, 0.012))
+    path = _ledger(tmp_path, _line("photo_captions", 1000, 200, 0.012))
     block = spend.spend_for(path, DAY_LINK)
-    assert block["totals"]["not_counted"] == ["photo_captions"]
-    assert block["line"].endswith(", plus 1 step not counted (photo_captions)")
+    assert block["totals"]["not_counted"] == ["journal_draft"]
+    assert block["line"] == "Spend: 1,200 tokens, $0.0120, plus 1 step not counted (journal_draft)"
 
 
 def test_several_steps_not_counted_are_each_named(tmp_path):
     path = _ledger(
         tmp_path, _line("journal_draft", 10, 5, 0.001), _line("motion", usd=None),
+        _line("photo_captions", output_tokens=None),
     )  # fmt: skip
     line = spend.spend_for(path, DAY_LINK)["line"]
     assert line == "Spend: 15 tokens, $0.0010, plus 2 steps not counted (motion, photo_captions)"
@@ -116,9 +117,9 @@ def test_a_run_with_nothing_measured_names_its_steps_and_shows_no_total(tmp_path
     path = _ledger(tmp_path, _line("journal_draft", usd=None))
     block = spend.spend_for(path, DAY_LINK)
     assert block["totals"]["tokens"] is None and block["totals"]["usd"] is None
-    assert block["line"] == "Spend: not counted (journal_draft, photo_captions)"
+    assert block["line"] == "Spend: not counted (journal_draft)"
     assert spend.spend_for(_ledger(tmp_path), DAY_LINK)["line"] == (
-        "Spend: not counted (journal_draft, photo_captions)"
+        "Spend: not counted (journal_draft)"
     )
 
 
@@ -151,9 +152,7 @@ def test_the_stored_receipt_carries_the_spend_line_and_it_never_turns_red(conn, 
     assert receipt["verdict"] == "green"
     name = store._safe_name(receipt["source"], receipt["project"], receipt["short_index"])
     summary = (store.receipts_dir(tmp_path / "seo") / f"{name}.txt").read_text()
-    assert summary.splitlines()[2] == (
-        "Spend: 1,200 tokens, $0.0120, plus 1 step not counted (photo_captions)"
-    )
+    assert summary.splitlines()[2] == "Spend: 1,200 tokens, $0.0120"
 
 
 def test_a_receipt_with_no_ledger_says_not_counted(conn, tmp_path):

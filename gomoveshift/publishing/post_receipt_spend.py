@@ -15,7 +15,7 @@ and the receipt key the same run; the receipt finds it from the item's day link.
 
 Nothing is estimated. A call recorded without tokens or a price, and every step of
 :data:`EXPECTED_STEPS` with no line at all, is "not counted", and the line says so:
-``Spend: 12,345 tokens, $0.0123, plus 1 step not counted (photo_captions)``. With no
+``Spend: 12,345 tokens, $0.0123, plus 1 step not counted (journal_draft)``. With no
 ledger file, no run id, or nothing measured, the line reads ``Spend: not counted``.
 The spend never turns a receipt red.
 """
@@ -30,11 +30,11 @@ from typing import Any, Dict, List, Optional
 SPEND_SCHEMA_ID = "gms.spend_ledger/v1"
 LEDGER_DIRNAME = "ledger"
 LEDGER_FILENAME = "spend.jsonl"
-#: The model calls a day's run makes, from kick-off to the end of posting, by the
+#: The steps a day's run always records, from kick-off to the end of posting, by the
 #: ``step`` name their ledger line carries: the journal day's draft
-#: (``journal_day/ai.py``) and the photo captions
-#: (``pipeline/photos/caption_generator.py``).
-EXPECTED_STEPS = ("journal_draft", "photo_captions")
+#: (``journal_day/ai.py``; a day built without AI records a zero line). Any other
+#: step recorded under the run is summed the same way.
+EXPECTED_STEPS = ("journal_draft",)
 NOT_COUNTED = "Spend: not counted"
 
 _DAY_LINK = re.compile(r"/journeys/([a-z0-9-]{1,60})/#day-([0-9]{1,3})\b")
