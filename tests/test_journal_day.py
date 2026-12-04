@@ -1757,3 +1757,17 @@ def test_parser_accepts_a_reel_quote(tmp_path):
     assert a.reel_quote == "A walk is a story."
     b = _build_parser().parse_args(["journal-day", str(tmp_path), "--notes", "n.txt"])
     assert b.reel_quote is None
+
+
+def test_the_cleanup_prompt_interprets_dictated_notes_rather_than_transcribing_them():
+    # Owner, Dec 4 2026: notes are free-flow dictation; a cleanup that keeps his
+    # phrasing reads "like someone ignorant is writing it".
+    from gomoveshift.journal_day import ai
+
+    rule = ai.SYSTEM.split("\n2.")[0]
+    assert "free-flow dictation" in rule
+    assert "interpret them, don't transcribe them" in rule
+    assert "Keep his words" not in ai.SYSTEM
+    # The guard rails stay: nothing invented, no brochure words.
+    assert "Add nothing he did not write" in ai.SYSTEM
+    assert "No brochure words" in rule

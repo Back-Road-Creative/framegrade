@@ -3624,10 +3624,12 @@ def _add_photos_parser(subparsers: argparse._SubParsersAction) -> None:
         "only: a tripod bracket is unchanged either way.",
     )
 
-    # photos reel — stills -> one vertical Ken Burns MP4. Its own command, not a
-    # develop flag: it renders video, so no existing rendered pixel can change.
+    # photos reel — stills -> one vertical MP4, a move per still chosen from what
+    # is in it. Its own command, not a develop flag: it renders video, so no
+    # existing rendered pixel can change.
     reel = photos_sub.add_parser(
-        "reel", help="Render stills as one vertical Ken Burns pan-zoom MP4 (1080x1920)"
+        "reel",
+        help="Render stills as one vertical reel (1080x1920), each still moved for its content",
     )
     reel.add_argument("paths", nargs="+", help="Stills, in the order they appear in the reel")
     reel.add_argument("--out", required=True, help="Output .mp4 path (its directory must exist)")
@@ -3635,8 +3637,20 @@ def _add_photos_parser(subparsers: argparse._SubParsersAction) -> None:
         "--seconds",
         type=float,
         default=None,
-        help="Seconds each still holds the screen (default: 3.0). One pan-zoom "
-        "spans exactly this; stills are cut together, never crossfaded",
+        help="Base seconds per still (default: 3.5). Each move scales it: a drift by "
+        "how far it travels, the closing reveal a little longer",
+    )
+    reel.add_argument(
+        "--focus",
+        action="append",
+        metavar="N=X,Y",
+        help="Override still N's subject (1-based; X,Y are fractions of its frame, "
+        "0,0 top left). Repeatable. Default: found from the still's saliency",
+    )
+    reel.add_argument(
+        "--allow-low-quality",
+        action="store_true",
+        help="Render even a soft or undersized still instead of refusing it",
     )
 
     # photos daylight-timelapse — the daytime sibling of `astro --timelapse`:

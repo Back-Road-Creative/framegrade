@@ -1,7 +1,7 @@
-"""Ken Burns reel: the pure motion planner, its upstream gates, one real render.
+"""Photo reel: still analysis, the move planner, its gates, real renders.
 
-The planner tests need neither ffmpeg nor a fixture — that is the point of
-splitting the motion out of the renderer. Only the last test shells out.
+The analysis and planner tests need neither ffmpeg nor a fixture -- that is the
+point of keeping the taste out of the renderer. Only the render tests shell out.
 """
 
 import shutil
@@ -21,13 +21,18 @@ from gomoveshift.pipeline.encoding_constants import (
 )
 from gomoveshift.pipeline.photos.reel import (
     REEL_FPS,
-    REEL_PAN_FROM,
-    REEL_PAN_TO,
+    REEL_MIN_SHARPNESS,
     REEL_SIZE,
-    REEL_ZOOM,
     ReelError,
+    Shot,
+    StillAnalysis,
+    Window,
+    analyse_still,
     build_encode_cmd,
+    crossfade_frames,
     plan_motion,
+    plan_shots,
+    reel_frame_count,
     render_reel,
 )
 
@@ -36,48 +41,140 @@ OUT = (1080, 1920)
 ASPECT = OUT[0] / OUT[1]
 
 
-def _plan(index=0, source=SRC, duration=2.0, fps=10):
-    return plan_motion(source, OUT, duration, fps, index=index)
+def _still(subject_x=0.5, subject_y=0.55, sky=0.3, size=SRC, sharp=0.5):
+    return StillAnalysis(size[0], size[1], subject_x, subject_y, sky, sharp)
+
+
+def _landscape(subject_x, *, sky=True, h=900, w=1600, seed=0):
+    """Flat sky over textured land with one bright, coloured subject."""
+    rng = np.random.default_rng(seed)
+    img = np.empty((h, w, 3), np.uint8)
+    img[:] = (150, 110, 70)
+    land = rng.integers(0, 60, (h, w, 1), dtype=np.uint8)
+    img = np.clip(img.astype(np.int16) + land - 30, 0, 255).astype(np.uint8)
+    if sky:
+        img[: int(0.35 * h)] = (200, 205, 210)
+    cx, cy = int(subject_x * w), int(0.55 * h)
+    cv2.circle(img, (cx, cy), h // 10, (240, 30, 30), -1)
+    return img
 
 
 @pytest.mark.parametrize("source", [SRC, (3000, 4500), (900, 4000)])
 def test_every_rect_carries_the_output_aspect_and_fits_the_source(source):
-    """Aspect and bounds are arithmetic, not tolerance: a landscape, a portrait
-    and a source narrower than 9:16 all crop inside themselves at 9:16."""
+    """Aspect and bounds hold for every move on a landscape, a portrait and a
+    source narrower than 9:16."""
     src_w, src_h = source
-    for index in (0, 1):
-        for r in _plan(index=index, source=source):
+    shots = plan_shots([_still(0.2, size=source), _still(0.8, size=source), _still(size=source)])
+    for shot in shots:
+        for r in plan_motion(source, shot, OUT, 10):
             assert r.width == r.height * ASPECT
-            assert 0.0 <= r.x and r.x + r.width <= src_w
-            assert 0.0 <= r.y and r.y + r.height <= src_h
+            assert 0.0 <= r.x and r.x + r.width <= src_w + 1e-6
+            assert 0.0 <= r.y and r.y + r.height <= src_h + 1e-6
 
 
-def test_motion_is_monotonic_and_alternates_direction_per_still():
-    """Every still drifts one way only; consecutive stills push in and pull out
-    so a reel of six does not drone."""
-    push = _plan(index=0)
-    pull = _plan(index=1)
-    assert all(b.height < a.height for a, b in zip(push, push[1:]))
-    assert all(b.x > a.x for a, b in zip(push, push[1:]))
-    assert all(b.height > a.height for a, b in zip(pull, pull[1:]))
-    assert all(b.x < a.x for a, b in zip(pull, pull[1:]))
+def test_analysis_finds_the_subject_and_the_sky_line():
+    for x in (0.25, 0.75):
+        a = analyse_still(_landscape(x))
+        assert abs(a.subject_x - x) < 0.1, a
+        assert 0.25 < a.sky_line < 0.45, a
+    assert analyse_still(_landscape(0.5, sky=False)).sky_line == 0.0
 
 
-def test_endpoints_are_the_planned_zoom_and_pan():
-    rects = _plan()
+def test_sharpness_separates_a_sharp_still_from_a_soft_one():
+    """The gate's floor sits between the two: texture measures sharp, the same
+    frame blurred by 1.5 px measures soft."""
+    sharp = _landscape(0.5)
+    soft = cv2.GaussianBlur(sharp, (0, 0), 1.5 * sharp.shape[1] / 1024)
+    assert analyse_still(sharp).sharpness > REEL_MIN_SHARPNESS
+    assert analyse_still(soft).sharpness < REEL_MIN_SHARPNESS
+
+
+def test_no_move_repeats_and_the_reel_varies():
+    """The old reel alternated push/pull and left/right on every still. Now a
+    move never follows itself and a reel of seven uses at least three moves."""
+    xs = [0.2, 0.8, 0.25, 0.75, 0.3, 0.7, 0.5]
+    moves = [s.move for s in plan_shots([_still(x) for x in xs])]
+    assert all(a != b for a, b in zip(moves, moves[1:])), moves
+    assert len(set(moves)) >= 3, moves
+
+
+def test_drift_travels_across_the_scene_and_lands_on_the_subject():
+    drift = plan_shots([_still(0.5), _still(0.8, sky=0.0), _still(0.5)])[1]
+    assert drift.move == "drift"
+    assert drift.end.cx > drift.start.cx  # comes in from the left, ends on the right
+    assert abs(drift.end.cx - 0.8) < 0.1
+
+
+def test_reel_opens_on_an_entrance_and_closes_on_a_reveal():
+    shots = plan_shots([_still(x) for x in (0.5, 0.3, 0.7, 0.5)])
+    assert shots[0].move in ("rise", "drift", "push")
+    assert shots[-1].move == "pull"
+    assert shots[-1].end.zoom < shots[-1].start.zoom
+
+
+def test_rise_needs_a_sky_line_and_climbs_to_the_horizon():
+    rise = plan_shots([_still(0.5, sky=0.3)])[0]
+    assert rise.move == "rise"
+    assert rise.end.cy < rise.start.cy
+    assert all(s.move != "rise" for s in plan_shots([_still(0.5, sky=0.0)] * 3))
+
+
+def test_focus_overrides_the_analysed_subject():
+    auto = plan_shots([_still(0.5), _still(0.2)])[1]
+    forced = plan_shots([_still(0.5), _still(0.2)], focus={1: (0.8, 0.5)})[1]
+    assert abs(auto.end.cx - 0.2) < 0.15
+    assert abs(forced.end.cx - 0.8) < 0.15
+
+
+def test_durations_vary_with_the_move():
+    shots = plan_shots([_still(x) for x in (0.5, 0.2, 0.8, 0.5)], seconds=3.0)
+    assert len({round(s.duration, 2) for s in shots}) >= 2
+    assert shots[-1].duration >= 3.0 * 1.25
+
+
+def test_a_small_source_is_never_zoomed_past_its_pixels():
+    small = (1600, 900)  # 900 px tall: zoom 1.0 already upscales a 1920 frame
+    for shot in plan_shots([_still(x, size=small) for x in (0.2, 0.8, 0.5)]):
+        assert shot.start.zoom <= 1.0 + 1e-9 and shot.end.zoom <= 1.0 + 1e-9
+
+
+def test_motion_starts_and_ends_on_the_planned_windows():
+    shot = Shot("push", Window(0.5, 0.5, 1.0), Window(0.6, 0.6, 1.2), 2.0)
+    rects = plan_motion(SRC, shot, OUT, 10)
     assert rects[0].height == pytest.approx(4000.0)
-    assert rects[-1].height == pytest.approx(4000.0 / (1.0 + REEL_ZOOM))
-    assert rects[0].x == pytest.approx(REEL_PAN_FROM * (SRC[0] - rects[0].width))
-    assert rects[-1].x == pytest.approx(REEL_PAN_TO * (SRC[0] - rects[-1].width))
+    assert rects[-1].height == pytest.approx(4000.0 / 1.2)
+    assert rects[-1].x + rects[-1].width / 2 == pytest.approx(0.6 * 6000)
+    # The move keeps travelling at both ends (no dead stop for a dissolve to show).
+    assert rects[1].height < rects[0].height and rects[-1].height < rects[-2].height
 
 
-def test_frame_count_follows_duration_and_never_degenerates():
-    assert len(_plan(duration=3.0, fps=30)) == 90
-    assert len(_plan(duration=0.01, fps=30)) == 2  # two frames is the floor
+def test_frame_count_and_dissolves_follow_the_shots():
+    one = Shot("hold", Window(0.5, 0.5, 1.0), Window(0.5, 0.5, 1.0), 3.0)
+    assert len(plan_motion(SRC, one, OUT, 30)) == 90
+    assert len(plan_motion(SRC, one._replace(duration=0.01), OUT, 30)) == 2
+    assert crossfade_frames([one], 30) == 0
+    assert crossfade_frames([one, one], 30) == 15
+    assert reel_frame_count([one, one], 30) == 165
 
 
 def test_planned_motion_is_deterministic():
-    assert _plan() == _plan()
+    stills = [_still(x) for x in (0.3, 0.7, 0.5)]
+    assert plan_shots(stills) == plan_shots(stills)
+
+
+def test_reel_refuses_a_soft_still_unless_allowed(tmp_path):
+    soft = tmp_path / "soft.png"
+    sharp = _landscape(0.5, h=2400, w=3600)
+    cv2.imwrite(str(soft), cv2.GaussianBlur(sharp, (0, 0), 6)[..., ::-1])
+    with pytest.raises(ReelError, match="soft.png is soft"):
+        render_reel([soft], tmp_path / "out.mp4")
+
+
+def test_reel_refuses_an_undersized_still(tmp_path):
+    tiny = tmp_path / "tiny.png"
+    cv2.imwrite(str(tiny), _landscape(0.5, h=600, w=900)[..., ::-1])
+    with pytest.raises(ReelError, match="tiny.png is too small"):
+        render_reel([tiny], tmp_path / "out.mp4")
 
 
 def test_reel_refuses_bad_inputs_before_decoding_anything(tmp_path):
@@ -121,7 +218,7 @@ def test_render_actually_converts_to_the_range_it_tags(tmp_path):
     frame[500:1500, 100:900, :] = 0
     cv2.imwrite(str(still), frame)
 
-    out = render_reel([still], tmp_path / "reel.mp4", seconds=0.4, fps=10)
+    out = render_reel([still], tmp_path / "reel.mp4", seconds=0.4, fps=10, allow_low_quality=True)
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
          "stream=color_range,color_space,color_primaries,color_transfer",
@@ -155,10 +252,22 @@ def test_render_writes_a_deterministic_vertical_mp4(tmp_path):
         cv2.imwrite(str(path), frame + i)
         stills.append(path)
 
-    outs = [render_reel(stills, tmp_path / f"reel_{i}.mp4", seconds=0.4, fps=10) for i in range(2)]
+    plans = []
+    outs = [
+        render_reel(
+            stills,
+            tmp_path / f"reel_{i}.mp4",
+            seconds=0.4,
+            fps=10,
+            allow_low_quality=True,
+            on_plan=plans.append,
+        )
+        for i in range(2)
+    ]
+    frames = reel_frame_count([shot for _p, _a, shot in plans[0]], 10)
     args = "-v error -select_streams v:0 -show_entries stream=width,height,nb_frames -of csv=p=0"
     probe = subprocess.run(["ffprobe", *args.split(), str(outs[0])], capture_output=True, text=True)
-    assert probe.stdout.strip() == "1080,1920,8"
+    assert probe.stdout.strip() == f"1080,1920,{frames}"
     assert outs[0].read_bytes() == outs[1].read_bytes()
 
 
@@ -206,9 +315,11 @@ def test_reel_and_still_card_share_developed_frame(tmp_path, monkeypatch):
     monkeypatch.setattr(reel.subprocess, "Popen", _Proc)
     still = tmp_path / "a.jpg"
     still.write_bytes(b"x")
-    reel.render_reel([still], tmp_path / "o.mp4", seconds=0.2, fps=10, size=(90, 160))
+    reel.render_reel(
+        [still], tmp_path / "o.mp4", seconds=0.2, fps=10, size=(90, 160), allow_low_quality=True
+    )
 
-    assert loads == [still]
+    assert loads == [still, still]  # once to analyse, once to render
     first = np.frombuffer(bytes(procs[0].stdin.data[: 90 * 160 * 3]), np.uint8)
     assert set(first.reshape(-1, 3)[0]) == {10, 200, 30}
     assert inserts._load_still_default(still) is developed
