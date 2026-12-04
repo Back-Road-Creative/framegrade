@@ -51,9 +51,17 @@ def _finder(spool):
     return day_reel_schedule.late_slot_finder(photo_live=spool, cadence=lambda: NL_CADENCE)
 
 
+#: The day page's signed approval (#793: ``approve`` takes nothing else from the page).
+RECEIPT = (
+    "day page day-3: signed approve at 1764000000 by owner@example.com (entry sha256 "
+    + "a" * 64
+    + ")"
+)
+
+
 def _approve_late(conn, sha, finder):
     return day_reel_gate.approve(
-        conn, PROJECT, media_sha256=sha, evidence="day page receipt (test)",
+        conn, PROJECT, media_sha256=sha, evidence=RECEIPT,
         now=AFTER_SLOT, slot_for=finder,
     )  # fmt: skip
 
