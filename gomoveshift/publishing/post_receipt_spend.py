@@ -1,6 +1,6 @@
 """The spend line on the proof receipt: what the day's model calls cost, as recorded.
 
-It only reads. The ledger is ``<seo.storage_path>/ledger/spend.jsonl``, next to the
+It only reads; ``spend_ledger.record_usage`` writes. The ledger is ``<seo.storage_path>/ledger/spend.jsonl``, next to the
 queue database and ``post_receipts/``: one JSON object per line, one line per
 model call, appended by whatever made the call::
 
@@ -27,9 +27,11 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from ..spend_ledger import _count, _usd, ledger_path
+
+__all__ = ["ledger_path", "run_id_of", "read_run", "summarize", "spend_line", "spend_for"]
+
 SPEND_SCHEMA_ID = "gms.spend_ledger/v1"
-LEDGER_DIRNAME = "ledger"
-LEDGER_FILENAME = "spend.jsonl"
 #: The steps a day's run always records, from kick-off to the end of posting, by the
 #: ``step`` name their ledger line carries: the journal day's draft
 #: (``journal_day/ai.py``; a day built without AI records a zero line). Any other
@@ -40,27 +42,10 @@ NOT_COUNTED = "Spend: not counted"
 _DAY_LINK = re.compile(r"/journeys/([a-z0-9-]{1,60})/#day-([0-9]{1,3})\b")
 
 
-def ledger_path(storage_path: Path) -> Path:
-    """Where the spend ledger lives for this queue's storage."""
-    return Path(storage_path) / LEDGER_DIRNAME / LEDGER_FILENAME
-
-
 def run_id_of(day_link: Optional[str]) -> Optional[str]:
     """The day's run id from its journal link, ``journal:<trip>/day-<N>``."""
     found = _DAY_LINK.search(day_link or "")
     return f"journal:{found[1]}/day-{int(found[2])}" if found else None
-
-
-def _count(value: Any) -> Optional[int]:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return value
-
-
-def _usd(value: Any) -> Optional[float]:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-        return None
-    return float(value)
 
 
 def read_run(path: Path, run_id: str) -> List[Dict[str, Any]]:

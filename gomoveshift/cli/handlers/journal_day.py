@@ -148,14 +148,22 @@ def cmd_journal_day(args, config=None) -> int:
     }
     ledger = None if args.no_used_ledger else um.UsedMedia(args.used_ledger)
     try:
-        result = _build(build, args, notes, out, facts, hints, ledger, facts_path)
+        from ...spend_ledger import LEDGER_ENV, configured_ledger
+
+        spend = configured_ledger(config)
+        print(
+            f"spend ledger: {spend}" if spend else
+            f"spend ledger: none (set {LEDGER_ENV} or an absolute seo.storage_path); "
+            "this run's AI cost is not counted"
+        )  # fmt: skip
+        result = _build(build, args, notes, out, facts, hints, ledger, facts_path, spend)
         return _report(build, site, args, out, result, ledger)
     finally:
         if ledger is not None:
             ledger.close()
 
 
-def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
+def _build(build, args, notes, out, facts, hints, ledger, facts_path=None, spend_ledger=None):
     return build.run(
         Path(args.photos),
         notes,
@@ -172,6 +180,7 @@ def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
         recording_date=args.recording_date or "",
         used=ledger,
         facts_file=str(facts_path or ""),
+        spend_ledger=spend_ledger,
     )
 
 

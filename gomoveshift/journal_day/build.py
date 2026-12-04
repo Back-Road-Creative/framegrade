@@ -31,6 +31,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from .. import spend_ledger
 from . import ai, checks, places
 from . import photos as ph
 from . import regions as rg
@@ -59,8 +60,27 @@ def journal_url(trip: str, day: int) -> str:
 
 
 def journal_use(trip: str, day: int) -> str:
-    """The used-media ledger's name for this day's picks."""
+    """The used-media ledger's name for this day's picks; also the day's run id in the
+    spend ledger."""
     return f"journal:{trip}/day-{day}"
+
+
+#: The spend ledger's step for the journal day's draft (``post_receipt_spend``
+#: expects it on every day's run).
+SPEND_STEP = "journal_draft"
+
+
+def spend_recorder(path: Path | None, trip: str, day: int):
+    """``record(model, usage, usd, backend)`` appending each draft call to the spend
+    ledger at ``path`` under the day's run id, or None with no ledger."""
+    if path is None:
+        return None
+    run_id = journal_use(trip, day)
+
+    def record(model, usage, usd, backend) -> None:
+        spend_ledger.record_usage(run_id, SPEND_STEP, model, usage, usd, path=path, backend=backend)
+
+    return record
 
 
 def hashtags(country: str, regions=(), area: str = "") -> str:
@@ -370,6 +390,7 @@ def run(
     client=None,
     runner=None,
     facts_file: str = "",
+    spend_ledger: Path | None = None,
 ) -> Result:
     out.mkdir(parents=True, exist_ok=True)
     result = Result(out=out)
@@ -395,15 +416,19 @@ def run(
     places.assign(measured, note_places)
     candidates = ph.choose_candidates(measured, limit)
 
+    record = spend_recorder(spend_ledger, trip, day)
     try:
         if backend == "api":
-            draft = ai.via_api(notes, candidates, facts, hints, client=client)
+            draft = ai.via_api(notes, candidates, facts, hints, client=client, record=record)
         elif backend == "claude-cli":
             draft = ai.via_cli(
-                notes, candidates, facts, hints, **({"run": runner} if runner else {})
-            )
+                notes, candidates, facts, hints, record=record,
+                **({"run": runner} if runner else {}),
+            )  # fmt: skip
         else:
             draft = ai.without_ai(notes, candidates, hints)
+            if record is not None:  # no model call: the step cost exactly nothing
+                record(None, {"input_tokens": 0, "output_tokens": 0}, 0, "none")
     except RuntimeError as exc:
         result.errors.append(str(exc))
         draft = None

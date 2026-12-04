@@ -324,7 +324,9 @@ def _add_usage(total: dict, more: dict) -> dict:
     return total
 
 
-def via_api(notes, candidates, facts="", hints=None, client=None, model=None) -> Draft:
+def via_api(notes, candidates, facts="", hints=None, client=None, model=None, record=None) -> Draft:
+    """The draft from the Anthropic API. ``record(model, usage, usd, backend)``, when
+    given, is called once per call as it returns (the spend ledger)."""
     model = model or os.environ.get(MODEL_ENV, "").strip()
     if not model:
         raise RuntimeError(
@@ -361,12 +363,16 @@ def via_api(notes, candidates, facts="", hints=None, client=None, model=None) ->
             messages=[{"role": "user", "content": content}],
             output_config={"format": {"type": "json_schema", "schema": SCHEMA}},
         )
+        raw = getattr(response, "usage", None)  # a reply without usage is not counted
+        used = _api_usage(model, raw) if raw is not None else {"usd": None}
+        if record is not None:
+            record(model, used, used["usd"], "api")
         if response.stop_reason == "refusal":
             raise RuntimeError("the model declined this day; run again with --ai none")
         if response.stop_reason == "max_tokens":
             raise RuntimeError("the model ran out of room before finishing; nothing was written")
         text = next(b.text for b in response.content if b.type == "text")
-        _add_usage(usage, _api_usage(model, response.usage))
+        _add_usage(usage, used)
         data, problems = _parsed(text)
         if data is not None:
             return _draft_from(data, candidates, "api", usage)
@@ -390,13 +396,19 @@ def _api_usage(model: str, raw) -> dict:
     return usage
 
 
-def via_cli(notes, candidates, facts="", hints=None, run=subprocess.run, claude="claude") -> Draft:
+def via_cli(
+    notes, candidates, facts="", hints=None, run=subprocess.run, claude="claude", record=None
+) -> Draft:
+    """The draft from ``claude -p``. ``record(model, usage, usd, backend)``, when given,
+    is called once per call as it returns (the spend ledger)."""
     if not shutil.which(claude) and run is subprocess.run:
         raise RuntimeError("claude-cli backend: the claude command is not on PATH")
     usage: dict = {}
     retry = ""
     for attempt in range(2):
         text, used = _cli_once(notes, candidates, facts, hints, run, claude, retry)
+        if record is not None:
+            record(CLI_MODEL, used, used.get("usd"), "claude-cli")
         _add_usage(usage, used)
         data, problems = _parsed(text)
         if data is not None:
@@ -406,6 +418,10 @@ def via_cli(notes, candidates, facts="", hints=None, run=subprocess.run, claude=
         "claude -p's answer did not fit the journal's shape twice; nothing was written: "
         + "; ".join(problems[:5])
     )
+
+
+#: The model ``claude -p`` is asked for (its alias, as the ledger records it).
+CLI_MODEL = "haiku"
 
 
 def _cli_once(notes, candidates, facts, hints, run, claude, retry: str) -> tuple[str, dict]:
@@ -427,7 +443,7 @@ def _cli_once(notes, candidates, facts, hints, run, claude, retry: str) -> tuple
                 "-p",
                 prompt,
                 "--model",
-                "haiku",
+                CLI_MODEL,
                 "--output-format",
                 "json",
                 "--allowedTools",

@@ -1782,3 +1782,78 @@ def test_the_cleanup_prompt_interprets_dictated_notes_rather_than_transcribing_t
     # The guard rails stay: nothing invented, no brochure words.
     assert "Add nothing he did not write" in ai.SYSTEM
     assert "No brochure words" in rule
+
+
+# --- every draft call is recorded in the spend ledger ----------------------------------
+
+
+def _spend(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_each_cli_draft_call_is_recorded_with_its_reported_cost(day, tmp_path):
+    def runner(cmd, **kw):
+        out = {
+            "result": json.dumps(_model_json()), "total_cost_usd": 0.004,
+            "usage": {"input_tokens": 20, "output_tokens": 900,
+                      "cache_read_input_tokens": 12000},
+        }  # fmt: skip
+        return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr="")
+
+    path = tmp_path / "ledger" / "spend.jsonl"
+    record = build.spend_recorder(path, "ireland-2026-11", 12)
+    ai.via_cli(NOTES, [ph.measure(p) for p in ph.list_photos(day.folder)][:4], run=runner,
+               record=record)  # fmt: skip
+    [line] = _spend(path)
+    assert line["run_id"] == "journal:ireland-2026-11/day-12"
+    assert (line["step"], line["model"], line["backend"]) == (
+        "journal_draft",
+        "haiku",
+        "claude-cli",
+    )
+    assert (line["input_tokens"], line["output_tokens"], line["usd"]) == (12020, 900, 0.004)
+
+
+def test_a_retried_cli_draft_records_both_calls_and_no_usage_is_not_counted(day, tmp_path):
+    bad = _model_json()
+    del bad["suggested_facts"]
+    path = tmp_path / "spend.jsonl"
+    ai.via_cli(NOTES, [ph.measure(p) for p in ph.list_photos(day.folder)][:4],
+               run=_cli(bad, _model_json()), record=build.spend_recorder(path, "t", 3))  # fmt: skip
+    lines = _spend(path)
+    assert len(lines) == 2  # the envelope said nothing of usage or cost
+    assert all(x["usd"] is None and x["input_tokens"] is None for x in lines)
+
+
+def test_each_api_draft_call_is_recorded_even_when_the_model_declines(day, tmp_path):
+    replies = iter(["refusal"])
+
+    class FakeMessages:
+        def create(self, **kw):
+            return SimpleNamespace(
+                stop_reason=next(replies, "end_turn"),
+                content=[SimpleNamespace(type="text", text=json.dumps(_model_json()))],
+                usage=SimpleNamespace(input_tokens=8000, output_tokens=1000),
+            )
+
+    path = tmp_path / "spend.jsonl"
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    client = SimpleNamespace(messages=FakeMessages())
+    record = build.spend_recorder(path, "t", 3)
+    with pytest.raises(RuntimeError, match="declined"):
+        ai.via_api(NOTES, cands, client=client, model="claude-haiku-4-5", record=record)
+    ai.via_api(NOTES, cands, client=client, model="claude-haiku-4-5", record=record)
+    first, second = _spend(path)
+    assert first["usd"] == pytest.approx(0.013) and first["backend"] == "api"
+    assert second["model"] == "claude-haiku-4-5" and second["input_tokens"] == 8000
+    unpriced = ai.via_api(NOTES, cands, client=client, model="claude-unknown-9", record=record)
+    assert unpriced and _spend(path)[2]["usd"] is None  # an unknown price is not guessed
+
+
+def test_a_day_built_without_ai_records_a_zero_and_no_ledger_records_nothing(day, tmp_path):
+    path = tmp_path / "spend.jsonl"
+    build.run(day.folder, NOTES, 12, tmp_path / "o", "ireland-2026-11", spend_ledger=path)
+    [line] = _spend(path)
+    assert (line["input_tokens"], line["output_tokens"], line["usd"]) == (0, 0, 0.0)
+    assert line["backend"] == "none" and line["model"] is None
+    assert build.spend_recorder(None, "t", 3) is None
