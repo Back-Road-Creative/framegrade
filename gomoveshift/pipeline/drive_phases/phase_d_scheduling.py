@@ -258,7 +258,7 @@ def _upload_record(uploads, lf_index) -> dict:
 
 
 def _upload_day(record) -> Optional[date]:
-    """The EST date a live LF really publishes on; ``None`` when it is not live or
+    """The brand-zone date a live LF really publishes on; ``None`` when it is not live or
     its record carries no readable ``publish_at`` (naive text is UTC)."""
     if not (record or {}).get("video_id") or not record.get("publish_at"):
         return None

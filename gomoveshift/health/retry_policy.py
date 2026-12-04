@@ -265,18 +265,29 @@ def service_python(code_root: Path) -> str:
     return str(root / ".venv" / "bin" / "python")
 
 
+def dot_venv_python(code_root: Path) -> Optional[str]:
+    """The code root's ``.venv`` interpreter as the services run it, or ``None`` when there is
+    none: the ``.venv`` directory resolved to its physical ``.venvs/<id>`` (so a reading names
+    the venv a run began with), then that venv's own ``bin/python``, never that symlink resolved.
+    A venv's ``bin/python`` points at the base interpreter, and run by the base path Python finds
+    no ``pyvenv.cfg`` and runs without the venv's site-packages. Rule 14
+    (:func:`running_python`) and rule 22 (:func:`reels_python`) both read it."""
+    venv = Path(code_root) / ".venv"
+    if not (venv / "bin" / "python").is_file():
+        return None
+    return str(venv.resolve() / "bin" / "python")
+
+
 def reels_python(code_root: Path) -> Tuple[str, str]:
     """``(interpreter, where it came from)`` for the one that draws day reels, for health
     rule 22. The hourly dispatch cron runs ``day-reels`` from the code root with its ``.venv``
     (the crons call ``.venv/bin/python``), and a render's child process is that same
-    ``sys.executable``. So: ``.venv``, its directory resolved but never its ``bin/python``
-    symlink (a venv's ``bin/python`` points at the base interpreter, which runs without the
-    venv); else :func:`service_python` when it exists; else the interpreter running this,
-    and the second value says so."""
+    ``sys.executable``. So: :func:`dot_venv_python`; else :func:`service_python` when it exists;
+    else the interpreter running this, and the second value says so."""
     root = Path(code_root)
-    venv = root / ".venv"
-    if (venv / "bin" / "python").is_file():
-        return str(venv.resolve() / "bin" / "python"), ".venv"
+    python = dot_venv_python(root)
+    if python:
+        return python, ".venv"
     python = service_python(root)
     if Path(python).is_file():
         return python, ".venvs/current"
@@ -286,9 +297,8 @@ def reels_python(code_root: Path) -> Tuple[str, str]:
 
 
 def running_python(code_root: Path) -> Optional[str]:
-    """The interpreter the code root's services RUN right now, resolved: ``.venv`` (media-bridge
+    """The interpreter the code root's services RUN right now: :func:`dot_venv_python` (media-bridge
     and the crons call ``.venv/bin/python`` by that path), else ``None``. Never a launch's
     interpreter: launches and their install gate use :func:`service_python`, since ``.venv`` can
     lag the published venv for hours. Only rule 14 reads it, to alarm while it lags the pin."""
-    python = Path(code_root) / ".venv" / "bin" / "python"
-    return str(python.resolve()) if python.is_file() else None
+    return dot_venv_python(code_root)

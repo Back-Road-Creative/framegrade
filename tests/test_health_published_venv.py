@@ -86,3 +86,48 @@ def test_no_health_module_joins_dot_venv_itself():
         if joins.search(line)
     ]
     assert hits == []
+
+
+def _real_venv(root: Path) -> Path:
+    """``root/.venv -> .venvs/v1``, a real venv whose ``bin/python`` symlinks to the base
+    interpreter, with a module and a ``gomoveshift-video`` 9.9.9 install the base lacks."""
+    import subprocess
+    import sys
+    import sysconfig
+
+    base = getattr(sys, "_base_executable", None) or sys.executable
+    venv = root / ".venvs" / "v1"
+    subprocess.run([base, "-m", "venv", "--without-pip", str(venv)], check=True)
+    assert (venv / "bin" / "python").is_symlink()
+    rel = Path(sysconfig.get_path("purelib", vars={"base": "."}))
+    site = venv / rel
+    site.mkdir(parents=True, exist_ok=True)
+    (site / "only_in_the_venv_probe.py").write_text("VALUE = 1\n")
+    dist = site / "gomoveshift_video-9.9.9.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: gomoveshift-video\nVersion: 9.9.9\n"
+    )
+    (root / ".venv").symlink_to(Path(".venvs") / "v1")
+    return venv
+
+
+# 2026-12-04: ``running_python`` resolved ``.venv/bin/python`` all the way to the base
+# interpreter (/usr/bin/python3.x), which runs without the venv: rule 14 read the wrong
+# install. It now runs the venv's own ``bin/python``, the helper rule 22 uses too.
+def test_running_python_runs_inside_the_venv_not_its_base_interpreter(tmp_path):
+    import subprocess
+
+    venv = _real_venv(tmp_path)
+    python = retry_policy.running_python(tmp_path)
+    assert python == str(venv.resolve() / "bin" / "python")
+    done = subprocess.run(
+        [python, "-c", "import only_in_the_venv_probe"], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+    assert check.default_running(tmp_path) == ("9.9.9", python)
+
+
+def test_rules_14_and_22_read_the_same_venv_interpreter(tmp_path):
+    _real_venv(tmp_path)
+    assert retry_policy.reels_python(tmp_path) == (retry_policy.running_python(tmp_path), ".venv")

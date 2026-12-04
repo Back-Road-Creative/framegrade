@@ -5,8 +5,9 @@ Generates a release schedule that slots shorts into the gaps between
 long form publish dates, using the channel's posting cadence.
 
 Publishing rules:
-  - Long form: Wednesday at 11:00 AM EST
-  - Shorts: 12:00 PM, 4:00 PM daily
+  - Long form: the brand cadence's days and time (``schedule_constants``)
+  - Shorts: the cadence's shorts times, daily
+  - Every time is in the brand's configured zone (``brand.yaml``)
   - Shorts start AFTER their long form publishes, stop BEFORE next long form
 
 Usage:
@@ -207,8 +208,8 @@ class PipelineScheduler:
     Calculates shorts posting windows based on the GoMoveShift calendar.
 
     Rules:
-      - Long form publishes on Wed at 11am EST
-      - Shorts publish at 12pm and 4pm daily
+      - Long form publishes on the cadence's days and time, in the brand's zone
+      - Shorts publish at the cadence's shorts times daily
       - Shorts window starts after the associated long form publishes
       - Shorts window ends before the NEXT long form publishes
       - This gives 2 shorts per day across the window (14 per LF weekly)
@@ -222,8 +223,8 @@ class PipelineScheduler:
     ):
         """
         Args:
-            long_form_time: Time of day long form publishes (EST)
-            shorts_times: Times of day shorts publish (EST)
+            long_form_time: Time of day long form publishes (the brand's zone)
+            shorts_times: Times of day shorts publish (the brand's zone)
             long_form_days: Days of week for long form (0=Mon, 6=Sun)
         """
         self.long_form_time = long_form_time if long_form_time is not None else LONG_FORM_TIME
@@ -258,7 +259,7 @@ class PipelineScheduler:
             publish_day: Day of week (e.g., "wed")
 
         Returns:
-            datetime in EST
+            datetime in the brand's zone
         """
         if date_str.startswith("next_"):
             # The next occurrence of publish_day is seo_manager's search (never today).
@@ -412,7 +413,7 @@ class PipelineScheduler:
 
         # Resolve long form publish datetime
         lf_dt = self._get_publish_datetime(publish_date, publish_day)
-        logger.info(f"Long form publishes: {lf_dt.strftime('%A %B %d at %I:%M %p EST')}")
+        logger.info(f"Long form publishes: {lf_dt.strftime('%A %B %d at %I:%M %p %Z')}")
 
         # Calculate posting window
         window_start, window_end = self._calculate_window(lf_dt)
@@ -447,7 +448,7 @@ class PipelineScheduler:
             num_slots=len(slots),
             slots=slots,
             notes=(
-                f"Long form on {lf_dt.strftime('%A %B %d at %I:%M %p')} EST. "
+                f"Long form on {lf_dt.strftime('%A %B %d at %I:%M %p %Z')}. "
                 f"Shorts fill {window_start.strftime('%a')}-{window_end.strftime('%a')} "
                 f"window ({len(slots)} slots for {num_shorts} shorts)."
             ),
