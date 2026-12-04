@@ -187,6 +187,10 @@ LIVE_EDIT_GATES = {
     ("gomoveshift/cli/handlers/library_hygiene.py", "_undo"): "restoring their prior privacy",
     ("tools/retitle_apply.py", "_push_verified"): "every YouTube title/description sync "
     "(apply and revert)",
+    ("gomoveshift/pipeline/drive_phases/lf_schedule_guard.py", "enforce_scheduled"): "the "
+    "publishAt of a private scheduled long-form (Phase D's read-back and health rule 18)",
+    ("gomoveshift/pipeline/replace_scheduled.py", "advance"): "a replace's old delete, the new "
+    "upload's publishAt and its playlist",
 }
 
 #: Repo path -> why each live-edit call in it is behind a gate. A new module with a live-edit
@@ -199,10 +203,9 @@ LIVE_EDIT_SITES = {
     "tools/retitle_apply.py": "_push_verified",
     "gomoveshift/pipeline/drive_phases/youtube_uploader.py": "update_privacy's own body: each "
     "caller is registered here",
-    "gomoveshift/pipeline/drive_phases/lf_schedule_guard.py": "NOT gated: sets the publishAt of "
-    "a private, scheduled long-form (never a live one); open question in PR #774",
-    "gomoveshift/pipeline/replace_scheduled.py": "NOT gated: schedules a private replacement "
-    "upload (never a live one); open question in PR #774",
+    "gomoveshift/pipeline/drive_phases/lf_schedule_guard.py": "enforce_scheduled: its one "
+    "update_privacy, after the hold check",
+    "gomoveshift/pipeline/replace_scheduled.py": "advance: held before any YouTube write",
 }
 
 _EDIT_ATTRS = {"update_privacy", "update_description", "post_comment", "edit_comment",

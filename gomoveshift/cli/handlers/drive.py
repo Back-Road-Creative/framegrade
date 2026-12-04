@@ -142,7 +142,7 @@ def _has_live_upload(uploads) -> bool:
 
 def _replace_plan_keeps_anchor(args, source_dir: Path, anchor: str) -> bool:
     """True when the output dir holds a ``replace_plan.json`` whose kept LF1 aired on ``anchor``
-    (its ``publish_at`` local date, America/New_York). A replace run re-launches on that past
+    (its ``publish_at`` local date in the brand zone). A replace run re-launches on that past
     date, so only the weekday check applies; with no plan, or another date, nothing changes."""
     from ...health.launch import plan_kept_lf1_date, read_replace_plan
 

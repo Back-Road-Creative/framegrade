@@ -465,7 +465,7 @@ def book_in_store(
         return
     try:
         cadence = cadence_for(config, region)
-        ScheduleStore(db, EST, cadence.regions).book(
+        ScheduleStore(db, cadence.tz, cadence.regions).book(
             project, lf_index, canon_region(region), slot_at, video_id
         )
     except Exception as exc:  # noqa: BLE001 -- never fail an upload over the mirror
@@ -491,7 +491,8 @@ def move_claims(ledger_path: Path, config, *, project: str, region: Optional[str
     if not db.exists():
         return
     try:
-        store = ScheduleStore(db, EST, cadence_for(config, region).regions)
+        cadence = cadence_for(config, region)
+        store = ScheduleStore(db, cadence.tz, cadence.regions)
         held = {b.lf_index for b in store.bookings() if b.project == project and not b.video_id}
     except Exception as exc:  # noqa: BLE001 -- the mirror never fails a run
         logger.error("SCHEDULE-STORE-UNBOOKED: %s claims not moved in %s: %s", project, db, exc)

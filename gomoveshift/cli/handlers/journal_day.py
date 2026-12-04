@@ -210,13 +210,29 @@ def _report(build, site, args, out, result, ledger=None) -> int:
             replace=args.replace,
             alts=caps.get("alts") or {},
             place=caps.get("place") or {},
+            draft=bool(getattr(args, "draft", False)),
         )
     except site.JournalError as exc:
         print(f"ERROR: {exc}")
         return 3
+    asked_draft = bool(getattr(args, "draft", False))
+    how = "saved as draft (goes public on approval)" if done.get("draft") else "saved"
     print(
-        f"website: day {args.day} saved ({done['photos']} photos): {build.journal_url(args.trip, args.day)}"
+        f"website: day {args.day} {how} ({done['photos']} photos): "
+        f"{build.journal_url(args.trip, args.day)}"
     )
+    if asked_draft and not done.get("draft"):
+        if done.get("was_public"):
+            print(
+                f"note: day {args.day} was already public, so the site kept it public "
+                "(an edit never takes a public day back off)"
+            )
+        else:
+            print(
+                f"ERROR: --draft was asked but the site saved day {args.day} PUBLIC (it did "
+                "not keep the draft flag; it may not support drafts yet)"
+            )
+            return 3
     if ledger is not None:
         n = build.record_used(ledger, args.trip, args.day, result.picked)
         print(

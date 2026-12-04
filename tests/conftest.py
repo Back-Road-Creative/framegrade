@@ -189,6 +189,18 @@ def isolate_media_admission_from_operator(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def host_can_draw_reel_flags(monkeypatch):
+    """``health check`` rule 22 probes THIS interpreter's emoji font and Pillow, which a test
+    runner may lack: every ``run_check`` sees a host that can draw a flag unless a test says
+    otherwise (``test_health_host_preflight.py`` drives the real probe and the failing one)."""
+    if not HAS_GOMOVESHIFT:
+        return
+    from gomoveshift.health import check as _check
+
+    monkeypatch.setattr(_check, "flag_problem", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def reset_retired_key_warning_memo():
     """``RETIRED_CONFIG_KEY`` logs once per process; each test starts with nothing warned."""
     from gomoveshift import config as _config

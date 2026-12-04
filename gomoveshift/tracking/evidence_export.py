@@ -23,7 +23,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
-from zoneinfo import ZoneInfo
 
 from .day7 import posted_date, settled_day7_views
 from .observation import ObservationStatus
@@ -39,7 +38,6 @@ _FACEBOOK_COUNTERS = (
 )
 SNAPSHOT_TARGET = timedelta(days=7)
 SNAPSHOT_TOLERANCE = timedelta(hours=12)
-_LOCAL_TZ = ZoneInfo("America/New_York")  # the plan builder's display timezone
 
 SlotFor = Callable[[str, Any], Optional[Dict[str, Any]]]
 
@@ -91,12 +89,15 @@ def snapshot_day7_facebook(short) -> Optional[Dict[str, Any]]:
 
 def _slot(posted_at: str, slot: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """region / weekday / hour_local: the plan sidecar's slot when known, else
-    the posting time in the display timezone with no region."""
+    the posting time in the brand's configured zone (the plan builder's display timezone) with
+    no region."""
     slot = slot or {}
     local = None
     parsed = _utc(posted_at)
     if parsed is not None:
-        local = parsed.astimezone(_LOCAL_TZ)
+        from ..publishing.brand_policy import brand_time_zone
+
+        local = parsed.astimezone(brand_time_zone())
     return {
         "region": slot.get("region"),
         "weekday": slot.get("weekday", local.weekday() if local else None),

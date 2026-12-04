@@ -145,6 +145,12 @@ It reads the day first, refuses to overwrite one already there unless
 photo's description as `photos[].alt` (at most 200 characters) and a `place`
 object (`line`, `country`, `region`, `area`, up to 8 `hashtags`), each field
 only when it has something in it.
+`--draft` adds `"draft": true`: the site stores the day but keeps it off the public
+page until the owner approves it (gomoveshiftsite drafts). The output then says
+"saved as draft (goes public on approval)", but only when the signed read-back shows
+the day still a draft: an edit of a day already public stays public (a note says so),
+and a site that drops the flag published the day at once, which is an error (exit 3).
+Without `--draft` every save is public, as before.
 
 The used-photo ledger records the day's picks only after a successful
 `--apply` save, so a dry run never marks photos as used. Building the same day

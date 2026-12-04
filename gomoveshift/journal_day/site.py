@@ -130,7 +130,10 @@ class JournalClient:
         keys: list[str],
         alts: list[str] | None = None,
         place: dict | None = None,
+        draft: bool = False,
     ) -> dict:
+        """Save day ``n``; ``draft`` saves it as a draft the site keeps off the public page until
+        it is approved (default: public, as before)."""
         photos = []
         for i, k in enumerate(keys):
             alt = " ".join(str((alts or [])[i] if i < len(alts or []) else "").split())
@@ -139,6 +142,8 @@ class JournalClient:
         place = clean_place(place)
         if place:
             payload["place"] = place
+        if draft:
+            payload["draft"] = True
         return self._call("POST", f"/api/journal/{slug}/day/{n}", payload)
 
 
@@ -289,10 +294,14 @@ def publish(
     replace: bool = False,
     alts: dict[str, str] | None = None,
     place: dict | None = None,
+    draft: bool = False,
 ) -> dict:
     """Upload the picks folder's photos and save the day, with each photo's
-    description (``alts``, by file name) and the ``place`` when given. Refuses
-    an existing day without ``replace``."""
+    description (``alts``, by file name) and the ``place`` when given, as a draft
+    when ``draft`` (it goes public on approval). Refuses an existing day without
+    ``replace``. The result's ``draft`` is what the site's signed read-back says,
+    never what was asked: the site keeps an already public day public on an edit,
+    and a site without drafts drops the flag and shows the day at once."""
     if not SLUG.match(slug):
         raise JournalError(f"bad trip slug {slug!r}")
     lines = (picks / "post.txt").read_text(encoding="utf-8").strip().split("\n")
@@ -308,9 +317,22 @@ def publish(
         )
     keys = [client.upload(slug, p) for p in photos]
     client.save_day(
-        slug, n, heading, text, keys, [(alts or {}).get(p.name, "") for p in photos], place
+        slug,
+        n,
+        heading,
+        text,
+        keys,
+        [(alts or {}).get(p.name, "") for p in photos],
+        place,
+        draft=draft,
     )
     saved = client.day(slug, n) or {}
     if saved.get("heading") != heading or len(saved.get("photos") or []) != len(keys):
         raise JournalError(f"day {n} did not read back as saved")
-    return {"heading": heading, "photos": len(keys), "replaced": bool(existing)}
+    return {
+        "heading": heading,
+        "photos": len(keys),
+        "replaced": bool(existing),
+        "draft": saved.get("draft") is True,
+        "was_public": bool(existing) and existing.get("draft") is not True,
+    }

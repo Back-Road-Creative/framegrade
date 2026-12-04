@@ -36,7 +36,7 @@ def assert_shorts_not_scheduled_before_publish(
     from post time until the LF publishes. When a promo cycle leads the
     drop by a day, the lead short's link is dead for that day.
 
-    Slots carry America/New_York local ``date``/``time``; ``publish_at`` is an
+    Slots carry brand-zone local ``date``/``time``; ``publish_at`` is an
     ISO-8601 UTC string. The two are compared as instants. A ``publish_at`` of
     ``None`` (immediate publish) imposes no constraint, and a caller that omits
     the map entirely (skip-upload audit / legacy) is unaffected. This is the

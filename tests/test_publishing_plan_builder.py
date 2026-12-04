@@ -61,6 +61,7 @@ def _build(*, posts=None, parent_publish_at="2026-04-01T18:00:00+00:00", **overr
         parent_lf_video_id_by_short_index={p.short_index: "vidparent" for p in posts},
         parent_recording_date_by_short_index={p.short_index: "2026-04-01" for p in posts},
         parent_publish_at_by_short_index={p.short_index: parent_publish_at for p in posts},
+        display_timezone="America/New_York",
     )
     kwargs.update(overrides)
     return build_publish_plan(**kwargs)

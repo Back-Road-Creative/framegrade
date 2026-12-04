@@ -1778,6 +1778,11 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--replace", action="store_true", help="With --apply: overwrite a day already on the site."
     )
+    p.add_argument(
+        "--draft",
+        action="store_true",
+        help="With --apply: save the day as a draft; it goes public on approval (default: public).",
+    )
     p.add_argument("--origin", default="https://gomoveshift.com", help="Journal API origin.")
     p.add_argument(
         "--used-ledger",

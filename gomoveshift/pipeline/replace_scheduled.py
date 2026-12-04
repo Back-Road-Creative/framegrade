@@ -44,6 +44,9 @@ from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 PENDING, UPLOADED, OLD_DELETED, SCHEDULED, DONE, ABANDONED, SLOT_PASSED = (
     "pending", "uploaded", "old_deleted", "scheduled", "done", "abandoned", "slot_passed")  # fmt: skip
+#: What :func:`advance` returns under an operator hold. Never written to the plan: the LF keeps
+#: its recorded state and the next entry moves it once the hold is removed.
+HELD = "held"
 
 logger = logging.getLogger(__name__)
 
@@ -314,13 +317,27 @@ def abandon(yt: Any, *, lf: int, old: Mapping[str, Any], plan_dir: Path, state: 
 def advance(
     yt: Any, *, lf: int, old: Mapping[str, Any], plan_dir: Path, state: Any, save_state: Callable,
     now: datetime, ledger_path: Path, book: Callable[[dict], None], metadata: Optional[dict] = None,
-    config: Any = None,
+    config: Any = None, project: Optional[str] = None,
 ) -> str:  # fmt: skip
     """Move one LF from its recorded state as far as it will go; returns the state reached.
 
     Safe to call on every entry: each branch checks the durable state first, and a failed delete or
-    swap stays where it is (logged loudly) to be retried."""
+    swap stays where it is (logged loudly) to be retried.
+
+    An operator hold (``operator_hold.publish_hold``: the global ``publish-hold``, or ``project``'s
+    own ``no-auto-resume``) stops it before any YouTube write: no delete, no ``publishAt``, no
+    playlist; the LF stays in its recorded state, reported held, and moves on the next entry once
+    the hold is removed. Returns :data:`HELD` then."""
+    from ..operator_hold import publish_hold
+
     st = progress_map(load_plan(plan_dir)).get(lf, {})
+    stages = [Path(plan_dir) / "_stages"]  # Phase D's own default (``output_base/_stages``)
+    if isinstance(getattr(state, "stages_base", None), (str, Path)):
+        stages.insert(0, Path(state.stages_base))
+    held = publish_hold(project, stages_dirs=stages)
+    if held:
+        logger.warning("REPLACE-HELD lf=%s: %s; nothing changed on YouTube (state %s, new %s), resumed once it is removed", lf, held, st.get("state", PENDING), st.get("new_id"))  # fmt: skip
+        return HELD
     new_id = st.get("new_id")
     if st.get("state") == UPLOADED:
         verdict, why = check_old(yt, old, now)

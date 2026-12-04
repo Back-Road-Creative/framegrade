@@ -12,13 +12,18 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
-from zoneinfo import ZoneInfo
 
 from ..publishing.queue import STATUS_MISSING_REMOTE
 from ..publishing.tiktok_pack import SWEEP_HORIZON_DAYS
 from . import pubqueue
 
-_ET = ZoneInfo("America/New_York")
+
+def _zone():
+    """The brand's configured zone: every queue day is a day there."""
+    from ..publishing.brand_policy import display_time_zone
+
+    return display_time_zone()
+
 
 #: Result order, and the headings the page prints.
 STATE_ORDER = (
@@ -62,7 +67,7 @@ def _day(row: Dict[str, Any]) -> Optional[str]:
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
-    return when.astimezone(_ET).date().isoformat()
+    return when.astimezone(_zone()).date().isoformat()
 
 
 def _failures(rows: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
@@ -133,7 +138,7 @@ def build(
         if name is not None:
             states[name].append(row)
 
-    start = now.astimezone(_ET).date()
+    start = now.astimezone(_zone()).date()
     days = [(start + timedelta(days=i)).isoformat() for i in range(max(horizon_days, 0))]
     covered: Dict[tuple, set] = {}
     for row in live:

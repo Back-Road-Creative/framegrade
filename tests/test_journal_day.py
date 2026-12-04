@@ -532,9 +532,88 @@ def test_publish_uploads_saves_and_reads_back(tmp_path):
         "https://gomoveshift.com", "k", session=fake, clock=lambda: 1795000000
     )
     done = site.publish(client, "ireland-2026-11", 12, _picks(tmp_path))
-    assert done == {"heading": "Day 12: Kilcrohane", "photos": 2, "replaced": False}
+    assert done == {
+        "heading": "Day 12: Kilcrohane",
+        "photos": 2,
+        "replaced": False,
+        "draft": False,
+        "was_public": False,
+    }
+    assert "draft" not in fake.days["12"], "a save without --draft stays public"
     assert fake.days["12"]["text"].startswith("[photo 1]")
     assert [m for m, _ in fake.calls] == ["GET", "POST", "POST", "POST", "GET"]
+
+
+# 2026-12-04: the site holds draft days off the public page until the owner approves them
+# (gomoveshiftsite #352). ``--draft`` sends the flag; the default stays public.
+def test_a_draft_save_sends_the_flag_and_reports_what_the_site_kept(tmp_path):
+    fake = FakeSite()
+    client = site.JournalClient("https://gomoveshift.com", "k", session=fake)
+    done = site.publish(client, "ireland-2026-11", 12, _picks(tmp_path), draft=True)
+    assert fake.days["12"]["draft"] is True and done["draft"] is True
+
+
+def test_a_site_that_drops_the_draft_flag_is_reported_public(tmp_path):
+    class NoDrafts(FakeSite):
+        def request(self, method, url, data=None, headers=None, timeout=None):
+            if data and b'"draft"' in data:
+                entry = json.loads(data)
+                entry.pop("draft")  # a site without drafts drops the flag: public at once
+                self.days[url.rsplit("/", 1)[1]] = entry
+                self.calls.append((method, url))
+                return SimpleNamespace(status_code=200, text="{}", json=lambda: {})
+            return super().request(method, url, data, headers, timeout)
+
+    client = site.JournalClient("https://gomoveshift.com", "k", session=NoDrafts())
+    done = site.publish(client, "ireland-2026-11", 12, _picks(tmp_path), draft=True)
+    assert done["draft"] is False and done["was_public"] is False
+
+
+def test_the_cli_says_draft_only_when_the_site_kept_it(tmp_path, monkeypatch, capsys):
+    from gomoveshift.cli.handlers import journal_day as jd
+    from gomoveshift.cli.parser import _build_parser
+
+    args = _build_parser().parse_args(
+        ["journal-day", "p", "--notes", "n.txt", "--day", "12", "--apply", "--draft"]
+    )
+    assert args.draft is True
+    assert (
+        _build_parser().parse_args(["journal-day", "p", "--notes", "n", "--day", "1"]).draft
+        is False
+    )
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "captions.json").write_text("{}")
+    args.trip, args.reel_video = "ireland-2026-11", None
+    result = SimpleNamespace(
+        warnings=[], errors=[], picks=tmp_path / "picks", draft=None, picked=[]
+    )
+    monkeypatch.setattr(jd, "journal_secret", lambda: "k")
+    calls = []
+
+    def fake_publish(client, slug, n, picks, **kw):
+        calls.append(kw)
+        return {"photos": 2, "draft": kw["draft"], "was_public": False}
+
+    monkeypatch.setattr(site, "publish", fake_publish)
+    assert jd._report(build, site, args, out, result) == 0
+    assert calls[-1]["draft"] is True
+    assert "saved as draft (goes public on approval)" in capsys.readouterr().out
+    monkeypatch.setattr(
+        site, "publish", lambda *a, **kw: {"photos": 2, "draft": False, "was_public": False}
+    )
+    assert jd._report(build, site, args, out, result) == 3
+    text = capsys.readouterr().out
+    assert "saved as draft" not in text and "PUBLIC" in text
+    monkeypatch.setattr(
+        site, "publish", lambda *a, **kw: {"photos": 2, "draft": False, "was_public": True}
+    )
+    assert jd._report(build, site, args, out, result) == 0  # --replace of a public day
+    assert "already public, so the site kept it public" in capsys.readouterr().out
+    args.draft = False
+    assert jd._report(build, site, args, out, result) == 0
+    text = capsys.readouterr().out
+    assert "saved as draft" not in text and "day 12 saved (2 photos)" in text
 
 
 def test_publish_refuses_an_existing_day_without_replace(tmp_path):

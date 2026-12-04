@@ -54,6 +54,73 @@ def brand_dir(slug: str, shipped: Optional[Path] = None) -> Path:
     return (shipped if shipped is not None else _SHIPPED_BRANDS_DIR) / slug
 
 
+#: The brand every pipeline clock, schedule and report runs on (``brand_dir``'s slug).
+BRAND_SLUG = "gomoveshift"
+
+
+def require_brand_time_zone(brand_yaml) -> str:
+    """The ``seo: cadence: timezone:`` ``brand_yaml`` names. Waypost's ``load_cadence`` falls back
+    to a fixed zone of its own for a brand that names none; framegrade refuses that guess with
+    ``ValueError`` (every caller already treats that as an unreadable cadence), so no slot is ever
+    planned, and no time shown, in a zone nobody configured. A name no zone database knows is
+    refused the same way."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    raw = yaml.safe_load(Path(brand_yaml).read_text(encoding="utf-8")) or {}
+    seo = raw.get("seo") if isinstance(raw, dict) else None
+    block = seo.get("cadence") if isinstance(seo, dict) else None
+    zone = block.get("timezone") if isinstance(block, dict) else None
+    if not isinstance(zone, str) or not zone.strip():
+        raise ValueError(
+            f"{brand_yaml}: no `seo: cadence: timezone:`; the brand's time zone must be "
+            "configured, never guessed"
+        )
+    try:
+        ZoneInfo(zone.strip())
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError(
+            f"{brand_yaml}: `seo: cadence: timezone:` {zone!r} is not a known zone"
+        ) from None
+    return zone.strip()
+
+
+_ZONE_CACHE: dict = {}
+
+
+def brand_time_zone(slug: str = BRAND_SLUG):
+    """The brand's configured zone (:func:`require_brand_time_zone` on ``brand_dir(slug)``'s
+    ``brand.yaml``, the host overlay first) as a ``ZoneInfo``. Read again whenever the file
+    changes, so a long-running process (the console) follows an edit. Raises ``ValueError`` when
+    the zone is missing or unknown, or ``OSError`` when the file cannot be read: nothing falls
+    back to a fixed zone."""
+    from zoneinfo import ZoneInfo
+
+    path = brand_dir(slug) / "brand.yaml"
+    stamp = (str(path), path.stat().st_mtime_ns)
+    zone = _ZONE_CACHE.get(stamp)
+    if zone is None:
+        zone = ZoneInfo(require_brand_time_zone(path))
+        _ZONE_CACHE.clear()
+        _ZONE_CACHE[stamp] = zone
+    return zone
+
+
+def display_time_zone(slug: str = BRAND_SLUG):
+    """:func:`brand_time_zone` for a time that is only SHOWN (a page, a phone push): when the
+    brand's zone is missing or unreadable the time is shown in UTC, which its label says, so an
+    alarm still goes out and a page still loads (``health check`` raises
+    ``brand_time_zone_missing`` for the cause). Never for planning a slot."""
+    from datetime import timezone
+
+    try:
+        return brand_time_zone(slug)
+    except (OSError, ValueError) as exc:
+        import logging
+
+        logging.getLogger(__name__).error("BRAND_TIME_ZONE_UNREADABLE (shown in UTC): %s", exc)
+        return timezone.utc
+
+
 _KNOWN_POLICY_KEYS = frozenset(
     {
         "per_location_cap",

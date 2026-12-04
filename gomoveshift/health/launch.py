@@ -252,7 +252,7 @@ def read_replace_plan(*dirs: Path) -> Dict[str, Any]:
 
 
 def plan_kept_lf1_date(plan: Dict[str, Any]) -> Optional[str]:
-    """The kept LF1's ``publish_at`` as an America/New_York ``YYYY-MM-DD``; ``None`` when the
+    """The kept LF1's ``publish_at`` as a brand-zone ``YYYY-MM-DD``; ``None`` when the
     plan keeps no readable LF1."""
     from ..pipeline.schedule_constants import EST
 

@@ -37,6 +37,8 @@ _EVENTS = {
     "short_text_sync_crash": "health_short_text_sync_crash",
     "job_stalled": "health_job_stalled",
     "operator_hold_stale": "health_operator_hold_stale",
+    "brand_time_zone_missing": "health_brand_time_zone_missing",
+    "reel_flag_cannot_render": "health_reel_flag_cannot_render",
 }
 
 #: Kinds ``health sync-short-text`` owns end to end: it alone files, resolves and pushes them
@@ -82,6 +84,13 @@ _TERMINAL_JOB_STATES = ("succeeded", "failed", "failed-no-output", "cancelled")
 #: ``publish-hold``) this old raises an incident: a hold meant for an hour must not keep a drive,
 #: or every publish, stopped for days with nobody told (it was a note only, ``failure_unattended``).
 HOLD_STALE_AFTER_H = 12
+
+#: Rule 21: the brand's ``brand.yaml`` names no known ``seo: cadence: timezone:``. Slot seeding,
+#: the Waypost cadence and every schedule refuse such a brand rather than guess a zone, so no slot
+#: is planned and nothing new is scheduled: raised and pushed the first tick it is seen.
+#: Rule 22: this host cannot draw a day reel's flag (no colour emoji font, or Pillow without raqm
+#: text shaping). Every day reel whose country has a flag is held until it can: raised and pushed
+#: the first tick it is seen, naming what is missing.
 
 _BACKFILL = ("resume_recipe", "log_path")
 #: Fields of an already-open grouped ``seo_feedback_stale`` row that follow the live finding.
@@ -205,6 +214,16 @@ def _line(row: Dict[str, Any]) -> str:
             f"An operator hold has kept {what} stopped since {row['held_since']} (over "
             f"{HOLD_STALE_AFTER_H} h): {row['marker']} says {row['note']!r}. Nothing resumes or "
             "publishes it until that file is removed; remove it, or keep it on purpose."
+        )
+    if row["kind"] == "brand_time_zone_missing":
+        return (
+            f"The brand's time zone cannot be read ({row['why']}): no slot is planned and nothing "
+            f"new is scheduled until {row['brand_yaml']} names one under `seo: cadence: timezone:`."
+        )
+    if row["kind"] == "reel_flag_cannot_render":
+        return (
+            f"This host cannot draw a day reel's flag ({row['why']}; checked with "
+            f"{row['python']}): every day reel whose country has a flag is held until it can."
         )
     if row["kind"] == "social_queue_gap":
         return (
@@ -934,6 +953,47 @@ def stale_hold_rows(markers: List[Path], now: datetime, now_iso: str) -> List[Di
     return rows
 
 
+def brand_time_zone_rows(now_iso: str) -> List[Dict[str, Any]]:
+    """Rule 21: one ``brand_time_zone_missing`` row when the brand's ``brand.yaml`` (the host
+    overlay first, ``brand_policy.brand_dir``) names no known zone or cannot be read."""
+    from ..publishing import brand_policy  # noqa: PLC0415
+
+    path = brand_policy.brand_dir(brand_policy.BRAND_SLUG) / "brand.yaml"
+    try:
+        brand_policy.require_brand_time_zone(path)
+    except Exception as exc:  # noqa: BLE001 -- whatever stops the zone being read is the finding
+        return [
+            new_incident(
+                "brand_time_zone_missing", "brand_time_zone_missing",
+                "brand_time_zone_missing.json", now_iso, brand_yaml=str(path),
+                why=f"{type(exc).__name__}: {exc}",
+            )
+        ]  # fmt: skip
+    return []
+
+
+def flag_problem() -> Optional[str]:
+    """``day_reels.flag_render_problem`` in this interpreter: what stops a flag being drawn."""
+    from ..publishing.day_reels import flag_render_problem  # noqa: PLC0415
+
+    return flag_render_problem()
+
+
+def reel_flag_rows(now_iso: str) -> List[Dict[str, Any]]:
+    """Rule 22: one ``reel_flag_cannot_render`` row when this host cannot draw a flag."""
+    import sys  # noqa: PLC0415
+
+    why = flag_problem()
+    if why is None:
+        return []
+    return [
+        new_incident(
+            "reel_flag_cannot_render", "reel_flag_cannot_render", "reel_flag_cannot_render.json",
+            now_iso, why=why, python=sys.executable,
+        )
+    ]  # fmt: skip
+
+
 def _bad_run_rows(
     config: Any, tracking_root: Optional[Path], now: datetime, now_iso: str, notes: List[str]
 ) -> Optional[List[Dict[str, Any]]]:
@@ -1124,6 +1184,13 @@ def run_check(
         )
     except Exception as exc:  # noqa: BLE001 -- a broken rule is reported, never fatal
         notes.append(f"rule 20 (operator_hold_stale) not evaluated: {type(exc).__name__}: {exc}")
+    found["brand_time_zone_missing"] = brand_time_zone_rows(now_iso)
+    try:
+        found["reel_flag_cannot_render"] = reel_flag_rows(now_iso)
+    except Exception as exc:  # noqa: BLE001 -- a broken rule is reported, never fatal
+        notes.append(
+            f"rule 22 (reel_flag_cannot_render) not evaluated: {type(exc).__name__}: {exc}"
+        )
 
     resolved: List[str] = []
     new: List[str] = []

@@ -17,7 +17,10 @@ push (the website), ``day_reels.process_requests`` and ``health publish``.
 
 Changes to posts already live are held the same way (``LIVE_EDIT_GATES`` in the same test): the
 YouTube and Meta first-comment drains and their stale-comment corrections, ``edit_facebook_caption``,
-``tools/retitle_apply.py``'s title sync and ``library-hygiene``.
+``tools/retitle_apply.py``'s title sync and ``library-hygiene``, and the ``publishAt`` writes on
+private scheduled long-forms: ``lf_schedule_guard.enforce_scheduled`` (Phase D's read-back and
+health rule 18) and ``replace_scheduled.advance``. A held one leaves ``publishAt`` as it is and
+reports it held.
 """
 
 from __future__ import annotations

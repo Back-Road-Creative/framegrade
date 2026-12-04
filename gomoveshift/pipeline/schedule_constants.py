@@ -36,8 +36,12 @@ from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 
-# Timezone for all scheduling
-EST = ZoneInfo("America/New_York")
+# The brand's own zone (``brand.yaml``'s ``seo: cadence: timezone:``) is the zone of every
+# schedule: ``BRAND_TZ`` below, read from the same seed as the long-form days. ``EST`` is its
+# old name, kept for the importers; it is whatever zone the brand configures, never a fixed one.
+from gomoveshift.publishing.brand_policy import (  # noqa: E402,F401 -- re-exported
+    require_brand_time_zone,
+)
 
 
 def _parse_hhmm(value: str) -> dt_time:
@@ -65,27 +69,6 @@ def _default_drive_config():
 # is only one source of truth for the default values. Kept as module
 # attributes so existing monkeypatch-based tests stay green.
 _DEFAULT_DRIVE = _default_drive_config()
-
-
-def require_brand_time_zone(brand_yaml) -> str:
-    """The ``seo: cadence: timezone:`` ``brand_yaml`` names. Waypost's ``load_cadence`` falls back
-    to a fixed America/New_York for a brand that names none; framegrade refuses that guess with
-    ``ValueError`` (every caller already treats that as an unreadable cadence), so no slot is ever
-    planned in a zone nobody configured. Call it before every ``load_cadence``."""
-    from pathlib import Path
-
-    import yaml
-
-    raw = yaml.safe_load(Path(brand_yaml).read_text(encoding="utf-8")) or {}
-    seo = raw.get("seo") if isinstance(raw, dict) else None
-    block = seo.get("cadence") if isinstance(seo, dict) else None
-    zone = block.get("timezone") if isinstance(block, dict) else None
-    if not isinstance(zone, str) or not zone.strip():
-        raise ValueError(
-            f"{brand_yaml}: no `seo: cadence: timezone:`; the brand's time zone must be "
-            "configured, never guessed"
-        )
-    return zone.strip()
 
 
 def _seed_cadence():
@@ -118,11 +101,15 @@ def _waypost_time(cadence, days) -> dt_time:
 
 _SEED = _seed_cadence()
 
+#: The brand's configured zone (``require_brand_time_zone`` refused a brand.yaml naming none).
+BRAND_TZ: ZoneInfo = _SEED.tz
+EST = BRAND_TZ  # the old name: the brand's zone, whatever it is
+
 # Long form publish days (0=Mon .. 6=Sun): the seed's all-regions union, until
 # ``apply_config`` replaces it from the live accessors.
 LONG_FORM_DAYS = frozenset(_SEED.days(None))
 
-# Long form publish time (EST): the seed's time for its earliest day.
+# Long form publish time (brand zone): the seed's time for its earliest day.
 LONG_FORM_TIME = _waypost_time(_SEED, LONG_FORM_DAYS)
 
 # Shorts posting times — computed from DriveConfig defaults, mirroring

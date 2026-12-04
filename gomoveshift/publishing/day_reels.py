@@ -949,6 +949,33 @@ def _flag_image(code: str):
     return image.crop(box)
 
 
+def flag_render_problem() -> Optional[str]:
+    """What stops this host (this interpreter) drawing a day reel's flag, every missing piece
+    named, or ``None`` when it can. Draws the font's "unknown flag" (:data:`_NO_COUNTRY_CODE`), so
+    the probe names no country. ``health check`` rule 22 raises it before any reel is held for it
+    (:func:`check_flag` holds a reel whose flag this host cannot draw)."""
+    try:
+        from PIL import features
+    except ImportError:
+        return "Pillow is not installed, so no flag can be drawn"
+    missing = []
+    if not features.check("raqm"):
+        missing.append("Pillow has no text shaping (raqm): install libraqm, then reinstall Pillow")
+    try:
+        _emoji_font_path()
+    except FlagUnavailableError as exc:
+        missing.append(str(exc))
+    if missing:
+        return "; ".join(missing)
+    try:
+        _flag_image(_NO_COUNTRY_CODE)
+    except FlagUnavailableError as exc:
+        return str(exc)
+    except Exception as exc:  # noqa: BLE001 -- any failure to draw is the finding
+        return f"drawing a flag failed: {type(exc).__name__}: {exc}"
+    return None
+
+
 def check_flag(country: Optional[str]) -> Optional[str]:
     """The flag code ``country`` gets, or ``None`` for no flag (no country, no known code, or a
     code the font has no flag for). Raises :class:`FlagUnavailableError` when the country has a

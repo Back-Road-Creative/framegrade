@@ -5,9 +5,9 @@
   <p><em>Origin: {{ job.origin }}. Started outside this console, so it can only be viewed here.</em></p>
   <ul>
     <li>State: {{ job.state }}{% if job.exit_code is not none %} (exit code {{ job.exit_code }}){% endif %}</li>
-    <li>Started: {{ job.created_at | et }}</li>
-    <li>Last heartbeat: {{ job.heartbeat_at | et }}</li>
-    <li>Ended: {{ job.ended_at | et }}</li>
+    <li>Started: {{ job.created_at |local }}</li>
+    <li>Last heartbeat: {{ job.heartbeat_at |local }}</li>
+    <li>Ended: {{ job.ended_at |local }}</li>
     <li>Run id: {{ job.run_id or "-" }}</li>
     <li>Command: <code>{{ job.argv or "-" }}</code></li>
     <li>Log file: {{ job.log }}</li>

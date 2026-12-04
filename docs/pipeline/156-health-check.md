@@ -271,6 +271,18 @@ A relative `seo.storage_path` skips rules 2, 4, 7, 8, 9, 10, 13 and 15 (it would
    never under `_superseded`). Key `operator_hold_stale:<marker>` (`drive`, null for the global
    hold; `marker`, `held_since`, `note`: the file's first line), pushed once as
    `health_operator_hold_stale`; resolves when the file is removed.
+21. **Brand time zone missing** (`brand_time_zone_missing`). The brand's `brand.yaml`
+   (`GMS_BRANDS_DIR` overlay first, `brand_policy.brand_dir`) names no `seo: cadence: timezone:`,
+   names one no zone database knows, or cannot be read. Slot seeding, the Waypost cadence and every
+   schedule refuse such a brand rather than guess a zone, so no slot is planned. Key
+   `brand_time_zone_missing` (`brand_yaml`, `why`), pushed once as
+   `health_brand_time_zone_missing` the first tick it is seen; resolves when the zone reads.
+22. **Day reel flag cannot render** (`reel_flag_cannot_render`). `day_reels.flag_render_problem`,
+   run in the interpreter running the check, draws the emoji font's "unknown flag" (no country
+   named) and names every missing piece: Pillow, raqm text shaping, the colour emoji font
+   (`$GMS_EMOJI_FONT`, else `fonts-noto-color-emoji`'s path). Every day reel whose country has a flag
+   is held while this is so. Key `reel_flag_cannot_render` (`why`, `python`), pushed once as
+   `health_reel_flag_cannot_render` the first tick it is seen; resolves when a flag draws.
 
 ### The operator hold (`gomoveshift/operator_hold.py`)
 
@@ -281,7 +293,10 @@ stays queued, no lease, no attempt, `held_operator` on the summary line; past it
 `delivery_held_past_slot`), `YouTubeUploader.upload_video` (every insert, global hold), Phase D's
 `_upload_lfs_to_youtube` (the drive's own hold too), `journal_git_ops.commit_paths` (the website
 push: the commit stays local and the run fails loudly), `day_reels.process_requests` and
-`health publish`. `tests/test_operator_hold_everywhere.py` fails when a gate loses its check, when a
+`health publish`. The `publishAt` writes on private scheduled long-forms are held the same way:
+`lf_schedule_guard.enforce_scheduled` (Phase D's read-back and rule 18; rule 18 files the slot
+with `why` ending "held, not set") and `replace_scheduled.advance` (no delete, `publishAt` or
+playlist under a hold). `tests/test_operator_hold_everywhere.py` fails when a gate loses its check, when a
 new module holds a publish call (YouTube insert, Meta post, TikTok init, `git push`), or when a
 publishing client is built anywhere new.
 
@@ -294,7 +309,7 @@ An open row found again keeps its `pushed` state and `resume_attempts`; only a `
 
 ## Incident row, schema `health-incident/1`
 
-Common: `schema`, `kind` (`drive_failed` | `lf_slot_unbooked` | `queue_stalled` | `placeless_label_unverifiable` | `failure_unattended` | `queued_short_refused` | `delivery_failed_permanent` | `short_bad_run` | `backlog_storage_refused` | `backlog_store_orphan` | `backlog_unlisted_footage` | `backlog_exclusion_invalid` | `seo_feedback_stale` | `install_deferred` | `social_queue_gap` | `platform_auth_blocked` | `queued_short_stages_gone`), `key`, `file`,
+Common: `schema`, `kind` (`drive_failed` | `lf_slot_unbooked` | `queue_stalled` | `placeless_label_unverifiable` | `failure_unattended` | `queued_short_refused` | `delivery_failed_permanent` | `short_bad_run` | `backlog_storage_refused` | `backlog_store_orphan` | `backlog_unlisted_footage` | `backlog_exclusion_invalid` | `seo_feedback_stale` | `install_deferred` | `social_queue_gap` | `platform_auth_blocked` | `queued_short_stages_gone` | `job_stalled` | `operator_hold_stale` | `brand_time_zone_missing` | `reel_flag_cannot_render`), `key`, `file`,
 `detected_at`, `pushed` (bool), `pushed_at`, `resolved_at` (null while open).
 
 `drive_failed`: `drive`, `job_name`, `phase` (or null), `gate` (or null), `error`, `log_path`,

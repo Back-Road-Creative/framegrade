@@ -96,6 +96,7 @@ def _build_both(tmp_path: Path):
         parent_lf_video_id_by_short_index=parent_lf_video_id_by_short_index,
         parent_recording_date_by_short_index=parent_recording_date_by_short_index,
         parent_publish_at_by_short_index=parent_publish_at_by_short_index,
+        display_timezone="America/New_York",
     )
 
     return csv_rows, plan, media_by_short_index, drive_links_by_short_index

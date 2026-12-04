@@ -10,7 +10,7 @@
 {% macro unavail(sec) %}<p class="status-unavailable">unavailable: {{ sec.unavailable }}</p>{% endmacro %}
 {% block content %}
   <h1>Waypost</h1>
-  <p id="status-meta" aria-live="polite">As of {{ snap.as_of|et }}.
+  <p id="status-meta" aria-live="polite">As of {{ snap.as_of|local }}.
     <span id="status-updated"></span></p>
   <p>
     <button type="button" id="status-pause" aria-pressed="false">Pause updates</button>
@@ -31,7 +31,7 @@
       <li>Job {{ job.state }}: <a href="/jobs">{{ job.name }}</a>{% if job.error %} - {{ job.error }}{% endif %}</li>
     {% endfor %}{% endif %}
     {% if not snap.queue.unavailable %}{% for row in snap.queue.overdue_manual %}
-      <li>Overdue manual publish: <a href="/publishing/{{ row.id }}">{{ row.platform }} {{ row.project_name }} #{{ row.short_index }}</a> was due {{ row.scheduled_at|et }}</li>
+      <li>Overdue manual publish: <a href="/publishing/{{ row.id }}">{{ row.platform }} {{ row.project_name }} #{{ row.short_index }}</a> was due {{ row.scheduled_at|local }}</li>
     {% endfor %}{% endif %}
     </ul>
   </section>
@@ -41,7 +41,7 @@
     {% if snap.jobs.unavailable %}{{ unavail(snap.jobs) }}
     {% elif snap.jobs.running %}<ul>
       {% for job in snap.jobs.running %}
-      <li><a href="/jobs">{{ job.name }}</a>{% set where = [job.drive, job.phase]|select|join(' / ') %}{% if where %} - {{ where }}{% endif %}; heartbeat {{ job.heartbeat_at|et }}</li>
+      <li><a href="/jobs">{{ job.name }}</a>{% set where = [job.drive, job.phase]|select|join(' / ') %}{% if where %} - {{ where }}{% endif %}; heartbeat {{ job.heartbeat_at|local }}</li>
       {% endfor %}</ul>
     {% else %}<p>Nothing is rendering.</p>{% endif %}
   </section>
@@ -69,7 +69,7 @@
       <li>{{ platform }}: {% for k, v in states.items() %}{{ k }} {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</li>
       {% endfor %}</ul>
       {% for row in snap.queue.next %}
-      <p>Next: <a href="/publishing/{{ row.id }}">{{ row.platform }} {{ row.project_name }} #{{ row.short_index }}</a> at {{ row.scheduled_at|et }}</p>
+      <p>Next: <a href="/publishing/{{ row.id }}">{{ row.platform }} {{ row.project_name }} #{{ row.short_index }}</a> at {{ row.scheduled_at|local }}</p>
       {% endfor %}{% endif %}
   </section>
 
@@ -100,13 +100,14 @@
     var timer = null, paused = false;
     var meta = document.getElementById('status-updated');
     var btn = document.getElementById('status-pause');
+    var zone = {{ brand_zone()|tojson }};
     function et(v) {
       var d = v ? new Date(v) : null;
       if (!d || isNaN(d)) return v || '-';
-      return d.toLocaleString('en-US', {timeZone: 'America/New_York', hour12: false});
+      return d.toLocaleString('en-US', {timeZone: zone, hour12: false, timeZoneName: 'short'});
     }
     function clock() {
-      return new Date().toLocaleTimeString('en-GB', {timeZone: 'America/New_York'}) + ' ET';
+      return new Date().toLocaleTimeString('en-GB', {timeZone: zone, timeZoneName: 'short'});
     }
     function esc(v) {
       return String(v == null ? '' : v).replace(/[&<>"]/g, function (c) {

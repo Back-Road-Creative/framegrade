@@ -252,8 +252,10 @@ def build_publish_plan(
     shorts_times_by_platform: "Optional[Mapping[str, Sequence[str]]]" = None,
     consent_hash: str = "",
     reviewed_plan_hash: str = "",
-    display_timezone: str = "America/New_York",
+    display_timezone: str,
 ) -> PublishPlan:
+    """``display_timezone`` is the brand's configured zone (``brand_policy.brand_time_zone``),
+    passed in by the caller: no default, so no plan is ever shown in a zone nobody configured."""
     if tiktok_privacy_level not in TIKTOK_PRIVACY_LEVELS:
         raise ValueError(
             f"tiktok privacy_level must be one of {sorted(TIKTOK_PRIVACY_LEVELS)}, "

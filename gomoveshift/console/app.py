@@ -191,7 +191,8 @@ def create_app() -> FastAPI:
     # global is right here because it is brand-level configuration fixed for the
     # life of the app, not per-request state.
     templates.env.globals["nav_entries"] = nav_entries
-    templates.env.filters["et"] = schedule_model.eastern
+    templates.env.filters["local"] = schedule_model.brand_local
+    templates.env.globals["brand_zone"] = schedule_model.brand_zone_name
 
     def _require_tab(slug: str) -> None:
         """404 a direct GET/POST to a tab this brand doesn't enable."""

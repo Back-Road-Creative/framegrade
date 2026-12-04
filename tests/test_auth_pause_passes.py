@@ -383,6 +383,7 @@ _NO_TOKEN_CATCH = {
     ),
     "publishing/day_reels.py:_fetch_trips": "the site's own public trip list; no platform token",
     "publishing/day_reels.py:_process_one": "the local privacy render",
+    "publishing/day_reels.py:flag_render_problem": "draws a flag locally (Pillow and a font)",
     "publishing/meta_status.py:read_status": (
         "reads two integers from a Graph response already received; calls no platform (the "
         "client decides a refused token from the same response first)"

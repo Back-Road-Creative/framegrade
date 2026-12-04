@@ -12,7 +12,7 @@ and a policy version, and no new cadence engine behind any of them:
 * **actually scheduled** -- the shorts the content ledger holds for upcoming dates.
 
 Read-only: nothing is written, and an unreadable store blanks the target rather than guessing.
-Times render in America/New_York.
+Times render in the brand's configured zone (``brand_policy.brand_time_zone``).
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
-from zoneinfo import ZoneInfo
 
 from seo_manager.analytics import cadence_decisions
 
@@ -29,7 +28,6 @@ from ..pipeline import volume_source
 
 logger = logging.getLogger(__name__)
 
-NEW_YORK = ZoneInfo("America/New_York")
 _SEED = "seed"
 #: ``cadence_decisions``' schema CHECK admits exactly these sources.
 _KNOWN_SOURCES = frozenset({"policy", "rollback", "blind_revert"})
@@ -41,16 +39,27 @@ def _config() -> Any:
     return Config.load()
 
 
-def eastern(value: Optional[str]) -> str:
-    """An ISO timestamp as ``YYYY-MM-DD HH:MM EST|EDT``; a naive value is read as New York time."""
+def brand_local(value: Optional[str]) -> str:
+    """An ISO timestamp as ``YYYY-MM-DD HH:MM <zone abbreviation>`` in the brand's configured
+    zone; a naive value is read as that zone's local time."""
     if not value:
         return "-"
     try:
         moment = datetime.fromisoformat(str(value))
     except ValueError:
         return str(value)
-    moment = moment.replace(tzinfo=NEW_YORK) if moment.tzinfo is None else moment
-    return moment.astimezone(NEW_YORK).strftime("%Y-%m-%d %H:%M %Z")
+    from ..publishing.brand_policy import display_time_zone
+
+    zone = display_time_zone()
+    moment = moment.replace(tzinfo=zone) if moment.tzinfo is None else moment
+    return moment.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
+
+
+def brand_zone_name() -> str:
+    """The brand's configured zone name (``Europe/Dublin``), for the pages that show times."""
+    from ..publishing.brand_policy import display_time_zone
+
+    return getattr(display_time_zone(), "key", "UTC")
 
 
 def _db(config: Any) -> Path:
