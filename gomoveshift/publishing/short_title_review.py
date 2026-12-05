@@ -34,7 +34,7 @@ from ..pipeline.social_generator import (
 from ..pipeline.text_format import split_trailing_hashtags
 
 _STAMPED = re.compile(r"(?P<stamp>[A-Z][a-z]{2} \d{1,2}, (?P<n>\d+)[a-z]{2} stretch): (?P<body>.+)")
-_SECONDS_BODY = re.compile(r"\d+ seconds(?:, | on a (?P<weekday>[A-Z][a-z]+)$)")
+_SECONDS_BODY = re.compile(r"(?P<secs>\d+) seconds(?:, | on a (?P<weekday>[A-Z][a-z]+)$)")
 _WEEKDAY_BODY = re.compile(r".*, on a (?P<weekday>[A-Z][a-z]+)$")
 _WORD = re.compile(r"[^\W_]+")
 
@@ -95,6 +95,33 @@ def backed_title_stamp(title: str, recording_date: str) -> str:
     return match["stamp"] if match is not None else ""
 
 
+def _body_detail(body: str, recording_date: str) -> tuple:
+    """``(secs, weekday)`` a stamped title's ``body`` says and the record backs:
+    the clip length of a second-bearing body, else ``""``; the weekday only when
+    it is ``recording_date``'s, else ``""``."""
+    weekday = weekday_name(recording_date)
+    seconds = _SECONDS_BODY.match(body)
+    if seconds is not None:
+        return seconds["secs"], weekday if seconds["weekday"] == weekday else ""
+    day = _WEEKDAY_BODY.fullmatch(body)
+    return "", weekday if day is not None and day["weekday"] == weekday else ""
+
+
+def backed_title_detail(title: str, recording_date: str) -> str:
+    """The stamped ``title``'s backed words besides its stamp and place ("38 seconds",
+    "on a Friday", "38 seconds on a Friday"), else ``""``.
+
+    Two drives filmed on one day each number their own Shorts, so their stamps
+    match ("Sep 19, 1st stretch"); the description adds these words so it differs
+    whenever the titles do (Old Head and Clonakilty, County Cork, 2026-12-03)."""
+    match = _backed_stamp_match(split_trailing_hashtags(title or "")[0], recording_date)
+    if match is None:
+        return ""
+    secs, weekday = _body_detail(match["body"], recording_date)
+    parts = [f"{secs} seconds" if secs else "", f"on a {weekday}" if weekday else ""]
+    return " ".join(p for p in parts if p)
+
+
 def short_title_filler(title: str, recording_date: str, regions: Iterable[str]) -> tuple:
     """Words of ``title`` that the record backs and so are not names to cite."""
     body, hashtags = split_trailing_hashtags(title or "")
@@ -108,17 +135,11 @@ def short_title_filler(title: str, recording_date: str, regions: Iterable[str]) 
     if match is None:
         return tuple(sorted(backed))
     backed |= _words(match["stamp"])
-    weekday = weekday_name(recording_date)
-    rest = match["body"]
-    seconds = _SECONDS_BODY.match(rest)
-    if seconds is not None:
+    secs, weekday = _body_detail(match["body"], recording_date)
+    if secs:
         backed.add("seconds")
-        if seconds["weekday"] == weekday:
-            backed |= {"on", "a", weekday.casefold()}
-    else:
-        day = _WEEKDAY_BODY.fullmatch(rest)
-        if day is not None and day["weekday"] == weekday:
-            backed |= {"on", "a", weekday.casefold()}
+    if weekday:
+        backed |= {"on", "a", weekday.casefold()}
     return tuple(sorted(backed))
 
 

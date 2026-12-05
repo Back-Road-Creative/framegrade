@@ -255,7 +255,10 @@ exactly the file that produced the row, never a directory guess.
   0.9 or more. A number is a fact: "Mar 5, 2nd stretch" and "Mar 5, 3rd stretch" are
   distinct, "Tryon" and "Tryon drive 🚗" are not. It compares the title and the
   description the adapter sends (a reviewed Short's `Drive through <place>` line, which
-  now carries a stamped title's stamp) over the channel's live rows: queued, in flight,
+  now carries a stamped title's stamp and its other backed words -- "38 seconds", "on a
+  Friday" -- so two drives filmed the same day, whose Shorts both open "Sep 19, 1st
+  stretch", send different descriptions whenever their titles differ) over the channel's
+  live rows: queued, in flight,
   and published in the last 60 days. Enqueue refuses such a Short like a twin (one
   `near_duplicate_text_refused` incident); the YouTube adapter re-checks against rows
   that reached YouTube before each insert; and every drain pass holds the later of two

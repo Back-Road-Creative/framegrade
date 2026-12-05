@@ -86,6 +86,7 @@ def make_plan(
     gps=None,
     order_rule: str = "as given",
     allow_low_quality: bool = False,
+    pixels=None,
 ) -> dict:
     """Plan ``stills`` (in reel order), keep each developed still in ``keep_dir``,
     and return the plan document.
@@ -98,10 +99,16 @@ def make_plan(
     index to the owner's ``(x, y)``. ``gps`` maps an original's file name to its GPS
     record (``{"lat", "lon", "source", "read_at"}``) or None, carried so the reel's
     place line knows how sure each still's position is. Raises ``ReelError``
-    (naming the still) for a still ``render_reel`` would refuse."""
+    (naming the still) for a still ``render_reel`` would refuse. ``pixels`` (one per
+    still, in order) are the stills' files as already graded upstream (a journal day's
+    enhanced photos): planned and kept from those, never graded again; ``source`` still
+    records the original."""
     focus = dict(focus or {})
     gps = dict(gps or {})
-    rows = plan_reel(stills, seconds, size, focus=focus, allow_low_quality=allow_low_quality)
+    rows = plan_reel(
+        stills, seconds, size, focus=focus, allow_low_quality=allow_low_quality, pixels=pixels
+    )
+    graded = list(pixels) if pixels is not None else None
     keep_dir = Path(keep_dir)
     keep_dir.mkdir(parents=True, exist_ok=True)
     for old in keep_dir.glob("*.png"):
@@ -109,8 +116,11 @@ def make_plan(
     entries = []
     for index, (path, analysis, shot) in enumerate(rows):
         kept = keep_dir / f"{index + 1:02d}.png"
-        pixels = developed_still(path, shot, size)
-        if not cv2.imwrite(str(kept), np.ascontiguousarray(pixels[..., ::-1])):
+        if graded is None:
+            rgb = developed_still(path, shot, size)
+        else:
+            rgb = developed_still(graded[index], shot, size, pregraded=True)
+        if not cv2.imwrite(str(kept), np.ascontiguousarray(rgb[..., ::-1])):
             raise ReelPlanError(f"could not keep the developed still {kept}")
         entries.append(
             {

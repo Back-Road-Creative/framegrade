@@ -236,6 +236,15 @@ def main():
         parser.print_help()
         return 1
 
+    # A render or a post on an install older than the newest release refuses here,
+    # before any work (release_guard: 2026-12-05, renders ran on v0.3.221 for hours
+    # while v0.3.222..v0.3.226 shipped).
+    from .. import release_guard
+
+    refused = release_guard.main_gate(args)
+    if refused is not None:
+        return refused
+
     config = get_config()
     # Push operator-resolved cadence into schedule_constants so every
     # downstream lazy-import reader (state_invariants, quality_gates,

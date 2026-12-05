@@ -46,7 +46,7 @@ from .queue import (
     record_live_publish,
     transition,
 )
-from .short_title_review import backed_title_stamp, short_text_policy
+from .short_title_review import backed_title_detail, backed_title_stamp, short_text_policy
 from .youtube_uploads_listing import list_uploads
 
 logger = logging.getLogger(__name__)
@@ -157,13 +157,22 @@ def _parent_entry(record: ShortPublishRecord):
 
 
 def _place_line(place: str, title: str, recording_date: str) -> str:
-    """``Drive through <place>``, plus the title's backed stamp on a stamped title.
+    """``Drive through <place>``, plus the title's backed stamp and detail on a
+    stamped title.
 
     Every Short of one drive that names one place sent the same description; the
-    stamp (the Short's day and its place in that day) is the record's own fact that
-    tells them apart, and the title's review already backs its words."""
+    stamp (the Short's day and its place in that drive's day) is the record's own
+    fact that tells them apart, and the title's review already backs its words.
+    Two drives filmed on one day number their Shorts apart, so both have a
+    "Sep 19, 1st stretch"; the title's other backed words ("38 seconds", "on a
+    Friday") follow the stamp, so the description differs whenever the title does
+    (Old Head and Clonakilty, County Cork, refused 2026-12-03)."""
     stamp = backed_title_stamp(title, recording_date)
-    return f"Drive through {place}, {stamp}" if stamp else f"Drive through {place}"
+    if not stamp:
+        return f"Drive through {place}"
+    line = f"Drive through {place}, {stamp}"
+    detail = backed_title_detail(title, recording_date)
+    return f"{line}, {detail}" if detail else line
 
 
 def _short_text_entries(
