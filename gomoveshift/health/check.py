@@ -42,6 +42,10 @@ _EVENTS = {
     "dispatch_stalled": "health_dispatch_stalled",
     "first_comment_failing": "health_first_comment_failing",
     "day_reel_hour_split": "health_day_reel_hour_split",
+    # Written by ``enqueue_from_plan`` when a Short is not queued; pushed once each.
+    "short_review_refused": "health_short_not_queued",
+    "duplicate_content_refused": "health_short_not_queued",
+    "near_duplicate_text_refused": "health_short_not_queued",
 }
 
 #: Kinds ``health sync-short-text`` owns end to end: it alone files, resolves and pushes them

@@ -33,6 +33,11 @@ keeps its reason and is left to the publish re-check. A hold parks the row at ``
 :data:`HOLD_ERROR_CLASS` and the reason in ``error_detail``; nothing is deleted
 and nothing is uploaded, and ``dispatch.sync_media_stall_incidents`` raises
 the ``delivery_needs_operator`` incident the health check pushes.
+
+Before a refusal or a hold, enqueue and the drain sweep ask ``youtube_text_heal``
+for a distinct text built from the Short's own facts (its stamped title); this
+module's rule judges it unchanged. A refusal or hold that remains records the code
+it was judged on, and ``refusal_rerun`` runs it once more when a new release runs.
 """
 
 from __future__ import annotations
@@ -156,6 +161,7 @@ class PostText:
     status: str = "queued"
     reached: bool = False
     holdable: bool = False
+    sidecar_path: Optional[str] = None
 
     @cached_property
     def keys(self) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
@@ -206,11 +212,17 @@ def find_near_duplicate(text: PostText, others: Sequence[PostText]) -> Optional[
 
 
 def live_texts(
-    conn, *, now: Optional[str] = None, account: str = "", reached_only: bool = False
+    conn,
+    *,
+    now: Optional[str] = None,
+    account: str = "",
+    reached_only: bool = False,
+    include_held: bool = False,
 ) -> List[PostText]:
     """Every live YouTube row of ``account``'s channel (see the module docstring),
     reached rows first, then the rest in slot order. A row's text is read back from
-    the sidecar it was queued from; an unreadable one falls back to the stored title."""
+    the sidecar it was queued from; an unreadable one falls back to the stored title.
+    ``include_held`` keeps the rows this guard held (to read a held row's own text)."""
     from .plan_io import load_publish_plan
 
     now_dt = datetime.fromisoformat(now) if now else datetime.now(timezone.utc)
@@ -229,7 +241,11 @@ def live_texts(
     out: List[PostText] = []
     for row in rows:
         status = row["status"]
-        if status == STATUS_NEEDS_OPERATOR and row["error_class"] == HOLD_ERROR_CLASS:
+        if (
+            status == STATUS_NEEDS_OPERATOR
+            and row["error_class"] == HOLD_ERROR_CLASS
+            and not include_held
+        ):
             continue
         reached = status in _REACHED or bool(row["platform_upload_id"])
         if status in ("published", STATUS_MISSING_REMOTE) and (row["went_out"] or "") < cutoff:
@@ -266,6 +282,7 @@ def live_texts(
                 and not reached
                 and not leased
                 and row["error_class"] != AUTH_PAUSED_ERROR_CLASS,
+                sidecar_path=path,
             )
         )
     return [t for t in out if t.reached] + [t for t in out if not t.reached]
@@ -287,6 +304,11 @@ def hold(conn, delivery_id: int, status: str, reason: str) -> bool:
         lease_expires_at=None,
     )
     if held:
+        from .refusal_rerun import hold_key, record
+
+        # Judged on this code: the next release runs it once more (``refusal_rerun``).
+        with conn:
+            record(conn, hold_key(delivery_id), reason)
         logger.warning("youtube-distinct: delivery %s held: %s", delivery_id, reason)
     return held
 
@@ -294,11 +316,26 @@ def hold(conn, delivery_id: int, status: str, reason: str) -> bool:
 def hold_near_duplicate_rows(conn, *, now: Optional[str] = None) -> List[int]:
     """Hold every queued YouTube row near-identical to one that reached YouTube or
     to an earlier-slotted queued row; returns the held ids. The earlier slot keeps
-    its place, so of two colliding queued rows exactly the later one is held."""
+    its place, so of two colliding queued rows exactly the later one is held --
+    unless ``youtube_text_heal`` finds it a distinct text from its own facts, which
+    its sidecar takes and the row keeps its slot."""
+    from .youtube_text_heal import heal_row
+
     kept: List[PostText] = []
     held: List[int] = []
     for text in live_texts(conn, now=now):
         reason = find_near_duplicate(text, kept) if text.holdable else None
+        if reason and text.sidecar_path:
+            try:
+                healed = heal_row(conn, text.delivery_id, text.sidecar_path, kept)
+            except (OSError, ValueError) as exc:  # a refused rewrite: held as before
+                logger.warning(
+                    "youtube-distinct: delivery %s not healed: %s", text.delivery_id, exc
+                )
+                healed = None
+            if healed is not None:
+                kept.append(healed)
+                continue
         if reason and hold(conn, text.delivery_id, text.status, reason):
             held.append(text.delivery_id)
         else:

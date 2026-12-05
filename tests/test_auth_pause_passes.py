@@ -327,6 +327,13 @@ _NO_PLATFORM_CALL = {
     ),
     "publishing/plan_bracket_sync.py:sync_bracket_short_text": "the local text generator",
     "publishing/queue_repair.py:repair_queued_shorts": "local plans and the geocoder",
+    "publishing/refusal_rerun.py:_rerun_holds": (
+        "the local queue and plan sidecars: the near-identical check and its heal"
+    ),
+    "publishing/refusal_rerun.py:_rerun_refusals": (
+        "enqueue_from_plan_sidecar: the local queue, plan sidecars and the journal site's "
+        "public day; no platform token"
+    ),
     "publishing/queue_short_text.py:_generate": "the local text generator",
     "publishing/queue_time.py:dry_run": (
         "queue check --dry-run: the local queue database and plan sidecars, read-only"
@@ -462,6 +469,13 @@ _NO_TOKEN_CATCH = {
     "publishing/plan_bracket_sync.py:sync_bracket_short_text": "the local text generator",
     "publishing/queue.py:_register_platform_id_best_effort": "local tracking files",
     "publishing/queue_repair.py:repair_queued_shorts": "local plans and the geocoder",
+    "publishing/refusal_rerun.py:_rerun_holds": (
+        "the local queue and plan sidecars: the near-identical check and its heal"
+    ),
+    "publishing/refusal_rerun.py:_rerun_refusals": (
+        "enqueue_from_plan_sidecar: the local queue, plan sidecars and the journal site's "
+        "public day; no platform token"
+    ),
     "publishing/queue_short_text.py:_generate": "the local text generator",
     "publishing/queue_short_text.py:sync_short_text": "local sidecar writes",
     "publishing/queue_slot_refill.py:config_grid": "local plan sidecars",
