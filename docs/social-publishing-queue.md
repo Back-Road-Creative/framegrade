@@ -1001,6 +1001,11 @@ prints that hash and writes nothing; `--apply --confirm <hash>` proceeds only wh
 value matches the hash recomputed from the CURRENT content, else refuses with "content changed
 since review" (exit 2).
 
+**A refused plan is an error, not an empty success.** When `enqueue_from_plan_sidecar` refuses the
+record (final-text review, or `duplicate_content:` -- another live row already holds the title or
+file) and enqueues nothing, the command prints one `refused: <project> short <n>: <reason>` line per
+refusal and exits 3. It used to print `enqueued=0 already_present=0` and exit 0.
+
 **Privacy is fail-closed, never self-attested** -- no `--attest-privacy-verified` flag exists.
 `--receipt <film.receipt.json>` reads the film's own `privacy` block as-is; without it, every
 required class (`dispatch.PRIVACY_REQUIRED_CLASSES`) is written `inconclusive`, holding the
