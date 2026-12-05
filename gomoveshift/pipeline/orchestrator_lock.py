@@ -407,11 +407,126 @@ def _write_gpu_holder(fd: int, *, owner: str, shares: Optional[str] = None) -> N
     os.fsync(fd)
 
 
+# ─── Queue order: the render whose video posts soonest goes first ─────────
+#
+# A job waiting for the card leaves a ticket in ``<lock>.queue/<pid>.json``. Before it takes the
+# lock or a share slot it yields to any live ticket that outranks its own: ``post_at`` ascending
+# (no date last), then ``queued_at``, then pid. A render already running is never touched; only
+# who goes next is ordered. A ticket is removed when its owner gets the card or dies (a dead pid,
+# or a pid reused by another process, is ignored).
+
+
+def _queue_dir(lock_path: Path) -> Path:
+    return lock_path.with_name(f"{lock_path.name}.queue")
+
+
+def _proc_start_ticks(pid: int) -> Optional[int]:
+    """Field 22 of ``/proc/<pid>/stat`` (start time), or ``None`` where it cannot be read."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return int(stat.rsplit(")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _post_at_epoch(raw: object) -> float:
+    """``post_at`` as an epoch; naive values count as UTC; none or unreadable sorts last."""
+    try:
+        moment = datetime.fromisoformat(str(raw))
+    except ValueError:
+        return float("inf")
+    return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def _ticket_rank(ticket: dict) -> tuple:
+    queued = ticket.get("queued_at")
+    return (
+        _post_at_epoch(ticket.get("post_at")) if ticket.get("post_at") else float("inf"),
+        queued if isinstance(queued, (int, float)) else float("inf"),
+        ticket.get("pid", 0),
+    )
+
+
+def _ticket_alive(ticket: dict) -> bool:
+    pid = ticket.get("pid")
+    if not isinstance(pid, int) or not _pid_is_alive(pid):
+        return False
+    ticks = ticket.get("start_ticks")
+    return ticks is None or _proc_start_ticks(pid) in (None, ticks)
+
+
+def _live_tickets(lock_path: Path, *, prune: bool = False) -> list[dict]:
+    """Live waiting tickets in rank order."""
+    live = []
+    try:
+        files = list(_queue_dir(lock_path).glob("*.json"))
+    except OSError:
+        return []
+    for f in files:
+        try:
+            ticket = json.loads(f.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(ticket, dict):
+            continue
+        if _ticket_alive(ticket):
+            live.append(ticket)
+        elif prune:
+            f.unlink(missing_ok=True)
+    return sorted(live, key=_ticket_rank)
+
+
+def _ticket_text(ticket: dict) -> str:
+    when = str(ticket.get("post_at") or "")[:10] or "no post date"
+    return f"{ticket.get('label') or 'pid ' + str(ticket.get('pid'))} (posts {when})"
+
+
+def _write_ticket(
+    lock_path: Path, post_at: Optional[str], label: Optional[str], queued_at: float
+) -> Path:
+    qdir = _queue_dir(lock_path)
+    qdir.mkdir(parents=True, exist_ok=True)
+    pid = os.getpid()
+    ticket = qdir / f"{pid}.json"
+    ticket.write_text(
+        json.dumps(
+            {
+                "pid": pid,
+                "start_ticks": _proc_start_ticks(pid),
+                "post_at": post_at,
+                "queued_at": queued_at,
+                "label": label,
+            }
+        )
+    )
+    return ticket
+
+
+def gpu_queue_status(lock_path: Optional[Path] = None) -> dict:
+    """Read-only: the live holder, the live share-slot holders and the waiting jobs in the order
+    they will get the card. Takes no lock."""
+    lock_path = lock_path if lock_path is not None else gpu_lock_path()
+    if lock_path is None:
+        return {"holder": None, "shares": [], "waiting": []}
+
+    def live(path: Path) -> Optional[dict]:
+        meta = _read_lock_metadata(path) if path.is_file() else {}
+        pid = meta.get("pid")
+        return meta if isinstance(pid, int) and _pid_is_alive(pid) else None
+
+    shares = [
+        h for p in sorted(lock_path.parent.glob(f"{lock_path.name}.share-*")) if (h := live(p))
+    ]
+    return {"holder": live(lock_path), "shares": shares, "waiting": _live_tickets(lock_path)}
+
+
 def acquire_gpu_lock(
     *,
     wait_s: Optional[float] = None,
     path: Optional[Path] = None,
     queue_behind_renders: bool = False,
+    post_at: Optional[str] = None,
+    label: Optional[str] = None,
 ) -> tuple[Optional[int], Optional[Path]]:
     """Take the shared GPU lock, waiting out a live holder.
 
@@ -425,6 +540,10 @@ def acquire_gpu_lock(
     ``GPU_LOCK_OWNER``: another render) never times the wait out -- the caller
     queues behind it, logging every ``GPU_QUEUE_LOG_S`` so a supervisor that
     reads log growth sees it alive. ``wait_s`` still bounds a foreign holder.
+
+    ``post_at`` (ISO datetime the job's video is scheduled to post) orders the queue: a waiting
+    job yields the lock and the share slot to any live waiter that posts sooner (see the queue
+    block above). It never stops a job that already holds the card.
 
     Raises
     ------
@@ -443,8 +562,32 @@ def acquire_gpu_lock(
     next_note = time.monotonic() + GPU_QUEUE_LOG_S
     next_share = 0.0
     announced = False
+    me = (post_at or None, time.time(), os.getpid())
+    me_rank = _ticket_rank({"post_at": me[0], "queued_at": me[1], "pid": me[2]})
+    ticket: Optional[Path] = None
+    yielded_to: Optional[str] = None
     try:
         while True:
+            ahead = next(
+                (t for t in _live_tickets(lock_path) if t.get("pid") != me[2]
+                 and _ticket_rank(t) < me_rank),
+                None,
+            )  # fmt: skip
+            if ahead is not None:
+                if yielded_to != ahead.get("pid"):
+                    logger.info("Queued behind %s for the GPU.", _ticket_text(ahead))
+                    yielded_to = ahead.get("pid")
+                if ticket is None and (wait_s > 0 or queue_behind_renders):
+                    ticket = _write_ticket(lock_path, me[0], label, me[1])
+                if time.monotonic() >= deadline and not queue_behind_renders:
+                    raise GpuLockBusyError(
+                        f"This job is queued behind {_ticket_text(ahead)} for the shared "
+                        "GPU: that video posts sooner."
+                    )
+                if queue_behind_renders:
+                    deadline = time.monotonic() + wait_s
+                time.sleep(0.5)
+                continue
             try:
                 lock_exclusive(fd, blocking=False)
             except BlockingIOError as exc:
@@ -461,6 +604,8 @@ def acquire_gpu_lock(
                     )
                     announced = True
                 ours = holder.get("owner") == GPU_LOCK_OWNER
+                if ticket is None and (wait_s > 0 or queue_behind_renders):
+                    ticket = _write_ticket(lock_path, me[0], label, me[1])
                 if ours and time.monotonic() >= next_share:
                     # Another render holds the card: run beside it rather than wait for
                     # all of it. Never beside a foreign holder (local inference).
@@ -493,6 +638,9 @@ def acquire_gpu_lock(
     except BaseException:
         os.close(fd)
         raise
+    finally:
+        if ticket is not None:
+            ticket.unlink(missing_ok=True)
 
 
 def release_gpu_lock(fd: Optional[int], lock_path: Optional[Path]) -> None:

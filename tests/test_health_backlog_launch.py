@@ -168,6 +168,8 @@ def test_launches_first_eligible_row_for_the_first_uncovered_slot(tmp_path):
     assert drive_args[drive_args.index("--lf-day") + 1] == "fri"
     assert drive_args[drive_args.index("--publish") + 1] == "fri"
     assert drive_args[drive_args.index("--ingest-mode") + 1] == "gopro"
+    # the GPU queue ranks renders by when their video posts; the slot is that moment
+    assert drive_args[drive_args.index("--post-at") + 1] == res["slot"]
     assert drive_args[drive_args.index("--lf-mode") + 1] == "full_drive"
     assert "--youtube-upload" not in drive_args
     assert env["GMS_INTERMEDIATE_DIR"] == str(rig.stages / "day-a")

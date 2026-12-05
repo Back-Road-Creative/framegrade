@@ -979,8 +979,11 @@ def shared_gpu_lock(wait_s: float = 0.0) -> Iterator[None]:
     """The host's shared GPU lock, tried once by default; raises ``GpuLockBusyError`` while it
     is held (the request stays pending, ``held``, for the next run). Never waits: a render holds
     the lock for hours, and day-reels runs ahead of dispatch-queue in the same cron tick, so a
-    wait here only delayed social posting."""
-    fd, path = acquire_gpu_lock(wait_s=wait_s)
+    wait here only delayed social posting. A day reel posts today, so it ranks as posting now:
+    it never yields to a waiting render whose video posts later."""
+    fd, path = acquire_gpu_lock(
+        wait_s=wait_s, post_at=datetime.now(timezone.utc).isoformat(), label="day reel"
+    )
     try:
         yield
     finally:

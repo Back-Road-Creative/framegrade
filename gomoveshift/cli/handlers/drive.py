@@ -955,6 +955,7 @@ def _cmd_drive_impl(args, config):
             # argparse sentinel: None = absent (saved state survives resume).
             lf_publish_date=getattr(args, "lf_publish_date", None),
             force_no_rebase=getattr(args, "force_no_rebase", None),
+            post_at=getattr(args, "post_at", None),
             shorts_per_day=getattr(args, "shorts_per_day", None),
             shorts_target=getattr(args, "shorts_target", None),
             # --publish implies --youtube-upload (opt out via
