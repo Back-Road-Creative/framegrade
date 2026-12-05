@@ -461,6 +461,7 @@ _NO_TOKEN_CATCH = {
     "publishing/facebook_reel_delivery.py:_authorized": "the local approval callback",
     "publishing/instagram_photo_client.py:_token_refused": "decodes a response already received",
     "publishing/instagram_photo_delivery.py:_authorized": "the local approval callback",
+    "publishing/instagram_reel_delivery.py:_authorized": "the local approval callback",
     "publishing/meta_comments.py:drain_meta_first_comments": (
         "run_corrections routes each refusal itself; this keeps a broken pass from stopping posts"
     ),

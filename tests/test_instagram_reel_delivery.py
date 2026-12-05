@@ -176,6 +176,26 @@ def test_posts_the_approved_reel_once_with_receipt_proof_and_story(setup):
     assert len(client.calls) == count and story.call_count == 1
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("story client broke"), InstagramAuthBlockedError("token refused")],
+    ids=["story-failed", "token-refused"],
+)
+def test_a_failing_story_step_leaves_the_reel_published(setup, failure, caplog):
+    """The story step's failure never reaches the reel: story_after_publish logs
+    it (a refused token apart, for the story pass to pause Instagram) and the
+    reel's receipt stands; the story pass asks the recorded reel again."""
+    db, identifier, _, story, make = setup
+    story.side_effect = failure
+    client = Client()
+    receipt = make(client).deliver(identifier)
+    assert receipt.media_id == "18000" and _ledger(db, identifier)["state"] == "published"
+    story.assert_called_once()
+    refused = "access token refused" in caplog.text
+    assert refused == isinstance(failure, InstagramAuthBlockedError)
+    assert make(client).deliver(identifier) == receipt and story.call_count == 1
+
+
 def test_a_caption_already_on_instagram_is_never_posted_again(setup):
     db, identifier, _, story, make = setup
     client = Client(recent=[live(CAPTION, "17000", START - timedelta(days=1))])

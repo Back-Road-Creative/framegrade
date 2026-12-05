@@ -611,18 +611,24 @@ class InstagramReelDelivery:
             ).rowcount  # fmt: skip
         published = InstagramReelReceipt(**json.loads(self._row(identifier)["receipt"]))
         if confirmed == 1 and self._story is not None:
-            try:
-                self._run_story(identifier, row, published, live)
-            except Exception:  # noqa: BLE001 -- the reel is live whatever its story does
-                log.exception(
-                    "instagram reel %s: story step failed; the story pass asks again", identifier
-                )
+            # story_after_publish never raises a story's failure: the reel stays
+            # published, a refused token is told apart (the story pass pauses
+            # Instagram), and the recorded reel is asked again by that pass.
+            self._run_story(identifier, row, published, live)
         return published
 
     def _run_story(self, identifier, row, receipt, live):
-        """The reel's Instagram story step, once, right after it is first confirmed."""
-        found = self._queue_row(identifier)
+        """The reel's Instagram story step, once, right after it is first confirmed:
+        keyed on its queue row (project and index), its Graph id the reel's."""
+        try:
+            found = self._queue_row(identifier)
+        except sqlite3.Error:
+            found = None
         if found is None:
+            log.warning(
+                "instagram reel story: delivery %s has no queue row; no story recorded",
+                identifier,
+            )
             return
         binding = json.loads(row["binding"])
         story_after_publish(
