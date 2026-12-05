@@ -99,10 +99,20 @@ def cmd_journal_secret(args, config=None) -> int:
 FACTS_NAME = "verified-facts.md"  # a journey's own facts file, beside its notes
 
 
+def _notes_paths(args) -> list[Path]:
+    """``--notes``, given once or more (a notes file, a transcript, or a folder of
+    transcripts)."""
+    given = args.notes if isinstance(args.notes, (list, tuple)) else [args.notes]
+    return [Path(p) for p in given]
+
+
 def _facts_path(args) -> Path | None:
     if args.facts:
         return Path(args.facts)
-    beside = Path(args.notes).parent / FACTS_NAME
+    first = _notes_paths(args)[0]
+    beside = first.parent / FACTS_NAME
+    if first.is_dir() and (first / FACTS_NAME).is_file():
+        beside = first / FACTS_NAME  # a folder of transcripts may hold it
     return beside if beside.is_file() else None
 
 
@@ -127,10 +137,15 @@ def _trip_and_day(site, args) -> tuple[str, int, str]:
 
 def cmd_journal_day(args, config=None) -> int:
     # Lazy: the CLI imports every handler at start-up.
-    from ...journal_day import build, site
+    from ...journal_day import build, site, transcripts
     from ...journal_day import used_media as um
 
-    notes = Path(args.notes).read_text(encoding="utf-8")
+    notes, notes_warnings = transcripts.day_notes(_notes_paths(args))
+    for w in notes_warnings:
+        print(f"warning: {w}")
+    if not notes.strip() and notes_warnings:
+        print("ERROR: --notes: no notes text (every voice-note transcript was left out)")
+        return 2
     facts_path = _facts_path(args)
     facts = facts_path.read_text(encoding="utf-8") if facts_path else ""
     try:
@@ -389,7 +404,11 @@ def _report(build, site, args, out, result, ledger=None, route=None) -> int:
         print(f"warning: {w}")
     for e in result.errors:
         print(f"ERROR: {e}")
-    print(f"review: {out / 'review.html'}")
+    page = out / build.REVIEW_PAGE
+    if page.is_file():
+        print(f"review: {page}")
+    else:
+        print("review: no review page was written for this run")
     if result.errors:
         print("blocked: nothing was written for publishing")
         return 2
