@@ -6,9 +6,9 @@ readable time, a place label that may not publish, media whose privacy was never
 attested. Found at the slot, each one is a missed post. :func:`check_item` runs the
 same checks right after an item's rows are written, inside the same transaction, so
 
-* a hand route (``enqueue-plan``, ``enqueue-asset``, ``queue add``, ``queue
-  recover-terminal`` and its kin, a console one-off) refuses:
-  :class:`QueueCheckRefusedError` rolls the rows back, and the message names the reason and the step that clears it;
+* a hand route (``enqueue-plan``, ``enqueue-asset``, ``queue recover-terminal`` and
+  its kin, a console one-off) refuses: :class:`QueueCheckRefusedError` rolls the rows
+  back, and the message names the reason and the step that clears it;
 * a pipeline route (``day-reels process``, the drive pipeline's auto-enqueue, the
   slot refill) keeps the rows and records an alert (:data:`QUEUED_UNAPPROVED` for an
   approval still to give, :data:`QUEUE_CHECK_FAILED` for anything else).
@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from . import day_reel_gate
+from .queue import is_auth_blocked, pause_for_auth
 
 #: How long past its slot an item may still be on its way before it counts as missed.
 #: THE grace: the missed-slot alarm and the late-release re-slot
@@ -65,24 +66,30 @@ ALERT_TTL = timedelta(days=7)
 QUEUED_UNAPPROVED = "queued_unapproved"
 SLOT_MISSED = "slot_missed"
 QUEUE_CHECK_FAILED = "queue_check_failed"
-#: The day's photo post time could not be read: the reel's slot waits.
+#: A day reel's journal day was not public (or could not be read) when it was queued.
+DAY_NOT_PUBLIC = "day_not_public"
+#: The day's photo post time could not be read (spool or Meta): the reel's slot waits.
 PHOTO_POST_UNKNOWN = "photo_post_unknown"
 #: A queued reel's photo post still is not live a day after it was queued.
 PHOTO_POST_WAITING = "photo_post_waiting"
 #: An approved item released after its slot plus the grace, moved to its next valid slot.
 RESLOTTED_LATE = "reslotted_late"
+#: A reel re-rendered after its approval: carried over (a re-encode) or to approve again.
+RERENDERED = "rerendered_after_approval"
 ALERT_KINDS = (
     QUEUED_UNAPPROVED,
     SLOT_MISSED,
     QUEUE_CHECK_FAILED,
+    DAY_NOT_PUBLIC,
     PHOTO_POST_UNKNOWN,
     PHOTO_POST_WAITING,
     RESLOTTED_LATE,
+    RERENDERED,
 )
 #: Kinds pushed to the phone the pass they are recorded. A reel waiting only for its
 #: approval is the day page's to show (:data:`QUEUED_UNAPPROVED`), and a re-slot already
 #: goes out as the reel's hold push (``day_reel_gate.note_hold``).
-PUSH_KINDS = (SLOT_MISSED, PHOTO_POST_UNKNOWN, PHOTO_POST_WAITING)
+PUSH_KINDS = (SLOT_MISSED, PHOTO_POST_UNKNOWN, PHOTO_POST_WAITING, RERENDERED)
 
 HAND = "hand"
 PIPELINE = "pipeline"
@@ -96,7 +103,9 @@ PLAN_REVIEW = "plan_review"
 _NO_RETRY_CAUSES = ("approval", "content")
 
 _ENQUEUE_STEP = (
-    "approve it on the day page, or pass --await-approval to queue it and wait for the approval"
+    "approve it on the day page, or pass --approved-in-chat "
+    f"'{day_reel_gate.CHAT_EVIDENCE_FORMAT}' with the owner's own message, "
+    "or --await-approval to queue it and wait for the approval"
 )
 
 SCHEMA = """
@@ -171,6 +180,8 @@ class CheckOutcome:
     alerts: List[str] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
     approval_source: Optional[str] = None
+    #: Why a day reel's journal day was not public when it was queued, or None.
+    day_not_public: Optional[str] = None
 
 
 def ensure_schema(conn) -> None:
@@ -228,7 +239,7 @@ def _day_link(project: str, rows: Sequence[Mapping[str, Any]]) -> Optional[str]:
 
 
 def approval_of(conn, project: str) -> Optional[str]:
-    """The item's approval on record: ``"day_page"`` for an approved day reel
+    """The item's approval on record: ``"day_page"``/``"chat"`` for an approved day reel
     (``day_reel_gate.decision_source``), :data:`PLAN_REVIEW` for any other item, None
     for a day reel with no approval."""
     if not project.startswith(day_reel_gate.PROJECT_PREFIX):
@@ -318,6 +329,14 @@ def slot_notes(project: str, rows: Sequence[Mapping[str, Any]], conn=None) -> Li
     return notes
 
 
+def site_day_public(link: str) -> bool:
+    """Whether a day reel's journal day is public on the site now
+    (``day_reels.journal_day_public``): what a hand route passes as ``day_public``."""
+    from .day_reels import journal_day_public
+
+    return journal_day_public(link)
+
+
 def _record_alert(
     conn,
     kind: str,
@@ -358,23 +377,45 @@ def check_item(
     route: str,
     record: Any = None,
     await_approval: bool = False,
+    approved_in_chat: Optional[str] = None,
+    day_not_public: Optional[str] = None,
     now: Optional[str] = None,
 ) -> CheckOutcome:
     """THE queue-time check, run by every route that writes a delivery row, right after
     the item's rows are written and INSIDE that transaction (no schema write, no commit:
-    :func:`ensure_schema` first).
+    :func:`ensure_schema` first). ``approved_in_chat`` (``day_reel_gate.CHAT_EVIDENCE``)
+    records the owner's chat approval of this exact render in the same transaction.
 
     Raises :class:`QueueCheckRefusedError` on a ``hand`` route with a problem (an approval
     still to give is let through with ``await_approval``), so the caller's rollback
-    queues nothing; on a ``pipeline`` route records the alerts instead."""
+    queues nothing; on a ``pipeline`` route records the alerts instead. ``day_not_public``
+    (why a day reel's journal day is not public, read by the caller before its
+    transaction) records a :data:`DAY_NOT_PUBLIC` alert at once on every route: the day
+    can still go public before the slot, so it never refuses."""
     if route not in ROUTES:
         raise ValueError(f"route must be one of {ROUTES}, not {route!r}")
     now = now or _now()
     rows = _item_rows(conn, project, short_index)
+    if approved_in_chat:
+        if record is None:
+            raise ValueError("a chat approval needs the record being queued")
+        try:
+            day_reel_gate.record_chat_approval(
+                conn, project, media_sha256=str(record.media.sha256), evidence=approved_in_chat
+            )  # fmt: skip
+        except ValueError as exc:
+            raise QueueCheckRefusedError(project, short_index, [Problem("approval", str(exc))], "")
     outcome = CheckOutcome(project, short_index)
     outcome.problems = item_problems(conn, project, short_index, record)
     outcome.notes = slot_notes(project, rows, conn)
     outcome.approval_source = approval_of(conn, project)
+    if day_not_public and project.startswith(day_reel_gate.PROJECT_PREFIX):
+        outcome.day_not_public = day_not_public
+        if _record_alert(
+            conn, DAY_NOT_PUBLIC, project, short_index, rows, day_not_public, now=now,
+            cause="pending",
+        ) is not None:  # fmt: skip
+            outcome.alerts.append(DAY_NOT_PUBLIC)
     if not outcome.problems:
         return outcome
     blocking = [p for p in outcome.problems if not p.pending]
@@ -777,7 +818,13 @@ def book_day_reels(conn, now: str, find: day_reel_gate.BookingFinder) -> List[st
         try:
             booked = day_reel_gate.book_awaiting(conn, project, now=now, find=find)
         except Exception as exc:  # noqa: BLE001 -- unknown is loud, never a guess
-            reason = photo_post_unknown(conn, project, f"{exc}", now=now, short_index=index)
+            refused, paused = refused_token(exc), None
+            if refused is not None:  # Meta refused its token: pause Facebook, as every pass
+                paused = pause_for_auth(conn, "facebook", refused)
+                conn.commit()
+            reason = photo_post_unknown(
+                conn, project, f"{exc}", now=now, short_index=index, paused=paused
+            )
             if reason:
                 lines.append(reason)
             continue
@@ -804,20 +851,41 @@ def book_day_reels(conn, now: str, find: day_reel_gate.BookingFinder) -> List[st
     return lines
 
 
+def refused_token(exc: Optional[BaseException]) -> Optional[BaseException]:
+    """The platform's refused-access-token error in ``exc``'s chain
+    (``queue.is_auth_blocked``), or None. A Meta read that the day reel's photo post
+    time is wrapped in ``PhotoPostUnknownError``; the refusal is its cause."""
+    for _ in range(6):
+        if exc is None:
+            return None
+        if is_auth_blocked(exc):
+            return exc
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
 def photo_post_unknown(
-    conn, project: str, why: str, *, now: str, short_index: int
-) -> Optional[str]:
+    conn, project: str, why: str, *, now: str, short_index: int,
+    paused: Optional[str] = None,
+) -> Optional[str]:  # fmt: skip
     """Record that a day reel's photo post time can't be read (:data:`PHOTO_POST_UNKNOWN`,
-    pushed at once; the reel's slot waits, nothing is guessed). Returns the reason when
-    newly recorded."""
+    pushed at once; the reel's slot waits, nothing is guessed). ``paused`` is the
+    refusal when the read failed because Meta refused its access token and the caller
+    paused Facebook for it (``queue.pause_for_auth``, as every pass does); the alert
+    then says so. Returns the reason when newly recorded."""
+    if paused is not None:
+        why = (
+            "Meta refused its access token, so Facebook is paused until it is "
+            f"re-authorized ({paused})"
+        )
     reason = (
         f"day reel {project}: the day's photo post time can't be read ({why}); "
         "its slot waits, nothing is guessed"
     )
+    cause = "auth_blocked" if paused is not None else "photo_post"
     if record_alert(
-        conn, PHOTO_POST_UNKNOWN, project, reason, cause="photo_post", now=now,
-        short_index=short_index,
-    ):  # fmt: skip
+        conn, PHOTO_POST_UNKNOWN, project, reason, cause=cause, now=now, short_index=short_index
+    ):
         return reason
     return None
 
@@ -902,14 +970,23 @@ def alerts(
     return keep
 
 
+def _pushes(row) -> bool:
+    if row["kind"] in PUSH_KINDS:
+        return True
+    # A day not public is the day page's to show while the reel waits for its approval
+    # anyway; once the reel is approved, it is the one thing in the way: pushed.
+    return row["kind"] == DAY_NOT_PUBLIC and row["approval_source"] in ("day_page", "chat")
+
+
 def to_push(conn) -> List[Dict[str, Any]]:
-    """Alerts the phone has not had (:data:`PUSH_KINDS`): each alert is its own push,
-    never folded into an earlier push of the same hold reason."""
+    """Alerts the phone has not had (:data:`PUSH_KINDS`, and a day not public for an
+    approved reel): each alert is its own push, never folded into an earlier push of
+    the same hold reason."""
     ensure_schema(conn)
     return [
         _alert_dict(r)
         for r in conn.execute("SELECT * FROM queue_alerts WHERE pushed_at IS NULL ORDER BY id")
-        if r["kind"] in PUSH_KINDS
+        if _pushes(r)
     ]
 
 
