@@ -4,8 +4,17 @@ GPS falls back to the no-GPS rule (a named county or broader area, else none).""
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+
 from gomoveshift.publishing import day_reels
 from tests.test_day_reel_rules import DONEGAL, DUNGLOE_HIT, _hits
+
+try:  # the readability floor, framegrade PR #832 (feat/place-label-min-height)
+    from gomoveshift.publishing.day_reels import fit_place_label
+except ImportError:  # pragma: no cover -- #832 not merged on this branch yet
+    fit_place_label = None
 
 AT = (55.1300, -8.3000)  # beside Dungloe
 FAR = (55.3000, -8.3000)  # ~19 km north
@@ -49,3 +58,31 @@ def test_no_still_with_gps_follows_the_no_gps_rule():
 def test_a_zeroed_fix_counts_as_no_gps():
     shown, note = _check([_fix(0.0, 0.0)], "Dungloe", [DUNGLOE_HIT])
     assert shown == "" and "no reel still has GPS" in note
+
+
+#: One county-level name, about 190 characters with no comma: it can never be read on
+#: two lines at the place line's floor (``fit_place_label``), so it is never burned.
+LONG_REGION = " ".join(["Ballyconneelyandcashelmore"] * 7)
+NO_FLOOR = (
+    "fit_place_label (PR #832, the place line's readability floor) is not importable on "
+    "this branch; this guard runs once #832 and #814 are both in, and fails if the no-GPS "
+    "place path (_place_without_gps) burns a label without the floor"
+)
+
+
+@pytest.mark.skipif(fit_place_label is None, reason=NO_FLOOR)
+def test_the_no_gps_place_path_never_skips_the_readability_floor():
+    """A named county or broader area stands with no GPS fix, but it must still be
+    readable: a name too long for two lines at the floor is not burned (no GPS, so no
+    county to fall back on), on the clip path and the photo-reel stills path alike."""
+    hits = _hits((LONG_REGION, 53.4, -9.9, "boundary", "county"))
+    assert day_reels.names_county_or_broader(LONG_REGION, hits) == (True, "")
+    shown, note = fit_place_label(LONG_REGION, "")
+    assert shown == "" and note, "the floor itself refuses this name"
+    clip = day_reels.checked_place(
+        Path("clip.mp4"), LONG_REGION, locate=lambda _source: None, places_fn=hits
+    )
+    stills = day_reels.checked_place_from_stills([None], LONG_REGION, places_fn=hits)
+    for burned, why in (clip, stills):
+        assert burned == "", f"no-GPS path burned an unreadable place: {burned!r}"
+        assert why, "what was not shown, and why, is said"
