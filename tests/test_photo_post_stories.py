@@ -337,3 +337,149 @@ def test_share_story_finds_a_story_already_there(tmp_path, capsys, monkeypatch):
     stories = Stories(made=[{"id": "meta-own", "media_id": "123_6", "created": _utc()}])
     assert _share(config, stories, apply=True) == 0
     assert stories.posted == [] and "already live (meta-own)" in capsys.readouterr().out
+
+
+# --- the recurring story pass (dispatch-queue) carries photo stories, as reels ------
+
+
+def _pass(db, stories, alerts, platform="facebook"):
+    """One recurring story pass, as each dispatch-queue drain runs it."""
+    from gomoveshift.cli.handlers import dispatch_queue
+
+    return dispatch_queue._post_reel_stories(
+        db, None, (platform,), clients={platform: stories}, alert=alerts.append,
+        surfaces=ms.parse_surfaces(None),
+    )  # fmt: skip
+
+
+def _photo_step(db, stories, alerts, minutes=5, key="media-bridge-r7"):
+    """A Facebook photo post confirmed ``minutes`` ago, its delivery-time story step run."""
+    step = ms.photo_story_step(
+        db, "facebook", client=stories, alert=alerts.append, image_url=lambda r: HOSTED
+    )
+    live = (_utc() - timedelta(minutes=minutes)).isoformat()
+    row = {"project_name": key, "platform_post_id": "123_7", "published_at": live}
+    return step(row, {"caption": "Walked out to Dooneen pier"})
+
+
+def _age(db, table, minutes):
+    """Move a ledger's times back, as if ``minutes`` had passed."""
+    column = "live_at" if table == "meta_story_photos" else "noted_at"
+    then = (_utc() - timedelta(minutes=minutes)).isoformat()
+    db.execute(f"UPDATE {table} SET {column}=?", (then,))  # noqa: S608 -- fixed names
+    db.commit()
+
+
+@pytest.fixture(autouse=True)
+def _no_hold(monkeypatch):
+    monkeypatch.setattr("gomoveshift.operator_hold.publish_hold", lambda *a, **k: None)
+
+
+def test_a_photo_story_that_never_reads_back_is_alerted_by_the_recurring_pass(tmp_path):
+    db, alerts, stories = open_queue_db(tmp_path), [], Stories(hide=True)
+    first = _photo_step(db, stories, alerts)
+    assert first.posted == 1 and first.waiting == 1 and not alerts
+    assert _pass(db, stories, alerts).waiting == 1 and not alerts  # under 30 minutes
+    _age(db, "meta_surface_posts", 31)
+    _pass(db, stories, alerts)
+    _pass(db, stories, alerts)
+    assert len(stories.posted) == 1, "never posted twice"
+    assert len(alerts) == 1 and alerts[0].startswith(ms.FAILED_PREFIX)
+    assert "does not read back" in alerts[0]
+
+
+def test_a_photo_story_read_back_late_is_verified_by_the_recurring_pass(tmp_path):
+    db, alerts, stories = open_queue_db(tmp_path), [], Stories(hide=True)
+    _photo_step(db, stories, alerts)
+    stories.hide = False
+    _pass(db, stories, alerts)
+    mark = ms.recorded(db, "media-bridge-r7", "facebook_story")
+    assert (mark["state"], mark["source"]) == (ms.LIVE, ms.VERIFIED) and not alerts
+    assert len(stories.posted) == 1
+
+
+def test_a_photo_story_that_failed_twice_is_asked_again_on_the_next_pass(tmp_path):
+    db, alerts = open_queue_db(tmp_path), []
+    stories = Stories(fail=[ms.StoryNotSentError("upload failed")] * 2)
+    _photo_step(db, stories, alerts)
+    assert stories.posted == [] and len(alerts) == 1
+    assert "failed twice; asked again on the next story pass" in alerts[0]
+    _pass(db, stories, alerts)  # what the alert says happens
+    assert [c.image_url for c in stories.posted] == [HOSTED], "the recorded photo address"
+    _pass(db, stories, alerts)
+    assert len(stories.posted) == 1 and len(alerts) == 1
+
+
+def test_a_photo_story_step_that_raises_is_retried_once_then_alerted(tmp_path):
+    db, alerts = open_queue_db(tmp_path), []
+
+    class Broken(Stories):
+        def read_stories(self):
+            raise RuntimeError("stories read failed")
+
+    broken = Broken()
+    first = _photo_step(db, broken, alerts)
+    assert any("asked again on the next story pass" in h for h in first.held) and not alerts
+    _pass(db, broken, alerts)  # the one retry fails too: one alert
+    _pass(db, broken, alerts)
+    assert broken.posted == [] and len(alerts) == 1
+    assert alerts[0].startswith(ms.FAILED_PREFIX) and "failed twice in a row" in alerts[0]
+    _pass(db, Stories(), alerts)  # it works again: posted once
+    assert ms.recorded(db, "media-bridge-r7", "facebook_story")["state"] == ms.LIVE
+
+
+def test_a_settled_photo_story_costs_the_recurring_pass_no_request(tmp_path):
+    db, alerts, stories = open_queue_db(tmp_path), [], Stories()
+    _photo_step(db, stories, alerts)
+
+    class Strict(Stories):
+        def read_stories(self):
+            raise AssertionError("a settled story is never read again")
+
+        publish_story = read_feed = read_stories
+
+    _pass(db, Strict(), alerts)
+    assert not alerts and len(stories.posted) == 1
+
+
+def test_a_photo_post_past_the_story_lifetime_leaves_the_recurring_pass(tmp_path):
+    db, alerts, stories = open_queue_db(tmp_path), [], Stories(hide=True)
+    _photo_step(db, stories, alerts)
+    _age(db, "meta_story_photos", 25 * 60)
+    assert ms.photo_contents(db, _utc()) == []
+    assert _pass(db, stories, alerts) is None and not alerts
+
+
+def test_a_story_container_that_never_finishes_is_one_alert(tmp_path):
+    db, alerts = open_queue_db(tmp_path), []
+
+    class Stuck(IgStories):
+        def finish_story(self, container):
+            raise ms.StoryPendingError(container)
+
+    stuck, content = Stuck(), _content()
+    content = ms.Content(
+        key=content.key, kind="photo", feed={"instagram": content.feed["facebook"]},
+        image_url=HOSTED,
+    )  # fmt: skip
+    for hour in range(ms.CONTAINER_TRIES + 2):  # an hourly pass, past each retry time
+        ms.post_stories(
+            db, [content], surfaces=ms.parse_surfaces(None), clients={"instagram": stuck},
+            alert=alerts.append, now=lambda h=hour: _utc() + timedelta(hours=h),
+        )  # fmt: skip
+    assert ms.recorded(db, content.key, "instagram_story")["state"] == ms.REFUSED
+    assert len(alerts) == 1 and "never finished" in alerts[0]
+
+
+def test_a_lost_story_answer_that_never_reads_back_is_one_alert(tmp_path):
+    db, alerts = open_queue_db(tmp_path), []
+
+    class Lost(Stories):
+        def publish_story(self, content):
+            raise TimeoutError("read timed out")
+
+    lost = Lost()
+    _post(db, _content(), lost, alerts)
+    _post(db, _content(), lost, alerts)
+    assert ms.recorded(db, "media-bridge-r5", "facebook_story")["state"] == ms.UNCONFIRMED
+    assert len(alerts) == 1 and "answer was lost" in alerts[0]

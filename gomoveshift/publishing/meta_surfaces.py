@@ -60,6 +60,11 @@ VERIFY_WINDOW = timedelta(minutes=30)
 VERIFIED, NOT_SEEN = "posted by the pipeline, verified", "posted by the pipeline, not yet seen"
 #: Prefix of the alert line (journal and push) for a story that did not go out.
 FAILED_PREFIX = "META STORY FAILED"
+#: A Meta story lasts 24 h: a photo post's story is handled by the recurring story
+#: pass (``dispatch-queue``) this long after the feed post went live, then let go.
+STORY_LIFETIME = timedelta(hours=24)
+#: ``meta_surface_alerts`` kind marking one failed story step: the next one alerts.
+ERROR_SEEN = "story_error_seen"
 #: Container still processing: read again on a later pass, at most this often.
 CONTAINER_TRIES = 12
 CONTAINER_RETRY_AFTER = timedelta(minutes=5)
@@ -83,6 +88,11 @@ CREATE TABLE IF NOT EXISTS meta_surface_posts (
 CREATE TABLE IF NOT EXISTS meta_surface_alerts (
     content_key TEXT NOT NULL, surface TEXT NOT NULL, kind TEXT NOT NULL,
     noted_at TEXT NOT NULL, PRIMARY KEY (content_key, surface, kind)
+);
+CREATE TABLE IF NOT EXISTS meta_story_photos (
+    content_key TEXT NOT NULL, platform TEXT NOT NULL, post_id TEXT NOT NULL,
+    live_at TEXT NOT NULL, image_url TEXT, caption TEXT NOT NULL DEFAULT '',
+    noted_at TEXT NOT NULL, PRIMARY KEY (content_key, platform)
 );
 """
 
@@ -445,6 +455,7 @@ def post_stories(
                         continue
                     content = resolved
                 step(conn, content, platform, clients[platform], alert, now, result)
+                _clear_error(conn, content.key, surface)
             except Exception as exc:  # noqa: BLE001 -- one story never stops the others
                 if is_auth_blocked(exc):
                     refused.add(platform)
@@ -455,8 +466,38 @@ def post_stories(
                         "this pass" + (", platform paused" if pause is not None else "")
                     )
                     continue
-                result.held.append(f"{content.key} {surface}: held ({type(exc).__name__}: {exc})")
+                _held_error(conn, content.key, surface, exc, alert, result, now)
     return result
+
+
+def _held_error(conn, key, surface, exc, alert, result, now) -> None:
+    """A story step that raised: held and asked again on the next pass; the second
+    failure in a row is one alert."""
+    what = f"{type(exc).__name__}: {exc}"
+    result.held.append(f"{key} {surface}: held ({what}); asked again on the next story pass")
+    try:
+        with conn:
+            first = conn.execute(
+                "INSERT OR IGNORE INTO meta_surface_alerts VALUES (?,?,?,?)",
+                (key, surface, ERROR_SEEN, _iso(now())),
+            ).rowcount
+    except sqlite3.Error:  # the ledger itself is unreadable: say it now
+        first = 0
+    if not first:
+        _alert_once(
+            conn, key, surface, "story_error",
+            f"{key} {surface}: story step failed twice in a row ({what}); no story "
+            "posted yet, asked again on the next story pass",
+            alert, result, now(), prefix=FAILED_PREFIX,
+        )  # fmt: skip
+
+
+def _clear_error(conn, key, surface) -> None:
+    with conn:
+        conn.execute(
+            "DELETE FROM meta_surface_alerts WHERE content_key=? AND surface=? AND kind=?",
+            (key, surface, ERROR_SEEN),
+        )
 
 
 def _resolve_hand_closed(conn, content, platform, client) -> Optional[Content]:
@@ -597,6 +638,14 @@ def _one(conn, content, platform, client, alert, now, result) -> None:
                 f"{content.key} {surface}: a story request's answer was lost and no story "
                 "reads back; not sent again (check the account)"
             )
+            stale = now() - (_when(mark.get("noted_at")) or now()) >= VERIFY_WINDOW
+            if mark["state"] == UNCONFIRMED or stale:  # a fresh reservation: a pass is on it
+                _alert_once(
+                    conn, content.key, surface, "story_lost",
+                    f"{content.key} {surface}: a story request's answer was lost and no story "
+                    "reads back; not sent again (check the account)",
+                    alert, result, now(), prefix=FAILED_PREFIX,
+                )  # fmt: skip
         return
     if now() - feed.live_at > STORY_POST_WINDOW:
         note(MISSED, None, "feed post live too long ago; story not posted")
@@ -628,7 +677,7 @@ def _one(conn, content, platform, client, alert, now, result) -> None:
                     raise
                 result.held.append(f"{content.key} {surface}: not sent ({exc}); asked once more")
     except StoryNotSentError as exc:
-        _not_sent(conn, content, surface, exc, now, result, alert)
+        _not_sent(conn, content, surface, exc, now, result, alert, tries=2)
         return
     except Exception as exc:  # noqa: BLE001 -- the answer was lost: never retried by itself
         if is_auth_blocked(exc):  # refused, so nothing was made: asked again once it works
@@ -691,10 +740,11 @@ def _verify_posted(conn, content, surface, client, mark, alert, now, result) -> 
     )  # fmt: skip
 
 
-def _not_sent(conn, content, surface, exc, now, result, alert=None) -> None:
+def _not_sent(conn, content, surface, exc, now, result, alert=None, tries=1) -> None:
     """Nothing was made. Refused for good (a photo with no public address, a
-    Facebook video story outside 3 to 60 s) or failed after its one retry: one
-    alert, named with its cause. A failure that may pass is asked again next pass."""
+    Facebook video story outside 3 to 60 s) or failed (``tries`` asks this pass):
+    one alert, named with its cause. A failure that may pass is released, so the
+    next story pass (``dispatch-queue``, photo posts and reels alike) asks again."""
     note = _noter(conn, content.key, surface, now)
     if exc.permanent:
         note(REFUSED, source=str(exc)[:300])
@@ -705,7 +755,12 @@ def _not_sent(conn, content, surface, exc, now, result, alert=None) -> None:
         _alert_once(
             conn, content.key, surface, "story_failed",
             f"{content.key} {surface}: not posted: {exc}"
-            + ("" if exc.permanent else " (failed twice; asked again on the next pass)"),
+            + (
+                ""
+                if exc.permanent
+                else f" (failed {'twice' if tries > 1 else 'once'}; asked again on the next "
+                "story pass)"
+            ),
             alert, result, now(), prefix=FAILED_PREFIX,
         )  # fmt: skip
 
@@ -732,6 +787,13 @@ def _resume(conn, content, surface, client, mark, now, result, alert=None) -> No
             result.held.append(
                 f"{content.key} {surface}: story container never finished; not posted"
             )
+            if alert is not None:
+                _alert_once(
+                    conn, content.key, surface, "story_failed",
+                    f"{content.key} {surface}: not posted: the story container never "
+                    f"finished processing ({tries} reads); not asked again",
+                    alert, result, now(), prefix=FAILED_PREFIX,
+                )  # fmt: skip
             return
         later = _iso(now() + CONTAINER_RETRY_AFTER * tries)
         note(CONTAINER, None, "container processing", tries=tries, retry_after=later)
@@ -778,7 +840,10 @@ def photo_story_step(
     the request's ``image_urls`` when it has them, else ``image_url(row)`` (the
     public copy the caller hosts); ``post_id`` is the feed post's Graph id when the row
     keeps something else (Instagram keeps the permalink). :func:`post_stories` decides: posted once,
-    never twice (the recorded mark, then the surface itself is read)."""
+    never twice (the recorded mark, then the surface itself is read). The post is
+    first recorded (:func:`enroll_photo`), so the recurring story pass
+    (:func:`photo_contents`, run by ``dispatch-queue`` beside the reels) reads the
+    story back, asks again after a failure, and alerts, as it does for a reel."""
     clock = now or (lambda: datetime.now(timezone.utc))
     chosen = surfaces if surfaces is not None else brand_surfaces()
 
@@ -799,6 +864,14 @@ def photo_story_step(
             match_texts=(caption,) if caption else (),
             image_url=url,
         )
+        try:
+            enroll_photo(conn, content, platform, clock())
+        except Exception as exc:  # noqa: BLE001 -- not recorded: no later pass will ask
+            alert(
+                f"{FAILED_PREFIX}: {content.key} {STORY[platform]}: the photo post was not "
+                f"recorded for the story pass ({type(exc).__name__}: {exc}); no story posted"
+            )
+            raise
         return post_stories(
             conn,
             [content],
@@ -812,9 +885,56 @@ def photo_story_step(
     return step
 
 
+def enroll_photo(conn: sqlite3.Connection, content: Content, platform: str, now: datetime) -> None:
+    """Record a confirmed photo post for the recurring story pass: what its story
+    needs (feed post, first photo's public address, caption). A later call keeps a
+    photo address already known."""
+    init_ledger(conn)
+    feed = content.feed[platform]
+    caption = content.match_texts[0] if content.match_texts else ""
+    with conn:
+        conn.execute(
+            "INSERT INTO meta_story_photos (content_key, platform, post_id, live_at, image_url, "
+            "caption, noted_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(content_key, platform) DO "
+            "UPDATE SET post_id=excluded.post_id, live_at=excluded.live_at, "
+            "image_url=COALESCE(excluded.image_url, image_url), caption=excluded.caption, "
+            "noted_at=excluded.noted_at",
+            (content.key, platform, feed.post_id, _iso(feed.live_at), content.image_url,
+             caption, _iso(now)),
+        )  # fmt: skip
+
+
+def photo_contents(conn: sqlite3.Connection, now: datetime) -> List[Content]:
+    """The recorded photo posts (:func:`enroll_photo`) whose feed post went live
+    within :data:`STORY_LIFETIME`, one :class:`Content` per post and platform, for
+    the recurring story pass. A story already settled costs no request there: the
+    ledger mark answers first."""
+    init_ledger(conn)
+    rows = conn.execute(
+        "SELECT content_key, platform, post_id, live_at, image_url, caption "
+        "FROM meta_story_photos ORDER BY live_at"
+    ).fetchall()
+    contents = []
+    for key, platform, post_id, live_at, image_url, caption in (tuple(r) for r in rows):
+        live = _when(live_at)
+        if live is None or now - live > STORY_LIFETIME or platform not in STORY:
+            continue
+        contents.append(
+            Content(
+                key=key,
+                kind="photo",
+                feed={platform: FeedPost(str(post_id), live)},
+                match_texts=(caption,) if caption else (),
+                image_url=image_url or None,
+            )
+        )
+    return contents
+
+
 def story_after_publish(step, row, request, post_id: str = "") -> Optional[StoryResult]:
     """Run a delivery's ``story=`` step after its feed post is confirmed. Never
-    changes the delivery: a failure is logged and the post stays published."""
+    changes the delivery: a failure is logged and the post stays published; the
+    recorded post is asked again by the next story pass (:func:`photo_contents`)."""
     if step is None:
         return None
     try:
@@ -823,7 +943,10 @@ def story_after_publish(step, row, request, post_id: str = "") -> Optional[Story
         if is_auth_blocked(exc):  # post_stories pauses the platform through its ``pause``
             log.warning("photo story: access token refused for delivery %s", row.get("id"))
         else:
-            log.exception("photo story step failed for delivery %s", row.get("id"))
+            log.exception(
+                "photo story step failed for delivery %s; the next story pass asks again",
+                row.get("id"),
+            )
         return None
     for line in result.held:
         log.info("photo story: %s", line)
