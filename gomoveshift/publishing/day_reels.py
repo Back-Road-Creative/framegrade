@@ -3107,6 +3107,15 @@ class StandaloneRenderError(RuntimeError):
     """A standalone phone reel was not rendered; the message says why in plain words."""
 
 
+def _standalone_picture(picture_steps, source: Path, work: Path) -> Tuple[Path, dict]:
+    """The clip stabilised and graded (:func:`prepare_phone_clip`), or as it is and why."""
+    try:
+        return (picture_steps or prepare_phone_clip)(source, work / "picture")
+    except Exception as exc:  # an enhancement: never holds or refuses the reel
+        logger.warning("standalone reel %s: phone clip used as shot: %s", source.name, exc)
+        return source, {"failed": str(exc)}
+
+
 def _check_standalone_text(title: str, country: Optional[str], quote: str) -> None:
     """Refuse, before any render, a title card or quote a day reel request would refuse:
     over the length, unreadable in the safe zone, or a quote too long to wrap; and a
@@ -3135,6 +3144,7 @@ def render_standalone_clip(
     title: str = "",
     country: Optional[str] = None,
     quote: str = "",
+    as_shot: bool = False,
     privacy_reporter: Callable = _default_privacy_reporter,
     renderer: Callable = _default_renderer,
     cpu_renderer: Optional[Callable] = None,
@@ -3155,7 +3165,8 @@ def render_standalone_clip(
     (a day reel's card and flag, any words); ``quote`` fades in after it, its
     speaker written into it (``"... - Name"``). Both are checked as a day reel
     request's are (one line; a title the safe zone can read; a quote that wraps
-    to at most five lines) before anything is rendered.
+    to at most five lines) before anything is rendered. ``as_shot`` skips the
+    stabilise and grade for a clip the owner has already stabilised and enhanced.
 
     Writes ``<out_dir>/short_01.mp4`` and ``<out_dir>/short_01.receipt.json``, whose
     ``privacy`` block is what ``gomoveshift enqueue-asset --receipt`` reads, so the
@@ -3181,11 +3192,10 @@ def render_standalone_clip(
     try:
         shown_place, place_note = (place_check or checked_place)(source, place)
         source_sha = _file_sha256(source)
-        try:
-            prepared, picture = (picture_steps or prepare_phone_clip)(source, work / "picture")
-        except Exception as exc:  # an enhancement: never holds or refuses the reel
-            logger.warning("standalone reel %s: phone clip used as shot: %s", source.name, exc)
-            prepared, picture = source, {"failed": str(exc)}
+        if as_shot:  # the owner stabilised and enhanced it already: never twice
+            prepared, picture = source, {"skipped": "as shot: already stabilised and enhanced"}
+        else:
+            prepared, picture = _standalone_picture(picture_steps, source, work)
         shown = {"place": shown_place} if shown_place else {}
         if title:
             shown.update(title=title, country=country)

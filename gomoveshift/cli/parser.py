@@ -1721,7 +1721,7 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         "(--from-day-approval). render-clip: one phone clip made into a standalone reel "
         "(no journal day, no Day N card) for the owner to watch: stabilised, graded, "
         "privacy-blurred, with a receipt for enqueue-asset (--source --out [--place] "
-        "[--title --country --quote]); "
+        "[--title --country --quote] [--as-shot]); "
         "nothing is queued.",
     )
     p.add_argument(
@@ -1757,6 +1757,11 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         "--quote", default="",
         help="With render-clip: a quote faded in after the title card, with its speaker "
         "written into it (\"... - Name\"); at most 90 characters.",
+    )  # fmt: skip
+    p.add_argument(
+        "--as-shot", action="store_true",
+        help="With render-clip: skip stabilise and grade (the clip is already stabilised "
+        "and enhanced).",
     )  # fmt: skip
     p.add_argument("--project", default=None, help="The reel's queue project (day-reel-<id>).")
     p.add_argument(

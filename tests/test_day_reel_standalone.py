@@ -187,7 +187,7 @@ def test_cli_render_clip_reports_a_refusal(tmp_path, monkeypatch, capsys):
     from gomoveshift.cli.handlers import day_reels as handler
     from gomoveshift.cli.parser import _build_parser as build_parser
 
-    def refuse(source, out, place="", title="", country=None, quote=""):
+    def refuse(source, out, place="", title="", country=None, quote="", as_shot=False):
         assert (place, title, country, quote) == ("Glenties", "", None, "")
         raise StandaloneRenderError("privacy models not verified for: face")
 
@@ -261,12 +261,23 @@ def test_cli_render_clip_passes_title_country_and_quote(tmp_path, monkeypatch, c
     args = build_parser().parse_args(
         ["day-reels", "render-clip", "--source", str(tmp_path / "c.mp4"),
          "--out", str(tmp_path / "o"), "--title", "Irish sheep", "--country", "Ireland",
-         "--quote", "A quote - Someone"]
+         "--quote", "A quote - Someone", "--as-shot"]
     )  # fmt: skip
     assert handler.cmd_day_reels(args, config=None) == 0
     assert seen == {
         "place": "", "title": "Irish sheep", "country": "Ireland", "quote": "A quote - Someone",
+        "as_shot": True,
     }  # fmt: skip
     out = capsys.readouterr().out
     assert "RENDER_CLIP title card: Irish sheep" in out
     assert "RENDER_CLIP quote: A quote - Someone" in out
+
+
+def test_as_shot_skips_stabilise_and_grade(tmp_path):
+    source = _clip(tmp_path / "clip.mp4")
+    kw, calls = _kwargs(tmp_path)
+    receipt = render_standalone_clip(source, tmp_path / "out", as_shot=True, **kw)
+    assert calls["picture"] == []  # never stabilised or graded twice
+    assert calls["render"]
+    assert receipt["evidence"]["picture"]["skipped"].startswith("as shot")
+    assert not any("used as shot" in n for n in receipt["notes"])

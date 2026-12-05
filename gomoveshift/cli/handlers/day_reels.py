@@ -272,6 +272,7 @@ def _render_clip(args) -> int:
             title=getattr(args, "title", None) or "",
             country=getattr(args, "country", None) or None,
             quote=getattr(args, "quote", None) or "",
+            as_shot=bool(getattr(args, "as_shot", False)),
         )
     except StandaloneRenderError as exc:
         print(f"RENDER_CLIP refused: {exc}")

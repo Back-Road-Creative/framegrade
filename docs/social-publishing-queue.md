@@ -990,12 +990,13 @@ The console's Publishing tab has a matching "Enqueue a standalone asset" form
 
 **A standalone phone reel** (a clip the owner wants out on its own, not as a day's reel) is
 rendered with `gomoveshift day-reels render-clip --source <clip> --out <folder> [--place ...]
-[--title ... --country ...] [--quote ...]` (`day_reels.render_standalone_clip`): the day reel's
+[--title ... --country ...] [--quote ...] [--as-shot]` (`day_reels.render_standalone_clip`): the day reel's
 own steps (place check on the clip's GPS, stabilise and grade, privacy render on the GPU or the
 CPU while a backlog render holds it, location check, vertical Short) with no Day N card, and
 nothing queued. `--title` is its opening title card, with `--country`'s flag over it (a day
 reel's card and flag, any words); `--quote` fades in after it, its speaker written into it
-(`"..." —Name`). Both are refused before any render when a day reel request would refuse them. The owner watches
+(`"..." —Name`). Both are refused before any render when a day reel request would refuse them.
+`--as-shot` skips the stabilise and grade for a clip the owner has already stabilised and enhanced. The owner watches
 `short_01.mp4`; on the owner's OK it goes through this door with its receipt:
 `enqueue-asset <folder>/short_01.mp4 --platform facebook --platform instagram --platform youtube
 --at <slot> --title <YouTube title> --description <YouTube text> --caption <Instagram caption>
