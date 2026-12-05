@@ -356,7 +356,7 @@ def _render(d: Deliverables, state: Any, config: Any, steps: TrailSteps) -> Trai
         {
             "gpx": str(gpx),
             "recorded-on": day,
-            "source-video": str(lf_path),
+            "source-video": [str(lf_path)],
             "output": str(film_path),
             "receipt": str(out_dir / f"trail_film_{day}.receipt.json"),
             "renderer": "scene",
