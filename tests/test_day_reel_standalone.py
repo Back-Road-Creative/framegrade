@@ -186,8 +186,8 @@ def test_cli_render_clip_reports_a_refusal(tmp_path, monkeypatch, capsys):
     from gomoveshift.cli.handlers import day_reels as handler
     from gomoveshift.cli.parser import _build_parser as build_parser
 
-    def refuse(source, out, place=""):
-        assert place == "Glenties"
+    def refuse(source, out, place="", title="", country=None, quote=""):
+        assert (place, title, country, quote) == ("Glenties", "", None, "")
         raise StandaloneRenderError("privacy models not verified for: face")
 
     monkeypatch.setattr(day_reels, "render_standalone_clip", refuse)
@@ -197,3 +197,75 @@ def test_cli_render_clip_reports_a_refusal(tmp_path, monkeypatch, capsys):
     )  # fmt: skip
     assert handler.cmd_day_reels(args, config=None) == 1
     assert "RENDER_CLIP refused: privacy models not verified for: face" in capsys.readouterr().out
+
+
+def test_title_card_flag_and_quote_go_to_the_render_and_the_receipt(tmp_path):
+    source = _clip(tmp_path / "clip.mp4")
+    kw, calls = _kwargs(tmp_path)
+    quote = "Sheep ate the grass and the grass grew greener - Joseph Campbell"
+    receipt = render_standalone_clip(
+        source, tmp_path / "out", title="Donegal welcoming committee", country="Ireland",
+        quote=quote, **kw,
+    )  # fmt: skip
+    assert calls["render"] == [
+        {
+            "place": "Co. Donegal",
+            "title": "Donegal welcoming committee",
+            "country": "Ireland",
+            "quote": quote,
+        }
+    ]
+    assert receipt["title_card"] == "Donegal welcoming committee"
+    assert receipt["country"] == "Ireland"
+    assert receipt["quote"] == quote
+
+
+def test_a_flag_without_a_title_card_is_refused_before_anything_runs(tmp_path):
+    source = _clip(tmp_path / "clip.mp4")
+    kw, calls = _kwargs(tmp_path)
+    with pytest.raises(StandaloneRenderError, match="needs a title card"):
+        render_standalone_clip(source, tmp_path / "out", country="Ireland", **kw)
+    assert not calls["picture"] and not calls["render"]
+
+
+@pytest.mark.parametrize(
+    "over, match",
+    [
+        ({"title": "x" * (day_reels.MAX_TITLE_CARD_CHARS + 1)}, "title card is over"),
+        ({"quote": "word " * 30}, "quote is over"),
+    ],
+)
+def test_text_a_day_reel_would_refuse_is_refused_before_anything_runs(tmp_path, over, match):
+    source = _clip(tmp_path / "clip.mp4")
+    kw, calls = _kwargs(tmp_path)
+    with pytest.raises(StandaloneRenderError, match=match):
+        render_standalone_clip(source, tmp_path / "out", **over, **kw)
+    assert not calls["picture"] and not calls["render"]
+
+
+def test_cli_render_clip_passes_title_country_and_quote(tmp_path, monkeypatch, capsys):
+    from gomoveshift.cli.handlers import day_reels as handler
+    from gomoveshift.cli.parser import _build_parser as build_parser
+
+    seen = {}
+
+    def render(source, out, **kw):
+        seen.update(kw)
+        return {
+            "output_sha256": "0" * 64, "place_shown": "County Donegal", "notes": [],
+            "title_card": kw["title"], "quote": kw["quote"],
+        }  # fmt: skip
+
+    monkeypatch.setattr(day_reels, "render_standalone_clip", render)
+    args = build_parser().parse_args(
+        ["day-reels", "render-clip", "--source", str(tmp_path / "c.mp4"),
+         "--out", str(tmp_path / "o"), "--title", "Irish sheep", "--country", "Ireland",
+         "--quote", "A quote - Someone"]
+    )  # fmt: skip
+    assert handler.cmd_day_reels(args, config=None) == 0
+    assert seen == {
+        "place": "", "title": "Irish sheep", "country": "Ireland", "quote": "A quote - Someone",
+    }  # fmt: skip
+    out = capsys.readouterr().out
+    assert "RENDER_CLIP title card: Irish sheep" in out
+    assert "RENDER_CLIP quote: A quote - Someone" in out

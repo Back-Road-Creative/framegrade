@@ -3077,11 +3077,34 @@ class StandaloneRenderError(RuntimeError):
     """A standalone phone reel was not rendered; the message says why in plain words."""
 
 
+def _check_standalone_text(title: str, country: Optional[str], quote: str) -> None:
+    """Refuse, before any render, a title card or quote a day reel request would refuse:
+    over the length, unreadable in the safe zone, or a quote too long to wrap; and a
+    flag asked for without a title card to carry it."""
+    if country and not title:
+        raise StandaloneRenderError("a flag needs a title card to sit over: pass --title")
+    try:
+        if title:
+            if len(title) > MAX_TITLE_CARD_CHARS:
+                raise ValueError(f"title card is over {MAX_TITLE_CARD_CHARS} characters")
+            title_font_size(title)
+            check_flag(country)
+        if quote:
+            if len(quote) > MAX_QUOTE_CHARS:
+                raise ValueError(f"quote is over {MAX_QUOTE_CHARS} characters")
+            quote_lines(quote)
+    except (ValueError, FlagUnavailableError) as exc:
+        raise StandaloneRenderError(str(exc)) from exc
+
+
 def render_standalone_clip(
     source: Path,
     out_dir: Path,
     *,
     place: str = "",
+    title: str = "",
+    country: Optional[str] = None,
+    quote: str = "",
     privacy_reporter: Callable = _default_privacy_reporter,
     renderer: Callable = _default_renderer,
     cpu_renderer: Optional[Callable] = None,
@@ -3097,6 +3120,12 @@ def render_standalone_clip(
     burned over it (``renderer``; on the CPU while a backlog render holds the GPU),
     location metadata checked gone, and vertical within a Short's length.
 
+    ``title`` opens the reel as its title card, with ``country``'s flag over it
+    (a day reel's card and flag, any words); ``quote`` fades in after it, its
+    speaker written into it (``"... - Name"``). Both are checked as a day reel
+    request's are (one line; a title the safe zone can read; a quote that wraps
+    to at most five lines) before anything is rendered.
+
     Writes ``<out_dir>/short_01.mp4`` and ``<out_dir>/short_01.receipt.json``, whose
     ``privacy`` block is what ``gomoveshift enqueue-asset --receipt`` reads, so the
     reel is queued through that reviewed door after the owner has watched it.
@@ -3107,6 +3136,8 @@ def render_standalone_clip(
     source, out_dir = Path(source), Path(out_dir)
     if not source.is_file():
         raise StandaloneRenderError(f"no clip at {source}")
+    title, quote = " ".join((title or "").split()), " ".join((quote or "").split())
+    _check_standalone_text(title, country, quote)
     privacy = privacy_reporter(blur=True)
     missing = _unverified(privacy)
     if missing:
@@ -3128,6 +3159,10 @@ def render_standalone_clip(
         except Exception as exc:  # nothing goes out unstabilised or ungraded
             raise StandaloneRenderError(f"stabilise/grade failed: {exc}") from exc
         shown = {"place": shown_place} if shown_place else {}
+        if title:
+            shown.update(title=title, country=country)
+        if quote:
+            shown["quote"] = quote
         route = "gpu"
         try:
             try:
@@ -3158,6 +3193,9 @@ def render_standalone_clip(
             "route": route,
             "place_requested": place,
             "place_shown": shown_place,
+            "title_card": title,
+            "country": country or "",
+            "quote": quote,
             "notes": notes,
             "evidence": {**evidence, "picture": picture},
             "privacy": {"classes": privacy},

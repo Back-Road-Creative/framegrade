@@ -265,7 +265,14 @@ def _render_clip(args) -> int:
         print("Error: render-clip needs --source <clip> and --out <folder>")
         return 2
     try:
-        receipt = render_standalone_clip(args.source, args.out, place=args.place or "")
+        receipt = render_standalone_clip(
+            args.source,
+            args.out,
+            place=args.place or "",
+            title=getattr(args, "title", None) or "",
+            country=getattr(args, "country", None) or None,
+            quote=getattr(args, "quote", None) or "",
+        )
     except StandaloneRenderError as exc:
         print(f"RENDER_CLIP refused: {exc}")
         return 1
@@ -273,6 +280,8 @@ def _render_clip(args) -> int:
     print(f"RENDER_CLIP ok: {out / 'short_01.mp4'} sha256={receipt['output_sha256']}")
     print(f"RENDER_CLIP receipt: {out / 'short_01.receipt.json'}")
     print(f"RENDER_CLIP place shown: {receipt['place_shown'] or '(none)'}")
+    print(f"RENDER_CLIP title card: {receipt['title_card'] or '(none)'}")
+    print(f"RENDER_CLIP quote: {receipt['quote'] or '(none)'}")
     for note in receipt["notes"]:
         print(f"RENDER_CLIP note: {note}")
     return 0

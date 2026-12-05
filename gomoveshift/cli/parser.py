@@ -1720,7 +1720,8 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         "(--project --sha256 --evidence); or the day's own Approve for every reel of that day "
         "(--from-day-approval). render-clip: one phone clip made into a standalone reel "
         "(no journal day, no Day N card) for the owner to watch: stabilised, graded, "
-        "privacy-blurred, with a receipt for enqueue-asset (--source --out [--place]); "
+        "privacy-blurred, with a receipt for enqueue-asset (--source --out [--place] "
+        "[--title --country --quote]); "
         "nothing is queued.",
     )
     p.add_argument(
@@ -1743,6 +1744,19 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         "--place", default="",
         help="With render-clip: the place line; checked on the clip's GPS, the county when "
         "omitted or when it is not where the clip was shot.",
+    )  # fmt: skip
+    p.add_argument(
+        "--title", default="",
+        help="With render-clip: the opening title card (one line, at most 40 characters).",
+    )  # fmt: skip
+    p.add_argument(
+        "--country", default=None,
+        help="With render-clip: the country whose flag goes over the title card (needs --title).",
+    )  # fmt: skip
+    p.add_argument(
+        "--quote", default="",
+        help="With render-clip: a quote faded in after the title card, with its speaker "
+        "written into it (\"... - Name\"); at most 90 characters.",
     )  # fmt: skip
     p.add_argument("--project", default=None, help="The reel's queue project (day-reel-<id>).")
     p.add_argument(
