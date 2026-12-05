@@ -24,7 +24,7 @@ class TestCaptionGeneratorPermissionMode:
         from gomoveshift.pipeline.photos.caption_generator import CaptionGenerator
 
         mock_run.return_value = MagicMock(
-            returncode=0, communicate=MagicMock(return_value=("test output", ""))
+            returncode=0, communicate=MagicMock(return_value=('{"result": "test output"}', ""))
         )
 
         gen = CaptionGenerator(caption_dir=tmp_path)
@@ -44,7 +44,7 @@ class TestCaptionGeneratorPermissionMode:
         from gomoveshift.pipeline.photos.caption_generator import CaptionGenerator
 
         mock_run.return_value = MagicMock(
-            returncode=0, communicate=MagicMock(return_value=("test output", ""))
+            returncode=0, communicate=MagicMock(return_value=('{"result": "test output"}', ""))
         )
 
         gen = CaptionGenerator(caption_dir=tmp_path)

@@ -1227,6 +1227,8 @@ Return ONLY valid JSON with the field(s) {fields_list}:
 
                 # JSON output carries the call's usage for the spend ledger.
                 envelope = json.loads(stdout)
+                if not isinstance(envelope, dict):
+                    raise ValueError("claude -p --output-format json did not return an object")
                 usage = {"usd": envelope.get("total_cost_usd"), **(envelope.get("usage") or {})}
                 spend.record_usage("photo_captions", self.model, usage)
                 content = str(envelope.get("result", "")).strip()

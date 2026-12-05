@@ -4376,7 +4376,7 @@ command groups (run `gomoveshift <command> --help` for any of them):
                      publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
   catalog            catalog-inventory, catalog-classify, catalog-fetch, catalog-retire-title
-  metrics            metrics, platform-decline, post-anomaly, comments
+  metrics            metrics, platform-decline, post-anomaly, comments, spend
   photos             photos
 """
 
