@@ -462,6 +462,28 @@ class Rehearsal:
             return reuse, lambda blur: classes
         return reuse, day_reels._default_privacy_reporter
 
+    def _fixture_place(self) -> dict:
+        """The synthetic day's clip has no GPS tag: its place is found by the fixture's
+        GPX at the clip's stated time (the real GPX rule, ``checked_place``). A copy of
+        a real day has no ``gpx`` folder here and keeps the real place check."""
+        from .. import day_reels
+        from .fixture import FIXTURE_CLIP_TIME
+
+        gpx = self.root / "gpx"
+        if not gpx.is_dir():
+            return {}
+
+        def place_check(source, place):
+            return day_reels.checked_place(
+                source,
+                place,
+                gpx_dir=gpx,
+                clip_time=lambda _p: FIXTURE_CLIP_TIME,
+                county_of=lambda _lat, _lon: {"county": "County Donegal", "state": ""},
+            )
+
+        return {"place_check": place_check}
+
     def _queue(self, request) -> bool:
         from .. import day_reels
         from ..day_reels import process_requests
@@ -478,6 +500,7 @@ class Rehearsal:
             renderer=renderer,
             privacy_reporter=privacy,
             gpu_lock=day_reels.no_gpu_lock,
+            **self._fixture_place(),
         )
         # As ``day-reels --apply`` does: a refused or long-held reel reaches the phone.
         from ...cli.handlers.day_reels import _push_request_alerts

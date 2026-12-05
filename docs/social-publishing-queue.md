@@ -1233,7 +1233,12 @@ and recorded in the render evidence. It is checked against the clip's own GPS (i
 tag, read before the blur strips it) by the Shorts' rule (`settlement_trace_problem`, #730/#733):
 a named town stands only within 0.5 km of the fix, the clip's own county stands, a bare country
 never does. Anything else, or no `"place"` at all, burns the clip's county (reverse geocoded);
-with no county found, no line. A clip with no GPS fix (a `photos reel` render) can't check a
+with no county found, no line, and no render. A phone clip with no GPS tag takes its fix from the
+day's GPX tracks (`photos.gpx_dir`) at the clip's recording time, a point within 120 s
+(`GPX_MATCH_MAX_S`); the outcome line says `place found by GPX <s>s from <time>`. With neither the
+reel is refused before any render (`PlaceNotFoundError`); the county is never typed in. One pre-render
+gate (`required_text_problems`) also refuses a reel with no flag, title card, place line or site text,
+naming each, and the real renderer burns with the same check on. A photo reel's stills with no GPS can't check a
 town, so a `"place"` stands without a fix only when it names a county or a broader area inside
 a country (a state, province or region): the geocoder's own kind for the name before the first
 comma decides (`names_county_or_broader`, kinds `forward_geocode.BROAD_AREA_KINDS`), never a

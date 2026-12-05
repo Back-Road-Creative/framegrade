@@ -79,10 +79,12 @@ def test_the_no_gps_place_path_never_skips_the_readability_floor():
     assert day_reels.names_county_or_broader(LONG_REGION, hits) == (True, "")
     shown, note = fit_place_label(LONG_REGION, "")
     assert shown == "" and note, "the floor itself refuses this name"
-    clip = day_reels.checked_place(
-        Path("clip.mp4"), LONG_REGION, locate=lambda _source: None, places_fn=hits
-    )
     stills = day_reels.checked_place_from_stills([None], LONG_REGION, places_fn=hits)
-    for burned, why in (clip, stills):
-        assert burned == "", f"no-GPS path burned an unreadable place: {burned!r}"
-        assert why, "what was not shown, and why, is said"
+    burned, why = stills
+    assert burned == "", f"no-GPS path burned an unreadable place: {burned!r}"
+    assert why, "what was not shown, and why, is said"
+    # A phone clip with no GPS no longer takes this path: with no GPX either it is refused.
+    with pytest.raises(day_reels.PlaceNotFoundError):
+        day_reels.checked_place(
+            Path("clip.mp4"), LONG_REGION, locate=lambda _source: None, places_fn=hits
+        )

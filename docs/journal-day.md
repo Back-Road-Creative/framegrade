@@ -290,8 +290,8 @@ The reply also carries:
   title card (also with `--reel-video`); a quote `day-reels` would refuse is
   an error here and no request is written.
   `--reel-place "County Donegal"` sets the reel's place line (checked against
-  the clip's GPS; a reel with no GPS, such as one from `photos reel`, shows it
-  only when it is a county or broader area). `--reel-at` sets the earliest
+  the clip's GPS, else the day's GPX at the clip's time (120 s), else the reel is refused; a
+  photo reel's stills with no GPS show it only when it is a county or broader area). `--reel-at` sets the earliest
   post time and `--reel-photo-post-at` the time the day's photo post went live
   when it was published outside the media bridge (from a browser); both are
   ISO-8601 with a UTC offset, and `day-reels` uses the photo post time only
