@@ -64,6 +64,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from ...publishing.dispatch import privacy_hold_reason
 from ...publishing.ig_media_scan import SCAN_LIMIT, scan_for_post
+from ...publishing.ig_media_scan import parse_ts as ig_parse_ts
 from ...publishing.plan_title_sync import applied_retitles, sync_plan_title
 from ...publishing.queue import (
     RecoveryRefusedError,
@@ -102,8 +103,16 @@ class InstagramRecoveryGraph:
             raise
         return body.get("status_code") or "UNKNOWN"
 
-    def recent_media(self, limit: int) -> List[Dict[str, Any]]:
-        return self._reels.list_recent_media(limit)
+    def recent_media(self, limit: int, until: Optional[datetime] = None) -> List[Dict[str, Any]]:
+        """One page; with ``until``, pages back to it (``list_recent_media``)."""
+        if until is None:
+            return self._reels.list_recent_media(limit)
+        return self._reels.list_recent_media(limit, until=until)
+
+    @property
+    def scan_complete(self) -> bool:
+        """The last ``recent_media(until=...)`` read the whole account."""
+        return bool(getattr(self._reels, "listing_complete", False))
 
 
 #: How many recent channel uploads the YouTube duplicate scan reads.
@@ -339,9 +348,11 @@ def _instagram_gates(row, deps: RecoveryDeps, now: str) -> Dict[str, Any]:
     evidence["privacy"] = "verified"
 
     # (c) fresh remote duplicate scan (the one reconcile_awaiting_ig uses)
-    media = list(deps.graph.recent_media(SCAN_LIMIT))
+    created = ig_parse_ts(row["created_at"])
+    media = list(deps.graph.recent_media(SCAN_LIMIT, until=created))
     scan = scan_for_post(
         media,
+        complete=bool(getattr(deps.graph, "scan_complete", False)),
         created_at=row["created_at"],
         caption=record.payloads.instagram.caption,
         sha256=getattr(record.media, "sha256", None),

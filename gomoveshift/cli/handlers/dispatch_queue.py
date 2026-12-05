@@ -399,6 +399,35 @@ def _run_slot_refill(conn, config, repairs, *, apply: bool) -> None:
         print(f"QUEUE_SLOT skipped ({exc.__class__.__name__}: {exc})")
 
 
+def _run_instagram_replace(conn, config, sidecar_dir: Path) -> None:
+    """One automatic replacement row for each Instagram row that just went
+    ``failed_permanent``, behind ``queue recover-terminal``'s own Instagram gates
+    (``publishing/queue_slot_refill.replace_failed_instagram``). One ``IG_REPLACE`` /
+    ``IG_REPLACE_REFUSED`` line per row. Never fatal: a Graph blip must not stop the drain."""
+    from ...publishing.queue_slot_refill import config_grid, replace_failed_instagram
+    from .queue_recover import _build_real_deps, _instagram_gates
+
+    try:
+        # The deps are built lazily (credentials, Graph client) only when a row needs them.
+        failed = conn.execute(
+            "SELECT 1 FROM deliveries WHERE platform='instagram' AND shadow=0 "
+            "AND status='failed_permanent' LIMIT 1"
+        ).fetchone()
+        if failed is None:
+            return
+        deps = _build_real_deps(conn, config, sidecar_dir, "instagram")
+        for action in replace_failed_instagram(
+            conn,
+            apply=True,
+            now=datetime.now(timezone.utc),
+            grid_for=config_grid(config),
+            gates=lambda row, now: _instagram_gates(row, deps, now),
+        ):
+            print(action.line())
+    except Exception as exc:  # noqa: BLE001
+        print(f"IG_REPLACE skipped ({exc.__class__.__name__}: {exc})")
+
+
 def _hold_roots(config) -> List[Path]:
     """The config's ``intermediate_folder``, where a drive run off a drvfs output stages (and so
     where its ``no-auto-resume`` hold sits), for the drain's operator hold."""
@@ -534,6 +563,10 @@ def _dispatch_queue(args, config) -> int:
         # the drain reads.
         if "youtube" in routed:
             _run_queue_repair(conn, config, apply=True)
+        # A reel that just went failed_permanent gets one automatic replacement row, so the
+        # loader and drain below see it this same pass when its slot is already due.
+        if "instagram" in routed:
+            _run_instagram_replace(conn, config, sidecar_dir)
 
         loader = SidecarRecordLoader(sidecar_dir, conn=conn)
         # U-R5(b): Instagram rows parked on "Media ID is not available" are
