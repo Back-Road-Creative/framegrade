@@ -25,6 +25,10 @@ from gomoveshift.publishing.queue import open_queue_db
 from tests.test_day_reels import DAY_10, NEXT_SLOT, PHOTO_LIVE, FakeDrive, _request, _run
 from tests.test_day_reels import _fake_ffprobe, flag_without_a_font  # noqa: F401 (autouse)
 
+RECEIPT = (
+    "day page day-10-1: signed approve at 1764000000 by joe@example.com "
+    "(entry sha256 " + "a" * 64 + ")"
+)
 PROJECT = "day-reel-1-XmsePdmWUzVZ5EVTXZbzet"
 AT_SLOT = "2026-11-26T08:00:30+00:00"
 #: The owner approves before the reel's 08:00 slot, so it posts at that slot.
@@ -69,7 +73,7 @@ class World:
     def approve(self, now=BEFORE_SLOT, slot_for=None):
         return day_reel_gate.approve(
             self.conn, PROJECT, media_sha256=self.sha,
-            evidence="day page receipt (test)", now=now, slot_for=slot_for,
+            evidence=RECEIPT, now=now, slot_for=slot_for,
         )  # fmt: skip
 
     def drain(self, now=AT_SLOT, *, uploads=None, live=None, public=None, slot_for=None):
@@ -241,7 +245,7 @@ def test_a_day_not_public_holds_the_reel(world):
 
 
 def test_discard_cancels_all_three_and_nothing_ever_goes_out(world):
-    assert day_reel_gate.discard(world.conn, PROJECT, evidence="day page", now=AT_SLOT)
+    assert day_reel_gate.discard(world.conn, PROJECT, evidence=RECEIPT, now=AT_SLOT)
     assert set(world.status().values()) == {"cancelled"}
     with pytest.raises(ValueError, match="discarded"):
         world.approve()
@@ -262,7 +266,7 @@ def test_fewer_than_three_platforms_never_posts(world):
 def test_an_approval_covers_only_the_render_it_saw(world):
     with pytest.raises(ValueError, match="not the one queued"):
         day_reel_gate.approve(
-            world.conn, PROJECT, media_sha256="0" * 64, evidence="day page", now=AT_SLOT
+            world.conn, PROJECT, media_sha256="0" * 64, evidence=RECEIPT, now=AT_SLOT
         )
     with pytest.raises(ValueError, match="evidence"):
         day_reel_gate.approve(

@@ -773,6 +773,54 @@ def paused_platforms(config: Optional[Any] = None) -> List[str]:
         conn.close()
 
 
+def pause_reasons(config: Optional[Any] = None) -> Dict[str, str]:
+    """platform -> why it is paused, read-only (no reason recorded says so)."""
+    db_path = queue_db_path(config)
+    if not db_path.exists():
+        return {}
+    conn = open_queue_db(db_path.parent)
+    try:
+        rows = conn.execute("SELECT platform, reason FROM platform_pauses").fetchall()
+        return {row["platform"]: row["reason"] or "no reason recorded" for row in rows}
+    finally:
+        conn.close()
+
+
+def missed_slot_to_push(config: Optional[Any], row: Dict[str, Any], now: str) -> Optional[str]:
+    """The item's slot when the console's missed-slot check is to push ``row``'s missed
+    slot, None when a dispatch pass alerts it or it is alerted already
+    (``queue_time.console_missed_slot``): exactly one push per missed slot."""
+    from ..publishing import queue_time
+
+    db_path = queue_db_path(config)
+    if not db_path.exists():
+        return None
+    conn = open_queue_db(db_path.parent)
+    try:
+        return queue_time.console_missed_slot(
+            conn, str(row.get("project_name")), int(row.get("short_index") or 0), now
+        )
+    finally:
+        conn.close()
+
+
+def record_missed_slot_pushed(
+    config: Optional[Any], row: Dict[str, Any], slot: str, reason: str, cause: str, now: str
+) -> None:
+    """The console pushed ``row``'s item's missed slot: recorded, already pushed, so no
+    dispatch pass pushes it again (``queue_time.record_console_missed``)."""
+    from ..publishing import queue_time
+
+    conn = open_queue_db(queue_db_path(config).parent)
+    try:
+        queue_time.record_console_missed(
+            conn, str(row.get("project_name")), int(row.get("short_index") or 0), slot, reason,
+            cause=cause, now=now,
+        )  # fmt: skip
+    finally:
+        conn.close()
+
+
 def set_platform_pause(db_path: Union[str, Path], platform: str, *, paused: bool) -> None:
     """Pause or resume ``platform`` for the next drain pass, or say why not.
 
