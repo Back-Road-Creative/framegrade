@@ -222,6 +222,19 @@ def _queue_action(args, config, now: str) -> int:
         conn.close()
 
 
+def _push_request_alerts(state_dir: Path, outcomes, now: str) -> None:
+    """A refused reel, or one held past the grace, reaches the phone (never fails the run)."""
+    from ...publishing import day_reel_request_alerts as alerts
+
+    try:
+        alerts.note(state_dir, outcomes, now)
+        sent = alerts.push_due(state_dir, datetime.fromisoformat(now), alerts.notify_sender())
+        if sent:
+            print(f"DAY_REELS pushed {sent} alert(s) about reels not queued")
+    except Exception as exc:  # noqa: BLE001 -- an alert never fails the run
+        print(f"DAY_REELS alert push failed: {type(exc).__name__}: {exc}")
+
+
 def cmd_day_reels(args, config) -> int:
     if args.action == "authorize":
         return _authorize(args)
@@ -271,6 +284,8 @@ def cmd_day_reels(args, config) -> int:
         except DriveReadError as exc:
             print(f"DAY_REELS failed: {exc}")
             rc = 1
+    if args.apply:
+        _push_request_alerts(state_dir, outcomes, now)
     if not outcomes and rc == 0:
         print("DAY_REELS no requests")
     for outcome in outcomes:
