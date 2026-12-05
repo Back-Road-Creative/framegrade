@@ -258,3 +258,42 @@ def test_vram_free_reads_nvidia_smi_and_fails_closed(monkeypatch):
 
     monkeypatch.setattr(ol.subprocess, "run", boom)
     assert ol._vram_free_mib() is None
+
+
+def _fake_nvidia_smi(folder, out="4425", rc=0):
+    folder.mkdir(parents=True, exist_ok=True)
+    exe = folder / "nvidia-smi"
+    exe.write_text(f"#!/bin/sh\necho {out}\nexit {rc}\n")
+    exe.chmod(0o700)
+    return exe
+
+
+def test_vram_free_finds_wsls_nvidia_smi_off_path(tmp_path, monkeypatch):
+    """A render started by cron or a service has a PATH without WSL's /usr/lib/wsl/lib:
+    the bare-name probe read 'unknown' and no job ever shared the GPU (2026-12-05)."""
+    from gomoveshift.pipeline import orchestrator_lock as ol
+
+    _fake_nvidia_smi(tmp_path / "wsl")
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(ol, "WSL_NVIDIA_SMI_DIR", tmp_path / "wsl")
+    assert ol.nvidia_smi() == str(tmp_path / "wsl" / "nvidia-smi")
+    assert ol._vram_free_mib() == 4425
+
+
+def test_nvidia_smi_on_path_wins_over_wsls_copy(tmp_path, monkeypatch):
+    from gomoveshift.pipeline import orchestrator_lock as ol
+
+    _fake_nvidia_smi(tmp_path / "wsl")
+    on_path = _fake_nvidia_smi(tmp_path / "bin", out="1000")
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.setattr(ol, "WSL_NVIDIA_SMI_DIR", tmp_path / "wsl")
+    assert ol.nvidia_smi() == str(on_path)
+    assert ol._vram_free_mib() == 1000
+
+
+def test_no_nvidia_smi_anywhere_still_fails_closed(tmp_path, monkeypatch):
+    from gomoveshift.pipeline import orchestrator_lock as ol
+
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(ol, "WSL_NVIDIA_SMI_DIR", tmp_path / "nowhere")
+    assert ol._vram_free_mib() is None
