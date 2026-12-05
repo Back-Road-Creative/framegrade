@@ -539,7 +539,11 @@ For Instagram it refuses (one `REFUSED:` line, exit 1, nothing written) unless a
    exposes no media hash, so the live fingerprint leg can only match when a client supplies one;
    the caption leg is the one that fires against the real account. A full page of 50 must reach
    back past the row's `created_at`, or the scan refuses: a post the failed attempt made could
-   sit beyond it;
+   sit beyond it. `recover-terminal` and the automatic replacement therefore follow Graph's
+   `paging.cursors.after` (`InstagramReelsAdapter.list_recent_media(until=created_at)`, the
+   lister the reconcile also uses) page by page until the oldest media read is at or before
+   `created_at`, the account runs out (then the scan is the whole account), or 500 media have
+   been read (`MEDIA_SCAN_CAP`); only a scan that hits the cap short of `created_at` refuses;
 4. the sidecar record loads and its media verifies and resolves to the same Instagram rendition
    path the drain uploads (`ensure_instagram_rendition`; never the over-cap master);
 5. `dispatch.privacy_hold_reason` returns no hold on the run's merged attestations; an absent
