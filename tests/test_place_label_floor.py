@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from gomoveshift import reel_safe_zone as rsz
+from gomoveshift import reel_subject
 from gomoveshift.pipeline.ffmpeg_filters import FONT_PATH, escape_ffmpeg_text
 from gomoveshift.publishing import day_reels
 
@@ -109,6 +110,8 @@ def test_the_guard_refuses_a_line_measured_under_the_floor():
 
 def test_a_place_unreadable_on_the_real_frame_is_not_burned_and_is_reported(tmp_path, monkeypatch):
     monkeypatch.setattr(day_reels, "_frame_size", lambda source: (1080, 1920))
+    # The subject scan reads real frames; there are none here (no subject).
+    monkeypatch.setattr(reel_subject, "track_clip", lambda source, frame: [])
     cmds = []
 
     def run(cmd, **kw):

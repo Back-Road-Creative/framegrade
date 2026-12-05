@@ -1150,7 +1150,7 @@ Recap"` changes the words (one line, at most 40 characters); they must name the 
 the request is refused.
 
 **Place line (R6).** The place is burned for the whole reel, one line above the site name and
-sharing its right edge (one line, at most 40 characters; a long name is drawn smaller to fit),
+sharing its edge (it moves with the site off the subject; see below) (one line, at most 40 characters; a long name is drawn smaller to fit),
 and recorded in the render evidence. It is checked against the clip's own GPS (its location
 tag, read before the blur strips it) by the Shorts' rule (`settlement_trace_problem`, #730/#733):
 a named town stands only within 0.5 km of the fix, the clip's own county stands, a bare country
@@ -1176,8 +1176,8 @@ holds and fades out 5 s later. It is centred, in the same font on a translucent 
 fades with it, and it sits where the footage has the least detail, never over the subject: before
 the encode the render scans the quote's time window (2 frames a second, Sobel edges, a box's detail
 is its busiest row so a thin horizon or ridge counts in full, worst frame kept) for every box
-position inside the platform safe zone (below the top bars, above the place line and the site) and
-takes the quietest, the higher one on a tie (sky first). If every position is busier than the fixed
+position inside the platform safe zone (below the top bars, clear of the place line and the site)
+and clear of the subject, and takes the quietest, the higher one on a tie (sky first). If every position is busier than the fixed
 limit (`_QUOTE_MAX_DETAIL`, calibrated on the Day 18 beach clip: sky 92, wet sand 118, ridge 204, surf
 184, limit 140) the render fails with "quote would cover the scene" rather than cover it. It is never drawn below 0.05 of the frame's short side
 (the place line is 0.045): the quote wraps into as many lines as it needs (at most 5), each within
@@ -1192,6 +1192,29 @@ reel. `journal-day --reel-quote "..."` writes it into the request (with
 the request names it. The render evidence records it. Likewise `--reel-place`, `--reel-at`
 and `--reel-photo-post-at` write `"place"`, `"at"` and `"photo_post_at"`; a
 `--reel-photo-post-at` with no UTC offset is refused there, not an hour later.
+
+**Text never covers the subject (owner, 2026-12-05).** Before any line is placed, the burn
+finds the clip's subject frame by frame (`gomoveshift/reel_subject.py`): 5 frames a second, each
+read at 160 px wide, the photo reel's saliency map (`photos.reel.saliency_map`: spectral residual
+plus colour contrast, weighted to the land under the sky, no edge taper) plus what moved since the
+last sample; the subject is the box round everything halfway from the frame's median to its peak,
+padded 2 %. A frame whose peak does not stand out (an even texture, a lone horizon, a flat frame)
+has none. Each line must miss the box round every sample over the seconds it is on screen, plus
+the sample either side, so a moving subject can't slip between samples: the place line and the
+site the whole reel, the flag and title their 3 s, the quote its 5 s. The place-over-site stack
+is placed first, then the title card and the quote in the rows it leaves; each tries its usual
+place, then the other alignments (left, centre, right), wrapped forms (a title on two lines or
+beside its flag, a place on two lines, a quote at 0.5 or 0.4 of the width) and other heights in
+the platform safe zone, never smaller than its usual size, and takes one clear of the subject (the
+quote, of those, the quietest band as before). With none clear it takes the least overlap, and the
+gate after the guard (`_check_subject_clear`) refuses the render: any drawn rectangle, measured by
+the guard, that touches the subject's box in its seconds fails it before anything is encoded, the
+reel is refused (pushed to the phone like any refusal) and the ledger keeps the layout. The render
+evidence's `text_layout` records the subject boxes, each line's box, alignment and line count, and
+the subject pixels under it. `python -m gomoveshift.publishing.day_reel_text_check CLIP --title
+"Day 19" --country IE --place "County Donegal" --quote "..." --png boxes.png` prints the same for
+one real clip (every sample's subject box, the chosen boxes, the gate's verdict) and draws them on
+a frame; it encodes and queues nothing.
 
 **First comment.** On Facebook and YouTube the first comment is `Day N in full: <journal day
 link>` when the link names a day (`#day-N`); a link without a day anchor is posted bare.

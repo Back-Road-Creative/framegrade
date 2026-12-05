@@ -177,15 +177,18 @@ def _spectral_residual(channel: np.ndarray) -> np.ndarray:
     return cv2.GaussianBlur(sal, (0, 0), 2.5)
 
 
-def analyse_still(rgb: np.ndarray) -> StillAnalysis:
-    """Find the subject, the sky line and the land's sharpness. Pure, deterministic.
+def saliency_map(rgb: np.ndarray, edge_taper: bool = True) -> tuple[np.ndarray, int]:
+    """``(density, sky)``: where the interest sits in ``rgb``, as a map
+    :data:`REEL_ANALYSIS_WIDTH` wide (the source's aspect), and the row the land
+    begins at on it (0: no sky). Pure, deterministic.
 
     Saliency is spectral residual at two coarse scales plus global colour
     contrast (white water, a painted sheep, green against brown), weighted toward
-    the land band under the sky line and away from the frame edges, where no
-    9:16 window can centre anyway. The subject is the peak of that map after a
-    wide blur, so it lands on a region (a village, a headland) rather than a
-    speck.
+    the land band under the sky line and, with ``edge_taper``, away from the frame
+    edges, where no 9:16 window can centre anyway. Then a wide blur, so the map's
+    peak lands on a region (a village, a headland) rather than a speck. The day
+    reels' text placement (``reel_subject``) reads the same map without the taper:
+    text may sit near an edge, so a subject there counts.
     """
     src_h, src_w = rgb.shape[:2]
     w = REEL_ANALYSIS_WIDTH
@@ -223,9 +226,23 @@ def analyse_still(rgb: np.ndarray) -> StillAnalysis:
         prior_y[:sky] *= 0.1
     else:
         prior_y = np.ones(h)
-    taper_x = np.clip(np.minimum(xs, 1 - xs) / 0.12, 0, 1)
-    taper_y = np.clip(np.minimum(ys, 1 - ys) / 0.08, 0, 1)
+    if edge_taper:
+        taper_x = np.clip(np.minimum(xs, 1 - xs) / 0.12, 0, 1)
+        taper_y = np.clip(np.minimum(ys, 1 - ys) / 0.08, 0, 1)
+    else:
+        taper_x, taper_y = np.ones(w), np.ones(h)
     density = cv2.GaussianBlur(sal * np.outer(prior_y * taper_y, taper_x), (0, 0), w * 0.06)
+    return density, sky
+
+
+def analyse_still(rgb: np.ndarray) -> StillAnalysis:
+    """Find the subject, the sky line and the land's sharpness. Pure, deterministic.
+
+    The subject is the peak of :func:`saliency_map`.
+    """
+    src_h, src_w = rgb.shape[:2]
+    density, sky = saliency_map(rgb)
+    h, w = density.shape
     peak_y, peak_x = np.unravel_index(int(np.argmax(density)), density.shape)
 
     return StillAnalysis(

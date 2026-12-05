@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from gomoveshift import reel_safe_zone as rsz
+from gomoveshift import reel_subject
 from gomoveshift.pipeline.ffmpeg_filters import FONT_PATH, escape_ffmpeg_text
 from gomoveshift.pipeline.route_story.layout import SHORT_BOTTOM_SAFE_PX
 from gomoveshift.publishing import day_reels
@@ -123,6 +124,8 @@ def test_the_guard_reads_the_words_drawtext_burns(text):
 def test_a_new_unguarded_filter_stops_the_burn_before_any_encode(tmp_path, monkeypatch):
     real = day_reels.site_text_filter
     monkeypatch.setattr(day_reels, "_frame_size", lambda source: FRAME)
+    # The subject scan reads real frames; there are none here (no subject).
+    monkeypatch.setattr(reel_subject, "track_clip", lambda source, frame: [])
     monkeypatch.setattr(
         day_reels,
         "site_text_filter",

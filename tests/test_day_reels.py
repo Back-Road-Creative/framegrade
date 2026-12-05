@@ -15,6 +15,7 @@ import pytest
 
 from gomoveshift.pipeline import reel_audio
 from gomoveshift import reel_safe_zone
+from gomoveshift import reel_subject
 from gomoveshift.publishing import day_reels
 from gomoveshift.publishing.dispatch import PRIVACY_REQUIRED_CLASSES
 from gomoveshift.publishing.queue import open_queue_db
@@ -889,10 +890,14 @@ def test_default_renderer_burns_the_site_over_the_privacy_render(tmp_path, monke
     monkeypatch.setattr(night_private_video, "_render_private_video", private)
     monkeypatch.setattr(reel_audio, "plan_reel_audio", plan)
     monkeypatch.setattr(subprocess, "run", run)
+    # The subject scan reads real frames; this fake render has none (no subject).
+    monkeypatch.setattr(reel_subject, "track_clip", lambda source, frame: [])
     output = tmp_path / "short_01.mp4"
     evidence = day_reels._default_renderer(tmp_path / "in.mp4", output, tmp_path / "m.mkv")
 
     assert output.read_bytes() == b"blurred + site"
+    layout = evidence.pop("text_layout")
+    assert layout["subject"] == {"whole_reel": None} and layout["subject_clear"] is True
     assert evidence == {
         "masked_frames": 4,
         "site_text": "gomoveshift.com",
@@ -1470,7 +1475,7 @@ def test_burn_places_the_quote_off_the_busy_band_and_measures_there(tmp_path, mo
 
     monkeypatch.setattr(day_reels, "measure_quote_luma", luma_spy)
     day_reels.burn_site_text(src, tmp_path / "o.mp4", "Day 1", quote="Go west.")
-    top = seen["quote_top"]
+    top = seen["layout"].quote_top
     assert top is not None and luma_at == [top], "contrast is read at the placed box"
     assert top + day_reels.quote_region(360, 640, 1, 0)[1] <= 300 + 4
 
