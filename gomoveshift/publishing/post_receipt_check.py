@@ -291,11 +291,10 @@ def build_receipt(
     visual_path: Optional[Path] = None,
     sleep: Callable[[float], None] = time.sleep,
     retry_delay: float = RETRY_DELAY_S,
-    spend_ledger: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """One item's receipt, read back now. Writes nothing to the queue; ``visual``
-    (when given) draws the overlay check to ``visual_path``; ``spend_ledger`` is the
-    spend ledger the day's run total is read from (never estimated)."""
+    (when given) draws the overlay check to ``visual_path``. ``spend`` is the day's
+    run total from the spend ledger (never estimated)."""
     rows = _latest_per_platform(_rows(conn, project, short_index))
     kind = kind_of(project, source, list(rows.values()))
     needed = dict(story_needed_for(project, kind) if story_needed_for else {})
@@ -337,7 +336,7 @@ def build_receipt(
         "platforms": platforms,
         "visual": None,
     }
-    receipt["spend"] = spend_for(spend_ledger, receipt["day_link"])
+    receipt["spend"] = spend_for(receipt["day_link"])
     item_red = []
     if visual is not None:
         try:

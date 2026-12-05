@@ -383,6 +383,9 @@ _NO_TOKEN_CATCH = {
     "publishing/post_receipt.py:_youtube_description_sent": (
         "rebuilds the reviewed description from local files; no platform call"
     ),
+    "publishing/post_receipt_spend.py:spend_for": (
+        "reads the local spend ledger; no platform token"
+    ),
     "publishing/post_receipt_store.py:_push_due": (
         "the local phone-push outbox; no platform token"
     ),

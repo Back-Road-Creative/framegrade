@@ -48,7 +48,6 @@ from .post_receipt import (
     kind_of,
 )
 from .post_receipt_check import build_receipt, render_summary
-from .post_receipt_spend import ledger_path
 from .queue import is_auth_blocked
 
 logger = logging.getLogger(__name__)
@@ -366,7 +365,7 @@ def run_due_receipts(
                 items_conn, project, short_index, readers=readers, now=now, source=source,
                 story_needed_for=story_needed_for, visual=visual,
                 visual_path=receipts_dir(storage_path) / f"{name}.png", sleep=sleep,
-                retry_delay=retry_delay, spend_ledger=ledger_path(storage_path),
+                retry_delay=retry_delay,
             )  # fmt: skip
             store_receipt(conn, receipt, storage_path)
             new = raise_alerts(conn, receipt, now)

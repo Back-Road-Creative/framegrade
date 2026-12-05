@@ -27,7 +27,6 @@ from typing import Any, Callable, Dict, Mapping, Optional
 
 from ...console import notify
 from ...publishing import post_receipt, post_receipt_check, post_receipt_store
-from ...publishing.post_receipt_spend import ledger_path
 from ...publishing.queue import is_auth_blocked, open_queue_db
 
 logger = logging.getLogger(__name__)
@@ -275,7 +274,6 @@ def _cmd_check(args, config, *, readers=None, visual="default", sleep=time.sleep
             conn, project, index, readers=readers, now=datetime.now(timezone.utc),
             source=source, story_needed_for=story_needs, visual=visual,
             visual_path=folder / "overlay-check.png", sleep=sleep,
-            spend_ledger=ledger_path(storage),
         )  # fmt: skip
     finally:
         conn.close()
