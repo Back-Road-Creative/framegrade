@@ -616,6 +616,7 @@ def cmd_dispatch_queue(args, config) -> int:
         # Every day-reel hold reaches the owner's phone once per reason; never fails the pass.
         try:
             push_day_reel_holds(conn)
+            push_day_reel_nudges(conn)
         except Exception:  # noqa: BLE001 -- an observer must never fail the drain
             logger.exception("dispatch-queue: day-reel hold push failed; continuing")
 
@@ -968,6 +969,31 @@ def push_day_reel_holds(conn, data_dir=None) -> int:
         )
         if delivered:
             day_reel_gate.mark_pushed(conn, hold["project"], hold["reason"])
+            sent += 1
+    return sent
+
+
+def push_day_reel_nudges(conn, data_dir=None, now=None) -> int:
+    """Warn the phone that a queued day reel still needs its Approve: on the first pass
+    that sees it, and once more when its slot is two hours off. Marked only when
+    delivered, so an unsent warning stays due; returns how many went out."""
+    from ...publishing import day_reel_gate
+
+    now = now or datetime.now(timezone.utc)
+    if isinstance(now, str):
+        now = datetime.fromisoformat(now.replace("Z", "+00:00"))
+    sent = 0
+    for nudge in day_reel_gate.nudges_to_push(conn, now):
+        delivered = notify._deliver(  # noqa: SLF001 -- the outbox's own retry/backoff
+            data_dir,
+            "day_reel",
+            f"{nudge['project']}#approve-{nudge['kind']}",
+            lambda nudge=nudge: notify.notify(
+                "day_reel_held", {"project": nudge["project"]}, nudge["text"]
+            ),
+        )
+        if delivered:
+            day_reel_gate.mark_nudged(conn, nudge["project"], nudge["kind"], now.isoformat())
             sent += 1
     return sent
 
