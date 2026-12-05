@@ -30,6 +30,7 @@ from typing import Dict, List, Optional, Tuple
 
 from ...config import ConfigError
 from ...console import notify
+from ...publishing import queue_time
 from ...publishing.dispatch import (
     PRIVACY_ATTESTATION_GLOB,
     TransientMediaError,
@@ -38,6 +39,7 @@ from ...publishing.dispatch import (
     reconcile_awaiting_ig,
     reconcile_awaiting_manual,
 )
+from ...publishing.dispatch_heartbeat import write_heartbeat
 from ...publishing.enqueue_from_plan import backfill_first_comment_text
 from ...publishing.handlers import build_handlers, resolve_tiktok_mode
 from ...publishing.media_fingerprint import MediaVerificationError, verify_media
@@ -384,6 +386,25 @@ def _hold_roots(config) -> List[Path]:
 
 
 def cmd_dispatch_queue(args, config) -> int:
+    """``dispatch-queue``; an ``--apply`` pass leaves its heartbeat
+    (``dispatch_heartbeat``), so a drain that stopped is seen before its next slot."""
+    started = datetime.now(timezone.utc)
+    rc = -1
+    try:
+        rc = _dispatch_queue(args, config)
+        return rc
+    finally:
+        if getattr(args, "apply", False) and Path(config.seo.storage_path).is_absolute():
+            try:
+                write_heartbeat(
+                    config.seo.storage_path, started_at=started,
+                    finished_at=datetime.now(timezone.utc), rc=rc,
+                )  # fmt: skip
+            except OSError as exc:
+                logger.error("dispatch-queue: heartbeat not written: %s", exc)
+
+
+def _dispatch_queue(args, config) -> int:
     # A relative storage_path resolves against the CALLER's cwd, and
     # open_queue_db creates what it does not find -- so a drain started from
     # the wrong directory silently opened an EMPTY queue, reported
@@ -601,9 +622,25 @@ def cmd_dispatch_queue(args, config) -> int:
 
         handlers = _build_routed_handlers(conn, loader, config, routed, worker_id=worker_id)
         held_scopes = _validate_held_scopes(conn, config, ignore_validate, ignore_reason)
+        # Missed slots, every kind: an approved item late for a reason a retry fixes goes
+        # through this very drain; the rest are alerted after it (queue_time).
+        pass_now = datetime.now(timezone.utc).isoformat()
+        try:
+            book_day_reel_slots(conn, config, pass_now)
+        except Exception:  # noqa: BLE001 -- an observer must never fail the drain
+            logger.exception("dispatch-queue: day-reel slot booking failed; continuing")
+        try:
+            late = queue_time.before_drain(conn, pass_now)
+        except Exception:  # noqa: BLE001 -- an observer must never fail the drain
+            logger.exception("dispatch-queue: missed-slot retry pass failed; continuing")
+            late = []
         result = drain_queue(
             conn,
             handlers,
+            # The pass's own clock: before_drain just recorded this pass at pass_now, and a
+            # later "now" here would read that record as an earlier pass since the slot
+            # (queue_time.is_late), moving every day reel its first pass is taking.
+            now=pass_now,
             owner=worker_id,
             privacy_attestations=privacy,
             held_scopes=held_scopes,
@@ -611,9 +648,16 @@ def cmd_dispatch_queue(args, config) -> int:
             hold_roots=_hold_roots(config),
             reel_live_lookup=build_reel_live_lookup(config),
             reel_day_public=_reel_day_public,
-            reel_slot_for=_reel_slot_for(),
+            reel_slot_for=_reel_slot_for(config),
         )
-        # Every day-reel hold reaches the owner's phone once per reason; never fails the pass.
+        # Each missed slot is alerted once per item per slot and pushed at once, every
+        # kind, with its cause; never folded into an earlier push of the same hold. First,
+        # so a day reel's hold that its missed-slot alert said is not pushed again below.
+        try:
+            record_and_push_missed_slots(conn, late, result.errors)
+        except Exception:  # noqa: BLE001 -- an observer must never fail the drain
+            logger.exception("dispatch-queue: missed-slot alerts failed; continuing")
+        # Every other day-reel hold reaches the owner's phone once per reason.
         try:
             push_day_reel_holds(conn)
             push_day_reel_nudges(conn)
@@ -677,9 +721,14 @@ def cmd_dispatch_queue(args, config) -> int:
                     print(f"  error: {err}")
             comment_results.append(("meta", mc_result))
 
-        # Each published day reel's Facebook and Instagram story, once its feed
-        # post there is live (meta_surfaces: never twice on any surface).
+        # Each published day reel's and photo post's Facebook and Instagram story,
+        # once its feed post there is live (meta_surfaces: never twice on any surface).
         _post_reel_stories(conn, config, routed)
+
+        # The proof receipt of every item that has finished posting, on every route
+        # (publishing/post_receipt_store.py): read back from each platform's API,
+        # written beside the queue, and each red one alerted at once. Never fails the pass.
+        receipts = _run_post_receipts(conn, config)
 
         # This is the ONLY drain path that actually runs in production
         # (a scheduled drain invokes this command hourly) -- `check_missed_slots`
@@ -714,6 +763,10 @@ def cmd_dispatch_queue(args, config) -> int:
         # Per-delivery errors print ABOVE the summary: the scheduled drain logs
         # `tail -1`, so anything after the summary line displaces it.
         for err in result.errors:
+            print(f"  error: {err}")
+        for line in receipts.lines:
+            print(f"  {line.splitlines()[0]}")
+        for err in receipts.errors:
             print(f"  error: {err}")
         fc_posted = sum(r.posted for _, r in comment_results)
         fc_failed = sum(r.failed for _, r in comment_results)
@@ -760,6 +813,10 @@ def cmd_dispatch_queue(args, config) -> int:
             + (f" first_comment_stale={fc_stale}" if fc_stale else "")
             + (f" first_comment_corrected={fc_corrected}" if fc_corrected else "")
             + (f" first_comment_correction_capped={fc_capped}" if fc_capped else "")
+            # The proof receipts: a red one is the line the owner must hear about.
+            + (f" receipts_written={receipts.written}" if receipts.written else "")
+            + (f" receipts_red={receipts.red}" if receipts.red else "")
+            + (f" receipt_errors={len(receipts.errors)}" if receipts.errors else "")
             # TikTok pack sweep: its own lines never reach the cron log, so a
             # drive that is offline would read like a healthy idle hour.
             + (f" tiktok_packed={pack_counts['packed']}" if pack_counts["packed"] else "")
@@ -817,6 +874,19 @@ class _LazyYouTubeService:
         if self._service is None:
             self._service = _build_youtube_comments_service(self._config)
         return self._service.videos()
+
+
+def _run_post_receipts(conn, config):
+    """``queue_receipt.run_post_receipts`` for this pass; an observer, so whatever
+    goes wrong is reported and never fails the drain or touches a delivery."""
+    from ...publishing.post_receipt_store import ReceiptRun
+    from .queue_receipt import run_post_receipts
+
+    try:
+        return run_post_receipts(conn, config)
+    except Exception as exc:  # noqa: BLE001 -- an observer must never fail the drain
+        logger.exception("dispatch-queue: post receipts failed; continuing")
+        return ReceiptRun(errors=[f"receipts: not run ({type(exc).__name__}: {exc})"])
 
 
 def _confirm_live(conn, config, routed) -> None:
@@ -935,12 +1005,18 @@ def _reel_day_public(link: str) -> bool:
     return journal_day_public(link)
 
 
-def _reel_slot_for():
-    """Where a day reel approved after its slot moves: the next free brand slot after
-    its photo post's gap (``day_reel_schedule.late_slot_finder``)."""
+def _reel_slot_for(config=None):
+    """Where a day reel released late moves: the next free brand slot after its photo
+    post's gap (``day_reel_schedule.late_slot_finder``), the photo post's time read from
+    Meta when the spool has no row (this config's credentials, read only when asked)."""
+    from ...publishing.day_reel_live import build_photo_post_lookup
     from ...publishing.day_reel_schedule import late_slot_finder
 
-    return late_slot_finder()
+    if config is None:
+        return late_slot_finder()
+    return late_slot_finder(
+        meta_live=build_photo_post_lookup(lambda: Path(config.seo.credentials_dir))
+    )
 
 
 def build_reel_live_lookup(config):
@@ -948,6 +1024,77 @@ def build_reel_live_lookup(config):
     from ...publishing.day_reel_live import build_live_lookup
 
     return build_live_lookup(lambda: Path(config.seo.credentials_dir))
+
+
+def book_day_reel_slots(conn, config, now: str) -> None:
+    """Before the drain: book the slot of each day reel queued ahead of its day's photo
+    post (``queue_time.book_day_reels``), reading the photo post's time from the spool,
+    then Meta, then the owner's stated time. Never fails the pass."""
+    from ...publishing.day_reel_live import build_photo_post_lookup
+    from ...publishing.day_reel_schedule import booking_slot_finder
+
+    find = booking_slot_finder(
+        meta_live=build_photo_post_lookup(lambda: Path(config.seo.credentials_dir))
+    )
+    for line in queue_time.book_day_reels(conn, now, find):
+        print(f"day reel: {line}")
+
+
+def record_and_push_missed_slots(conn, late, errors, data_dir=None, now=None) -> int:
+    """Record this pass's missed slots (``queue_time.after_drain``), journal each one as
+    a ``delivery_slot_missed`` incident, and push every unpushed one to the phone, each
+    its own push. Returns how many pushes went out."""
+    from ...publishing.dispatch import _write_delivery_incident
+
+    now = now or datetime.now(timezone.utc).isoformat()
+    queue_time.after_drain(
+        conn,
+        now,
+        before=late,
+        errors=errors,
+        journal=lambda row, text: _write_delivery_incident(
+            row, now, SLOT_MISSED_INCIDENT_KIND, text, None
+        ),
+    )
+    sent = push_queue_alerts(conn, data_dir)
+    problem = notify.destination_problem()
+    unsent = len(queue_time.to_push(conn)) if problem else 0
+    if unsent:  # on the pass's own error lines: the cron log and its summary count say it
+        errors.append(f"notify: {unsent} alert(s) not pushed: {problem}")
+    return sent
+
+
+#: The incident a missed slot is journaled as (``health`` lists it).
+SLOT_MISSED_INCIDENT_KIND = "delivery_slot_missed"
+
+
+def push_queue_alerts(conn, data_dir=None) -> int:
+    """Push each alert the phone has not had (``queue_time.to_push``: a missed slot, a
+    photo post time that can't be read or is a day late, a reel re-rendered after its
+    approval, a day not public for an approved reel), one push per alert (its own
+    outbox key), so a second one is never swallowed by an earlier push of the same hold."""
+
+    def send(alert) -> bool:
+        event = "queue_slot_missed" if alert["kind"] == queue_time.SLOT_MISSED else "queue_alert"
+        return notify._deliver(  # noqa: SLF001 -- the outbox's own retry/backoff
+            data_dir,
+            "queue_alert",
+            str(alert["id"]),
+            lambda: notify.notify(
+                event,
+                {
+                    "kind": alert["kind"],
+                    "project": alert["project"],
+                    "short_index": alert["short_index"],
+                    "slot_at": alert["slot_at"],
+                    "platforms": alert["platforms"],
+                    "cause": alert["cause"],
+                },
+                alert["reason"],
+            ),
+        )
+
+    return queue_time.push_alerts(conn, send)
 
 
 def push_day_reel_holds(conn, data_dir=None) -> int:
@@ -1021,11 +1168,13 @@ def _meta_comment_factories(config, routed):
 
 
 def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfaces=None):
-    """Each published day reel's stories (``meta_surfaces.post_stories``) for the
-    routed Meta platforms the brand's ``surfaces: reel:`` lists: a ``pipeline``
-    story is posted once, an ``auto`` one (Facebook's own reel card) only
-    checked. The operator's hold stops it; any failure is said here and never
-    fails the drain."""
+    """The recurring story pass (``meta_surfaces.post_stories``): each published day
+    reel's stories, and each recorded photo post's (``meta_surfaces.photo_contents``,
+    posted first by the photo delivery's ``story=`` step), for the routed Meta
+    platforms the brand's ``surfaces: reel:`` / ``photo:`` lists. A ``pipeline``
+    story is posted once and read back (one alert when it does not read back or
+    fails again), an ``auto`` one (Facebook's own reel card) only checked. The
+    operator's hold stops it; any failure is said here and never fails the drain."""
     from ...operator_hold import publish_hold
     from ...publishing import meta_surfaces
     from ...publishing.queue import pause_for_auth
@@ -1037,7 +1186,7 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
         platforms = [
             p
             for p in ("facebook", "instagram")
-            if p in routed and meta_surfaces.STORY[p] in surfaces["reel"]
+            if p in routed and any(meta_surfaces.STORY[p] in surfaces[t] for t in ("reel", "photo"))
         ]
         # A paused platform (a refused token among the reasons) is left alone.
         paused = {r[0] for r in conn.execute("SELECT platform FROM platform_pauses")}
@@ -1045,11 +1194,12 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
         if not platforms:
             return None
         contents = _day_reel_contents(conn, load_publish_plan)
+        contents += meta_surfaces.photo_contents(conn, datetime.now(timezone.utc))
         if not contents:
             return None
         held = publish_hold()
         if held:
-            print(f"  error: reel stories held: {held}")
+            print(f"  error: stories held: {held}")
             return None
         if clients is None:
             from ...publishing.meta_auth import load_meta_credentials
@@ -1080,11 +1230,11 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
             pause=lambda platform, exc: pause_for_auth(conn, platform, exc),
         )
     except Exception as exc:  # noqa: BLE001 -- a story pass never fails the drain
-        print(f"  error: reel stories: not attempted ({exc.__class__.__name__}: {exc})")
+        print(f"  error: stories: not attempted ({exc.__class__.__name__}: {exc})")
         return None
     if result.posted or result.already_live or result.waiting or result.held:
         print(
-            f"reel stories: posted={result.posted} already_live={result.already_live} "
+            f"stories: posted={result.posted} already_live={result.already_live} "
             f"waiting={result.waiting} held={len(result.held)}"
         )
     for line in result.held:

@@ -54,7 +54,7 @@ def _nudge(world, tmp_path, now):
 
 def test_missing_approve_warns_on_first_sight_and_again_within_two_hours(world, pushed, tmp_path):
     assert _nudge(world, tmp_path, EARLY) == 1
-    assert len(pushed) == 1 and "needs your Approve on the day page" in pushed[0]
+    assert len(pushed) == 1 and "needs your Approve on the Approve page" in pushed[0]
     assert "/journeys/" in pushed[0]  # the day page link the row carries
     assert _nudge(world, tmp_path, EARLY) == 0  # no duplicate on later drains
     assert _nudge(world, tmp_path, SOON) == 1  # slot within 2 h: once more

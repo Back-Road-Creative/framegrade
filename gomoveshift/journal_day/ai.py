@@ -198,6 +198,8 @@ class Draft:
     suggested_facts: list[dict] = field(default_factory=list)
     backend: str = "none"
     usage: dict = field(default_factory=dict)
+    # How the photos were placed in the paragraphs (``build`` records it per pick).
+    pick_note: str = ""
 
 
 def labels(candidates) -> dict[str, str]:
@@ -493,6 +495,7 @@ def without_ai(notes, candidates, hints=None) -> Draft:
     """Zero tokens: the notes as written. Photos go where the notes' ``[photo N]``
     lines put them; with no such lines, the best photos are spread in time order."""
     from .checks import add_units
+    from .photos import in_capture_order
 
     hints = hints or {}
     lines = add_units(notes.strip()).replace("\r\n", "\n").split("\n")
@@ -500,9 +503,14 @@ def without_ai(notes, candidates, hints=None) -> Draft:
     if lines and lines[0].startswith("#"):
         heading = lines.pop(0).lstrip("#").strip()
     paras = [p.strip() for p in "\n".join(lines).split("\n\n") if p.strip()]
-    in_time = sorted(candidates, key=lambda p: (p.taken is None, p.taken, p.id))
+    in_time = in_capture_order(candidates)
     out, marked = _placed_by_markers(paras, in_time)
+    pick_note = "the notes' [photo N] line (photo N is the Nth candidate in time order)"
     if not marked:
+        pick_note = (
+            f"one of the {MAX_PHOTOS} best candidates by score, spread through the "
+            "paragraphs in time order (the notes mark no photos)"
+        )
         best = {p.id for p in sorted(candidates, key=lambda p: -p.score)[:MAX_PHOTOS]}
         picks = [p for p in in_time if p.id in best]
         texts = [o["text"] for o in out if o["text"]]
@@ -524,4 +532,5 @@ def without_ai(notes, candidates, hints=None) -> Draft:
         region=hints.get("region") or hints.get("county", ""),
         area=hints.get("area", ""),
         backend="none",
+        pick_note=pick_note,
     )

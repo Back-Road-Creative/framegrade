@@ -34,6 +34,56 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
   with no country at all is blocked. The region is the model's when it is a
   real region of that country, else the one most placed photos were taken in.
 
+## Placement and GPS, before the Approve
+
+- **The base always works.** Every photo is placed with no GPS at all. The
+  order is the capture time: EXIF `DateTimeOriginal` plus its
+  `OffsetTimeOriginal` (a photo without an offset takes the one most of the
+  day's photos carry); a photo with no capture time falls back to its file's
+  mtime, and one with neither keeps its place in the folder's file-name order,
+  after the timed ones. Each photo's source (`exif`, `file mtime`,
+  `input order`) and place in that order go in `run.json` (`time_source`,
+  `order`). The photos in that order are split into as many runs as the notes
+  name places (the gazetteer's names, in the order the notes first name them),
+  each run under the next place. A photo with no named place takes the day's
+  county (`place_source` `county`, `place_label` in `run.json`).
+- **The county floor.** The day's county is `--region`, else the notes or the
+  model, else the photos' GPS, else the journey's base county, read from the
+  journey's own file (`<photos.site_root>/content/journeys/<slug>.md`), set per
+  journey and never built in. `trip.base_regions` gives it per day or day
+  range, a list of `{from_day, to_day, region}` (both days inclusive; `to_day`
+  defaults to `from_day`); a day no entry covers falls back to
+  `trip.base_region`. Two entries giving one day different regions give none,
+  and entries that are not well formed are skipped; both are said. When the notes name no place and no photo has GPS, nothing is
+  guessed: the region is `--region` or that base county, the place line is its
+  region line (unless `--place` gives one), every photo is labelled with it,
+  and the review page and `review.json` open with
+  `Places: county only (no GPS, no places in notes)` (or `Places: country
+  only (...)` when the journey sets no base county). The day still posts.
+- **GPS refines it, only when it is real, and only from Google Photos full
+  originals.** EXIF GPS counts only from the files in `--gps-originals DIR`,
+  the full-original downloads from Google Photos (it may be the photos folder
+  itself): a photo's own when it is one of them (same sha256), else that of the
+  original with the same file name and capture time. Coordinates in any other
+  copy (an email attachment, whose location Android removes; a Drive or Media
+  Bridge upload) are ignored, said as `GPS ignored for ...` and recorded per
+  photo in `gps.json`. The fallback is `gps-sidecar.json` in the photos folder
+  (or `--gps-sidecar FILE`): `{"schema": "gms.gps_sidecar/v1", "photos":
+  [{"file" or "sha256", "lat", "lon", "source": "exif" | "google-photos-pin",
+  "read_at": "<ISO-8601 with a UTC offset>"}]}`, written by whatever read the
+  fixes. An original's EXIF wins over the sidecar; an entry whose sha256 is
+  another file's is not used. A fix of (0, 0), or outside `--gps-bounds
+  S,W,N,E` (the day's route, when known), is missing. A photo with a real fix
+  takes the nearest place the notes name within 4 km, or no named place (its
+  county stands) when none is that near.
+- **Said plainly before the Approve.** Picked photos with no GPS give the
+  warning `no GPS for N photo(s): time order and county used (...)`; a photo
+  with no EXIF GPS and no camera make or model gives `not the original: ...` (a
+  re-encoded or stripped copy, so the wrong download is caught). Both are on the
+  review page and in `review.json`, which the phone shows before the Approve. A
+  photo with no GPS may name no place in its description but its own
+  notes-and-time place. Nothing after the Approve reads GPS from anywhere.
+
 ## What runs, and what it costs
 
 | Step | How | Cost |
@@ -46,6 +96,8 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
 | Place-name rule | A place line or area must be named in the notes, the facts file or the places the gazetteer found in the notes, and, where the gazetteer knows the name and the photos have GPS, lie within 4 km of a placed photo. A failing area is dropped; a failing place line is replaced by the region line (`North Carolina`), with the reason in `place_notes` | free |
 | Faces | OpenCV frontal-face cascade: a warning on the review page | free |
 | Tidy notes, place photos | One model call (below), at most 16 candidate photos | one call or none |
+| `--keep-photos` | For photos the owner already chose (the worker's GMS cleanup passes his journal-page day): every photo in file-name order, with no ledger skip, look-alike drop, re-pick or re-sort. Each keeps the paragraph the model gave it where that holds the order, else moves up to the next photo's. Places and time order still come from each photo's own time; the checks (faces, at most 10) still apply | free |
+| `--reel-only` | With `--apply` and `--reel-stills`: hands over only the day's photo reel, for the day an earlier `--apply` saved from the same folder (its `captions.json` and `run.json`). No model call, no website save, no captions. A reel already in the local inbox for the day is left as it is (exit 0), so the worker's GMS reel step can re-run without a second reel. A blocked reel plan exits 2 | free |
 | Checks | Refuse added numbers, names or brochure words; both units; photo labels; faces the model saw; caption layout. Warn on every content word the notes and facts don't have | free |
 
 `--ai` picks the one call (default `claude-cli`):
@@ -129,20 +181,55 @@ The reply also carries:
   changed shows as both), the words that are in neither the notes nor
   the facts, the suggested facts, and the post text. Read it before publishing.
 - `run.json`: the same as data, plus the model's draft and usage, `facts_file`,
-  `place_notes` and `inserted_words`.
+  `place_notes` and `inserted_words`; each photo row also has its `sha256`,
+  `gps_source`, `camera`, `place_source` and `pick_rule`.
+- `picks.json` (`gms.day_picks/v1`): every photo by file name and sha256,
+  whether it was picked, and why: `used-elsewhere`, `look-alike`,
+  `not-a-candidate` (its score rank past the candidate limit), `placed` (the
+  candidate rule, the paragraph, and what placed it: the model's draft or the
+  notes' `[photo N]` lines) or `candidate-not-placed`. Fixed before the Approve,
+  so the originals can be deleted after the run.
+- `gps.json` (`gms.day_gps/v1`): every photo's GPS and its source (`exif`,
+  `google-photos-pin` or `none`), `read_at` for a sidecar fix, and
+  `"original": false` for a copy that is not the camera's original.
 - `day-reel-request.json`, only with `--reel-video-id`: a
   `gms.day_reel_request/v1` request for every platform (Facebook, Instagram,
   YouTube Shorts) with the day link.
   `--reel-quote "..."` adds the one-line quote the reel shows after its
   title card (also with `--reel-video`); a quote `day-reels` would refuse is
   an error here and no request is written.
+  `--reel-place "County Donegal"` sets the reel's place line (checked against
+  the clip's GPS; a reel with no GPS, such as one from `photos reel`, shows it
+  only when it is a county or broader area). `--reel-at` sets the earliest
+  post time and `--reel-photo-post-at` the time the day's photo post went live
+  when it was published outside the media bridge (from a browser); both are
+  ISO-8601 with a UTC offset, and `day-reels` uses the photo post time only
+  while the media bridge has no published row for the day. All three also
+  work with `--reel-video`.
+  `--reel-approved-in-chat 'chat message <id> by owner at <ISO time>: "<words>"'`
+  carries the owner's approval given in a chat into the request
+  (`approved_in_chat`): it is recorded verbatim with the reel's queued rows,
+  bound to the render queued, so the reel posts in its slot with no further
+  approval. A line in any other form is an error here and no request is written.
 
-A day with photos but no video gets its reel from the photos:
-`gomoveshift photos reel <stills...> --out reel.mp4` renders a vertical MP4 with a
-move chosen per photo (drift, push, rise or a closing pull-back) and dissolves
-between them; it prints the plan, refuses soft photos, and takes
-`--focus N=X,Y` where photo N's subject needs a human eye. The MP4 then goes in
-as `--reel-video reel.mp4` like any other reel.
+A day with photos but no video gets its reel from the photos, planned once
+before the Approve: `--reel-stills IMG_1.jpg IMG_4.jpg ...` (photos of the day's
+folder) makes journal-day analyse them and plan one move per still from what is
+in it (drift, push, rise or a closing pull-back, as `photos reel`), in
+capture-time order (`--reel-keep-order` keeps the order given;
+`--reel-focus N=X,Y` then moves still N's subject; `--reel-seconds` sets the base
+seconds). A still `photos reel` would refuse (soft, too small) blocks the day.
+It writes `reel-plan.json` (`gms.reel_plan/v1`: per still its order, the kept
+file and its sha256, the original's name and sha256, the focus point and where
+it came from, the move with its start and end windows, its seconds and its GPS
+record; the fps, the frame size, the order rule and the quote) beside
+`reel-stills/NN.png`, the exact developed pixels each move uses, so the
+originals can be deleted after the run. With `--apply`, the plan and those
+stills go to the day-reels inbox, the request pinning the plan by sha256, and
+`day-reels` renders that plan and nothing else (see
+`docs/social-publishing-queue.md`). `--reel-stills` and `--reel-video` are one
+reel too many. `gomoveshift photos reel <stills...> --out reel.mp4` still renders
+a local preview.
 
 ## Publishing
 
@@ -219,11 +306,12 @@ One command then does the rest, with nothing posted by hand:
    as the Facebook and YouTube first comment. No route can queue a reel to fewer
    than the three. It is booked about 3 h after the day's photo post went live,
    at the first brand shorts hour after that (never "now"), and waits until that
-   post is live. It also waits while its day is not public on the site: before
-   booking, `day-reels` reads the trip's public days (an unsigned
-   `GET /api/journal/<trip>`, which never shows a draft) and holds the reel when its
-   day is not among them, or when that read fails, so a reel never links to a draft
-   day.
+   post is live. Its day must be public on the site before it posts: when it is
+   queued, `day-reels` reads the trip's public days (an unsigned
+   `GET /api/journal/<trip>`, which never shows a draft); a day not among them, or a
+   failed read, still queues the reel (so the day's Approve can cover it) with a
+   `day_not_public` alert recorded at once, and the drain's gate holds it until the
+   day is public, so a reel never links to a draft day.
 3. **Clips used once.** The reel's frames (one every 2 s) go into the
    used-photo ledger as `reel:<trip>/day-N`; a later reel made mostly of the same
    clips is refused.

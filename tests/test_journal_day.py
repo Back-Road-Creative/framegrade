@@ -469,11 +469,72 @@ def test_a_failed_check_writes_nothing_to_publish(day, tmp_path):
     assert "Blocked" in (out / "review.html").read_text()
 
 
+# Named out of time order, as the owner chose them on the journal page; 03 is a
+# softer look-alike of 04 that a normal run drops.
+KEPT = ["01-IMG_3", "02-IMG_0", "03-IMG_1b", "04-IMG_1", "05-IMG_4", "06-IMG_2"]
+
+
+def _kept_run(day, tmp_path, keep):
+    folder = tmp_path / "chosen"
+    folder.mkdir()
+    for name in KEPT:
+        (folder / f"{name}.jpg").write_bytes((day.folder / f"{name[3:]}.jpg").read_bytes())
+    seen = {}
+
+    def runner(cmd, **kw):
+        seen["prompt"] = cmd[2]
+        data = dict(_model_json(), faces=[], photo_alts=[])
+        data["paragraphs"][0]["photos"], data["paragraphs"][1]["photos"] = ["P2", "P4"], ["P1"]
+        return SimpleNamespace(
+            returncode=0, stdout=json.dumps({"result": json.dumps(data)}), stderr=""
+        )
+
+    hints = {"place": "Kilcrohane, Sheep's Head", "country": "Ireland", "county": "Cork"}
+    out = tmp_path / "out"
+    result = build.run(
+        folder, NOTES, 12, out, "ireland-2026-11", backend="claude-cli", runner=runner,
+        gazetteer=day.gaz, hints=dict(hints, area="Sheep's Head"), keep_photos=keep,
+    )  # fmt: skip
+    return result, out, seen
+
+
+def test_keep_photos_places_every_photo_in_name_order(day, tmp_path):
+    result, out, seen = _kept_run(day, tmp_path, keep=True)
+    assert result.errors == [], result.errors
+    names = [f"{n}.jpg" for n in KEPT]
+    assert [p.id for p in result.picked] == names  # Nothing dropped, order as named.
+    post = (out / "Day 12 post picks" / "post.txt").read_text()
+    lines = [x for x in post.splitlines() if x.startswith("[photo")]
+    assert lines == [f"[photo {i}]" for i in range(1, 7)]
+    # The model's placement stands where it keeps the order: 01 (its P1, second
+    # paragraph) moves up to the first, where 02 and 04 sit; 05 and 06 join the last.
+    paras = result.draft.paragraphs
+    assert paras[0]["photos"] == names[:4] and paras[1]["photos"] == names[4:]
+    assert "place every photo, in label order" in seen["prompt"]
+    record = {p["id"]: p for p in json.loads((out / "run.json").read_text())["photos"]}
+    assert record["03-IMG_1b.jpg"]["duplicate_of"] is None
+    # Each photo's place and time order still come from its own capture time.
+    assert record["02-IMG_0.jpg"]["place"] == "Kilcrohane"
+    by_time = sorted(record, key=lambda n: record[n]["taken"])
+    assert [record[n]["order"] for n in by_time] == sorted(p["order"] for p in record.values())
+    assert by_time[0] == "02-IMG_0.jpg" and record["01-IMG_3.jpg"]["number"] == 1
+
+
+def test_without_keep_photos_the_day_is_picked_as_before(day, tmp_path):
+    result, out, _ = _kept_run(day, tmp_path, keep=False)
+    record = {p["id"]: p for p in json.loads((out / "run.json").read_text())["photos"]}
+    assert record["03-IMG_1b.jpg"]["duplicate_of"] == "04-IMG_1.jpg"
+    assert [p.id for p in result.picked] != [f"{n}.jpg" for n in KEPT]
+
+
 def test_parser_accepts_journal_day():
     from gomoveshift.cli.parser import _build_parser  # loads the whole CLI
 
     args = _build_parser().parse_args(["journal-day", "p", "--notes", "n.txt", "--day", "12"])
     assert (args.command, args.day, args.ai, args.apply) == ("journal-day", 12, "claude-cli", False)
+    assert args.keep_photos is False
+    kept = _build_parser().parse_args(["journal-day", "p", "--notes", "n", "--keep-photos"])
+    assert kept.keep_photos is True
 
 
 # --- site -----------------------------------------------------------------
@@ -1134,7 +1195,10 @@ We stayed in and looked back over the week."""
 
 def test_recap_day_with_no_place_takes_the_county_from_gps(day, counties_gaz, tmp_path):
     out = tmp_path / "recap"
-    result = build.run(day.folder, RECAP_NOTES, 15, out, "ireland-2026-11", gazetteer=counties_gaz)
+    result = build.run(
+        day.folder, RECAP_NOTES, 15, out, "ireland-2026-11", gazetteer=counties_gaz,
+        gps_originals=day.folder,
+    )  # fmt: skip
     assert result.errors == [], result.errors
     assert result.draft.place_line == "County Cork" and result.draft.region == "Cork"
     assert result.draft.country == "Ireland"  # from the gazetteer's country code
@@ -1175,9 +1239,12 @@ def test_place_given_in_the_notes_is_left_alone(day, counties_gaz, tmp_path):
             "county": "Cork",
             "area": "Sheep's Head",
         },
+        gps_originals=day.folder,
     )
     assert result.draft.place_line == "Kilcrohane, Sheep's Head" and result.draft.more_regions == []
-    assert not any("GPS" in w for w in result.warnings)
+    # No region fill from GPS; the pre-Approve GPS alerts (no GPS, not the original) aside.
+    alerts = ("no GPS for ", "not the original: ")
+    assert not any("GPS" in w for w in result.warnings if not w.startswith(alerts))
 
 
 def test_without_ai_puts_photos_where_the_notes_mark_them(day):
@@ -1288,6 +1355,7 @@ def _us_run(us_day, out, notes=US_NOTES, **over):
         backend="claude-cli",
         gazetteer=us_day.gaz,
         runner=_cli(_us_model(**over)),
+        gps_originals=us_day.folder,  # the fixture's photos stand for the originals
     )
 
 
@@ -1731,6 +1799,44 @@ def test_a_reel_quote_goes_into_the_day_reel_request(day, tmp_path):
 def test_a_reel_quote_day_reels_would_refuse_is_an_error_not_a_request(day, tmp_path):
     out, result = _quote_day(day, tmp_path, "x" * 200)
     assert any("day-reel request not written" in e for e in result.errors)
+    assert not (out / "day-reel-request.json").exists()
+
+
+def test_a_drive_reel_request_carries_place_at_and_the_stated_photo_post_time(day, tmp_path):
+    out = tmp_path / "out"
+    result = build.run(
+        day.folder,
+        NOTES,
+        12,
+        out,
+        "ireland-2026-11",
+        gazetteer=day.gaz,
+        hints={"place": "Kilcrohane", "country": "Ireland", "county": "Cork"},
+        reel_video_id="1AbCdEfGhIjK",
+        reel_place="County Cork",
+        reel_at="2026-12-04T19:00:00+00:00",
+        reel_photo_post_at="2026-12-04T09:30:00+00:00",
+    )
+    assert result.errors == [], result.errors
+    reel = json.loads((out / "day-reel-request.json").read_text())
+    assert reel["place"] == "County Cork" and reel["at"] == "2026-12-04T19:00:00+00:00"
+    assert reel["photo_post_at"] == "2026-12-04T09:30:00+00:00"
+
+
+def test_a_naive_stated_photo_post_time_is_an_error_not_a_request(day, tmp_path):
+    out = tmp_path / "out"
+    result = build.run(
+        day.folder,
+        NOTES,
+        12,
+        out,
+        "ireland-2026-11",
+        gazetteer=day.gaz,
+        hints={"place": "Kilcrohane", "country": "Ireland", "county": "Cork"},
+        reel_video_id="1AbCdEfGhIjK",
+        reel_photo_post_at="2026-12-04T09:30:00",
+    )
+    assert any("photo_post_at" in e and "UTC offset" in e for e in result.errors)
     assert not (out / "day-reel-request.json").exists()
 
 

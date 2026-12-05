@@ -7,6 +7,7 @@ immediately before every ``media_publish`` call — never cached, see
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass
@@ -33,6 +34,8 @@ from gomoveshift.publishing.queue import (
     restart_delivery,
     transition,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Exact-host allowlist for any upload URL, checked before any bytes are sent.
 ALLOWED_UPLOAD_HOSTS = frozenset({"rupload.facebook.com", "graph.facebook.com"})
@@ -487,6 +490,40 @@ PLATFORM = "instagram"
 STATUS_QUEUED, STATUS_SUBMITTING, STATUS_UPLOADED = "queued", "submitting", "uploaded"
 STATUS_PUBLISHED = "published"
 
+#: Containers this adapter created, and whether rupload accepted their bytes. A
+#: container recorded here with no ``uploaded_at`` never got its bytes (the pass died or
+#: broke off mid-upload): it can never turn ``FINISHED`` and nothing was ever published
+#: from it (``media_publish`` runs only after the upload), so the next pass drops it and
+#: starts a fresh one instead of polling it until Meta expires it a day later (the
+#: rehearsal found that loop, 2026-12-04). A container with no record at all (created
+#: before this table, or by another path) is polled as before: only a proven
+#: never-uploaded container is dropped, so one still processing is never re-uploaded.
+_UPLOADS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS instagram_container_uploads (
+    container_id TEXT PRIMARY KEY, delivery_id INTEGER NOT NULL, uploaded_at TEXT
+)
+"""
+
+
+def _note_container(conn, delivery_id: int, container_id: str, uploaded: bool) -> None:
+    conn.execute(_UPLOADS_SCHEMA)
+    conn.execute(
+        "INSERT OR REPLACE INTO instagram_container_uploads VALUES (?, ?, ?)",
+        (container_id, delivery_id, datetime.now(timezone.utc).isoformat() if uploaded else None),
+    )
+    conn.commit()
+
+
+def _never_uploaded(conn, container_id: str) -> bool:
+    """True only for a container recorded as created whose upload never completed."""
+    conn.execute(_UPLOADS_SCHEMA)
+    row = conn.execute(
+        "SELECT uploaded_at FROM instagram_container_uploads WHERE container_id=?",
+        (container_id,),
+    ).fetchone()
+    return row is not None and row[0] is None
+
+
 # Ceiling on a single container-create-through-publish attempt's worker
 # lease — a worker that dies mid-attempt frees this window for another
 # worker (or this one, on retry) to reclaim.
@@ -634,6 +671,7 @@ class InstagramShortsAdapter:
                 STATUS_UPLOADED,
                 platform_upload_id=handle.container_id,
             )
+            _note_container(conn, delivery_id, handle.container_id, uploaded=False)
             from_status = STATUS_UPLOADED
             try:
                 self._reels.upload_video(handle.upload_url, video_bytes)
@@ -641,6 +679,7 @@ class InstagramShortsAdapter:
                 if _RUPLOAD_PROCESSING_TIMEOUT in str(exc) and self._finished_after_timeout(
                     handle, video_bytes
                 ):
+                    _note_container(conn, delivery_id, handle.container_id, uploaded=True)
                     return handle.container_id
                 if attempt == UPLOAD_ATTEMPTS:
                     tries = "; ".join(f"{i}) {e}" for i, e in enumerate(earlier, 1))
@@ -664,6 +703,24 @@ class InstagramShortsAdapter:
                 earlier.append(str(exc)[:_RUPLOAD_MESSAGE_MAX])
                 self._sleep(UPLOAD_RETRY_BACKOFF_S * attempt)
                 continue
+            except OSError as exc:  # requests' errors are OSErrors; a refusal is not
+                # The connection broke off with nothing rupload answered: the
+                # container may hold part of the bytes and can never finish. Nothing
+                # was published from it, so the row lets it go and the next pass
+                # uploads to a fresh one (counted as an ordinary retry).
+                dropped = transition(
+                    conn, delivery_id, STATUS_UPLOADED, STATUS_QUEUED, platform_upload_id=None
+                )
+                raise InstagramRetryableError(
+                    f"the upload to container {handle.container_id} broke off "
+                    f"({type(exc).__name__}: {exc}); "
+                    + (
+                        "container dropped, the next pass uploads to a fresh one"
+                        if dropped
+                        else "the row changed meanwhile; the next pass reconciles it"
+                    )
+                ) from exc
+            _note_container(conn, delivery_id, handle.container_id, uploaded=True)
             return handle.container_id
         raise AssertionError("unreachable: the last attempt returns or raises")
 
@@ -789,5 +846,21 @@ class InstagramShortsAdapter:
             # published from it, so a fresh one cannot duplicate. The row
             # starts over (queued, attempts reset) and the caller creates it.
             self._start_over(conn, delivery_id, existing["status"], container_id)
+            return None, None, None
+        if status.get("status_code") != "FINISHED" and _never_uploaded(conn, container_id):
+            # Its bytes never arrived (see ``_UPLOADS_SCHEMA``): it can't finish and
+            # nothing was published from it. Let it go and start a fresh container now,
+            # keeping the row's tries (a pass that dies every time still runs out).
+            if not transition(
+                conn, delivery_id, existing["status"], STATUS_QUEUED, platform_upload_id=None
+            ):
+                raise InstagramRetryableError(
+                    f"delivery {delivery_id} changed while dropping container {container_id} "
+                    "whose upload never completed; the next pass reconciles it"
+                )
+            logger.warning(
+                "instagram: delivery %s dropped container %s (%s): its upload never completed",
+                delivery_id, container_id, status.get("status_code") or "no status",
+            )  # fmt: skip
             return None, None, None
         return container_id, None, None

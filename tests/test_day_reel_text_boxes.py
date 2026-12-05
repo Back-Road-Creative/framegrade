@@ -7,6 +7,7 @@ from gomoveshift.publishing import day_reels
 FRAMES = [(1080, 1920), (720, 1280), (2160, 3840)]
 QUOTE = "Solitude is the garden where the mind walks free"
 PLACE = "County Donegal"
+LONG_PLACE = "Glenveagh National Park, County Donegal"
 
 
 def _flag(tmp_path):
@@ -34,8 +35,14 @@ def test_every_element_box_is_inside_the_zone(frame, tmp_path):
 
 @pytest.mark.parametrize("frame", FRAMES)
 def test_long_title_and_place_shrink_to_stay_inside(frame):
-    boxes = day_reels.text_boxes(frame, "x" * 40, "y" * 40, QUOTE)
+    # Intentionally changed (owner, 2026-12-04): text never shrinks under the readable
+    # floor; a long place goes on two lines, and a name too long even for that is refused.
+    boxes = day_reels.text_boxes(frame, "Day 18 Recap at the Wild Atlantic", LONG_PLACE, QUOTE)
     day_reels.check_text_boxes(boxes, frame)
+    with pytest.raises(ValueError, match="too long to read"):
+        day_reels.text_boxes(frame, "x" * 40, PLACE, QUOTE)
+    with pytest.raises(ValueError, match="too long to read"):
+        day_reels.text_boxes(frame, "Day 18", "y" * 40, QUOTE)
 
 
 def test_site_filter_refuses_a_box_that_crosses_the_zone():
@@ -53,9 +60,10 @@ def test_check_text_boxes_names_the_element():
 def test_site_sits_on_the_bottom_edge_with_place_stacked_above_it():
     site = day_reels.site_box((1080, 1920))
     place = day_reels.place_box(PLACE, (1080, 1920))
-    assert site[1] + site[3] == 1248 and site[0] + site[2] == 888
+    # Intentionally changed: the low lines end at Meta's icon column (x 853), not 888.
+    assert site[1] + site[3] == 1248 and site[0] + site[2] == 853
     assert place[1] + place[3] < site[1], "place ends above the site box"
-    assert place[0] + place[2] == 888
+    assert place[0] + place[2] == 853
 
 
 def test_place_and_site_have_the_quotes_dark_backing():
@@ -67,7 +75,7 @@ def test_place_and_site_have_the_quotes_dark_backing():
 
 def test_site_text_is_not_smaller_than_the_place_line():
     assert day_reels._SITE_FONT_SIZE >= day_reels._PLACE_FONT_SIZE
-    for place in (PLACE, "x" * 40):
+    for place in (PLACE, LONG_PLACE):  # Intentionally changed: "x" * 40 is now refused
         assert day_reels._SITE_FONT_SIZE >= day_reels.place_font_size(place)
 
 

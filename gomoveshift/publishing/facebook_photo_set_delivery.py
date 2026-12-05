@@ -35,6 +35,7 @@ from .facebook_photo_client import (
     PhotoUploadUnknownError,
 )
 from .meta_status import NO_STATUS, status_of, with_status
+from .meta_surfaces import story_after_publish
 from .photo_alt import alt_for, snapshot_alts
 from .queue import PUBLISHED_AT_PLATFORM_RECONCILED, _now_iso, acquire_lease, is_auth_blocked
 
@@ -297,9 +298,11 @@ class FacebookPhotoSetDelivery:
         authorize: Callable[[dict], AuthorizedPhotoSet] | None = None,
         worker_id: str = "adapter",
         clock: Callable[[], datetime] | None = None,
+        story: Callable[..., object] | None = None,
     ):
+        """``story``: ``meta_surfaces.photo_story_step``, run once the post is confirmed."""
         self._conn, self._client, self._authorize = conn, client, authorize
-        self._worker = worker_id
+        self._worker, self._story = worker_id, story
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         init_photo_set_ledger(conn)
         conn.commit()
@@ -500,6 +503,7 @@ class FacebookPhotoSetDelivery:
                 and status.is_published is True
                 and _confirm(self._conn, row["id"], status.post_id, status.page_id)
             ):
+                story_after_publish(self._story, self._row(row["id"]), attempt["request"])
                 return
         error = (PhotoSetAuthBlockedError if refused else PhotoSetPendingError)(
             "Photo set publication unconfirmed; retain identity and read only"

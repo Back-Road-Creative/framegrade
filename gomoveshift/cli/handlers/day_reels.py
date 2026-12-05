@@ -145,16 +145,44 @@ def _queue_action(args, config, now: str) -> int:
     conn = open_queue_db(Path(config.seo.storage_path))
     try:
         if args.action == "pending":
-            reels = day_reel_gate.pending(conn)
+            from ...publishing import queue_time
+
+            queue_time.ensure_schema(conn)
+            reels = day_reel_gate.pending(conn, now=now)
+            # Additive to v1: slot_at / slot_waits_for_photo_post / hold_reason /
+            # slot_missed / approval_source per reel, the day reels' live alerts (every
+            # kind), newest first, and push: whether any alert reaches the phone.
+            alerts = [
+                {k: a[k] for k in ("kind", "project", "day_link", "slot_at", "reason", "at")}
+                for a in queue_time.alerts(conn, now=now, prefix=day_reel_gate.PROJECT_PREFIX)
+            ]
+            from .queue_time import push_state
+
+            push = push_state()
             if getattr(args, "json", False):
-                print(json.dumps({"schema": "gms.day_reels_pending/v1", "reels": reels}))
+                print(
+                    json.dumps(
+                        {
+                            "schema": "gms.day_reels_pending/v1",
+                            "reels": reels,
+                            "alerts": alerts,
+                            "push": push,
+                        }
+                    )
+                )
                 return 0
+            if push["problem"]:
+                print(f"DAY_REEL_ALERTS_NOT_PUSHED {push['problem']}")
+            for alert in alerts:
+                print(f"DAY_REEL_ALERT {alert['kind']} {alert['project']}: {alert['reason']}")
             if not reels:
                 print("DAY_REELS nothing waiting")
             for reel in reels:
                 platforms = ",".join(f"{k}={v}" for k, v in sorted(reel["platforms"].items()))
-                hold = f"; held: {reel['hold']}" if reel.get("hold") else ""
-                print(f"DAY_REEL {reel['state']} {reel['project']}: {platforms}{hold}")
+                hold = f"; held: {reel['hold_reason']}" if reel.get("hold_reason") else ""
+                source = reel.get("approval_source")
+                approved = f" (approved: {source})" if source else ""
+                print(f"DAY_REEL {reel['state']}{approved} {reel['project']}: {platforms}{hold}")
             return 0
         project = getattr(args, "project", None) or ""
         try:
@@ -162,27 +190,45 @@ def _queue_action(args, config, now: str) -> int:
                 evidence = getattr(args, "evidence", None) or "day-reels discard on the box"
                 gone = day_reel_gate.discard(conn, project, evidence=evidence, now=now)
                 print(f"DAY_REEL discarded {project}: cancelled {gone}")
+            elif args.action == "record-approval" and getattr(args, "from_day_approval", False):
+                results = day_reel_gate.approve_from_day(
+                    conn, evidence=getattr(args, "evidence", None) or "",
+                    shown=list(getattr(args, "sha256", None) or []), now=now,
+                )  # fmt: skip
+                if getattr(args, "json", False):
+                    print(json.dumps({"schema": "gms.day_reels_day_approval/v1", "reels": results}))
+                for r in results if not getattr(args, "json", False) else []:
+                    print(f"DAY_REEL {r['outcome']} {r['project']}: {r['detail']}")
+                if not results and not getattr(args, "json", False):
+                    print("DAY_REELS no reel of that day is waiting")
+                return 2 if any(r["outcome"] in ("not_shown", "refused") for r in results) else 0
             elif args.action == "record-approval":
                 from ...publishing.day_reel_schedule import late_slot_finder
 
-                evidence = day_reel_gate.page_evidence(getattr(args, "evidence", None) or "")
+                shas = getattr(args, "sha256", None) or []
+                if len(shas) > 1:
+                    raise ValueError("record-approval approves one render: give one --sha256")
+
+                evidence = day_reel_gate.approval_evidence(getattr(args, "evidence", None) or "")
                 try:
                     moved = day_reel_gate.approve(
-                        conn, project, media_sha256=getattr(args, "sha256", None) or "",
+                        conn, project, media_sha256=shas[0] if shas else "",
                         evidence=evidence, now=now, slot_for=late_slot_finder(),
                     )  # fmt: skip
                 except ValueError:
                     raise
                 except Exception as exc:  # noqa: BLE001 -- approval kept; dispatch moves it
                     print(
-                        f"DAY_REEL approved {project}, after its slot; its new slot can't be set "
+                        f"DAY_REEL approved {project} ({day_reel_gate.approval_source(evidence)}: "
+                        f"{evidence}), after its slot; its new slot can't be set "
                         f"yet ({exc}), so it holds until dispatch can move it"
                     )
                     return 0
                 when = f", moved to {moved[1]} (approved after its slot)" if moved else ""
+                source = day_reel_gate.approval_source(evidence)
                 print(
-                    f"DAY_REEL approved {project}: posts to Facebook, Instagram and YouTube"
-                    f" in its slot{when}"
+                    f"DAY_REEL approved {project} ({source}: {evidence}): posts to Facebook, "
+                    f"Instagram and YouTube in its slot{when}"
                 )
             else:
                 day_reel_gate.mark_already_live(
@@ -198,6 +244,19 @@ def _queue_action(args, config, now: str) -> int:
         conn.close()
 
 
+def _push_request_alerts(state_dir: Path, outcomes, now: str) -> None:
+    """A refused reel, or one held past the grace, reaches the phone (never fails the run)."""
+    from ...publishing import day_reel_request_alerts as alerts
+
+    try:
+        alerts.note(state_dir, outcomes, now)
+        sent = alerts.push_due(state_dir, datetime.fromisoformat(now), alerts.notify_sender())
+        if sent:
+            print(f"DAY_REELS pushed {sent} alert(s) about reels not queued")
+    except Exception as exc:  # noqa: BLE001 -- an alert never fails the run
+        print(f"DAY_REELS alert push failed: {type(exc).__name__}: {exc}")
+
+
 def cmd_day_reels(args, config) -> int:
     if args.action == "authorize":
         return _authorize(args)
@@ -209,6 +268,11 @@ def cmd_day_reels(args, config) -> int:
     state_dir = gms_data_home() / "day_reels"
     storage = Path(config.seo.storage_path)
     outcomes, rc = [], 0
+    # The photo post's time from Meta when the spool has no row (a browser-posted photo
+    # post); the credentials are read only when a reel asks.
+    from ...publishing.day_reel_live import build_photo_post_lookup
+
+    meta_photo_post = build_photo_post_lookup(lambda: Path(config.seo.credentials_dir))
 
     def run(source) -> None:
         outcomes.extend(
@@ -218,6 +282,7 @@ def cmd_day_reels(args, config) -> int:
                 storage_path=storage,
                 apply=bool(args.apply),
                 now_utc=now,
+                meta_photo_post=meta_photo_post,
             )
         )
 
@@ -247,6 +312,8 @@ def cmd_day_reels(args, config) -> int:
         except DriveReadError as exc:
             print(f"DAY_REELS failed: {exc}")
             rc = 1
+    if args.apply:
+        _push_request_alerts(state_dir, outcomes, now)
     if not outcomes and rc == 0:
         print("DAY_REELS no requests")
     for outcome in outcomes:

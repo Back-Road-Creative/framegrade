@@ -203,7 +203,7 @@ class TestMasterFingerprintStampedIntoAttestation:
         monkeypatch.setattr("gomoveshift.pipeline.validation.ffprobe_client.FFprobeClient", _Probe)
         master = tmp_path / "day_2026-02-24_master.mp4"
         master.write_bytes(b"master-bytes")
-        blur_gate.mark_applied(master)
+        blur_gate.mark_applied(master, Config())
         attestation_path = tmp_path / "day_2026-02-24_privacy_attestation.json"
         attestation_path.write_text(json.dumps({"schema": dme.PRIVACY_ATTESTATION_SCHEMA}))
         out = dme.encode_day_master(_batch(tmp_path), tmp_path, config=Config())
@@ -213,7 +213,7 @@ class TestMasterFingerprintStampedIntoAttestation:
 
 
 class TestResumeGate:
-    def _resume_env(self, tmp_path, monkeypatch, *, marked):
+    def _resume_env(self, tmp_path, monkeypatch, *, marked, config=None):
         monkeypatch.setattr(dme, "assert_batch_duration_integrity", lambda *a, **k: None)
 
         class _Probe:
@@ -227,7 +227,7 @@ class TestResumeGate:
         master = tmp_path / "day_2026-02-24_master.mp4"
         master.write_bytes(b"master-bytes")
         if marked:
-            blur_gate.mark_applied(master)
+            blur_gate.mark_applied(master, config if config is not None else Config())
         return master
 
     def test_resume_stale_master_without_marker_hard_fails(self, tmp_path, monkeypatch):
@@ -239,6 +239,39 @@ class TestResumeGate:
         master = self._resume_env(tmp_path, monkeypatch, marked=True)
         out = dme.encode_day_master(_batch(tmp_path), tmp_path, config=Config())
         assert out == master
+
+    def test_resume_master_blurred_under_other_blur_settings_is_re_encoded(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """The cached day master was reused after a blur change (rehearsal drill,
+        2026-12-04): the marker proved only that SOME blur ran."""
+        before = Config()
+        master = self._resume_env(tmp_path, monkeypatch, marked=True, config=before)
+        after = Config()
+        after.drive.blur_strength = before.drive.blur_strength + 4
+        assert blur_gate.master_blur_inputs_changed(after, master)
+        caplog.set_level("WARNING")
+        out = dme.encode_day_master(_batch(tmp_path), tmp_path, config=after)
+        assert out != master  # not reused (the test batch has no episodes to re-encode)
+        assert "other blur inputs" in caplog.text and "re-encoding" in caplog.text
+
+    def test_resume_master_marked_before_blur_inputs_were_recorded_is_re_encoded(
+        self, tmp_path, monkeypatch
+    ):
+        master = self._resume_env(tmp_path, monkeypatch, marked=False)
+        blur_gate.mark_applied(master)  # an older run's marker: "blurred" only
+        reason = blur_gate.master_blur_inputs_changed(Config(), master)
+        assert reason and "records no blur inputs" in reason
+        assert dme.encode_day_master(_batch(tmp_path), tmp_path, config=Config()) != master
+
+    def test_blur_inputs_follow_every_blur_setting_and_model(self):
+        base = Config()
+        fp = blur_gate.blur_inputs(base)
+        assert blur_gate.blur_inputs(Config()) == fp
+        for name, value in (("blur_face_margin_frac", 0.9), ("face_model_url", "https://x/m.onnx")):
+            changed = Config()
+            setattr(changed.drive, name, value)
+            assert blur_gate.blur_inputs(changed) != fp, name
 
     def test_resume_skip_blur_no_ops_the_gate(self, tmp_path, monkeypatch):
         master = self._resume_env(tmp_path, monkeypatch, marked=False)

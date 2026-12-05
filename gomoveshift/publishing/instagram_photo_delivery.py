@@ -33,6 +33,7 @@ from .instagram_photo_client import (
     is_https_url,
 )
 from .meta_status import NO_STATUS, status_of, with_status
+from .meta_surfaces import story_after_publish
 from .photo_alt import alt_for, snapshot_alts
 from .queue import PUBLISHED_AT_PLATFORM_RECONCILED, _now_iso, acquire_lease, is_auth_blocked
 
@@ -114,12 +115,17 @@ def instagram_photo_attempt(conn, delivery_id: int) -> dict | None:
 
 
 def fetch_image(url: str) -> bytes:
-    """Download one public image the way Instagram will: no redirects, size-capped."""
+    """Download one public image the way Instagram will: no redirects, size-capped.
+    With a named agent (``site_http``): the site answers HTTP 403 to Python's default ones."""
     import requests
+
+    from ..site_http import site_headers
 
     session = requests.Session()
     session.trust_env = False
-    with session.get(url, allow_redirects=False, timeout=(10, 30), stream=True) as response:
+    with session.get(
+        url, allow_redirects=False, timeout=(10, 30), stream=True, headers=site_headers()
+    ) as response:
         if response.status_code != 200:
             raise ValueError("image URL did not answer 200")
         if not response.headers.get("content-type", "").startswith("image/jpeg"):
@@ -266,8 +272,11 @@ class InstagramPhotoDelivery:
         worker_id: str = "adapter",
         clock: Callable[[], datetime] | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        story: Callable[..., object] | None = None,
     ):
+        """``story``: ``meta_surfaces.photo_story_step``, run once the post is confirmed."""
         self._conn, self._client, self._authorize = conn, client, authorize
+        self._story = story
         self._fetch, self._sleep, self._worker = fetch, sleep, worker_id
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         init_instagram_photo_ledger(conn)
@@ -501,6 +510,9 @@ class InstagramPhotoDelivery:
                     self._conn, row["id"], media.media_id, media.account_id, media.permalink
                 )
             ):
+                story_after_publish(
+                    self._story, self._row(row["id"]), attempt["request"], media.media_id
+                )
                 return
         error = (InstagramAuthBlockedError if refused else InstagramPendingError)(
             "Instagram publication unconfirmed; retain identity and read only"

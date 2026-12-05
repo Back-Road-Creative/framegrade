@@ -1,0 +1,3 @@
+### Fixed
+
+- Reels: the place line has a readable floor and never shrinks under it. Every burned line must measure at least 4% of the frame's short side (43 px on a 1080x1920 reel, `LINE_MIN` in `gomoveshift/reel_safe_zone.py`), checked by the filter-graph guard as well as the font-size floor. A place too long for one line is wrapped to two at a space; one too long for two lines gives way to the clip's county; a county too long as well means no place line. Each swap or drop is named on the outcome line and in the render receipt. A name is never cut. Fitted text is now measured at the whole-pixel size it is drawn at, so a wrapped line no longer comes out a pixel past the safe zone on smaller frames.

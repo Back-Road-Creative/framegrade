@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import socket
+import sqlite3
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -26,7 +27,7 @@ from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Seq
 
 from ..console.settings import current_brand
 from ..operator_hold import PublishHeldError, publish_hold
-from . import day_reel_gate
+from . import day_reel_gate, queue_time
 from .brand_policy import load_brand_policy
 from .ig_media_scan import SCAN_LIMIT, ScanUnprovableError, scan_for_post
 from .plan_title_sync import write_plan_slot
@@ -112,6 +113,12 @@ MEDIA_STALL_KIND = "delivery_media_stalled"
 #: with no alert. Every uncounted branch goes through ``_uncounted_retry``.
 UNCOUNTED_RETRY_BOUND = timedelta(hours=24)
 NEEDS_OPERATOR_KIND = "delivery_needs_operator"
+#: A due delivery whose last this-many passes each ended in a retry (counted or not)
+#: raises ``delivery_retry_stuck`` (pushed by the health tick), long before
+#: ``max_attempts`` or ``UNCOUNTED_RETRY_BOUND`` would: a post failing at its slot pass
+#: after pass is the owner's to know about the same morning (rehearsal, 2026-12-04).
+RETRY_STUCK_PASSES = 3
+RETRY_STUCK_KIND = "delivery_retry_stuck"
 
 #: A throttled delivery waits this long regardless of `attempt_count`.
 #: Six hours is well inside the daily publishing cadence (slots are
@@ -374,8 +381,9 @@ class DrainResult:
     #: Day-reel rows closed as published because the reel was already live on that
     #: platform (posted another way): nothing was uploaded.
     already_live: int = 0
-    #: Day-reel rows approved after their slot, moved to the next free brand slot
-    #: (``day_reel_gate.reslot_late``) instead of posted at once.
+    #: Day reels released after their slot (approved late, or late past the grace for
+    #: any cause), moved to the next free brand slot (``day_reel_gate.reslot_late``)
+    #: instead of posted at once.
     reslotted_day_reel: int = 0
     errors: List[str] = field(default_factory=list)
 
@@ -419,6 +427,14 @@ def _slot_time(value: Any) -> Optional[datetime]:
 def _slot_order(row: Dict[str, Any]) -> Tuple[datetime, int]:
     """Oldest slot first (no slot is oldest of all), then ``id``."""
     return (_slot_time(row.get("scheduled_at")) or _NO_SLOT, row["id"])
+
+
+def _pass_order(row: Dict[str, Any]) -> Tuple[int, datetime, int]:
+    """The drain's order within a pass: due day reels -- the items an owner approves
+    (day page or chat; ``day_reel_gate``) -- before everything else, so a throttle or a
+    backlog of overdue Shorts never takes the platform's one turn from an approved day
+    post; within each, :func:`_slot_order`. A day reel the gate holds takes no turn."""
+    return (0 if day_reel_gate.is_day_reel(row) else 1, *_slot_order(row))
 
 
 def _select_due(
@@ -1084,18 +1100,26 @@ def sync_media_stall_incidents(conn, now: str, incidents_dir: Optional[Path] = N
         stuck = conn.execute(
             "SELECT id, platform, project_name, short_index, attempt_count, error_detail, "  # noqa: S608
             "error_class, "
-            "CASE WHEN status = ? OR uncounted_since <= ? THEN ? ELSE ? END AS kind "
+            "CASE WHEN status = ? OR uncounted_since <= ? THEN ? "
+            "WHEN error_class = 'TransientMediaError' AND attempt_count >= ? THEN ? "
+            "ELSE ? END AS kind "
             "FROM deliveries WHERE (status = ? OR uncounted_since <= ? OR "
-            "(error_class = 'TransientMediaError' AND attempt_count >= ?)) "
+            "(error_class = 'TransientMediaError' AND attempt_count >= ?) OR "
+            "(COALESCE(error_class, '') NOT IN ('', 'TransientMediaError') "
+            "AND attempt_count >= ? AND scheduled_at <= ?)) "
             f"AND status NOT IN ({terminal})",
             (
                 STATUS_NEEDS_OPERATOR,
                 cutoff,
                 NEEDS_OPERATOR_KIND,
+                MEDIA_STALL_ATTEMPTS,
                 MEDIA_STALL_KIND,
+                RETRY_STUCK_KIND,
                 STATUS_NEEDS_OPERATOR,
                 cutoff,
                 MEDIA_STALL_ATTEMPTS,
+                RETRY_STUCK_PASSES,
+                now,
                 *TERMINAL_STATUSES,
             ),
         ).fetchall()
@@ -1105,7 +1129,9 @@ def sync_media_stall_incidents(conn, now: str, incidents_dir: Optional[Path] = N
         open_keys = set()
         for row in rows:
             kind = row.get("kind")
-            if kind not in (MEDIA_STALL_KIND, NEEDS_OPERATOR_KIND) or row.get("resolved_at"):
+            if kind not in (MEDIA_STALL_KIND, NEEDS_OPERATOR_KIND, RETRY_STUCK_KIND) or row.get(
+                "resolved_at"
+            ):
                 continue
             if (row.get("delivery_id"), kind) in live:
                 open_keys.add((row.get("delivery_id"), kind))
@@ -1119,6 +1145,11 @@ def sync_media_stall_incidents(conn, now: str, incidents_dir: Optional[Path] = N
                 what = (
                     f"media unreadable for {r['attempt_count']} attempts "
                     "(backoff at its ceiling); still retrying"
+                )
+            elif r["kind"] == RETRY_STUCK_KIND:
+                what = (
+                    f"due and still failing after {r['attempt_count']} passes "
+                    f"({r['error_class']}); not posted, the drain keeps retrying"
                 )
             elif r["error_class"] == NEAR_DUPLICATE_HOLD:
                 what = "held before upload: its text is near-identical to another post"
@@ -1148,6 +1179,36 @@ def sync_media_stall_incidents(conn, now: str, incidents_dir: Optional[Path] = N
         logger.exception("dispatch: could not sync media-stall incidents")
 
 
+def _hour_holder(conn, delivery_id: int, hour: datetime) -> Optional[str]:
+    """The YouTube Short (``project #index``) already uploaded or published for ``hour``,
+    other than ``delivery_id``; None when the hour is free."""
+    found = conn.execute(
+        "SELECT project_name, short_index FROM deliveries WHERE platform='youtube' AND id<>? "
+        "AND shadow=0 AND status IN ('uploaded', 'published') "
+        "AND strftime('%Y-%m-%dT%H', COALESCE(platform_published_at, scheduled_at)) = ?",
+        (delivery_id, hour.strftime("%Y-%m-%dT%H")),
+    ).fetchone()
+    return f"{found[0]} #{found[1]}" if found else None
+
+
+def youtube_hour_held(config, delivery_id: int, scheduled_at: Any, now: datetime) -> Optional[str]:
+    """For health rule 25, read-only: the Short holding a not-yet-due row's slot hour, which
+    :func:`_defer_same_hour` will move it off at the drain. None when the hour is free,
+    the slot is unreadable or already due (the drain has decided)."""
+    try:
+        slot = _slot_time(scheduled_at)
+    except ValueError:
+        return None
+    if slot is None or slot <= now:
+        return None
+    db = Path(str(config.seo.storage_path)) / "social_queue.sqlite3"
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        return _hour_holder(conn, delivery_id, _floor_hour(slot))
+    finally:
+        conn.close()
+
+
 def _defer_same_hour(conn, row: Dict[str, Any], now: str, released_hours: set) -> bool:
     """Keep one YouTube Short per clock hour. ``True`` when this row was moved.
 
@@ -1173,12 +1234,7 @@ def _defer_same_hour(conn, row: Dict[str, Any], now: str, released_hours: set) -
     here = _floor_hour(slot)
     # Rows queued for the same hour only conflict once one is released; a
     # published/uploaded sibling already holds the hour.
-    held_elsewhere = conn.execute(
-        "SELECT 1 FROM deliveries WHERE platform='youtube' AND id<>? AND shadow=0 "
-        "AND status IN ('uploaded', 'published') "
-        "AND strftime('%Y-%m-%dT%H', COALESCE(platform_published_at, scheduled_at)) = ?",
-        (row["id"], here.strftime("%Y-%m-%dT%H")),
-    ).fetchone()
+    held_elsewhere = _hour_holder(conn, row["id"], here)
     if here not in released_hours and not held_elsewhere:
         released_hours.add(here)
         return False
@@ -1264,8 +1320,8 @@ def drain_queue(
     Two YouTube Shorts are never released in one clock hour: the second due row
     moves to the next free slot (row and sidecar ``publishAt``).
 
-    At most one delivery per platform is sent in one pass, on every platform,
-    oldest slot first.
+    At most one delivery per platform is sent in one pass, on every platform: due day
+    reels first (``_pass_order``), then oldest slot first.
     After an outage every overdue row is due at once, and Facebook, Instagram
     and TikTok post the moment they are called, so a single pass used to post
     a whole backlog together, which the platforms read as spam. The rest stay
@@ -1347,9 +1403,10 @@ def drain_queue(
         _write_delivery_incident(
             row, now, UNREADABLE_SLOT_KIND, f"{row['platform']}#{row['id']} {reason}", incidents_dir
         )
-    # Oldest slot first, so each platform's one turn this pass goes to the row
-    # that has waited longest, not to the lowest id.
-    for row in sorted(due, key=_slot_order):
+    # Owner-approved day posts first (``_pass_order``), then oldest slot first, so each
+    # platform's one turn this pass goes to a due day reel before any backlog Short, and
+    # otherwise to the row that has waited longest, not to the lowest id.
+    for row in sorted(due, key=_pass_order):
         delivery_id, platform, status = row["id"], row["platform"], row["status"]
 
         # A pause taken during this pass holds the platform's remaining rows
@@ -1403,15 +1460,19 @@ def drain_queue(
                     conn, project, now=now, slot_for=reel_slot_for or day_reel_gate.no_slot_finder
                 )
             except Exception as exc:  # noqa: BLE001 -- fail closed: no slot is no post
+                refused = queue_time.refused_token(exc)
+                if refused is not None:  # Meta refused its token reading the photo post
+                    detail = pause_for_auth(conn, "facebook", refused)
+                    result.errors.append(f"facebook: paused, access token refused: {detail}")
                 _hold_day_reel(
                     conn, result, row, now,
-                    f"day reel {project} was approved after its slot, and its new slot "
+                    f"day reel {project} was released after its slot, and its new slot "
                     f"can't be set: {_detail(exc)}",
                     incidents_dir,
                 )  # fmt: skip
                 continue
             if moved is not None:  # reslot_late noted it for the day page and the phone
-                reason = f"day reel {project} approved after its slot: moved to {moved[1]}"
+                reason = f"day reel {project} released after its slot: moved to {moved[1]}"
                 result.reslotted_day_reel += 1
                 result.errors.append(f"{platform}#{delivery_id}: {reason}")
                 logger.warning("dispatch: %s", reason)
@@ -1477,7 +1538,14 @@ def drain_queue(
                 continue
 
         if platform == "youtube" and not photo_read:
-            if _defer_same_hour(conn, row, now, released_hours):
+            if day_reel_gate.is_day_reel(row):
+                # A day reel is one post on three platforms: moving its YouTube row
+                # alone would split it. It keeps its slot and claims its hour (day reels
+                # go first in a pass), so a backlog Short in that hour is what moves.
+                released_hours.add(
+                    _floor_hour(_slot_time(row.get("scheduled_at")) or _slot_time(now))
+                )
+            elif _defer_same_hour(conn, row, now, released_hours):
                 result.moved_same_hour += 1
                 continue
 

@@ -5,6 +5,10 @@
 ``<out>/captions.json``      Facebook caption + first comment, Instagram caption
 ``<out>/review.html``        every photo, its scores, what was kept and why
 ``<out>/run.json``           the same as data, the checks, and the AI cost
+``<out>/picks.json``         every photo by sha256: picked or not, and the rule why
+``<out>/gps.json``           every photo's GPS and its source (exif, map pin, none)
+``<out>/reel-plan.json``     only with reel stills: the photo reel, fixed before the
+                             Approve, beside ``reel-stills/NN.png`` (what renders it)
 ``<out>/day-reel-request.json``  only with a reel video id (always FB + IG + YouTube;
                                  it posts ~3 h after the photo post, at a slot)
 
@@ -33,12 +37,19 @@ from PIL import Image
 
 from .. import spend
 from . import ai, checks, places
+from . import gps as gp
 from . import photos as ph
 from . import regions as rg
 from . import used_media as um
 
 PUBLISH_DIM = 2048
 REEL_SCHEMA = "gms.day_reel_request/v1"
+PICKS_NAME = "picks.json"
+PICKS_SCHEMA = "gms.day_picks/v1"
+REEL_STILLS_DIR = "reel-stills"
+#: ``pipeline.photos.reel_plan.PLAN_NAME``, repeated so a day without a reel never
+#: imports the video pipeline.
+REEL_PLAN_NAME = "reel-plan.json"
 SITE = "https://gomoveshift.com"
 
 
@@ -109,7 +120,7 @@ def _placed_points(draft: ai.Draft, candidates) -> list:
 
 
 def _fill_place(
-    draft: ai.Draft, candidates, gazetteer: Path | None, hints: dict
+    draft: ai.Draft, candidates, gazetteer: Path | None, hints: dict, county_only: bool = False
 ) -> tuple[list[str], list[str]]:
     """Settle the country and region, and fill a missing place line.
 
@@ -120,6 +131,11 @@ def _fill_place(
     any others go in the hashtags too. A day with no place line (a recap day)
     gets the region line, or just the country. Returns (notes, errors); every
     note is a warning, so the review page shows where each fill came from.
+
+    The journey's base county (``hints["base_region"]``, ``site.journey_base_region``)
+    fills a region nothing else gave. With ``county_only`` (the notes name no place and
+    no photo has GPS) nothing is guessed: the region is ``--region`` or that base
+    county, and the place line is its region line unless ``--place`` gave one.
     """
     notes: list[str] = []
     errors: list[str] = []
@@ -136,8 +152,19 @@ def _fill_place(
 
     admin = places.admin_names(gazetteer, country) if gazetteer and country else set()
     hinted = (hints.get("region") or hints.get("county") or "").strip()
+    base = rg.bare(country, (hints.get("base_region") or "").strip())
+    if base and rg.valid_region(country, base, admin):
+        notes.append(f"the journey's base county left out: {rg.valid_region(country, base, admin)}")
+        base = ""
     if hinted:
         draft.region = hinted
+    elif county_only:
+        if draft.region and rg.bare(country, draft.region) != base:
+            notes.append(
+                f"the model's region {draft.region!r} left out: the notes name no place and no "
+                "photo has GPS, so the journey's base county stands"
+            )
+        draft.region = base
     draft.region = rg.bare(country, draft.region)
     problem = rg.valid_region(country, draft.region, admin)
     if problem and hinted:
@@ -153,11 +180,18 @@ def _fill_place(
         draft.region, draft.more_regions = found[0], found[1:3]
         labels = ", ".join(rg.label(country, r) for r in found[:3])
         notes.append(f"region from the photos' GPS: {labels}")
+    if not draft.region and base:
+        draft.region = base
+        notes.append(f"region from the journey's base county: {rg.label(country, base)}")
 
+    if county_only and not (hints.get("place") or "").strip():
+        draft.place_line = ""
     if not draft.place_line:
         draft.place_line = rg.place_line(country, [draft.region, *draft.more_regions])
         if found:
             source = "the photos' GPS"
+        elif draft.region and draft.region == base:
+            source = "the journey's base county"
         elif draft.region:
             source = "the region"
         else:
@@ -200,7 +234,9 @@ def _check_alts(
     draft: ai.Draft, candidates, gazetteer: Path | None, notes: str, facts: str, allowed: str
 ) -> list[str]:
     """Keep each placed photo's description only if it passes the text's rules
-    and the place-name rule; a failing one is dropped (the img gets no alt)."""
+    and the place-name rule; a failing one is dropped (the img gets no alt). A photo
+    with no GPS from either source may name no place the gazetteer knows."""
+    by_id = {p.id: p for p in candidates}
     placed = {pid for para in draft.paragraphs for pid in para["photos"]}
     regions = [r for r in [draft.region, *draft.more_regions] if r]
     exempt = [draft.country, draft.area, *regions, *(rg.label(draft.country, r) for r in regions)]
@@ -215,6 +251,16 @@ def _check_alts(
         problems += places.check_place_names(
             alt, allowed, gazetteer, points, exempt, skip_first_word=True, text_check=False
         )
+        photo = by_id.get(pid)
+        if photo is not None and not photo.gps:
+            # No GPS: only its notes-and-time place (and the day's country and region).
+            own = [*exempt, photo.place or ""]
+            claimed = places.named_places(alt, gazetteer, own, skip_first_word=True)
+            problems += [
+                f"{name!r} is a place claim the photo's notes-and-time place does not make, "
+                "and it has no GPS"
+                for name in claimed
+            ]
         if problems:
             del draft.alts[pid]
             warnings.append(f"{pid}: photo description dropped ({'; '.join(problems)})")
@@ -353,6 +399,89 @@ def _final_text(draft: ai.Draft) -> str:
     return "\n\n".join([draft.heading, *(p["text"] for p in draft.paragraphs if p["text"])])
 
 
+def pick_record(measured, skipped, candidates, numbering, draft, limit) -> dict:
+    """``picks.json``: every photo by file and sha256, whether it was picked, and the
+    rule (or the draft's placement) behind it, fixed before the day's Approve."""
+    placed_in = {}
+    if draft:
+        for k, para in enumerate(draft.paragraphs, 1):
+            for pid in para["photos"]:
+                placed_in.setdefault(pid, k)
+    how = ""
+    if draft:
+        how = draft.pick_note or f"the {draft.backend} draft's photo placement"
+    rows = []
+    for p in ph.in_capture_order(measured):
+        row = {"file": p.id, "sha256": p.sha256, "number": numbering.get(p.id)}
+        if p.used_in:
+            row.update(picked=False, rule="used-elsewhere", reason=f"already used in {p.used_in}")
+        elif p.duplicate_of:
+            row.update(
+                picked=False,
+                rule="look-alike",
+                reason=(
+                    f"look-alike of {p.duplicate_of} (within 5 pHash bits, or 16 shot within "
+                    "60 s); the better-scoring shot stays"
+                ),
+            )
+        elif p not in candidates:
+            row.update(picked=False, rule="not-a-candidate", reason=p.pick_rule)
+        elif p.id in numbering:
+            row.update(
+                picked=True,
+                rule="placed",
+                reason=f"candidate: {p.pick_rule}; placed in paragraph {placed_in[p.id]} by {how}",
+            )
+        else:
+            row.update(
+                picked=False,
+                rule="candidate-not-placed",
+                reason=f"candidate: {p.pick_rule}; no paragraph took it ({how})",
+            )
+        rows.append(row)
+    return {
+        "schema": PICKS_SCHEMA,
+        "candidate_limit": limit,
+        "placement": how,
+        "photos": rows,
+        "unreadable": list(skipped),
+    }
+
+
+def _reel_stills(folder: Path, names, by_name: dict, keep_order: bool) -> tuple[list, list[str]]:
+    """The reel's stills as measured photos of the day's folder: in the day's capture
+    order (``photos.capture_order``), or as given with ``keep_order``. Returns (photos, errors)."""
+    errors, chosen = [], []
+    for name in names:
+        bare = Path(name).name
+        photo = by_name.get(bare)
+        if photo is None or Path(name).parent not in (Path("."), Path(folder)):
+            errors.append(f"reel still {name}: not one of the day's readable photos in {folder}")
+            continue
+        if photo in chosen:
+            errors.append(f"reel still {bare} is listed twice")
+            continue
+        chosen.append(photo)
+    if not keep_order:
+        chosen = ph.in_capture_order(chosen)
+    return chosen, errors
+
+
+def keep_given_order(draft: ai.Draft, photos) -> None:
+    """``--keep-photos``: every photo placed once, in the given order. Each stays in
+    the paragraph the draft put it in where that keeps the order, else it moves up to
+    the paragraph of the photo after it (the last paragraph for the last photo)."""
+    where = {pid: k for k, para in enumerate(draft.paragraphs) for pid in para["photos"]}
+    if not draft.paragraphs:
+        draft.paragraphs = [{"text": "", "photos": []}]
+    for para in draft.paragraphs:
+        para["photos"] = []
+    ceiling = len(draft.paragraphs) - 1
+    for p in reversed(list(photos)):
+        ceiling = min(ceiling, where.get(p.id, ceiling))
+        draft.paragraphs[ceiling]["photos"].insert(0, p.id)
+
+
 def run(
     folder: Path,
     notes: str,
@@ -367,13 +496,27 @@ def run(
     reel_video_id: str = "",
     recording_date: str = "",
     reel_quote: str = "",
+    reel_place: str = "",
+    reel_at: str | None = None,
+    reel_photo_post_at: str | None = None,
+    reel_approved_in_chat: str | None = None,
     used: um.UsedMedia | None = None,
     client=None,
     runner=None,
     facts_file: str = "",
+    gps_sidecar: Path | None = None,
+    gps_bounds: tuple | None = None,
+    gps_originals: Path | None = None,
+    reel_stills=(),
+    reel_focus: dict | None = None,
+    reel_seconds: float | None = None,
+    reel_keep_order: bool = False,
+    keep_photos: bool = False,
 ) -> Result:
     out.mkdir(parents=True, exist_ok=True)
     result = Result(out=out)
+    # A plan from an earlier run never stands for this one.
+    (out / REEL_PLAN_NAME).unlink(missing_ok=True)
     measured, skipped = [], []
     for path in ph.list_photos(folder):
         try:
@@ -386,26 +529,73 @@ def run(
         (out / "run.json").write_text(json.dumps({"errors": result.errors}, indent=2))
         return result
 
+    # Capture order first (EXIF time and offset, else file time, else input order):
+    # the floor every placement stands on.
+    result.warnings += ph.capture_order(measured)
+    # GPS before anything places a photo: EXIF from a Google Photos full original when
+    # present and non-zero, else the sidecar's map pin. A copy with neither GPS nor a camera make/model is a re-encoded
+    # or stripped download, not the original: said before the Approve.
+    stripped = sorted(p.id for p in measured if ph.not_original(p))
+    if stripped:
+        result.warnings.append(
+            f"not the original: {', '.join(stripped)} carry no EXIF GPS and no camera make or "
+            "model (a re-encoded or stripped copy, such as a Drive share or a plain download); "
+            "use the camera's full-original files"
+        )
+    sidecar = gps_sidecar if gps_sidecar is not None else Path(folder) / gp.SIDECAR_NAME
+    try:
+        entries, sidecar_warnings = gp.load_sidecar(sidecar)
+    except ValueError as exc:
+        result.errors.append(f"GPS sidecar: {exc}")
+        entries, sidecar_warnings = [], []
+    originals = gp.read_originals(gps_originals)
+    gps_records, gps_warnings = gp.resolve(measured, entries, gps_bounds, originals)
+    for pid in stripped:
+        gps_records[pid]["original"] = False
+    result.warnings += sidecar_warnings + gps_warnings
+    (out / gp.RECORD_NAME).write_text(
+        json.dumps(
+            gp.record_doc(gps_records, sidecar, gps_originals), indent=2, ensure_ascii=False
+        ),
+        encoding="utf-8",
+    )
+
     use = journal_use(trip, day)
-    if used is not None:
+    if used is not None and not keep_photos:  # --keep-photos: his choice stands.
         n = um.mark_used(measured, used, current_use=use)
         if n:
             result.warnings.append(f"{n} photo(s) already used elsewhere were left out")
-    ph.mark_duplicates(measured)
+    if not keep_photos:
+        ph.mark_duplicates(measured)
     note_places = places.places_in_notes(gazetteer, notes) if gazetteer else []
-    places.assign(measured, note_places)
-    candidates = ph.choose_candidates(measured, limit)
+    places.base_assign(measured, note_places)  # always works: notes + time order
+    places.assign(measured, note_places)  # refined where a photo has real GPS
+    for p in measured:
+        if not p.place and not p.place_source:
+            p.place_source = places.BY_COUNTY
+    if keep_photos:  # Every photo, in file-name order: no re-pick, re-sort or drop.
+        candidates = list(measured)
+        for p in candidates:
+            p.pick_rule = "kept as given (--keep-photos)"
+    else:
+        candidates = ph.choose_candidates(measured, limit)
+    ai_hints = hints
+    if keep_photos:
+        ai_hints = dict(hints or {}, photos="place every photo, in label order, P1 first")
+    # The floor: no place in the notes and no GPS. Every photo takes the county of the
+    # journey's base (or --region), in capture order, and the preview says so plainly.
+    county_only = not note_places and not any(p.gps for p in measured)
 
     try:
         with spend.run_scope(use):
             if backend == "api":
-                draft = ai.via_api(notes, candidates, facts, hints, client=client)
+                draft = ai.via_api(notes, candidates, facts, ai_hints, client=client)
             elif backend == "claude-cli":
                 draft = ai.via_cli(
-                    notes, candidates, facts, hints, **({"run": runner} if runner else {})
+                    notes, candidates, facts, ai_hints, **({"run": runner} if runner else {})
                 )
             else:
-                draft = ai.without_ai(notes, candidates, hints)
+                draft = ai.without_ai(notes, candidates, ai_hints)
                 # No model ran: a measured zero, so the receipt says 0, not "not counted".
                 spend.record_usage(
                     "journal_draft",
@@ -416,13 +606,15 @@ def run(
         result.errors.append(str(exc))
         draft = None
     result.draft = draft
+    if draft and keep_photos:
+        keep_given_order(draft, candidates)
 
     hints = hints or {}
     numbering: dict[str, int] = {}
     inserted: list[str] = []
     if draft:
         place_names = " ".join(p.name for p in note_places)
-        fill_notes, fill_errors = _fill_place(draft, candidates, gazetteer, hints)
+        fill_notes, fill_errors = _fill_place(draft, candidates, gazetteer, hints, county_only)
         named = "\n".join([notes, facts, place_names])
         place_notes = fill_notes + _verify_place(draft, candidates, gazetteer, named, hints)
         result.place_notes = place_notes
@@ -444,7 +636,32 @@ def run(
         for para in draft.paragraphs:
             for pid in para["photos"]:
                 numbering.setdefault(pid, len(numbering) + 1)
+        by_id_ = {p.id: p for p in measured}
+        no_gps = [pid for pid in numbering if not by_id_[pid].gps]
+        if no_gps:
+            result.warnings.append(
+                f"no GPS for {len(no_gps)} photo(s): time order and county used ("
+                + gp.missing_note([f"photo {numbering[pid]} ({pid})" for pid in no_gps])
+                + ")"
+            )
+        pinned = [pid for pid in numbering if by_id_[pid].gps_source == gp.PIN]
+        if pinned:
+            note = (
+                f"place checked partly on Google Photos map pins (less sure than a camera fix) "
+                f"for {', '.join(f'photo {numbering[pid]}' for pid in pinned)}"
+            )
+            result.place_notes.append(note)
+            result.warnings.append(note)
 
+    places_flag = ""
+    if draft and county_only:
+        why = "no GPS, no places in notes" if gazetteer else "no GPS, no gazetteer for the notes"
+        places_flag = (
+            f"Places: county only ({why})"
+            if draft.region
+            else f"Places: country only ({why}, no base county for the journey)"
+        )
+        result.warnings.insert(0, places_flag)
     caps = captions(draft, trip, day, numbering) if draft else {}
     if draft and not result.errors:
         for key in ("facebook", "instagram"):
@@ -456,6 +673,12 @@ def run(
             ]
 
     by_id = {p.id: p for p in measured}
+    reel_plan = None
+    if reel_stills and draft and not result.errors:
+        reel_plan = _plan_reel(
+            result, folder, out, reel_stills, by_id, gps_records, reel_focus, reel_seconds,
+            reel_keep_order, reel_quote,
+        )  # fmt: skip
     if draft and not result.errors:
         picks = out / f"Day {day} post picks"
         insta = out / "instagram"
@@ -481,13 +704,19 @@ def run(
             json.dumps(caps, indent=2, ensure_ascii=False), encoding="utf-8"
         )
         result.picks = picks
+        if reel_plan is not None:
+            from ..pipeline.photos.reel_plan import write_plan
+
+            write_plan(reel_plan, out / REEL_PLAN_NAME)
         if reel_video_id:
             dates = sorted(p.taken for p in measured if p.taken)
             when = recording_date or (dates[0].strftime("%Y-%m-%d") if dates else "")
             from ..publishing.day_reels import reel_caption
 
-            # No "at" and no platforms: day-reels books it about 3 h after the day's
-            # photo post went live, at a calendar slot, on all three (R11, R2, R10).
+            # No platforms, and no "at" unless one is given: day-reels books it about 3 h
+            # after the day's photo post went live, at a calendar slot, on all three
+            # (R11, R2, R10). "photo_post_at" is the owner's word on that time for a
+            # photo post published outside the media bridge.
             # Over Instagram's limit the body is cut, never the bio line; day-reels
             # gives Facebook and YouTube the words without that line (R15).
             reel = {
@@ -499,11 +728,25 @@ def run(
             }
             if reel_quote.strip():
                 reel["quote"] = " ".join(reel_quote.split())
+            if reel_place.strip():
+                reel["place"] = reel_place.strip()
+            if reel_at is not None:
+                reel["at"] = reel_at
+            if reel_photo_post_at is not None:
+                reel["photo_post_at"] = reel_photo_post_at
+            if reel_approved_in_chat is not None:
+                reel["approved_in_chat"] = reel_approved_in_chat
+            from ..publishing.day_reel_schedule import owner_stated_time
             from ..publishing.day_reels import parse_request
 
-            # Refuse a quote day-reels would refuse now, not an hour from now.
+            # Refuse what day-reels would refuse (or hold) now, not an hour from now.
             try:
                 parse_request("day-reel-request.json", json.dumps(reel))
+                if reel_photo_post_at is not None:
+                    try:
+                        owner_stated_time(reel_photo_post_at)
+                    except ValueError as exc:
+                        raise ValueError(f"photo_post_at {exc}") from None
             except ValueError as exc:
                 result.errors.append(f"day-reel request not written: {exc}")
             else:
@@ -511,7 +754,16 @@ def run(
                     json.dumps(reel, indent=2, ensure_ascii=False), encoding="utf-8"
                 )
 
+    (out / PICKS_NAME).write_text(
+        json.dumps(
+            pick_record(measured, skipped, candidates, numbering, draft, limit),
+            indent=2,
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
     cost = draft.usage if draft else {}
+    day_label = (rg.label(draft.country, draft.region) or draft.country) if draft else ""
     _review(out / "review.html", measured, numbering, result, {"backend": backend, **cost}, notes)
     record = {
         "day": day,
@@ -522,6 +774,7 @@ def run(
         "errors": result.errors,
         "warnings": result.warnings,
         "place_notes": result.place_notes,
+        "places_flag": places_flag,
         "inserted_words": inserted,
         "draft": asdict(draft) if draft else None,
         "captions": caps,
@@ -534,8 +787,16 @@ def run(
                 "colour": p.colour,
                 "faces": p.faces,
                 "taken": p.taken.isoformat() if p.taken else None,
+                "time_source": p.time_source,
+                "order": p.order,
                 "gps": p.gps,
+                "gps_source": p.gps_source,
+                "camera": p.camera,
+                "sha256": p.sha256,
+                "pick_rule": p.pick_rule,
                 "place": p.place,
+                "place_source": p.place_source,
+                "place_label": p.place or day_label,
                 "duplicate_of": p.duplicate_of,
                 "used_in": p.used_in,
                 "candidate": p in candidates,
@@ -549,3 +810,86 @@ def run(
         json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     return result
+
+
+def plan_reel_only(
+    folder: Path, out: Path, names, *, keep_order=False, focus=None, seconds=None, quote=""
+) -> Result:
+    """``--reel-only``: the photo reel's plan alone, into ``out``. The day's photos are
+    measured, put in capture order and given their GPS as :func:`run` does; nothing
+    else is built (no model call, draft, captions or picks)."""
+    from ..pipeline.photos.reel_plan import write_plan
+
+    out.mkdir(parents=True, exist_ok=True)
+    result = Result(out=out)
+    (out / REEL_PLAN_NAME).unlink(missing_ok=True)
+    measured = []
+    for path in ph.list_photos(folder):
+        try:
+            measured.append(ph.measure(path))
+        except Exception as exc:  # as in run(): one unreadable photo is only skipped
+            result.warnings.append(f"skipped {path.name}: {exc}")
+    result.warnings += ph.capture_order(measured)
+    try:
+        entries, sidecar_warnings = gp.load_sidecar(Path(folder) / gp.SIDECAR_NAME)
+    except ValueError as exc:
+        result.errors.append(f"GPS sidecar: {exc}")
+        return result
+    records, gps_warnings = gp.resolve(measured, entries, None, gp.read_originals(None))
+    result.warnings += sidecar_warnings + gps_warnings
+    by_id = {p.id: p for p in measured}
+    plan = _plan_reel(
+        result, folder, out, names, by_id, records, focus or {}, seconds, keep_order, quote
+    )
+    if plan is not None:
+        write_plan(plan, out / REEL_PLAN_NAME)
+    return result
+
+
+def _plan_reel(
+    result, folder, out, names, by_id, gps_records, focus, seconds, keep_order, quote
+) -> dict | None:
+    """Plan the photo reel before the Approve, or add the error that blocks the day.
+    The developed stills it uses are kept in ``<out>/reel-stills/``."""
+    from ..pipeline.photos.reel import REEL_SECONDS_PER_STILL, ReelError
+    from ..pipeline.photos.reel_plan import make_plan
+
+    stills, errors = _reel_stills(folder, names, by_id, keep_order)
+    if errors:
+        result.errors += errors
+        return None
+    if focus and not keep_order:
+        result.errors.append(
+            "reel focus numbers the stills as given: pass --reel-keep-order with --reel-focus"
+        )
+        return None
+    no_gps = [p.id for p in stills if not p.gps]
+    if no_gps:
+        result.warnings.append(
+            f"reel: no GPS for {len(no_gps)} photo(s): time order and county used ("
+            + gp.missing_note(no_gps)
+            + ")"
+        )
+    gps = {}
+    for p in stills:
+        rec = gps_records.get(p.id) or {}
+        if p.gps:
+            gps[p.id] = {
+                "lat": p.gps[0],
+                "lon": p.gps[1],
+                "source": p.gps_source,
+                "read_at": rec.get("read_at"),
+            }
+    try:
+        return make_plan(
+            [p.path for p in stills],
+            out / REEL_STILLS_DIR,
+            seconds=seconds or REEL_SECONDS_PER_STILL,
+            focus=focus,
+            quote=quote,
+            gps=gps,
+            order_rule="as given" if keep_order else "capture time",
+        )
+    except ReelError as exc:
+        result.errors.append(f"reel plan: {exc}")
+        return None

@@ -172,3 +172,12 @@ def test_health_check_files_and_resolves_the_incident(env, tmp_path):  # noqa: F
     with patch("gomoveshift.paths.gms_intermediate_dir", return_value=env.stages):
         found = check_mod._cadence_rows(cfg, None, check_mod.datetime.now(check_mod.timezone.utc), "t", notes)  # fmt: skip
     assert found["queued_short_stages_gone"] == []
+
+
+def test_a_queued_short_the_review_passes_raises_no_stages_gone(env, monkeypatch):  # noqa: F811
+    """A queued day reel's YouTube row has no route ``bins`` but the review passes it, so
+    dispatch-queue never re-measures it: no alarm (found by the rehearsal, 2026-12-04)."""
+    env.add(_short(3))
+    gone = env.tmp / "gone" / "_stages"
+    monkeypatch.setattr("gomoveshift.publishing.queue_repair.row_refusal", lambda row: None)
+    assert check_mod.stages_gone_incidents(_db(env), lambda s, p: gone, "t") == []
