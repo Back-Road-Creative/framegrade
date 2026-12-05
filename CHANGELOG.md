@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.225] - 2026-12-05
+
+### Changed
+
+- Renders waiting for the shared GPU now go in order of when their video is scheduled to post: the soonest post gets the card (or the share slot) next, a render with no known post date goes last, a day reel ranks as posting now (it posts today), and a render already running is never stopped. `drive --post-at` carries the time (backlog and heal launches pass the slot; it falls back to `--lf-publish-date`), and `health gpu-queue` prints who holds, shares and waits.
+
 ## [0.3.224] - 2026-12-05
 
 ### Fixed
@@ -2569,7 +2575,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.224...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.225...HEAD
+[0.3.225]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.224...v0.3.225
 [0.3.224]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.223...v0.3.224
 [0.3.223]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.222...v0.3.223
 [0.3.222]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.221...v0.3.222
