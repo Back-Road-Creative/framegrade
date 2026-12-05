@@ -67,11 +67,9 @@ def cmd_share_story(args, config, *, client=None, alert=None) -> int:
             )
             return 1
         if client is None:
-            from ...publishing.meta_auth import load_meta_credentials
-            from ...publishing.meta_story_clients import FacebookStoryClient, InstagramStoryClient
+            from ...publishing.meta_story_clients import story_client
 
-            maker = {"facebook": FacebookStoryClient, "instagram": InstagramStoryClient}
-            client = maker[args.platform](load_meta_credentials(Path(config.seo.credentials_dir)))
+            client = story_client(args.platform, Path(config.seo.credentials_dir))
         if alert is None:
             from ...console import notify
 

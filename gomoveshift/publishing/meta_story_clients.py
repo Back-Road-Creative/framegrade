@@ -225,3 +225,12 @@ class InstagramStoryClient(InstagramReelsAdapter):
         if not body.get("id"):
             raise RuntimeError("Instagram story publish answered without a media id")
         return str(body["id"])
+
+
+def story_client(platform: str, credentials_dir: Path) -> Any:
+    """The story client for ``platform`` (``facebook`` or ``instagram``), built
+    from the Meta credentials in ``credentials_dir``."""
+    from gomoveshift.publishing.meta_auth import load_meta_credentials
+
+    maker = {"facebook": FacebookStoryClient, "instagram": InstagramStoryClient}[platform]
+    return maker(load_meta_credentials(Path(credentials_dir)))
