@@ -174,6 +174,21 @@ def _cmd_publish(args, config, root, jobs_dir, incidents_dir) -> int:
     return 2 if result["action"] == "refused" else 0
 
 
+def _stages_fallback_roots(args) -> list:
+    """``--stages-fallback-root`` flags, else ``GMS_STAGES_FALLBACK_ROOTS``, else the pipeline's
+    own cache home (where an unrouted drive stages anyway); never ``--stages-root`` itself."""
+    import os  # noqa: PLC0415
+
+    from ...paths import gms_cache_home  # noqa: PLC0415
+
+    roots = getattr(args, "stages_fallback_root", None)
+    if not roots:
+        env = os.environ.get("GMS_STAGES_FALLBACK_ROOTS", "")
+        roots = [Path(p) for p in env.split(os.pathsep) if p] if env else [gms_cache_home()]
+    own = os.path.realpath(args.stages_root)
+    return [Path(r) for r in roots if os.path.realpath(r) != own]
+
+
 def _queue_db(config):
     """The social queue a stage release asks (``stage_owners.remeasure_holds``); ``None`` only
     for a config with no ``seo`` section (a real ``Config`` always has one)."""
@@ -212,6 +227,7 @@ def _cmd_backlog(args, config, root, jobs_dir, incidents_dir) -> int:
         horizon_h=launch.render_horizon_h(config),
         latest_version=launch.cached_latest_version(root / launch.LATEST_VERSION_CACHE_NAME),
         incidents_dir=incidents_dir, stage_owners=stage_owners.default_owners(),
+        stages_fallback_roots=_stages_fallback_roots(args),
         release_list=stage_owners.release_list_path(root),
         queue_db=_queue_db(config),
         failed_relaunch=launch.FailedRelaunch(

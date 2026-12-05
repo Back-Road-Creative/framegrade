@@ -2746,6 +2746,15 @@ def _add_health_parser(subparsers: argparse._SubParsersAction) -> None:
     ):
         b.add_argument(flag, type=kind, default=None, help=text)
     b.add_argument(
+        "--stages-fallback-root",
+        type=Path,
+        action="append",
+        default=None,
+        help="Another stage parent for a fresh run when --stages-root lacks room; repeatable, "
+        "tried in order (env GMS_STAGES_FALLBACK_ROOTS, os.pathsep-separated; default the "
+        "pipeline's own cache home). The run is linked from <stages root>/<project>.",
+    )
+    b.add_argument(
         "--replace-scheduled",
         action="store_true",
         help="With --supersede: accept an output whose upload records are all public (kept) or "

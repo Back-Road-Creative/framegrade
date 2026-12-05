@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.223] - 2026-12-05
+
+### Fixed
+
+- The rehearsal's `worker_down` drill no longer depends on the hour it runs at. The rehearsal copy now starts with the drain's recent hourly passes on record, as the live queue has, so a reel released after the outage is judged against a known drain rhythm instead of the default hour.
+
 ## [0.3.222] - 2026-12-05
 
 ### Added
@@ -2553,7 +2559,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.222...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.223...HEAD
+[0.3.223]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.222...v0.3.223
 [0.3.222]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.221...v0.3.222
 [0.3.221]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.220...v0.3.221
 [0.3.220]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.219...v0.3.220
