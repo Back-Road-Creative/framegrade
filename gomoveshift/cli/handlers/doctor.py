@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
 from ...paths import gms_intermediate_base
+from ...pipeline.blur_gate import blur_required
 from ...pipeline.calibration import calibrate_master_chain, load_calibration, save_calibration
 
 OK = "OK"
@@ -423,7 +424,7 @@ def cmd_doctor(args, config) -> int:
         record = calibrate_master_chain(
             config,
             Path(calibrate_clip),
-            blur=bool(config.drive.blur_enabled),
+            blur=blur_required(config),
             workdir=gms_intermediate_base() / "_calibration",
         )
         save_calibration(record)

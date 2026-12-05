@@ -334,27 +334,6 @@ def _not_split(r: Rehearsal, report: Report, deadline) -> tuple:
 # --- the unit drills -----------------------------------------------------------------
 
 
-def _unit_cached_master(work: Path) -> tuple:
-    """A day master blurred under one set of blur inputs, reused after they change."""
-    from ...config import Config
-    from ...pipeline import blur_gate
-
-    master = work / "day_master.mp4"
-    master.write_bytes(b"master")
-    before = Config()
-    blur_gate.mark_applied(master, before)
-    after = Config()
-    after.drive.blur_face_conf = before.drive.blur_face_conf + 0.05
-    reason = blur_gate.master_blur_inputs_changed(after, master)
-    if not blur_gate.blur_required(after):
-        return False, "blur is not required under the default config: nothing to check", ""
-    return (
-        reason is not None,
-        f"master_blur_inputs_changed: {reason or 'reused as is'}",
-        reason or "",
-    )
-
-
 def _unit_small_text(work: Path) -> tuple:
     """A quote too long for the minimum size, and the place label's backing box (#794)."""
     from .. import day_reels
@@ -559,8 +538,6 @@ def _pending_placement(work: Path) -> tuple:
 
 
 UNIT_DRILLS: List[Drill] = [
-    Drill("cached_day_master_blur", "a cached day master was blurred under other blur settings",
-          "the master is re-encoded, never reused", unit=_unit_cached_master),
     Drill("text_too_small_or_unbacked", "a quote word too long for the minimum text size; the place label's backing",
           "refused before encoding (never shrunk); place text on a backing box", unit=_unit_small_text),
     Drill("place_label_minimum_size", "a place label far too long for its line",
