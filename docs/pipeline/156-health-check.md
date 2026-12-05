@@ -141,15 +141,6 @@ sources are still listed, but account for nothing, so open incidents there stay 
 incidents stay open, as do open per-entry `backlog_exclusion_invalid` incidents: only the `:file` finding is live)
 instead of flooding every excluded file in as a finding.
 
-**Stage fallback roots.** Before refusing for space, `health backlog` tries each stage fallback
-parent in order (`--stages-fallback-root`, repeatable; else `GMS_STAGES_FALLBACK_ROOTS`,
-`os.pathsep`-separated; else the pipeline's own cache home; never `--stages-root` itself). The
-first whose device has room for the staging plus output need gets `<fallback>/<project>`, linked
-from `<stages root>/<project>`, so holds, recipes, heals and cleanup still find the run where they
-look; `res["staging_fallback"]` names it and `res["storage"]` is its plan. Only a fresh run moves:
-a prior run's stage root (a real dir or link) is never relocated. A dry run creates nothing. When
-no parent has room the refusal lists every short device tried.
-
 **Backlog launch refused for space.** Not a check rule: `health backlog` writes it. A launch
 refused with `storage:` (a device's free space is under the staging plus output need,
 `launch.storage_plan`) opens one `backlog_storage_refused` row per region (key
