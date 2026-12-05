@@ -440,10 +440,17 @@ def test_gpu_queue_status_lists_the_live_waiters_in_rank_order(tmp_path):
         json.dumps({"pid": os.getpid(), "post_at": "2026-12-10T14:00:00-05:00",
                     "queued_at": 1.0, "label": "soon"})
     )  # fmt: skip
-    _held_by(path, GPU_LOCK_OWNER)
-    status = gpu_queue_status(path)
+    holder = _held_by(path, GPU_LOCK_OWNER)
+    try:
+        # _held_by records pid 4242, alive on some hosts and not on others; name a live pid.
+        os.lseek(holder, 0, os.SEEK_SET)
+        os.ftruncate(holder, 0)
+        os.write(holder, json.dumps({"owner": GPU_LOCK_OWNER, "pid": os.getpid()}).encode())
+        status = gpu_queue_status(path)
+    finally:
+        _drop(holder)
     assert [w["label"] for w in status["waiting"]] == ["soon", "undated"]
-    assert status["holder"]["owner"] == GPU_LOCK_OWNER or status["holder"] is None
+    assert status["holder"]["owner"] == GPU_LOCK_OWNER
     assert status["shares"] == []
 
 
