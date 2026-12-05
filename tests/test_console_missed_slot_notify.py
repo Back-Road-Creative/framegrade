@@ -9,11 +9,9 @@ ticker that was never started, a platform paused and forgotten. The queue
 records it perfectly (`scheduled_at` in the past, status still non-terminal)
 and nothing looked.
 
-No row is exempt, a paused platform's included (PR 791). A pause was once
-skipped here on the grounds that its rows sit past their slot on purpose; but a
-pause taken by a refused token and then forgotten is the very silent miss this
-check exists for. So a paused platform's missed slot is notified like any other,
-with the pause as its cause, and the message says it posts once resumed.
+The pause exclusion is the load-bearing half. A paused platform's rows sit
+past their slot ON PURPOSE, so calling those missed would put the webhook in
+the one state that trains an operator to ignore it.
 """
 
 from __future__ import annotations
@@ -140,22 +138,23 @@ def test_a_row_with_no_scheduled_time_is_never_missed(tmp_path, posted):
     assert posted == []
 
 
-def test_a_paused_platforms_missed_slot_is_notified_with_the_pause_as_its_cause(tmp_path, posted):
-    """No row is exempt: a pause, taken and forgotten, is a silent miss unless said."""
+def test_a_paused_platforms_overdue_row_is_expected_not_missed(tmp_path, posted):
+    """The reason this check had to wait for the pause control. Those rows are
+    past their slot deliberately; a webhook that fires on them is a webhook an
+    operator learns to ignore."""
     _queue(tmp_path, platform="facebook")
     pubqueue.set_platform_pause(pubqueue.queue_db_path(_config(tmp_path)), "facebook", paused=True)
 
     notify.check_missed_slots(data_dir=tmp_path, config=_config(tmp_path))
 
-    [(event, identity, _status)] = posted
-    assert event == "slot_missed" and identity["cause"] == "paused: no reason recorded"
-    _title, body, _extra = notify._readable(event, identity, "missed")
-    assert "is paused: no reason recorded" in body
+    assert posted == []
 
 
-def test_resuming_a_platform_does_not_repeat_the_slot_it_already_said_was_missed(tmp_path, posted):
-    """The pause no longer defers the notification, so a resume has nothing to
-    surface: the slot was said once, while paused, and is not said again."""
+def test_resuming_a_platform_surfaces_the_slots_it_missed(tmp_path, posted):
+    """The other side of that decision, made deliberately rather than left to
+    fall out: a pause SUPPRESSES the notification, it does not consume it. The
+    backlog is the visible consequence of how long the pause lasted, and an
+    operator who resumes needs to be told what is now genuinely late."""
     _queue(tmp_path, platform="facebook")
     db = pubqueue.queue_db_path(_config(tmp_path))
     pubqueue.set_platform_pause(db, "facebook", paused=True)
@@ -165,7 +164,6 @@ def test_resuming_a_platform_does_not_repeat_the_slot_it_already_said_was_missed
     notify.check_missed_slots(data_dir=tmp_path, config=_config(tmp_path))
 
     assert [event for event, _identity, _status in posted] == ["slot_missed"]
-    assert posted[0][1]["cause"].startswith("paused")
 
 
 def test_the_same_missed_slot_is_not_notified_twice(tmp_path, posted):

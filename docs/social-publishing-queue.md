@@ -1031,12 +1031,7 @@ only when the reel is queued on Facebook, Instagram and YouTube (none cancelled 
 went out), the owner approved this render (its media sha256), and its journal day is public at that
 moment. The approval is the owner's tap on the day page: the media bridge verifies the page's signed
 entry and records it with `day-reels record-approval` (evidence names the signed entry; there is no
-plain approve command). Or it is the owner's own words in a chat, recorded verbatim as
-`chat message <message id> by owner at <ISO time with offset>: "<quoted words>"` and bound to the
-exact render like a day-page approval, decided at the message's own time: passed at queue time
-(`--approved-in-chat`, `journal-day --reel-approved-in-chat`, the request's `approved_in_chat`) it
-is written in the same transaction as the rows, so a reel approved once needs nothing more to post
-in its slot (see "Queue-time checks" below). `record-approval` takes either kind. `day-reels discard --project day-reel-<id>` (or Discard on the day page)
+plain approve command). `day-reels discard --project day-reel-<id>` (or Discard on the day page)
 cancels all three, refused once any has started. `day-reels pending [--json]` lists what waits.
 Right before each upload the reel is looked for on that platform: a mark from `day-reels
 already-posted --project --platform --url`, else the account's latest 50 posts (Instagram media, the
@@ -1219,169 +1214,83 @@ Listing and reading a request give up fast (`READ_TIMEOUT_S` 60 s, `--low-level-
 - **One post per platform per pass.** On every platform, `drain_queue` sends at most one delivery per pass, oldest `scheduled_at` first (a row with none counts as oldest), then lowest id. After an outage every overdue row is due at once; the rest stay queued, with no lease, attempt or new slot, and the next pass takes the next one. A held row (validate or privacy) does not use up its platform's turn. `DrainResult.spaced_one_per_pass` counts the rows left for later.
 - **Unreadable slots.** Dispatch reads every `scheduled_at` through `dispatch._slot_time`: a time with no zone (written before `queue.normalise_slot`) is read as UTC, and one that is not a time at all is held, with one `delivery_slot_unreadable` incident (`DrainResult.held_unreadable_slot`), while the rest of the pass goes on.
 
-## Queue-time checks, chat approvals and missed slots
+## Queue-time checks
 
 `publishing/queue_time.py`. The drain holds a row at its slot for reasons that were already true
 when it was queued; each one found at the slot is a missed post. `queue_time.check_item` runs the
 same checks right after an item's rows are written, in the same transaction, on every route that
-writes a delivery row: `enqueue_from_plan_sidecar` (one transaction per plan: every record's rows
-and checks commit together or not at all) and `queue.recover_terminal_delivery`.
+writes a delivery row: `enqueue_from_plan_sidecar` writes every record's rows (`queue.enqueue_row`,
+no commit) and runs every record's check inside one transaction per plan, so they commit together
+or not at all; `queue.recover_terminal_delivery` checks the row it inserts the same way.
 
 - **Hand routes** (`enqueue-plan`, `enqueue-asset`, `queue add`, `queue recover-terminal`, `queue
-  restore-cancelled`, the console's enqueue forms, any one-off calling `enqueue_from_plan_sidecar(...,
-  route="hand")`): a problem refuses (`queue_time.QueueCheckRefusedError`, exit 2 / 1 for
-  `enqueue-plan`), the transaction rolls back and nothing is queued; the message names the reason and
-  the step that clears it. A day reel with no approval is refused unless it carries
-  `--approved-in-chat "<evidence>"` (recorded with the rows) or `--await-approval` (queued, held
-  until approved, one `queued_unapproved` alert). Any other problem refuses even with
-  `--await-approval`.
+  restore-cancelled`, a console one-off calling `enqueue_from_plan_sidecar(..., route="hand")`): a
+  problem refuses (`queue_time.QueueCheckRefusedError`, or `RecoveryRefusedError` for a recovery;
+  exit 2, or 1 for `enqueue-plan`), the transaction rolls back
+  and nothing is queued; the message names the reason and the step that clears it. A day reel with
+  no approval is refused unless it is queued with `--await-approval` (queued, held until approved,
+  one `queued_unapproved` alert). Any other problem (a discarded reel, one approved for another
+  render, an unreadable slot, a bare-country place label) refuses even with `--await-approval`.
 - **Pipeline routes** (`day-reels process`, the drive pipeline's auto-enqueue, the dispatch pass's
-  slot refill): the rows stay and an alert is recorded instead: `queued_unapproved` for an approval
-  still to give (a day reel is queued ahead of its approval by design), `queue_check_failed` for the
-  rest.
+  slot refill): the rows stay and an
+  alert is recorded instead: `queued_unapproved` for an approval still to give (a day reel is queued
+  ahead of its approval by design), `queue_check_failed` for the rest.
 - **Pending problems** never refuse, on any route: a privacy attestation that is not `verified` yet
-  (the day's re-run can still write it before the slot) and, in the dry run, a plan sidecar that
-  cannot be read now. They record a `queue_check_failed` alert (cause `pending`) so the slot is not
-  the first anyone hears of it.
+  (the day's re-run can still write it before the slot). They record a `queue_check_failed` alert
+  (cause `pending`) so the slot is not the first anyone hears of it.
 - **Notes**, printed with the queue lines, for what only the slot can tell: the operator's hold, a
   paused platform, and for a day reel its journal day being public and it not being already live.
+- A shadow row is a rehearsal and is not checked.
+
+For a day reel the check is `day_reel_gate.queue_time_problem`: the part of the drain's
+`hold_reason` that can be judged at queue time (on all three platforms, not discarded, approved, this
+render, links a journal day). Alerts live in `queue_alerts`, one per kind, item and slot;
+`queue_time.alerts` reads them, newest first, and drops one once its item is posted everywhere,
+discarded or cancelled, or `ALERT_TTL` (7 days) old.
 
 `tests/test_queue_time_guard.py` scans the package: a new `INSERT INTO deliveries`, a new caller of
 `queue.enqueue` / `queue.enqueue_row`, a call of `enqueue_from_plan_sidecar` that does not pass
-`route=`, or a second caller of `day_reel_gate.queue_time_problem` (the one day-reel queue-time
-check) fails it.
+`route=`, or a second caller of `day_reel_gate.queue_time_problem` fails it.
 
-What the drain checks at the slot, and what is now checked at queue time:
+**Missed slots, every kind.** Each `dispatch-queue` pass: before the drain,
+`queue_time.before_drain` finds every item not out `SLOT_MISSED_GRACE` (5 minutes) after its slot
+(slots older than `ALERT_TTL`, 7 days, are left alone; a paused platform's item is alerted too, its
+cause the pause) and, for one whose approval is on record (a day reel's `day_page` approval, or
+`plan_review` for every other item) and whose cause a retry can fix (an ordinary failure waiting out
+its `retry_backoff`), clears that backoff once per slot so this very pass sends it through the
+ordinary drain, its gates and the already-live look included: nothing unapproved posts and nothing
+posts twice. A platform throttle, a parked row and a row another worker holds a live lease on are
+never touched; a TikTok draft waiting for its manual post is not a missed slot (a person posts it by
+design). After the drain, `after_drain` (`record_and_push_missed_slots`) records one `slot_missed`
+alert per item per slot with its cause (`approval`, `content`, `hold`, `error`, `lease`, `waiting`,
+`paused`, `not_run`): for an item still not out, for one the drain held at or after its slot (at
+once, not five minutes later), and for one that went out only now on the retry ("posted, late").
+Each is journaled as a `delivery_slot_missed` incident and pushed to the phone at once as its own
+push (`queue_slot_missed`, its own outbox key), never folded into an earlier push of the same hold;
+a day reel's hold that its missed-slot push said is not pushed again as `day_reel_held`.
 
-| Queued kind | Fire-time checks (`drain_queue` and its handlers) | Checked at queue time? |
-|---|---|---|
-| Every kind | shadow; platform pause; retry backoff; unreadable `scheduled_at`; blackout dates; quiet window; daily caps; one per platform per pass; one YouTube Short per hour; operator hold; validate hold; privacy attestation; place label; a handler routed for the platform | slot readable: **yes, refuses** (was found only at the slot). Privacy: **yes, pending alert** (it may still be attested before the slot). Place label (bare country): **yes, refuses**; the geocoded full check needs the clip and stays at the slot. Operator hold / pause: note. Validate: `enqueue-plan` already refuses on validate problems. Blackout, quiet window, caps, spacing, same hour: scheduling, they resolve themselves; not checked. Routing: per-run config; not checked (left open). |
-| Drive Shorts (`enqueue-plan`, auto-enqueue) and standalone assets (`enqueue-asset`: films, photos, carousels, long-form files) | the above, plus the final-text review, the content twin, near-identical YouTube text, media fingerprint | the last four were already refused at enqueue; unchanged. |
-| Day reels (`day-reels process`, `journal-day --reel-video`, `drop_local_request`, `queue add`) | the above, plus `day_reel_gate.hold_reason` (on all three platforms, approved, this render, links a journal day, the day public), `reslot_late`, the already-live look | owner part and journal link: **yes** (refuses on a hand route, `queued_unapproved` alert on the pipeline). Day public and already live: note (only knowable at the slot). Was: nothing at queue time, so an unapproved hand-queued reel was found only at its slot. |
-| Recovered / restored / refilled rows (`recover_terminal_delivery`) | as the kind they re-queue | **yes**, in the insert's transaction (refill: pipeline route). Was: none, so a recovered row of an unapproved reel was queued silently. |
-| Reel stories, first comments, journal photo posts | not queue rows: stories follow the reel's own published feed post, first comments ride on their row, photo posts go out through the media bridge | n/a |
-
-**Missed slots, every kind.** Each `dispatch-queue` pass (`record_and_push_missed_slots`): before the
-drain, `queue_time.before_drain` finds every item not out `SLOT_MISSED_GRACE` (5 minutes) after its
-slot (slots older than `ALERT_TTL`, 7 days, are left alone; a paused platform's item is alerted too, its cause the pause) and, for one whose
-approval is on record (a day reel's `day_page`/`chat` approval, or `plan_review` for every other
-item) and whose cause a retry can fix (an ordinary failure waiting out its `retry_backoff`), clears
-that backoff once per slot so this very pass sends it through the ordinary drain, its gates and the
-already-live look included: nothing unapproved posts and nothing posts twice. A platform throttle, a
-parked row and a row another worker holds a live lease on are never touched; a TikTok draft waiting
-for its manual post is not a missed slot (a person posts it by design). After the drain, `after_drain` records one `slot_missed` alert per item per slot with its
-cause (`approval`, `content`, `hold`, `error`, `lease`, `waiting`, `not_run`): for an item still not
-out, for one the drain held at or after its slot (at once, not five minutes later), and for one that
-went out only now on the retry ("posted, late"). Each is journaled as a `delivery_slot_missed`
-incident and pushed to the phone at once as its own push (`queue_slot_missed`, its own outbox key),
-never folded into an earlier push of the same hold. The console's `check_missed_slots` speaks only
-for a drain that stopped (see "One push per cause" below).
+**When a slot is missed.** The drain records each pass (`queue_drain_passes`). An item is late when
+the slot plus the grace has passed and a pass ran since the slot without sending it, or when no pass
+ran within the drain's own period plus the grace. The first pass at or after a slot is the item's
+first chance, so an hourly drain at :05 is on time. The period is read from the recorded passes
+(`queue_time.drain_period`: the longest of the recent gaps, `DRAIN_PERIOD` one hour until two passes
+exist, a gap over six hours read as a stopped drain), never assumed.
 
 **Feeds.** `gomoveshift queue alerts [--json] [--kind K]` prints `{"schema": "gms.queue_alerts/v1",
 "alerts": [{kind, project, short_index, day_link, slot_at, reason, cause, at, platforms,
 approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
-`queue_check_failed`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` / `chat` /
-`plan_review` / null. An alert goes once its item is posted everywhere, discarded or cancelled, or 7
-days old. `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each reel adds
-`slot_at` (ISO-8601 UTC or null), `hold_reason` (the gate's owner reason now, else the drain's last
-hold, or null), `slot_missed` (bool) and `approval_source`, and the document adds `alerts`: the day
-reels' `queued_unapproved` and `slot_missed` alerts as `{kind, project, day_link, slot_at, reason, at}`.
+`queue_check_failed`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
+`plan_review` / null. `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each
+reel adds `slot_at` (ISO-8601 UTC or null), `hold_reason` (the gate's owner reason now, else the
+drain's last hold, or null), `slot_missed` (bool) and `approval_source`, and the document adds
+`alerts`: the day reels' live alerts as `{kind, project, day_link, slot_at, reason, at}`.
 
 **Proof on the box.** `gomoveshift queue check --dry-run [--json]` opens the real queue database
 read-only and runs every queue-time check against every open item, one verdict each: `ok`,
-`ok_pending`, `await_approval_only` or `refuse_on_hand_route` (exit 1 when any). It writes nothing and
-records no alert. `gomoveshift queue add <sidecar> [--approved-in-chat E | --await-approval]
-[--apply]` is the hand route for an already-written plan; without `--apply` it runs on an in-memory
-copy of the queue and writes nothing.
-
-## One approval per day, and no silent failure
-
-The owner approves a journal day once, and every way a day reel can still miss is said when it
-happens, never first at its slot.
-
-**The reel renders and queues before the photo post.** `day-reels process` renders and queues a
-reel as soon as its inputs exist. While the day's photo post is not live (or its time can't be
-read), the reel is queued at a placeholder slot (the earliest it could take) with slot basis
-`awaiting_photo_post`; the gate holds it there with a plain reason and no missed-slot alarm (it has
-no slot yet). Each `dispatch-queue` pass books it first (`queue_time.book_day_reels`): the photo
-post's live time from the media bridge spool, then from Meta, then the request's owner-stated
-`photo_post_at`; the slot is then the usual calendar slot at least 3 h after it, never before the
-request's own `at`. `day-reels pending --json` says `slot_waits_for_photo_post` (and `slot_at` is
-null) while it waits.
-
-**The photo post's time from Meta.** With no spool row, `day_reel_live.build_photo_post_lookup`
-reads the Page's latest published posts (`FacebookReelsAdapter.list_recent_posts`, read-only, `GET
-/{page}/published_posts`) and takes the earliest whose words or own first comment carry the day's
-journal link (`#day-1` never matches `#day-12`). A failed read is never "not live": the reel keeps
-waiting with a `photo_post_unknown` alert, pushed at once, and the owner-stated time is not used in
-its place. A read refused for its access token also pauses Facebook (`queue.pause_for_auth`, as
-every pass does) and the alert says so. Still not live 24 h after it was queued: one
-`photo_post_waiting` alert.
-
-**One Approve covers the day's reel.** The day's own Approve on the day page (or the email's
-Approve button, which opens the same signed page) counts for the day's reel too:
-
-```
-gomoveshift day-reels record-approval --from-day-approval \
-    --sha256 <reel render the page showed> [--sha256 ...] \
-    --evidence "day page <slug>-<n>: signed day approve at <time> by <owner> (receipts sha256 <hex>[, <hex>])" [--json]
-```
-
-approves every reel of that journal day still waiting for the owner whose queued render is one the
-page showed at the tap, with the day's evidence (`approval_source` `day_page`). A reel whose render
-is not one the page showed (re-rendered since, or rendered after the tap) is not approved: exit 2,
-and a `rerendered_after_approval` alert (pushed) says it waits for the day page's next Approve.
-Asked again, an approved reel reads `already_approved`. `--json` prints `{"schema":
-"gms.day_reels_day_approval/v1", "reels": [{project, outcome, detail}]}`, `outcome` one of
-`approved`, `already_approved`, `discarded`, `not_shown`, `refused`. The day page must show the
-reel (its review copy and words) beside the day's posts before the day's Approve, and sign the reel
-render shas it showed into the Approve; it then needs no "Approve reel" button.
-
-**A re-render after the approval** is said when it renders, not at the slot. Each render records a
-digest of its plan inputs (`render_inputs_sha256`: the source file, the shown title/place/quote/
-country, the caption, the recording date, the journal link and the platforms). Same inputs, new
-bytes (a re-encode): the approval carries over to the new render (`day_reel_approval_carries`,
-both shas), a `rerendered_after_approval` alert (cause `approval_carried`) says so, and the reel
-posts at its slot. Any content change: the alert (cause `approval`, pushed) asks for a new
-approval; until then the gate holds it as re-rendered.
-
-**A day not public** is alerted when the reel is queued (`day_not_public`), on every queue route;
-pushed once the reel is approved.
-
-**Late release.** A day reel released after its slot plus `SLOT_MISSED_GRACE` (the missed-slot
-alarm's own constant), for any cause (approved late, a drain that did not run, a failure at the
-slot), is moved to its next valid slot (at least 3 h after the photo post) with a `reslotted_late`
-alert saying why, never posted late. Another late item is retried by the next pass and alerted
-"posted, late".
-
-**Drain order and spacing.** Due day reels go first in a pass, then everything else by slot; one
-post per platform per pass otherwise. YouTube's one Short per hour never moves a day reel's YouTube
-row alone (that split the reel): the reel keeps its slot on all three and claims its hour, and a
-backlog Short in that hour is what moves.
-
-**When a slot is missed.** The drain records each pass (`queue_drain_passes`). An item is late when
-the slot plus the grace has passed and a pass ran since the slot without sending it, or when no
-pass ran within the drain's own period plus the grace. The period is read from the recorded passes
-(`queue_time.drain_period`: the longest of the recent gaps, `DRAIN_PERIOD` one hour until two
-passes exist, a gap over six hours read as a stopped drain), never assumed. A paused platform's
-item is alerted like any other, its cause the pause.
-
-**One push per cause.** A day reel held at its slot is pushed once, as its `slot_missed` alert;
-its hold is then not pushed again as `day_reel_held`. The console's `check_missed_slots` speaks
-only for a drain that stopped (no pass within its period since the slot), once per item, and
-records its push as the item's `slot_missed` alert, so the drain, once it runs again, does not push
-the same slot.
-
-**No push destination is never silent.** With no notify URL (or an ntfy URL with no valid topic),
-`gomoveshift doctor` fails `notify_destination`, `queue alerts` and `day-reels pending` add
-`"push": {"configured": false, "problem": "..."}` (and a `..._NOT_PUSHED` line in text), and every
-`dispatch-queue` pass with alerts it could not push says so on its error lines.
-
-**Alert kinds** (`queue alerts --kind`): `queued_unapproved`, `queue_check_failed`, `slot_missed`,
-`day_not_public`, `photo_post_unknown`, `photo_post_waiting`, `reslotted_late`,
-`rerendered_after_approval`. Pushed at once: `slot_missed`, `photo_post_unknown`,
-`photo_post_waiting`, `rerendered_after_approval`, and `day_not_public` for an approved reel;
-`reslotted_late` reaches the phone as the reel's hold.
+`ok_pending`, `await_approval_only` or `refuse_on_hand_route` (exit 1 when any). It writes nothing
+and records no alert. `gomoveshift queue add <sidecar> [--await-approval] [--apply]` is the hand
+route for an already-written plan; without `--apply` it runs on an in-memory copy of the queue and
+writes nothing.
 
 ## A queued row's place label is re-checked before upload
 
