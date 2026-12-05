@@ -378,7 +378,10 @@ class FakeGraph:
                 "publishing_phase": {"status": "complete" if done else "not_started",
                                      "publish_status": "published" if done else "not_published"},
             }  # fmt: skip
-            return FakeResponse(200, {"id": node, "status": status, "permalink_url": f"/reel/{node}/", "description": reel.get("description", "")})  # fmt: skip
+            body = {"id": node, "status": status, "permalink_url": f"/reel/{node}/", "description": reel.get("description", "")}  # fmt: skip
+            if reel.get("created"):
+                body["created_time"] = reel["created"]
+            return FakeResponse(200, body)
         if node in self.ig_containers:
             self.rec.call("instagram", "read_container", container=node)
             container = self.ig_containers[node]
@@ -387,7 +390,13 @@ class FakeGraph:
             return FakeResponse(200, {"id": node, "status_code": container["status"]})
         if node in self.ig_media:
             self.rec.call("instagram", "read_media", media=node)
-            return FakeResponse(200, {"id": node, "permalink": self.ig_media[node]["permalink"]})
+            media = self.ig_media[node]
+            body = {
+                "id": node, "permalink": media["permalink"], "caption": media["caption"],
+                "timestamp": media["timestamp"], "media_type": "VIDEO",
+                "media_product_type": media["product"],
+            }  # fmt: skip
+            return FakeResponse(200, body)
         index = self._comment_index()
         if node in index:
             self.rec.call("graph", "read_comment", comment=node)

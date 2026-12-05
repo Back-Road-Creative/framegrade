@@ -447,6 +447,12 @@ class Sandbox:
         stack.enter_context(
             mock.patch.object(dispatch_queue, "_build_youtube_comments_service", lambda config: service)
         )  # fmt: skip
+        # The proof receipt's YouTube reader loads the token itself, then builds the client
+        # (``post_receipt_readers.build_readers``): no token is read, the fake answers.
+        from ...pipeline import _yt_creds
+
+        _patch_everywhere(stack, _yt_creds.load_youtube_credentials, lambda *a, **k: {})
+        _patch_everywhere(stack, youtube_uploader._build_credentials_obj, lambda *a, **k: None)
         return self
 
     def __exit__(self, *exc: Any) -> None:
