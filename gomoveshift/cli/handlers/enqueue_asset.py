@@ -133,6 +133,7 @@ def cmd_enqueue_asset(args, config) -> int:
             shadow=bool(args.shadow),
             route=queue_time.HAND,
             await_approval=bool(getattr(args, "await_approval", False)),
+            day_public=queue_time.site_day_public,
         )
     except queue_time.QueueCheckRefusedError as exc:
         print(f"Error: {exc}")

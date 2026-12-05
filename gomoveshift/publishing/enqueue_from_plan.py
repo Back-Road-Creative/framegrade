@@ -29,11 +29,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple, Union
 
-from . import queue_time
+from . import day_reel_gate, queue_time
 from .dynamic_schedule import staggered_by_platform
 from .first_comment import COMMENT_PLATFORMS, full_drive_comment_text, parent_is_public_at
 from .models import KNOWN_PLATFORMS
-from .queue import content_twin, enqueue_row, find_delivery
+from .queue import content_twin, enqueue_row, find_delivery, is_auth_blocked
 
 logger = logging.getLogger(__name__)
 
@@ -339,6 +339,7 @@ def enqueue_from_plan_sidecar(
     review: bool = True,
     route: str = queue_time.PIPELINE,
     await_approval: bool = False,
+    day_public: Optional[Callable[[str], bool]] = None,
 ) -> EnqueueResult:
     """Enqueue every ``routes.selected`` platform of every short in the
     sidecar at ``sidecar_path``. Returns a summary of new vs. already-present
@@ -392,6 +393,9 @@ def enqueue_from_plan_sidecar(
     keeps the rows and records an alert. ``await_approval`` lets a hand route queue a
     day reel still waiting for its approval (with a ``queued_unapproved`` alert).
     A shadow row is a rehearsal and is not checked.
+    ``day_public(link)`` (``day_reels.journal_day_public``) is asked, BEFORE the write,
+    whether each day reel's journal day is public; one that is not (or can't be read)
+    is queued with a ``day_not_public`` alert recorded at once, never found at the slot.
     """
     path = Path(sidecar_path)
     payload = _load_sidecar(path)
@@ -411,6 +415,8 @@ def enqueue_from_plan_sidecar(
         sidecar_review_refusals(path, [r for r in capped if isinstance(r, dict)]) if review else {}
     )
 
+    # Read before the write transaction: a site read never holds the queue's lock.
+    day_notes = _day_not_public(path, capped, day_public) if day_public and not shadow else {}
     channel = _ChannelTexts(conn, path)
     # Every row of this plan and every record's queue-time check commit together, or
     # nothing is written: a refusal (or a plan conflict) rolls the whole plan back.
@@ -418,7 +424,7 @@ def enqueue_from_plan_sidecar(
         _enqueue_records(
             conn, path, capped, refusals=refusals, channel=channel, shadow=shadow,
             stagger_hours=stagger_hours, route=route, await_approval=await_approval,
-            enqueued=enqueued,
+            day_notes=day_notes, enqueued=enqueued,
             already_present=already_present, refused=refused, checks=checks,
         )  # fmt: skip
 
@@ -441,6 +447,7 @@ def _enqueue_records(
     stagger_hours: Optional[int],
     route: str,
     await_approval: bool,
+    day_notes: dict,
     enqueued: list,
     already_present: list,
     refused: list,
@@ -590,8 +597,42 @@ def _enqueue_records(
                 queue_time.check_item(
                     conn, project_name, short_index, route=route,
                     record=_plan_record(path, short_index), await_approval=await_approval,
+                    day_not_public=day_notes.get((project_name, short_index)),
                 )
             )  # fmt: skip
+
+
+def _day_not_public(path: Path, records: list, day_public: Callable[[str], bool]) -> dict:
+    """``{(project, short_index): why}`` for each day reel in ``records`` whose journal
+    day is not public, or can't be read, or can't be found in its plan."""
+    out = {}
+    for raw in records:
+        if not isinstance(raw, dict):
+            continue
+        project, index = raw.get("project_name"), raw.get("short_index")
+        if not isinstance(project, str) or not project.startswith(day_reel_gate.PROJECT_PREFIX):
+            continue
+        record = _plan_record(path, index)
+        link = day_reel_gate.record_journal_link(record) if record is not None else None
+        if not link:
+            out[(project, index)] = f"day reel {project} links no journal day to check"
+            continue
+        try:
+            public = day_public(link)
+        except Exception as exc:  # noqa: BLE001 -- unreadable is not public
+            if is_auth_blocked(exc):
+                raise  # a refused platform token is the pass's to pause, never "not public"
+            out[(project, index)] = (
+                f"day reel {project}: could not read whether its journal day {link} is "
+                f"public ({exc}); it holds at its slot until it is"
+            )
+            continue
+        if not public:
+            out[(project, index)] = (
+                f"day reel {project}: its journal day {link} is not public yet; it holds at "
+                "its slot until the day is approved (public)"
+            )
+    return out
 
 
 def _plan_record(path: Path, short_index: int):

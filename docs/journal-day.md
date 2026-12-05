@@ -209,11 +209,12 @@ One command then does the rest, with nothing posted by hand:
    as the Facebook and YouTube first comment. No route can queue a reel to fewer
    than the three. It is booked about 3 h after the day's photo post went live,
    at the first brand shorts hour after that (never "now"), and waits until that
-   post is live. It also waits while its day is not public on the site: before
-   booking, `day-reels` reads the trip's public days (an unsigned
-   `GET /api/journal/<trip>`, which never shows a draft) and holds the reel when its
-   day is not among them, or when that read fails, so a reel never links to a draft
-   day.
+   post is live. Its day must be public on the site before it posts: when it is
+   queued, `day-reels` reads the trip's public days (an unsigned
+   `GET /api/journal/<trip>`, which never shows a draft); a day not among them, or a
+   failed read, still queues the reel (so the day's Approve can cover it) with a
+   `day_not_public` alert recorded at once, and the drain's gate holds it until the
+   day is public, so a reel never links to a draft day.
 3. **Clips used once.** The reel's frames (one every 2 s) go into the
    used-photo ledger as `reel:<trip>/day-N`; a later reel made mostly of the same
    clips is refused.

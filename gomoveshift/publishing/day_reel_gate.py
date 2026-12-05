@@ -184,7 +184,12 @@ def render_sha256(row: Mapping[str, Any]) -> str:
 
 def journal_link(row: Mapping[str, Any]) -> Optional[str]:
     """The journal day the reel links: the link in its YouTube description."""
-    payload = _record(row).payloads.youtube
+    return record_journal_link(_record(row))
+
+
+def record_journal_link(record) -> Optional[str]:
+    """:func:`journal_link` of a typed publish record."""
+    payload = record.payloads.youtube
     found = _JOURNAL_URL.search(payload.description if payload else "")
     return found[0] if found else None
 

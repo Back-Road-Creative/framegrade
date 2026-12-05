@@ -1006,7 +1006,12 @@ def record_and_push_missed_slots(conn, late, errors, data_dir=None, now=None) ->
             row, now, SLOT_MISSED_INCIDENT_KIND, text, None
         ),
     )
-    return push_queue_alerts(conn, data_dir)
+    sent = push_queue_alerts(conn, data_dir)
+    problem = notify.destination_problem()
+    unsent = len(queue_time.to_push(conn)) if problem else 0
+    if unsent:  # on the pass's own error lines: the cron log and its summary count say it
+        errors.append(f"notify: {unsent} alert(s) not pushed: {problem}")
+    return sent
 
 
 #: The incident a missed slot is journaled as (``health`` lists it).
@@ -1016,7 +1021,8 @@ SLOT_MISSED_INCIDENT_KIND = "delivery_slot_missed"
 def push_queue_alerts(conn, data_dir=None) -> int:
     """Push each alert the phone has not had (``queue_time.to_push``: a missed slot, a
     photo post time that can't be read or is a day late, a reel re-rendered after its
-    approval), one push per alert (its own outbox key), so a second one is never swallowed by an earlier push of the same hold."""
+    approval, a day not public for an approved reel), one push per alert (its own
+    outbox key), so a second one is never swallowed by an earlier push of the same hold."""
 
     def send(alert) -> bool:
         event = "queue_slot_missed" if alert["kind"] == queue_time.SLOT_MISSED else "queue_alert"

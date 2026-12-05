@@ -151,11 +151,14 @@ def _queue_action(args, config, now: str) -> int:
             reels = day_reel_gate.pending(conn, now=now)
             # Additive to v1: slot_at / slot_waits_for_photo_post / hold_reason /
             # slot_missed / approval_source per reel, and the day reels' live alerts
-            # (every kind), newest first.
+            # (every kind), newest first, and push: whether any alert reaches the phone.
             alerts = [
                 {k: a[k] for k in ("kind", "project", "day_link", "slot_at", "reason", "at")}
                 for a in queue_time.alerts(conn, now=now, prefix=day_reel_gate.PROJECT_PREFIX)
             ]
+            from .queue_time import push_state
+
+            push = push_state()
             if getattr(args, "json", False):
                 print(
                     json.dumps(
@@ -163,10 +166,13 @@ def _queue_action(args, config, now: str) -> int:
                             "schema": "gms.day_reels_pending/v1",
                             "reels": reels,
                             "alerts": alerts,
+                            "push": push,
                         }
                     )
                 )
                 return 0
+            if push["problem"]:
+                print(f"DAY_REEL_ALERTS_NOT_PUSHED {push['problem']}")
             for alert in alerts:
                 print(f"DAY_REEL_ALERT {alert['kind']} {alert['project']}: {alert['reason']}")
             if not reels:

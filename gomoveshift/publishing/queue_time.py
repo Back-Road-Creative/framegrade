@@ -66,6 +66,8 @@ ALERT_TTL = timedelta(days=7)
 QUEUED_UNAPPROVED = "queued_unapproved"
 SLOT_MISSED = "slot_missed"
 QUEUE_CHECK_FAILED = "queue_check_failed"
+#: A day reel's journal day was not public (or could not be read) when it was queued.
+DAY_NOT_PUBLIC = "day_not_public"
 #: The day's photo post time could not be read (spool or Meta): the reel's slot waits.
 PHOTO_POST_UNKNOWN = "photo_post_unknown"
 #: A queued reel's photo post still is not live a day after it was queued.
@@ -78,6 +80,7 @@ ALERT_KINDS = (
     QUEUED_UNAPPROVED,
     SLOT_MISSED,
     QUEUE_CHECK_FAILED,
+    DAY_NOT_PUBLIC,
     PHOTO_POST_UNKNOWN,
     PHOTO_POST_WAITING,
     RESLOTTED_LATE,
@@ -175,6 +178,8 @@ class CheckOutcome:
     alerts: List[str] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
     approval_source: Optional[str] = None
+    #: Why a day reel's journal day was not public when it was queued, or None.
+    day_not_public: Optional[str] = None
 
 
 def ensure_schema(conn) -> None:
@@ -322,6 +327,14 @@ def slot_notes(project: str, rows: Sequence[Mapping[str, Any]], conn=None) -> Li
     return notes
 
 
+def site_day_public(link: str) -> bool:
+    """Whether a day reel's journal day is public on the site now
+    (``day_reels.journal_day_public``): what a hand route passes as ``day_public``."""
+    from .day_reels import journal_day_public
+
+    return journal_day_public(link)
+
+
 def _record_alert(
     conn,
     kind: str,
@@ -362,6 +375,7 @@ def check_item(
     route: str,
     record: Any = None,
     await_approval: bool = False,
+    day_not_public: Optional[str] = None,
     now: Optional[str] = None,
 ) -> CheckOutcome:
     """THE queue-time check, run by every route that writes a delivery row, right after
@@ -370,7 +384,10 @@ def check_item(
 
     Raises :class:`QueueCheckRefusedError` on a ``hand`` route with a problem (an approval
     still to give is let through with ``await_approval``), so the caller's rollback
-    queues nothing; on a ``pipeline`` route records the alerts instead."""
+    queues nothing; on a ``pipeline`` route records the alerts instead. ``day_not_public``
+    (why a day reel's journal day is not public, read by the caller before its
+    transaction) records a :data:`DAY_NOT_PUBLIC` alert at once on every route: the day
+    can still go public before the slot, so it never refuses."""
     if route not in ROUTES:
         raise ValueError(f"route must be one of {ROUTES}, not {route!r}")
     now = now or _now()
@@ -379,6 +396,13 @@ def check_item(
     outcome.problems = item_problems(conn, project, short_index, record)
     outcome.notes = slot_notes(project, rows, conn)
     outcome.approval_source = approval_of(conn, project)
+    if day_not_public and project.startswith(day_reel_gate.PROJECT_PREFIX):
+        outcome.day_not_public = day_not_public
+        if _record_alert(
+            conn, DAY_NOT_PUBLIC, project, short_index, rows, day_not_public, now=now,
+            cause="pending",
+        ) is not None:  # fmt: skip
+            outcome.alerts.append(DAY_NOT_PUBLIC)
     if not outcome.problems:
         return outcome
     blocking = [p for p in outcome.problems if not p.pending]
@@ -933,14 +957,23 @@ def alerts(
     return keep
 
 
+def _pushes(row) -> bool:
+    if row["kind"] in PUSH_KINDS:
+        return True
+    # A day not public is the day page's to show while the reel waits for its approval
+    # anyway; once the reel is approved, it is the one thing in the way: pushed.
+    return row["kind"] == DAY_NOT_PUBLIC and row["approval_source"] == "day_page"
+
+
 def to_push(conn) -> List[Dict[str, Any]]:
-    """Alerts the phone has not had (:data:`PUSH_KINDS`): each alert is its own push,
-    never folded into an earlier push of the same hold reason."""
+    """Alerts the phone has not had (:data:`PUSH_KINDS`, and a day not public for an
+    approved reel): each alert is its own push, never folded into an earlier push of
+    the same hold reason."""
     ensure_schema(conn)
     return [
         _alert_dict(r)
         for r in conn.execute("SELECT * FROM queue_alerts WHERE pushed_at IS NULL ORDER BY id")
-        if r["kind"] in PUSH_KINDS
+        if _pushes(r)
     ]
 
 

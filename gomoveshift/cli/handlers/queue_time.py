@@ -8,7 +8,8 @@ written. A failed check exits 2 with the reason and the step that clears it.
 
 ``queue alerts [--json]``: every live queue alert, every kind of item
 (``publishing/queue_time.py``): an item queued before its approval, one that failed
-a queue-time check, one that missed its slot. Newest first.
+a queue-time check, one that missed its slot. Newest first. ``push`` says whether any
+alert can reach the phone (no notify URL is never silent).
 
 ``queue check --dry-run [--json]``: every queue-time check against every open item in
 the real queue database, opened read-only, with one verdict per item. Proof on the box
@@ -46,6 +47,15 @@ def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def push_state() -> dict:
+    """``{"configured": bool, "problem": str|None}``: whether alerts reach the phone at all
+    (``notify.destination_problem``), in ``queue alerts`` and ``day-reels pending``."""
+    from ...console.notify import destination_problem
+
+    problem = destination_problem()
+    return {"configured": problem is None, "problem": problem}
+
+
 def cmd_queue_alerts(args, config) -> int:
     conn = open_queue_db(Path(config.seo.storage_path))
     try:
@@ -57,9 +67,12 @@ def cmd_queue_alerts(args, config) -> int:
         ]
     finally:
         conn.close()
+    push = push_state()
     if getattr(args, "json", False):
-        print(json.dumps({"schema": ALERTS_SCHEMA, "alerts": alerts}))
+        print(json.dumps({"schema": ALERTS_SCHEMA, "alerts": alerts, "push": push}))
         return 0
+    if push["problem"]:
+        print(f"QUEUE_ALERTS_NOT_PUSHED {push['problem']}")
     if not alerts:
         print("QUEUE_ALERTS none")
     for a in alerts:
@@ -90,6 +103,7 @@ def cmd_queue_add(args, config) -> int:
             Path(args.sidecar),
             route=queue_time.HAND,
             await_approval=bool(args.await_approval),
+            day_public=queue_time.site_day_public,
         )
     except (
         queue_time.QueueCheckRefusedError,

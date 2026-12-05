@@ -502,19 +502,6 @@ def journal_day_public(link: str, timeout_s: float = 20.0) -> bool:
     return bool(days.get(n))
 
 
-def _day_public_or_why(day_public: Callable[[str], bool], link: str) -> str:
-    """Empty when the reel's day is public; otherwise why the reel holds."""
-    try:
-        if day_public(link):
-            return ""
-    except JournalDayUnknownError as exc:
-        return f"can't tell whether its day is public on the site: {exc}"
-    return (
-        f"its day ({link}) is not public on the site yet: a draft day goes public on "
-        "the day's Approve"
-    )
-
-
 def lookup_journal_link(recording_date: str) -> str:
     """The journal day link, or ``JournalLinkMissingError`` saying why there is none."""
     trips, why = _fetch_trips()
@@ -2035,8 +2022,10 @@ def process_requests(
     reel renders through ``cpu_renderer`` instead of waiting. ``place_check(source,
     place)`` gives the place to burn and a note (:func:`checked_place`).
     ``day_public(link)`` says whether the reel's journal day is public on the site
-    (:func:`journal_day_public`); a draft day, or one that can't be read, holds the
-    reel, so its link never goes out before the page it points at.
+    (:func:`journal_day_public`). A draft day, or one that can't be read, does not stop
+    the render: the reel is queued with a ``day_not_public`` alert recorded at once, and
+    the drain's gate holds it until the day is public, so its link never goes out before
+    the page it points at -- and the day's approval can cover the reel too.
 
     The reel renders and queues as soon as its inputs exist (the request, its journal
     day link, the source video); only its SLOT waits for the day's photo post. The
@@ -2096,10 +2085,6 @@ def process_requests(
         if not link:
             outcomes.append(_hold_for_link(state_dir, request, now_utc, why))
             continue
-        why = _day_public_or_why(day_public, link)
-        if why:
-            outcomes.append(_hold_for_link(state_dir, request, now_utc, why))
-            continue
         try:
             title_card_text(request, link)
         except ValueError as exc:
@@ -2139,6 +2124,7 @@ def process_requests(
                 "unknown": booking.unknown,
                 "error": booking.error,
             },
+            day_public=day_public,
         )
         try:
             with gpu_lock():
@@ -2364,6 +2350,7 @@ def _process_one(
     route: str = "",
     slot_note: str = "",
     slot_basis: Optional[dict] = None,
+    day_public: Optional[Callable[[str], bool]] = None,
 ) -> Outcome:
     """One reel: download, place check, privacy render, queue at ``scheduled_at_utc``
     (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
@@ -2371,7 +2358,8 @@ def _process_one(
     ``slot_basis`` is recorded with the queued reel (``day_reel_gate.record_slot_basis``)
     so a late approval can move it when the spool shows no photo post (and, for a reel
     whose slot waits for its photo post, BEFORE the rows: a reel never sits queued at
-    its placeholder time unmarked).
+    its placeholder time unmarked). ``day_public`` is asked at queue time
+    (``enqueue_from_plan_sidecar``): a day not public records an alert at once.
     A render of a reel approved as another render is said at once
     (``day_reel_gate.rerendered``): the approval carries over when only the encode
     changed (same plan inputs, :func:`render_inputs_sha256`), else it is asked again."""
@@ -2461,7 +2449,9 @@ def _process_one(
             _record_basis(conn, project, slot_basis, now_utc)
         # The pipeline route: a reel queued ahead of its approval records a
         # queued_unapproved alert.
-        result = enqueue_from_plan_sidecar(conn, sidecar_path, route=queue_time.PIPELINE)
+        result = enqueue_from_plan_sidecar(
+            conn, sidecar_path, route=queue_time.PIPELINE, day_public=day_public
+        )
         if slot_basis and slot_basis.get("unknown"):
             refused, paused = queue_time.refused_token(slot_basis.get("error")), None
             if refused is not None:  # Meta refused its token: pause Facebook, as every pass
@@ -2507,6 +2497,9 @@ def _process_one(
         if sources and None not in sources
         else "; waiting for your approval on the day page (alert recorded)"
     )
+    for check in result.checks:
+        if check.day_not_public:  # recorded as an alert now, never found first at the slot
+            note = f"{note}; {check.day_not_public}" if note else check.day_not_public
     waits = bool(slot_basis) and slot_basis.get("basis") == day_reel_gate.AWAITING_PHOTO_POST
     when = "a slot booked once the day's photo post is live" if waits else scheduled_at_utc
     reason = (

@@ -1281,7 +1281,13 @@ or not at all; `queue.recover_terminal_delivery` checks the row it inserts the s
   (the day's re-run can still write it before the slot). They record a `queue_check_failed` alert
   (cause `pending`) so the slot is not the first anyone hears of it.
 - **Notes**, printed with the queue lines, for what only the slot can tell: the operator's hold, a
-  paused platform, and for a day reel its journal day being public and it not being already live.
+  paused platform, and for a day reel it not being already live.
+- **A day not public.** Every route that queues a day reel (`day-reels process`, `enqueue-plan`,
+  `enqueue-asset`, `queue add`) asks whether its journal day is public before the write
+  (`enqueue_from_plan_sidecar(day_public=...)`, `queue_time.site_day_public`). A day that is not,
+  or a read that fails, records a `day_not_public` alert at once (never a refusal: the day can still
+  go public before the slot); it is pushed once the reel is approved. A refused platform token on
+  that read is re-raised for the pass to pause, never read as "not public".
 - A shadow row is a rehearsal and is not checked.
 
 For a day reel the check is `day_reel_gate.queue_time_problem`: the part of the drain's
@@ -1339,10 +1345,17 @@ stopped (no recorded pass within its period plus the grace, or none since the sl
 slot. While the drain runs, its own pass alone pushes it. A paused platform's row is no longer
 skipped there: it is notified with the pause as its cause.
 
+**No push destination is never silent.** With no notify URL (or an ntfy URL with no valid topic),
+`gomoveshift doctor` fails `notify_destination`; `queue alerts --json` and `day-reels pending
+--json` add `"push": {"configured": false, "problem": "..."}` (in text, a `QUEUE_ALERTS_NOT_PUSHED`
+/ `DAY_REEL_ALERTS_NOT_PUSHED` line); every `dispatch-queue` pass with alerts it could not push
+says so on its error lines. A late re-slot whose Meta read is refused for its token also pauses
+Facebook.
+
 **Feeds.** `gomoveshift queue alerts [--json] [--kind K]` prints `{"schema": "gms.queue_alerts/v1",
 "alerts": [{kind, project, short_index, day_link, slot_at, reason, cause, at, platforms,
 approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
-`queue_check_failed` / `photo_post_unknown` / `photo_post_waiting` / `reslotted_late` /
+`queue_check_failed` / `day_not_public` / `photo_post_unknown` / `photo_post_waiting` / `reslotted_late` /
 `rerendered_after_approval`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
 `plan_review` / null. `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each
 reel adds `slot_at` (ISO-8601 UTC or null), `hold_reason` (the gate's owner reason now, else the
