@@ -357,12 +357,28 @@ def check_tenant_stamp(storage_path: Path) -> CheckResult:
     return CheckResult("tenant_stamp", OK, f"{stamp_path} claimed by brand {content!r}")
 
 
+def check_day_reel_picture(check: Callable[[], None] = None) -> CheckResult:
+    """A day reel's phone clip is stabilised (libvidstab) and graded (a LUT) before
+    its privacy render; ``pipeline.preflight.check_day_reel_filters`` says whether this
+    ffmpeg can. FAIL here, before posting day, rather than a reel held on the day."""
+    if check is None:
+        from ...pipeline.preflight import check_day_reel_filters as check
+    try:
+        check()
+    except (OSError, subprocess.SubprocessError) as exc:
+        return CheckResult("day_reel_picture", FAIL, f"could not run `ffmpeg -filters`: {exc}")
+    except RuntimeError as exc:
+        return CheckResult("day_reel_picture", FAIL, str(exc))
+    return CheckResult("day_reel_picture", OK, "ffmpeg can stabilise and grade phone clips")
+
+
 def run_all_checks(config) -> list[CheckResult]:
     """Assemble every check into one ordered report."""
     results: list[CheckResult] = []
     results.extend(check_python_extras())
     results.append(check_ffmpeg_tools())
     results.append(check_ffmpeg_filters())
+    results.append(check_day_reel_picture())
     results.append(check_gpu_nvenc())
     results.append(check_encoders())
     results.append(check_calibration())

@@ -1928,6 +1928,39 @@ def _default_renderer(
     }
 
 
+def stabilise_phone_clip(source: Path, work: Path) -> Tuple[Path, dict]:
+    """The one function that stabilises a phone clip: the vidstab two-pass, kept only
+    when it measurably steadied the clip (``stabilize.stabilise_clip``). Raises
+    ``StabilizeUnavailableError`` on an ffmpeg without libvidstab."""
+    from ..pipeline.stabilize import stabilise_clip
+
+    return stabilise_clip(source, work)
+
+
+def grade_phone_clip(source: Path, work: Path) -> Tuple[Path, dict]:
+    """The one function that grades a phone clip: the measured grade in its video
+    mode (``clip_grade.grade_clip``)."""
+    from ..pipeline.clip_grade import grade_clip
+
+    return grade_clip(source, work)
+
+
+def prepare_phone_clip(source: Path, work: Path) -> Tuple[Path, dict]:
+    """A phone clip made ready for the privacy render: stabilised
+    (:func:`stabilise_phone_clip`), then graded (:func:`grade_phone_clip`). The
+    site text, title card and quote are burned after both (``_default_renderer``),
+    so no overlay ever shakes or is cropped. Returns the file to render and the
+    record of both steps, which goes into the reel's evidence as ``picture``. A
+    photo reel never comes here: its stills were graded when the day was built."""
+    work = Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    steady, stabilise = stabilise_phone_clip(Path(source), work)
+    graded, grade = grade_phone_clip(steady, work)
+    if steady != Path(source) and graded != steady:
+        steady.unlink(missing_ok=True)
+    return graded, {"stabilise": stabilise, "grade": grade}
+
+
 def audio_note(evidence: dict) -> str:
     """The outcome line's word on the reel's sound: what the render could not
     fix, or that it could not check. Empty when the sound is clean or fixed."""
@@ -2371,6 +2404,7 @@ def process_requests(
     photo_reel_renderer: Callable[[Path, Path, Path], Path] = None,
     stills_place_check: Callable[[list, str], Tuple[str, str]] = None,
     meta_photo_post: Optional[Callable[[str], Optional[datetime]]] = None,
+    picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
 ) -> list:
     """Handle every request in the folder once. Returns one :class:`Outcome`
     per request. A dry run (``apply=False``) reads and validates requests
@@ -2401,7 +2435,9 @@ def process_requests(
     A photo reel (``reel_plan_sha256``) is rendered by ``photo_reel_renderer(plan,
     stills_dir, output)`` (``reel_plan.render_from_plan``) from the plan journal-day wrote
     before the Approve, and nothing else; its place line is checked against its stills'
-    GPS by ``stills_place_check(gps records, place)`` (:func:`checked_place_from_stills`)."""
+    GPS by ``stills_place_check(gps records, place)`` (:func:`checked_place_from_stills`).
+    A phone clip is stabilised and graded by ``picture_steps(source, work)``
+    (:func:`prepare_phone_clip`) before its privacy render."""
     cpu_renderer = cpu_renderer or render_on_cpu
     day_public = day_public or journal_day_public
     place_check = place_check or checked_place
@@ -2494,6 +2530,7 @@ def process_requests(
                 "error": booking.error,
             },
             day_public=day_public,
+            picture_steps=picture_steps,
         )
         try:
             with gpu_lock():
@@ -2828,6 +2865,7 @@ def _process_one(
     photo_reel_renderer: Optional[Callable[[Path, Path, Path], Path]] = None,
     stills_place_check: Optional[Callable[[list, str], Tuple[str, str]]] = None,
     day_public: Optional[Callable[[str], bool]] = None,
+    picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
 ) -> Outcome:
     """One reel: download, place check, privacy render, queue at ``scheduled_at_utc``
     (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
@@ -2839,8 +2877,14 @@ def _process_one(
     (``enqueue_from_plan_sidecar``): a day not public records an alert at once.
     A render of a reel approved as another render is said at once
     (``day_reel_gate.rerendered``): the approval carries over when only the encode
-    changed (same plan inputs, :func:`render_inputs_sha256`), else it is asked again."""
+    changed (same plan inputs, :func:`render_inputs_sha256`), else it is asked again.
+    A phone clip is stabilised and graded (``picture_steps``, :func:`prepare_phone_clip`)
+    between its place check and its privacy render; what they did is the evidence's
+    ``picture``. An ffmpeg without libvidstab holds the reel, saying so."""
+    from ..pipeline.stabilize import StabilizeUnavailableError
+
     notes = [n for n in (route, slot_note) if n]
+    picture = None
     if work.exists():
         shutil.rmtree(work)
     incoming = work / "incoming"
@@ -2874,6 +2918,16 @@ def _process_one(
         source_sha = _file_sha256(source)
         if place_note:
             notes.append(place_note)
+        if not request.reel_plan_sha256:
+            try:
+                source, picture = (picture_steps or prepare_phone_clip)(source, work / "picture")
+            except StabilizeUnavailableError as exc:  # this host, not the reel: held
+                logger.error("day reel %s: phone clip cannot be stabilised: %s", request.name, exc)
+                return Outcome(
+                    request.name, "held", f"phone clip not stabilised: {exc} (needs libvidstab)"
+                )
+            except Exception as exc:  # nothing is queued unstabilised or ungraded
+                return _refuse(ledger, request, f"phone clip stabilise/grade failed: {exc}")
         try:
             shown = {"title": title_card_text(request, link)}
             if place:
@@ -2889,7 +2943,10 @@ def _process_one(
             return _refuse(ledger, request, f"privacy render failed: {exc}")
     finally:
         shutil.rmtree(incoming, ignore_errors=True)
+        shutil.rmtree(work / "picture", ignore_errors=True)
         mask.unlink(missing_ok=True)
+    if picture is not None:
+        evidence = {**evidence, "picture": picture}
 
     if not output.is_file() or output.stat().st_size == 0:
         return _refuse(ledger, request, "privacy render produced no video")

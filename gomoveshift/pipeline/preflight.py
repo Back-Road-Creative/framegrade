@@ -547,6 +547,28 @@ def check_picture_filters(*, stabilize: bool, deflicker: bool, capabilities=None
         raise RuntimeError("--deflicker refused: ffmpeg has no 'deflicker' filter")
 
 
+#: ffmpeg filters a day reel's phone clip needs before its privacy render: the
+#: vidstab two-pass (``stabilize.stabilise_clip``) and the LUT its measured grade is
+#: baked into (``clip_grade.grade_clip``).
+DAY_REEL_PICTURE_FILTERS = ("vidstabdetect", "vidstabtransform", "lut3d")
+
+
+def check_day_reel_filters(capabilities=None) -> None:
+    """Raise RuntimeError when this ffmpeg cannot stabilise and grade a day reel's
+    phone clip. Run before posting day (``gomoveshift doctor``), so a host without
+    libvidstab is found then, not when a reel is held for it."""
+    from . import stabilize as _stab
+
+    caps = capabilities if capabilities is not None else _stab.probe_ffmpeg_filters()
+    missing = [f for f in DAY_REEL_PICTURE_FILTERS if f not in caps.available]
+    if missing:
+        why = f" ({_stab.VIDSTAB_MISSING_REASON})" if not caps.has_vidstab else ""
+        raise RuntimeError(
+            f"day reel phone clips cannot be stabilised and graded: ffmpeg lacks "
+            f"{', '.join(missing)}{why}"
+        )
+
+
 def check_ost_font() -> None:
     """Raise RuntimeError if the canonical OST burn font is missing.
 

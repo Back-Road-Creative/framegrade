@@ -58,6 +58,9 @@ class Photo:
     time_source: str = ""  # TIME_EXIF | TIME_MTIME | TIME_INPUT (``capture_order``)
     order: int = -1  # 0-based place in capture order (``capture_order``); -1 unset
     parts: dict = field(default_factory=dict)
+    # The enhanced file (``enhance.enhance``) its scores were measured on, and the file
+    # every published copy and reel still is made from; None when measured raw.
+    enhanced: Optional[Path] = None
 
     @property
     def id(self) -> str:
@@ -222,9 +225,11 @@ def _faces(gray: np.ndarray) -> int:
     return len(found)
 
 
-def measure(path: Path) -> Photo:
-    im = open_upright(path)
-    photo = Photo(path=path, width=im.width, height=im.height)
+def measure(path: Path, enhanced: Optional[Path] = None) -> Photo:
+    """Score a photo. The EXIF (time, GPS, camera) is always the original's at
+    ``path``; the pixels are ``enhanced``'s when given (``enhance.enhance``)."""
+    im = open_upright(enhanced or path)
+    photo = Photo(path=path, width=im.width, height=im.height, enhanced=enhanced)
     photo.taken, photo.gps = read_exif(path)
     photo.offset = read_offset(path) if photo.taken else None
     photo.camera = read_camera(path)
@@ -366,6 +371,14 @@ def in_capture_order(photos) -> list[Photo]:
     return sorted(
         photos, key=lambda p: (p.order < 0, p.order, p.taken is None, p.taken or datetime.min, p.id)
     )
+
+
+def pixels(photo: Photo) -> Path:
+    """The file a photo's published copies and reel still are made from: its
+    enhanced file. A photo measured raw has none, and is refused, never published raw."""
+    if photo.enhanced is None:
+        raise ValueError(f"{photo.id} was not enhanced; refusing to publish the raw photo")
+    return photo.enhanced
 
 
 def export_jpeg(path: Path, target: Path, max_dim: int, quality: int = 90) -> None:

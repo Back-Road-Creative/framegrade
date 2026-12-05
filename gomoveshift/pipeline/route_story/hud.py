@@ -1063,6 +1063,16 @@ def _load_still(path: Path, *, source: str = "developed") -> Image.Image:
     return graded
 
 
+def _load_pregraded_still(path: Path) -> Image.Image:
+    """A still that was already graded upstream (a journal day's enhanced photo,
+    ``journal_day.enhance``): read upright and colour-managed to sRGB, its black
+    border and dark lens corners cropped exactly as :func:`_load_still` crops, and
+    NOT graded again -- one grade per photo, never two."""
+    image = Image.fromarray(_to_display_rgb(np.asarray(decode(path).rgb)), "RGB")
+    cropped, _ = crop_black_border(image)
+    return grade.crop_lens_corners(cropped)
+
+
 def _grade_still_from_file(path: Path, source: str) -> Image.Image:
     try:
         with Image.open(path) as opened:
