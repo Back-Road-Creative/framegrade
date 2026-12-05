@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.221] - 2026-12-04
+
+### Fixed
+
+- journal-day: a failed `claude -p` cleanup call now says why (the reason is in its JSON reply, not stderr) and still records the tokens it used, or a not-counted line when there is no reply.
+
 ## [0.3.220] - 2026-12-04
 
 ### Added
@@ -2472,7 +2478,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.220...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.221...HEAD
+[0.3.221]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.220...v0.3.221
 [0.3.220]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.219...v0.3.220
 [0.3.219]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.218...v0.3.219
 [0.3.218]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.217...v0.3.218
