@@ -157,6 +157,14 @@ INVENTORY: dict[str, tuple[str, str, str, str]] = {
         "GET-only",
         "default",
     ),
+    "push.rehearsal.invalid": (
+        "Never contacted: a reserved .invalid name (RFC 6761, it never resolves) that the"
+        " rehearsal sandbox gives the phone-push URL, so a push during a rehearsal is"
+        " recorded as an alert and any real send fails",
+        "`gomoveshift rehearse` / `gomoveshift drill` sandbox",
+        "GET-only",
+        "opt-in",
+    ),
     "registry.npmjs.org": (
         "Pinned MapLibre tarball, SHA512 SRI-verified",
         "Route Story scene rendering",
