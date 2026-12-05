@@ -1,0 +1,3 @@
+### Changed
+
+- A day reel released after its slot plus the 5-minute grace, for any cause (approved late, a drain that did not run, a failure at the slot), is moved to its next valid slot with a `reslotted_late` alert naming how late it was and why, never posted late; the grace is the missed-slot alarm's own constant. Due day reels take their platform's turn before any backlog Short in a pass, and YouTube's one-Short-an-hour rule no longer moves a day reel's YouTube row alone. The console's missed-slot check now speaks only for a stopped drain, once per item, records its push so the drain does not push the same slot again, and no longer skips a paused platform's row (the pause is its cause). `queue alerts --kind` takes `reslotted_late`.

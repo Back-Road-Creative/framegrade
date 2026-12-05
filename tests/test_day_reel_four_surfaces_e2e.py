@@ -170,8 +170,9 @@ def test_one_feed_post_on_each_platform_one_ig_story_and_one_facebook_card(tmp_p
     assert again.posted == 0
 
 
-def test_a_missing_or_doubled_facebook_card_is_pushed_and_never_posted(tmp_path, monkeypatch):
-    for n in (0, 2):
+def test_a_doubled_facebook_card_is_pushed_and_never_posted(tmp_path, monkeypatch):
+    # A missing card is posted by the pipeline (test_reel_stories_hand_closed.py).
+    for n in (2,):
         conn, session, _ = _world(
             tmp_path / str(n), lambda live, n=n: [_card(live, n)], lambda _: [EMPTY, EMPTY]
         )

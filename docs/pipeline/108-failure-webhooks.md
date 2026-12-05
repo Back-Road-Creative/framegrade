@@ -56,7 +56,11 @@ link straight to the instance. Two hooks:
   skipped rather than read as the epoch. Seen state is its OWN file,
   `<GMS_CONSOLE_DATA_DIR>/notify_seen_missed_slots.json`: "this row regressed" and "this row is
   late" are independent facts about the same delivery, and sharing `notify_seen_queue.json`
-  would let either one clear the other's memory.
+  would let either one clear the other's memory. Since PR 791 a paused platform's row is notified too (the pause is
+  its cause), and the check speaks only for a drain that stopped: while the dispatch pass runs
+  and has run since the slot, the pass pushes the miss; once the console pushes it, it records
+  it as the item's `slot_missed` queue alert (`pubqueue.record_missed_slot_pushed`, the one
+  write), so the drain never pushes the same slot again.
 
   **A paused platform is never late.** Its rows sit past their slot on purpose (per-platform
   pause, `docs/pipeline/119-pause-a-platform-eligible-retry.md`), so the check skips them -- and skips them WITHOUT recording seen state. The
