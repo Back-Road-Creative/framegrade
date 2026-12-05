@@ -158,6 +158,8 @@ def test_a_photo_that_cannot_be_enhanced_blocks_the_day_naming_it(day, tmp_path,
     assert "grade failed" in result.errors[0]
     assert not (out / "Day 12 post picks").exists(), "nothing published, raw or not"
     assert json.loads((out / "run.json").read_text())["errors"] == result.errors
+    page = (out / "review.html").read_text()
+    assert "Blocked" in page and "IMG_3.jpg" in page, "the review page says why"
 
 
 def test_an_unreadable_file_is_still_only_skipped(day, tmp_path):  # noqa: F811 (the imported fixture)
