@@ -516,7 +516,7 @@ three paths: the platform call it may be mid-flight on cannot be un-sent.
 `retry_delivery` and `cancel_delivery` refuse terminal rows by design, and raw SQL is not an
 approved way past that. `gomoveshift queue recover-terminal --id N --authorized-by "<who/when>"
 [--sidecar-dir DIR] [--apply]` is the audited one. It is an operator-only command: the hourly
-drain never calls it, and each invocation handles exactly one named row. Without `--apply` it is
+drain never calls it (its automatic Instagram replacement, below, goes through the same insert), and each invocation handles exactly one named row. Without `--apply` it is
 a dry run: every gate below runs (the same platform reads), it prints `dry run: delivery N passes
 every recovery gate; nothing written` and exits 0, and nothing is written. Re-queueing any
 specific row is the operator's per-row decision. It never edits row `N`: with `--apply`, on success it inserts ONE new
@@ -547,6 +547,32 @@ For Instagram it refuses (one `REFUSED:` line, exit 1, nothing written) unless a
 
 The Graph reads are `InstagramReelsAdapter.check_container_status` and `list_recent_media`
 (read-only); tests inject fakes.
+
+### Automatic replacement of a failed Instagram reel
+
+The hourly drain does the same for a reel that just failed. Each `dispatch-queue --apply` pass
+(after the YouTube repair, before the drain reads the queue) calls
+`queue_slot_refill.replace_failed_instagram` on every non-shadow Instagram row that is
+`failed_permanent`, went terminal within the last 7 days (`REPLACE_WINDOW`) and has no
+recovery row. For each it runs the five gates above (the same `_instagram_gates`; Graph reads
+only), and on a pass inserts ONE `queued` row through `recover_terminal_delivery` on the
+pipeline route (so `queue_time.check_item` alerts instead of refusing), with
+`recovery_authorized_by` set to `AUTO_REPLACE_AUTHORIZED_BY`. Its `scheduled_at` is the next
+free time of the Short's regional Waypost shorts grid at least an hour ahead, in an hour no
+other live Instagram row holds. The sidecar is not touched (its `publishAt` is the Short's
+YouTube slot). Output: `IG_REPLACE <id> -> <slot> queued_as:<new id>`, or
+`IG_REPLACE_REFUSED <id> <reason>` when a gate refuses (tried again next pass until the row
+leaves the window; a container still not `EXPIRED` is the usual reason for the first hours).
+
+Bound: one automatic replacement per original. A row that is itself a replacement made by this
+gate, or recovers one, is never replaced again; the drain prints `QUEUE_SLOT_SKIPPED <id> its
+automatic replacement already failed` and the failure stays for a person
+(`recover-terminal`, or leave it). A person's own recovery row does not use the replacement
+up, so a hand-recovered row that fails gets one automatic one. Never a shadow row, never an
+older failure (those stay `recover-terminal`'s, one named row at a time), and a dry-run
+`dispatch-queue` calls nothing. The anti-spam and weekly-ceiling gates run at enqueue and are
+not re-run: the replacement carries the content that already passed them, and the platform's
+own publishing limit still applies at publish.
 
 For a YouTube `missing_remote` row it refuses unless all hold, in order:
 
