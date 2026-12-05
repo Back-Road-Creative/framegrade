@@ -46,6 +46,11 @@ from . import day_reel_gate
 
 #: How long past its slot an item may still be on its way before it counts as missed.
 SLOT_MISSED_GRACE = timedelta(minutes=5)
+#: An item the drain had no pass to take since its slot (``not_run``) and that the first
+#: pass after the slot posts, this soon after it, is on time for an hourly drain (cron at
+#: :05, say): not a missed slot. Matches the drain heartbeat's staleness
+#: (``dispatch_heartbeat.STALE_AFTER``).
+FIRST_PASS_WITHIN = timedelta(minutes=90)
 #: How long an alert is kept when its item never finishes.
 ALERT_TTL = timedelta(days=7)
 
@@ -552,11 +557,17 @@ def after_drain(
     before: Sequence[Overdue],
     errors: Iterable[str] = (),
     journal: Optional[Callable[[Dict[str, Any], str], None]] = None,
+    previous_pass_at: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """After the drain: one :data:`SLOT_MISSED` alert per item per slot for every item
     that is still not out, that the drain held at or after its slot, or that went out
     only now on a retry (late is late). Returns the alerts recorded now; ``journal(row,
-    text)`` writes each one down (an incident) as it is recorded."""
+    text)`` writes each one down (an incident) as it is recorded.
+
+    ``previous_pass_at`` is when the drain's previous pass ended (its heartbeat). An item
+    with no pass since its slot that this pass posted within :data:`FIRST_PASS_WITHIN`
+    of it went out in the drain's first pass after the slot: on time, no alert. Without
+    it, every such item counts as late."""
     ensure_schema(conn)
     moment = _when(now)
     said = drain_said(errors)
@@ -578,12 +589,22 @@ def after_drain(
             cause, reason = _classify(conn, key[0], rows, moment, said)
             candidates[key] = (cause, reason, _slot_of(rows) or slot)
     # Late, and retried out this pass.
+    previous = _when(previous_pass_at) if previous_pass_at else None
     for item in before:
         key = (item.project, item.short_index)
         if key in candidates:
             continue
         rows = _item_rows(conn, *key)
         if rows and all(r["status"] in ("published", "cancelled") for r in rows):
+            slot = _when(item.slot_at)
+            if (
+                item.cause == "not_run"
+                and previous is not None
+                and previous <= slot
+                and moment - slot <= FIRST_PASS_WITHIN
+            ):
+                continue  # the first pass after its slot took it: on time
+
             candidates[key] = (
                 item.cause,
                 f"{item.reason}; retried at {now} and posted, late",

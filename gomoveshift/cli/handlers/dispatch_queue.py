@@ -39,6 +39,7 @@ from ...publishing.dispatch import (
     reconcile_awaiting_ig,
     reconcile_awaiting_manual,
 )
+from ...publishing.dispatch_heartbeat import read_heartbeat, write_heartbeat
 from ...publishing.enqueue_from_plan import backfill_first_comment_text
 from ...publishing.handlers import build_handlers, resolve_tiktok_mode
 from ...publishing.media_fingerprint import MediaVerificationError, verify_media
@@ -385,6 +386,25 @@ def _hold_roots(config) -> List[Path]:
 
 
 def cmd_dispatch_queue(args, config) -> int:
+    """``dispatch-queue``; an ``--apply`` pass leaves its heartbeat
+    (``dispatch_heartbeat``), so a drain that stopped is seen before its next slot."""
+    started = datetime.now(timezone.utc)
+    rc = -1
+    try:
+        rc = _dispatch_queue(args, config)
+        return rc
+    finally:
+        if getattr(args, "apply", False) and Path(config.seo.storage_path).is_absolute():
+            try:
+                write_heartbeat(
+                    config.seo.storage_path, started_at=started,
+                    finished_at=datetime.now(timezone.utc), rc=rc,
+                )  # fmt: skip
+            except OSError as exc:
+                logger.error("dispatch-queue: heartbeat not written: %s", exc)
+
+
+def _dispatch_queue(args, config) -> int:
     # A relative storage_path resolves against the CALLER's cwd, and
     # open_queue_db creates what it does not find -- so a drain started from
     # the wrong directory silently opened an EMPTY queue, reported
@@ -605,6 +625,8 @@ def cmd_dispatch_queue(args, config) -> int:
         # Missed slots, every kind: an approved item late for a reason a retry fixes goes
         # through this very drain; the rest are alerted after it (queue_time).
         pass_now = datetime.now(timezone.utc).isoformat()
+        # The previous pass's end (this pass writes its own heartbeat only when it ends).
+        previous_pass_at = (read_heartbeat(config.seo.storage_path) or {}).get("finished_at")
         try:
             late = queue_time.before_drain(conn, pass_now)
         except Exception:  # noqa: BLE001 -- an observer must never fail the drain
@@ -631,7 +653,9 @@ def cmd_dispatch_queue(args, config) -> int:
         # Each missed slot is alerted once per item per slot and pushed at once, every
         # kind, with its cause; never folded into an earlier push of the same hold.
         try:
-            record_and_push_missed_slots(conn, late, result.errors)
+            record_and_push_missed_slots(
+                conn, late, result.errors, previous_pass_at=previous_pass_at
+            )
         except Exception:  # noqa: BLE001 -- an observer must never fail the drain
             logger.exception("dispatch-queue: missed-slot alerts failed; continuing")
 
@@ -965,10 +989,13 @@ def build_reel_live_lookup(config):
     return build_live_lookup(lambda: Path(config.seo.credentials_dir))
 
 
-def record_and_push_missed_slots(conn, late, errors, data_dir=None, now=None) -> int:
+def record_and_push_missed_slots(
+    conn, late, errors, data_dir=None, now=None, previous_pass_at=None
+) -> int:
     """Record this pass's missed slots (``queue_time.after_drain``), journal each one as
     a ``delivery_slot_missed`` incident, and push every unpushed one to the phone, each
-    its own push. Returns how many pushes went out."""
+    its own push. ``previous_pass_at`` (the heartbeat's last pass) lets the first pass
+    after a slot post it on time. Returns how many pushes went out."""
     from ...publishing.dispatch import _write_delivery_incident
 
     now = now or datetime.now(timezone.utc).isoformat()
@@ -980,6 +1007,7 @@ def record_and_push_missed_slots(conn, late, errors, data_dir=None, now=None) ->
         journal=lambda row, text: _write_delivery_incident(
             row, now, SLOT_MISSED_INCIDENT_KIND, text, None
         ),
+        previous_pass_at=previous_pass_at,
     )
     return push_queue_alerts(conn, data_dir)
 

@@ -2016,6 +2016,12 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Insert the recovery row (default: dry run -- run every gate, write nothing).",
     )
+    hb = actions.add_parser(
+        "heartbeat",
+        help="The publishing drain's last pass (dispatch_heartbeat.json beside the queue): "
+        "when it ran and whether it is stale. Read-only; exit 1 when stale or never written",
+    )
+    hb.add_argument("--json", action="store_true", help="Print the heartbeat as JSON.")
     m = actions.add_parser(
         "mark-missing-remote",
         help="Mark every published YouTube row whose video a catalog-fetch checked by id "
