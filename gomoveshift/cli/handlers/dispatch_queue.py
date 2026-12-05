@@ -1219,7 +1219,7 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
         platforms = [p for p in platforms if p not in paused]
         if not platforms:
             return None
-        contents = _day_reel_contents(conn, load_publish_plan)
+        contents = _reel_story_contents(conn, load_publish_plan)
         contents += meta_surfaces.photo_contents(conn, datetime.now(timezone.utc))
         if not contents:
             return None
@@ -1268,19 +1268,22 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
     return result
 
 
-def _day_reel_contents(conn, load_plan):
-    """Each day reel whose Facebook or Instagram feed delivery is confirmed
-    published, with what its stories need. A reel is published only after the
-    owner's approval (that gate sits before dispatch), so its story inherits it."""
+def _reel_story_contents(conn, load_plan):
+    """Each reel whose Facebook or Instagram feed delivery is confirmed published,
+    with what its stories need: a day reel (``day-reel-*``) or a reel queued by
+    ``queue enqueue-asset`` (``asset:<sha8>``). Long-form Shorts projects are not
+    reels and are never listed. A reel is published only after the owner's approval
+    (that gate sits before dispatch), so its story inherits it. A reel whose publish
+    plan cannot be read is reported and left out; the others are still listed."""
     from ...publishing import meta_surfaces
 
     rows = conn.execute(
         "SELECT project_name, platform, platform_post_id, published_at, sidecar_path, "
-        "first_comment_text, permalink FROM deliveries WHERE project_name LIKE ? AND shadow=0 "
+        "first_comment_text, permalink FROM deliveries WHERE (project_name LIKE ? OR project_name LIKE ?) AND shadow=0 "
         "AND status='published' AND platform IN ('facebook','instagram') "
         "AND (platform_post_id IS NOT NULL OR permalink IS NOT NULL) "
         "AND published_at IS NOT NULL ORDER BY id",
-        ("day-reel-%",),
+        ("day-reel-%", "asset:%"),
     ).fetchall()
     grouped = {}
     for project, platform, post_id, published_at, sidecar, comment, link in (
@@ -1303,7 +1306,11 @@ def _day_reel_contents(conn, load_plan):
             entry["texts"].append(comment)
     contents = []
     for project, entry in grouped.items():
-        record = load_plan(entry["sidecar"]).shorts[0]
+        try:
+            record = load_plan(entry["sidecar"]).shorts[0]
+        except Exception as exc:  # noqa: BLE001 -- one bad plan never stops the others' stories
+            print(f"  error: stories: {project} skipped ({exc.__class__.__name__}: {exc})")
+            continue
         payloads = record.payloads
         texts = list(entry["texts"])
         for payload, attr in ((payloads.facebook, "description"), (payloads.instagram, "caption")):

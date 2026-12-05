@@ -46,14 +46,14 @@ class FakeClient:
         return "igstory1"
 
 
-def _closed_queue(tmp_path, live, platforms=("facebook", "instagram")):
+def _closed_queue(tmp_path, live, platforms=("facebook", "instagram"), project="day-reel-abc"):
     conn = open_queue_db(tmp_path)
     for platform in platforms:
-        enqueue(conn, "day-reel-abc", 1, platform, "H" + platform, first_comment_text=None)
+        enqueue(conn, project, 1, platform, "H" + platform, first_comment_text=None)
         conn.execute(
             "UPDATE deliveries SET status='published', permalink=?, published_at=?, "
-            "sidecar_path='plan.json' WHERE platform=?",
-            (LINKS[platform], live.isoformat(), platform),
+            "sidecar_path='plan.json' WHERE platform=? AND project_name=?",
+            (LINKS[platform], live.isoformat(), platform, project),
         )
     conn.commit()
     return conn
@@ -184,3 +184,106 @@ def test_an_old_hand_closed_reel_is_skipped_on_every_drain(tmp_path, monkeypatch
     assert fb.feed_reads == 0 and ig.feed_reads == 0
     assert fb.sent == [] and ig.sent == []
     assert conn.execute("SELECT COUNT(*) FROM meta_surface_posts").fetchone()[0] == 0
+
+
+ASSET = "asset:92dc876b"
+
+
+def _published_card(live):
+    return dict(id="111_5", created=live + timedelta(minutes=1))
+
+
+def test_an_enqueued_asset_reel_gets_its_instagram_story_and_facebook_check(tmp_path, monkeypatch):
+    posted_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    conn = _closed_queue(tmp_path, datetime.now(timezone.utc) - timedelta(minutes=2), project=ASSET)
+    fb = FakeClient([_post(posted_at)], [_published_card(posted_at)])
+    ig = FakeClient([dict(id="800", created=posted_at, text=CAPTION + ". Full story")], [])
+    result = _run(conn, tmp_path, monkeypatch, {"facebook": fb, "instagram": ig})
+    assert result is not None and not result.held
+    assert ig.sent == [ASSET] and fb.sent == []
+    marks = conn.execute(
+        "SELECT content_key, surface, state FROM meta_surface_posts ORDER BY surface"
+    )
+    assert [tuple(m) for m in marks] == [
+        (ASSET, "facebook_story", "auto_verified"),
+        (ASSET, "instagram_story", "live"),
+    ]
+
+
+def test_a_reel_that_went_live_before_the_fix_still_gets_its_story_inside_the_window(
+    tmp_path, monkeypatch
+):
+    posted_at = datetime.now(timezone.utc) - ms.STORY_POST_WINDOW + timedelta(hours=1)
+    conn = _closed_queue(tmp_path, posted_at, project=ASSET)
+    fb = FakeClient([_post(posted_at)], [_published_card(posted_at)])
+    ig = FakeClient([dict(id="800", created=posted_at, text=CAPTION + ". Full story")], [])
+    _run(conn, tmp_path, monkeypatch, {"facebook": fb, "instagram": ig})
+    assert ig.sent == [ASSET]
+
+
+@pytest.mark.parametrize("project", ["nctopa-long-road-north", "media-bridge-r6"])
+def test_a_long_form_or_photo_project_is_not_a_reel_story(tmp_path, monkeypatch, project):
+    conn = _closed_queue(tmp_path, datetime.now(timezone.utc), project=project)
+    assert dispatch_queue._reel_story_contents(conn, _plan(tmp_path)) == []
+    fb, ig = FakeClient([], []), FakeClient([], [])
+    assert _run(conn, tmp_path, monkeypatch, {"facebook": fb, "instagram": ig}) is None
+    assert fb.sent == [] and ig.sent == []
+
+
+def test_both_reel_name_shapes_are_listed_by_one_query(tmp_path):
+    conn = _closed_queue(tmp_path, datetime.now(timezone.utc))
+    for platform in ("facebook", "instagram"):
+        enqueue(conn, ASSET, 1, platform, "H" + platform, first_comment_text=None)
+    conn.execute(
+        "UPDATE deliveries SET status='published', permalink=?, published_at=?, "
+        "sidecar_path='plan.json' WHERE project_name=?",
+        (LINKS["facebook"], datetime.now(timezone.utc).isoformat(), ASSET),
+    )
+    conn.commit()
+    keys = {c.key for c in dispatch_queue._reel_story_contents(conn, _plan(tmp_path))}
+    assert keys == {"day-reel-abc", ASSET}
+
+
+def test_an_unreadable_sidecar_skips_that_reel_and_the_others_still_get_stories(
+    tmp_path, monkeypatch
+):
+    posted_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    conn = _closed_queue(tmp_path, posted_at + timedelta(minutes=1), project=ASSET)
+    for platform in ("facebook", "instagram"):
+        enqueue(conn, "day-reel-bad", 1, platform, "B" + platform, first_comment_text=None)
+    conn.execute(
+        "UPDATE deliveries SET status='published', permalink=?, published_at=?, "
+        "sidecar_path='gone.json' WHERE project_name='day-reel-bad'",
+        (LINKS["facebook"], posted_at.isoformat()),
+    )
+    conn.commit()
+    good = _plan(tmp_path)
+
+    def load(path):
+        if path == "gone.json":
+            raise FileNotFoundError(path)
+        return good(path)
+
+    monkeypatch.setattr(dispatch_queue, "load_publish_plan", load)
+    monkeypatch.setattr("gomoveshift.operator_hold.publish_hold", lambda *a, **k: None)
+    fb = FakeClient([_post(posted_at)], [_published_card(posted_at)])
+    ig = FakeClient([dict(id="800", created=posted_at, text=CAPTION + ". Full story")], [])
+    dispatch_queue._post_reel_stories(
+        conn, None, ("facebook", "instagram"), clients={"facebook": fb, "instagram": ig},
+        alert=lambda _: None, surfaces=ms.brand_surfaces(),
+    )  # fmt: skip
+    assert ig.sent == [ASSET]
+
+
+def test_share_story_finds_an_enqueued_asset_reel_and_not_a_long_form_project(
+    tmp_path, monkeypatch
+):
+    from gomoveshift.cli.handlers.meta_stories import _content
+
+    monkeypatch.setattr(dispatch_queue, "load_publish_plan", _plan(tmp_path))
+    conn = _closed_queue(tmp_path, datetime.now(timezone.utc), project=ASSET)
+    found = _content(conn, ASSET, "instagram", None)
+    assert found is not None and found.key == ASSET and found.kind == "video"
+    (tmp_path / "other").mkdir()
+    conn = _closed_queue(tmp_path / "other", datetime.now(timezone.utc), project="nctopa-x")
+    assert _content(conn, "nctopa-x", "instagram", None) is None

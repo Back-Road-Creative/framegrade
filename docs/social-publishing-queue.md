@@ -235,6 +235,13 @@ exactly the file that produced the row, never a directory guess.
   The plan builder (`plan_builder.build_publish_plan`) first drops a Short's unreviewable
   tags with `reviewable_short_tags`, the filter `queue sync-plan-tags` applies, and logs
   a warning for a Short that still fails.
+- **Which reels get stories**: the recurring story pass (`dispatch-queue`) and
+  `queue share-story` cover every reel, not only day reels: a project named
+  `day-reel-*` or `asset:<sha8>` (queued by `queue enqueue-asset`). Once its Facebook or
+  Instagram feed delivery is confirmed published, the pass posts the Instagram story
+  and checks Facebook's own card, within `meta_surfaces.STORY_POST_WINDOW` (12 hours)
+  of the feed post going live. Long-form Shorts projects get none. A reel whose publish
+  plan cannot be read is reported (`stories: <project> skipped`) and the pass goes on.
 - **The same content never queues twice under two names**: the queue's own
   uniqueness knows a row only by `(project, short_index, platform)`, and a day reel is
   `day-reel-<drive file id>`, so it and the drive Short of the same footage both went
