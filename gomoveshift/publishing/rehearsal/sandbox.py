@@ -306,9 +306,11 @@ class Sandbox:
         raise OutboundRefusedError(f"rehearsal: outbound {host} refused (no fake answers it)")
 
     def _urllib(self, opener, fullurl, data=None, timeout=None, *args, **kwargs):
-        request = fullurl if isinstance(fullurl, urllib.request.Request) else urllib.request.Request(fullurl, data)  # fmt: skip
-        url = request.full_url
-        body = data if data is not None else request.data
+        # Read the URL and body off what the caller passed; nothing here opens a URL.
+        is_request = isinstance(fullurl, urllib.request.Request)
+        url = fullurl.full_url if is_request else str(fullurl)
+        body = data if data is not None or not is_request else fullurl.data
+        method = fullurl.get_method() if is_request else ("POST" if body is not None else "GET")
         host = urlsplit(url).hostname or ""
         if url.startswith(PUSH_URL):
             try:
@@ -320,16 +322,16 @@ class Sandbox:
         from ..day_reels import JOURNAL_SITE
 
         if host and host == urlsplit(JOURNAL_SITE).hostname:
-            headers = dict(request.header_items())
+            headers = dict(fullurl.header_items()) if is_request else {}
             if not any(k.lower() == "user-agent" for k in headers):
                 # urllib adds its own default inside the open() this replaces; the site
                 # answers that default 403 (#789), so it has to be there.
                 headers.update(opener.addheaders or [("User-agent", "Python-urllib/3")])
-            status, payload = self.site.answer(request.get_method(), url, headers)
+            status, payload = self.site.answer(method, url, headers)
             if status >= 400:
                 raise urllib.error.HTTPError(url, status, "rehearsal site", Message(), io.BytesIO(payload))  # fmt: skip
             return _SiteResponse(url, status, payload)
-        self.blocked.append(f"{request.get_method()} {host}")
+        self.blocked.append(f"{method} {host}")
         raise urllib.error.URLError(f"rehearsal: outbound {host} refused (no fake answers it)")
 
     def _socket(self, real: Callable, what: str) -> Callable:
