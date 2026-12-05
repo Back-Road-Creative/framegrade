@@ -13,10 +13,20 @@ import pytest
 
 from gomoveshift.cli.handlers.rehearse import cmd_drill, cmd_rehearse
 from gomoveshift.config import Config
+from gomoveshift.publishing import day_reels
 from gomoveshift.publishing.rehearsal import drills
 from gomoveshift.publishing.rehearsal.fixture import brand_now, build_fixture_day
 from gomoveshift.publishing.rehearsal.run import Options, rehearse
 from gomoveshift.publishing.rehearsal.sandbox import LiveRefusedError
+
+#: The site read the drills fault (conftest makes every journal day public for the rest).
+_REAL_JOURNAL_DAY_PUBLIC = day_reels.journal_day_public
+
+
+@pytest.fixture(autouse=True)
+def the_fake_site_decides_whether_a_day_is_public(monkeypatch):
+    monkeypatch.setattr(day_reels, "journal_day_public", _REAL_JOURNAL_DAY_PUBLIC)
+
 
 #: Each drill's verdict on this build. A change here is a behaviour change: say why.
 EXPECTED = {

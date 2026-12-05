@@ -130,10 +130,13 @@ cron jobs. Nothing here posts, uploads, signs in or deletes anything.
    Each drill prints `PASS`, `FAIL` or `PENDING`, then its fault, what should happen,
    what did happen and the alert text that would have reached the phone. Compare with
    the table below: on this build the two drills marked *open gap* print `FAIL`, so
-   `drill --all` ends with `DRILLS FAIL (… passed, 3 pending)` and `exit 1`. Any other
+   `drill --all` ends with `DRILLS FAIL (20/25 passed, 3 pending)` and `exit 1`. Any other
    `FAIL` is new: keep the output (`--json` for the machine-readable form, `--keep`
    to keep the drill's copy) and report it. One drill at a time:
-   `gomoveshift drill <name> …same flags…`.
+   `gomoveshift drill <name> …same flags…`; a passing one prints
+   `DRILLS PASS (1/1 passed)` then `  PASS <name> [rehearsal]` and exits 0. The same
+   `gomoveshift drill --all` with no `--data-root` runs every drill on the synthetic
+   day (about 30 to 60 seconds a rehearsal drill) and gives the same verdicts.
 
 6. Remove the copy when done (it holds a copy of the queue): `rm -rf "$COPY"`.
    `drill` removes its own per-drill copies unless `--keep` was given.
@@ -150,20 +153,20 @@ control run booked. Unit drills check one piece of code directly.
 | `approval_missing` | the owner never approves | nothing posts without the approval, and the phone is asked for it before the slot (#793 nudge) | PASS |
 | `approval_old_format` | approval carries the old free-text evidence | `record-approval` refuses evidence that is not the day page or chat; nothing posts; asked again | PASS |
 | `approval_other_render` | approval names another render's sha256 | an approval covers only the render it names | PASS |
-| `receipt_red` | the render's privacy receipt has a failed class | a red receipt is refused at queue time and the refusal reaches the phone at once | RESULT_receipt_red |
-| `text_refused_at_render` | a quote word too long for the minimum text size (#794) | the burn refuses rather than shrinking; the refusal reaches the phone | RESULT_text_refused_at_render |
-| `photo_post_missing` | the day's photo post never goes live | the reel waits for its photo post and the hold reaches the phone after 2 h | RESULT_photo_post_missing |
-| `day_not_public_then_public` | the journal day is private at queue time, public 2 h later | the reel waits, then queues and posts at its slot | RESULT_day_not_public_then_public |
-| `day_never_public` | the journal day never goes public | nothing posts from a private day; the hold reaches the phone | RESULT_day_never_public |
-| `journal_link_403` | the site answers 403 to every read | nothing posts unproven; the hold reaches the phone | RESULT_journal_link_403 |
+| `receipt_red` | the render's privacy receipt has a failed class | a red receipt never queues (held as unverified privacy) and the hold reaches the phone after 2 h, before the slot | PASS |
+| `text_refused_at_render` | a quote word too long for the minimum text size (#794) | the burn refuses rather than shrinking; the refusal reaches the phone | PASS |
+| `photo_post_missing` | the day's photo post never goes live | the reel waits for its photo post and the hold reaches the phone after 2 h | PASS |
+| `day_not_public_then_public` | the journal day is private at queue time, public 2 h later | the reel waits, then queues and posts at its slot | PASS |
+| `day_never_public` | the journal day never goes public | nothing posts from a private day; the hold reaches the phone | PASS |
+| `journal_link_403` | the site answers 403 to every read | nothing posts unproven; the hold reaches the phone | PASS |
 | `worker_down` | the drain's cron stops 3 h before the slot, back 1 h after | `dispatch_stalled` reaches the phone before the slot; posts once the drain is back | PASS |
 | `stale_install` | the installed version is behind the pinned one | `install_deferred` reaches the phone before the slot | PASS |
 | `meta_rate_limit` | Facebook code 4 twice, Instagram 429 once, at the slot | retried on later passes and posted, and the late slot is reported | PASS |
-| `youtube_upload_error` | YouTube's upload answers 500 once | retried and posted, or the phone is told | RESULT_youtube_upload_error |
-| `instagram_retry_loop` | Instagram's upload connection breaks on four passes | a fresh container each pass; posted, or `delivery_retry_stuck` reaches the phone | RESULT_instagram_retry_loop |
-| `first_comment_failing` | every first comment fails | the reels still post; the phone is told the comment failed | RESULT_first_comment_failing |
-| `story_share_off` | Meta's own Facebook reel story never appears | the pipeline posts the Facebook story once itself (#795), or the phone is told | RESULT_story_share_off |
-| `youtube_split_slot` | another Short already holds the slot hour on YouTube | the three platforms still post in the same hour, or the phone is told before the slot | RESULT_youtube_split_slot |
+| `youtube_upload_error` | YouTube's upload answers 500 once | a 500 is retried on the next pass and the Short posts | PASS |
+| `instagram_retry_loop` | Instagram's upload connection breaks on four passes | a fresh container each pass (never a dead one polled for a day); the missed slot and `delivery_retry_stuck` reach the phone; it posts once the upload holds | PASS |
+| `first_comment_failing` | every first comment fails | the reels still post; health rule 24 tells the phone the comment is still failing 2 h after the post | PASS |
+| `story_share_off` | Meta's own Facebook reel story never appears | the pipeline posts the Facebook story once itself (#795), or the phone is told | PASS |
+| `youtube_split_slot` | another Short already holds the slot hour on YouTube | health rule 25 tells the phone before the slot that YouTube will post an hour after Facebook and Instagram | PASS |
 | `cached_day_master_blur` (unit) | a cached day master blurred under other blur settings | the master is re-encoded, never reused | PASS |
 | `text_too_small_or_unbacked` (unit) | a quote word too long; the place label's backing | refused before encoding; place text sits on a backing box | PASS |
 | `place_label_minimum_size` (unit) | a place label far too long for its line | refused before encoding, never burned unreadably small | FAIL (open gap: the place line shrinks with no floor) |
