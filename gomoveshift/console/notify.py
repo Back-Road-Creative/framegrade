@@ -367,6 +367,16 @@ def _readable(event: str, identity: Dict[str, Any], status: str) -> Tuple[str, s
             _clip(str(identity.get("question") or "A review gate needs an answer."), 500),
             {},
         )
+    if event == "queue_alert":
+        project = str(identity.get("project") or "A post")
+        body = _clip(_redact(str(status)), _DETAIL_MAX)
+        heads = {
+            "photo_post_unknown": "photo post time can't be read",
+            "photo_post_waiting": "still waiting for its photo post",
+            "reslotted_late": "moved to its next slot",
+        }
+        head = heads.get(str(identity.get("kind")), "needs a look")
+        return f"{project}: {head}", body, {"priority": 4, "tags": ["warning"]}
     if event == "queue_slot_missed":
         project = str(identity.get("project") or "A post")
         body = _clip(_redact(str(status)), _DETAIL_MAX)

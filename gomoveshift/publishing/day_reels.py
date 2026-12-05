@@ -19,6 +19,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -34,7 +35,7 @@ from typing import Callable, Iterable, Iterator, Mapping, Optional, Tuple
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
 from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
-from . import day_reel_schedule, queue_time
+from . import day_reel_gate, day_reel_schedule, queue_time
 from .asset_plan import build_asset_sidecar, write_asset_bundle
 from .dispatch import PRIVACY_REQUIRED_CLASSES, PRIVACY_VERIFIED
 from .enqueue_from_plan import (
@@ -2034,7 +2035,15 @@ def process_requests(
     place)`` gives the place to burn and a note (:func:`checked_place`).
     ``day_public(link)`` says whether the reel's journal day is public on the site
     (:func:`journal_day_public`); a draft day, or one that can't be read, holds the
-    reel, so its link never goes out before the page it points at."""
+    reel, so its link never goes out before the page it points at.
+
+    The reel renders and queues as soon as its inputs exist (the request, its journal
+    day link, the source video); only its SLOT waits for the day's photo post. The
+    photo post's time comes from the spool, then (when the spool has no row) the
+    request's owner-stated ``photo_post_at``. While none says it is live the reel is
+    queued with its slot waiting (``day_reel_gate.AWAITING_PHOTO_POST``; the drain holds
+    it, ``dispatch-queue`` books the slot once the photo post is live); a time that
+    can't be read records a ``photo_post_unknown`` alert, never a guess."""
     cpu_renderer = cpu_renderer or render_on_cpu
     day_public = day_public or journal_day_public
     place_check = place_check or checked_place
@@ -2094,13 +2103,14 @@ def process_requests(
         except ValueError as exc:
             outcomes.append(_refuse(ledger, request, f"not queued: {exc}"))
             continue
-        slot, why, photo_live_at = _reel_slot(
+        booking = _reel_slot(
             request, link, now_utc, photo_post_live, cadence, _taken_slots(storage_path)
         )
+        slot, why, photo_live_at = booking.slot, booking.note, booking.live
         if slot is None:
             outcomes.append(_hold_for_photo_post(state_dir, request, now_utc, why))
             continue
-        if why:  # booked on the owner's stated photo post time: said on the outcome line
+        if why:  # how the slot was found, or why it waits: said on the outcome line
             logger.info("day reel %s: %s", name, why)
         country = request.country
         if country is None:
@@ -2119,9 +2129,11 @@ def process_requests(
             place_check=place_check,
             slot_note=why,
             slot_basis={
-                "basis": "owner_stated" if why else "spool",
+                "basis": booking.basis,
                 "photo_live_at": photo_live_at.isoformat() if photo_live_at else "",
                 "photo_post_at": request.photo_post_at,
+                "floor_at": request.at,
+                "unknown": booking.unknown,
             },
         )
         try:
@@ -2152,6 +2164,20 @@ def _taken_slots(storage_path) -> set:
         conn.close()
 
 
+@dataclass(frozen=True)
+class ReelBooking:
+    """What :func:`_reel_slot` found. ``slot`` None holds the reel (``note`` says why);
+    with ``basis`` :data:`day_reel_gate.AWAITING_PHOTO_POST` the reel is queued now at a
+    placeholder ``slot`` (the earliest it could ever take) and its slot is booked once
+    the photo post is live; ``unknown`` is why the photo post's time can't be read."""
+
+    slot: Optional[str]
+    note: str
+    live: Optional[datetime] = None
+    basis: str = "spool"
+    unknown: Optional[str] = None
+
+
 def _reel_slot(
     request: DayReelRequest,
     link: str,
@@ -2159,47 +2185,60 @@ def _reel_slot(
     photo_post_live: Callable,
     cadence: Callable,
     taken: Iterable[datetime] = (),
-) -> Tuple[Optional[str], str, Optional[datetime]]:
-    """``(slot UTC ISO, note, photo post time)`` for the reel, or ``(None, why, None)`` to
-    hold it: about three
-    hours after its photo post went live, at a free brand slot, never "now" (R11, R2).
+) -> ReelBooking:
+    """The reel's slot: about three hours after its photo post went live, at a free
+    brand slot, never "now" (R11, R2).
 
-    The live time is the spool's (``photo_post_live``). Only when the spool was read and
-    has no published row does the request's ``photo_post_at`` (the owner's word, for a
-    photo post published from a browser) stand in, and ``note`` then says so; it never
-    overrides a spool row, and a bad or future one holds the reel saying why."""
+    The live time is the spool's (``photo_post_live``); only when the spool was read and
+    has no published row, the request's ``photo_post_at`` (the owner's word, for a photo post published from a browser), and
+    ``note`` says which. While none says the photo post is live -- or its time can't be
+    read (``unknown``), never guessed -- the reel still renders and queues, its slot
+    waiting (:data:`day_reel_gate.AWAITING_PHOTO_POST`) at the earliest slot it could
+    take. An owner-stated time that is not a time, or a cadence that can't be read,
+    holds the reel (``slot`` None)."""
+    now = datetime.fromisoformat(now_utc)
+    now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    requested = datetime.fromisoformat(request.at) if request.at else None
+    note, basis, unknown = "", "spool", None
     try:
         live = photo_post_live(link)
     except day_reel_schedule.PhotoPostUnknownError as exc:
-        return None, str(exc), None
-    note = ""
-    if live is None and request.photo_post_at is not None:
-        stated = request.photo_post_at
+        live, unknown = None, str(exc)
+    if live is None and unknown is None and request.photo_post_at is not None:
         try:
-            live = day_reel_schedule.owner_stated_time(stated)
+            stated = day_reel_schedule.owner_stated_time(request.photo_post_at)
         except ValueError as exc:
-            return None, f"photo_post_at can't be used: {exc}", None
-        now = datetime.fromisoformat(now_utc)
-        if live > (now if now.tzinfo else now.replace(tzinfo=timezone.utc)):
-            return (
-                None,
-                f"photo_post_at {live.isoformat()} is in the future: the photo post is not live yet",
-                None,
+            return ReelBooking(None, f"photo_post_at can't be used: {exc}")
+        if stated <= now:
+            live, basis = stated, "owner_stated"
+            note = (
+                f"photo post live time {stated.isoformat()} is owner-stated (photo_post_at): "
+                "no published row for the day in the media bridge spool"
             )
-        note = (
-            f"photo post live time {live.isoformat()} is owner-stated (photo_post_at): "
-            "no published row for the day in the media bridge spool"
-        )
-    if live is None:
-        return None, f"no published photo post links {link} yet", None
-    requested = datetime.fromisoformat(request.at) if request.at else None
     try:
-        slot = day_reel_schedule.reel_slot(
-            live, datetime.fromisoformat(now_utc), cadence(), requested, taken
-        )
+        if live is not None:
+            slot = day_reel_schedule.reel_slot(live, now, cadence(), requested, taken)
+            return ReelBooking(slot.isoformat(), note, live, basis)
+        # Its slot waits: queued now at the earliest slot it could ever take.
+        placeholder = day_reel_schedule.reel_slot(now, now, cadence(), requested, taken)
     except Exception as exc:  # noqa: BLE001 -- an unreadable cadence holds, never posts "now"
-        return None, f"no calendar slot for the reel: {exc}", None
-    return slot.isoformat(), note, live
+        return ReelBooking(None, f"no calendar slot for the reel: {exc}")
+    why = unknown or f"no published photo post links {link} yet"
+    return ReelBooking(
+        placeholder.isoformat(),
+        f"queued; its slot waits for the day's photo post ({why}): it posts about "
+        f"{_gap_hours()} h after it, at a calendar slot",
+        None,
+        day_reel_gate.AWAITING_PHOTO_POST,
+        unknown,
+    )
+
+
+def _record_basis(conn, project: str, basis: dict, now_utc: str) -> None:
+    day_reel_gate.record_slot_basis(
+        conn, project, basis=basis["basis"], photo_live_at=basis["photo_live_at"],
+        photo_post_at=basis.get("photo_post_at"), now=now_utc, floor_at=basis.get("floor_at"),
+    )  # fmt: skip
 
 
 def _record_slot_basis_safely(
@@ -2208,15 +2247,10 @@ def _record_slot_basis_safely(
     """Record what the queued reel's slot was booked on. Never fails the reel (it is
     queued); without the record a late approval holds as before. Returns a note on
     failure."""
-    from . import day_reel_gate
-
     try:
         conn = open_queue_db(storage_path)
         try:
-            day_reel_gate.record_slot_basis(
-                conn, project, basis=basis["basis"], photo_live_at=basis["photo_live_at"],
-                photo_post_at=basis.get("photo_post_at"), now=now_utc,
-            )  # fmt: skip
+            _record_basis(conn, project, basis, now_utc)
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 -- the reel is queued; a late approval holds instead
@@ -2264,7 +2298,9 @@ def _process_one(
     (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
     found, e.g. on an owner-stated photo post time) goes on the outcome line;
     ``slot_basis`` is recorded with the queued reel (``day_reel_gate.record_slot_basis``)
-    so a late approval can move it when the spool shows no photo post."""
+    so a late approval can move it when the spool shows no photo post (and, for a reel
+    whose slot waits for its photo post, BEFORE the rows: a reel never sits queued at
+    its placeholder time unmarked)."""
     notes = [n for n in (route, slot_note) if n]
     if work.exists():
         shutil.rmtree(work)
@@ -2333,12 +2369,21 @@ def _process_one(
     receipt.update(output_sha256=doc["shorts"][0]["media"]["sha256"], evidence=evidence)
     _write_json(work / "day_reel_receipt.json", {**receipt, "privacy_classes": privacy})
     verify_media(load_publish_plan(sidecar_path).shorts[0])
+    project = doc["shorts"][0]["project_name"]
     conn = open_queue_db(storage_path)
     try:
+        if slot_basis and slot_basis.get("basis") == day_reel_gate.AWAITING_PHOTO_POST:
+            # Before the rows: its placeholder slot is never taken as its slot.
+            _record_basis(conn, project, slot_basis, now_utc)
         # The pipeline route: a reel queued ahead of its approval records a
         # queued_unapproved alert.
         result = enqueue_from_plan_sidecar(conn, sidecar_path, route=queue_time.PIPELINE)
-    except (DeliveryPlanConflictError, PublishPlanSidecarError) as exc:
+        if slot_basis and slot_basis.get("unknown"):
+            queue_time.photo_post_unknown(
+                conn, project, slot_basis["unknown"], now=now_utc,
+                short_index=doc["shorts"][0]["short_index"],
+            )  # fmt: skip
+    except (DeliveryPlanConflictError, PublishPlanSidecarError, sqlite3.Error) as exc:
         # Recorded so this one request is not retried every hour, and never
         # stops the requests after it in the folder.
         return _refuse(ledger, request, f"queue refused the reel: {exc}")
@@ -2351,9 +2396,7 @@ def _process_one(
     delivery_ids = tuple(int(entry[3]) for entry in result.enqueued)
     present = result.already_present_count
     if slot_basis and slot_basis.get("photo_live_at"):
-        basis_note = _record_slot_basis_safely(
-            storage_path, doc["shorts"][0]["project_name"], slot_basis, now_utc
-        )
+        basis_note = _record_slot_basis_safely(storage_path, project, slot_basis, now_utc)
         if basis_note:
             note = f"{note}; {basis_note}" if note else basis_note
     tracking_note = _register_tracking_safely(
@@ -2371,8 +2414,10 @@ def _process_one(
         if sources and None not in sources
         else "; waiting for your approval on the day page (alert recorded)"
     )
+    waits = bool(slot_basis) and slot_basis.get("basis") == day_reel_gate.AWAITING_PHOTO_POST
+    when = "a slot booked once the day's photo post is live" if waits else scheduled_at_utc
     reason = (
         f"{len(delivery_ids)} new, {present} already queued ({', '.join(platforms)}) "
-        f"for {scheduled_at_utc}{approval}"
+        f"for {when}{approval}"
     )
     return Outcome(request.name, "enqueued", reason + (f"; {note}" if note else ""), delivery_ids)

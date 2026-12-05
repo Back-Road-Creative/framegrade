@@ -149,8 +149,9 @@ def _queue_action(args, config, now: str) -> int:
 
             queue_time.ensure_schema(conn)
             reels = day_reel_gate.pending(conn, now=now)
-            # Additive to v1: slot_at / hold_reason / slot_missed / approval_source per
-            # reel, and the day reels' live alerts (every kind), newest first.
+            # Additive to v1: slot_at / slot_waits_for_photo_post / hold_reason /
+            # slot_missed / approval_source per reel, and the day reels' live alerts
+            # (every kind), newest first.
             alerts = [
                 {k: a[k] for k in ("kind", "project", "day_link", "slot_at", "reason", "at")}
                 for a in queue_time.alerts(conn, now=now, prefix=day_reel_gate.PROJECT_PREFIX)

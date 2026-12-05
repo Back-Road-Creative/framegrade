@@ -1009,20 +1009,33 @@ Facebook row whose first comment carries the reel's journal day link (`#day-1` n
 `#day-12`) and has a `published_at`. The slot is the first of every region's `shorts_times` in
 `brand.yaml` `seo.cadence` (in that cadence's own `timezone`) at or after the latest of photo
 post + 3 h, the request's `"at"` and now, skipping any slot another day reel already holds (two
-reels never share a slot). While the photo post is not live, the variable is unset,
-the spool can't be read or the cadence has no shorts hour, the reel is `held` before any download
-(`not booked yet (...)`); held over 24 h it raises one `day_reel_held_for_photo_post` incident,
-closed once the reel is queued. Its time is never guessed.
+reels never share a slot). Its time is never guessed. Only a cadence with no shorts hour (or an
+owner-stated time that is not a time) still holds the reel before any download (`not booked yet
+(...)`). Otherwise the reel renders and queues at once and only its slot waits (see "Its slot waits
+for the photo post" below).
+
+**Its slot waits for the photo post.** While the day's photo post is not live (or its time can't
+be read: the variable is unset, the spool can't be read), the reel is queued at
+a placeholder slot (the earliest it could take) with slot basis `awaiting_photo_post`, recorded
+before its rows. The gate holds it there with a plain reason, it is no missed slot and it holds no
+slot other reels must skip. Each `dispatch-queue` pass books it first (`queue_time.book_day_reels`,
+`day_reel_gate.book_awaiting`): the photo post's live time from the spool, then the request's
+owner-stated `photo_post_at`; every queued row then moves to the usual slot (photo post +
+3 h, a calendar slot, never before the request's own `at`). A time that can't be read records a
+`photo_post_unknown` alert (pushed at once; the reel keeps waiting, the owner-stated time is not
+used in its place); still not live 24 h after it was queued, one `photo_post_waiting` alert (pushed).
+Both go once it is booked. `day-reels pending --json` says `slot_waits_for_photo_post` (and
+`slot_at` is null) while it waits.
 
 **A photo post published from a browser (#790).** One posted outside the media bridge (Meta
 Business Suite) never reaches the spool, so its reel would wait for ever. The request's
 `"photo_post_at"` is the owner's word on when it went live: ISO-8601 with a UTC offset (stored
 and compared as UTC; `2026-12-04T09:30:00-05:00` is 14:30 UTC). It is used only when the spool
-was read and has no published row for the day: a spool row always wins, and an unset or
-unreadable spool still holds. The slot is then found by the same rule, and the outcome line
+was read and has no published row for the day: a spool row always wins, and
+an unset or unreadable spool keeps the slot waiting. The slot is then found by the same rule, and the outcome line
 says the time was owner-stated (`photo post live time ... is owner-stated (photo_post_at)`). A
-value with no offset, one that is not a time, or one after now holds the reel saying why
-(`photo_post_at can't be used: ...`); the request is not refused, so fixing the file lets the
+value with no offset or one that is not a time holds the reel saying why (`photo_post_at can't
+be used: ...`); one after now is "not live yet" (the slot waits); the request is not refused, so fixing the file lets the
 next run book it.
 
 **The owner approves every reel, and it goes to all three or nowhere** (`publishing/day_reel_gate.py`,
@@ -1291,7 +1304,7 @@ skipped there: it is notified with the pause as its cause.
 **Feeds.** `gomoveshift queue alerts [--json] [--kind K]` prints `{"schema": "gms.queue_alerts/v1",
 "alerts": [{kind, project, short_index, day_link, slot_at, reason, cause, at, platforms,
 approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
-`queue_check_failed` / `reslotted_late`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
+`queue_check_failed` / `photo_post_unknown` / `photo_post_waiting` / `reslotted_late`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
 `plan_review` / null. `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each
 reel adds `slot_at` (ISO-8601 UTC or null), `hold_reason` (the gate's owner reason now, else the
 drain's last hold, or null), `slot_missed` (bool) and `approval_source`, and the document adds
