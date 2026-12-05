@@ -5,6 +5,26 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.232] - 2026-12-05
+
+### Added
+
+- A reel that goes `failed_permanent` on Instagram now gets one replacement row on its own.
+  Each `dispatch-queue --apply` pass runs `queue recover-terminal`'s Instagram gates (old
+  container gone, no duplicate on the account, media deliverable, privacy) on every non-shadow
+  Instagram failure from the last 7 days that has no recovery row, and queues one new row in
+  the next free Instagram slot (`IG_REPLACE` line). A replacement that fails too is not
+  replaced again: one automatic replacement per original, then it is a person's
+  (`QUEUE_SLOT_SKIPPED` names it). A refused gate prints `IG_REPLACE_REFUSED` and is tried again next
+  pass until the failure leaves the 7-day window.
+
+### Fixed
+
+- `queue recover-terminal` (and the automatic Instagram replacement) no longer refuse a row
+  with "remote scan of 50 media does not reach back to the row's creation". The duplicate scan
+  now follows Graph's paging cursor until it reaches the row's creation, the account runs out,
+  or 500 media are read; only a scan stopped by that cap still refuses.
+
 ## [0.3.231] - 2026-12-05
 
 ### Added
@@ -2679,7 +2699,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.231...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.232...HEAD
+[0.3.232]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.231...v0.3.232
 [0.3.231]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.230...v0.3.231
 [0.3.230]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.229...v0.3.230
 [0.3.229]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.228...v0.3.229
