@@ -23,6 +23,7 @@ from gomoveshift.journal_day import build, gpx_drive, places
 from gomoveshift.journal_day import gps as gp
 from gomoveshift.journal_day import photos as ph
 from gomoveshift.journal_day import track as tk
+from gomoveshift.journal_day import transcripts as tr
 from tests.test_journal_day import _dms, _scene
 
 FIXTURE = Path(__file__).parent / "fixtures" / "gpx" / "20261205.gpx"
@@ -505,7 +506,7 @@ def test_a_memos_time_is_its_creation_time_and_its_place_the_track_at_that_time(
 ):
     # The owner's memo: Voice.m4a, recorded 11:13:27Z. The metadata wins over a
     # different time in the file name.
-    folder = _memos(tmp_path, "Voice.m4a", "20261205_090000.m4a", "notes.txt")
+    folder = _memos(tmp_path, "Voice.m4a", "20261205_090000.m4a", "cover.jpg")
     times = {"Voice.m4a": "2026-12-05T11:13:27.000000Z",
              "20261205_090000.m4a": "2026-12-05T11:13:27.000000Z"}  # fmt: skip
     notes, warnings = tk.load_voice_notes(
@@ -578,7 +579,9 @@ def test_one_audio_file_is_read_and_a_folder_without_any_is_said(tmp_path, day_t
     empty.mkdir()
     assert tk.load_voice_notes(empty, day_track, None, probe=lambda p: "") == (
         [],
-        [f"voice notes: no audio files ({', '.join(tk.AUDIO_SUFFIXES)}) in empty"],
+        [
+            f"voice notes: no transcripts or audio files (.txt, {', '.join(tk.AUDIO_SUFFIXES)}) in empty"
+        ],
     )
 
 
@@ -670,3 +673,175 @@ def test_the_cli_prints_the_review_path_only_for_a_page_that_exists(tmp_path, ca
     assert jd._report(build, None, args, gone, stopped) == 2
     printed = capsys.readouterr().out
     assert "review.html" not in printed and "no review page was written" in printed
+
+
+# --- Samsung Voice Recorder transcripts (UTF-16 text, from a real file of 2026-12-05) --
+
+SPOKEN = (
+    "00:02\n Took a R $11 Marin beach over at the island. \n\n00:07\n"
+    "Across from the air beach at a 1/2 hour behind or after low tide\n  \n"
+    "00:15\nNot exactly a dry walkable route.\n"
+)
+SAID = (
+    "Took a R $11 Marin beach over at the island.",
+    "Across from the air beach at a 1/2 hour behind or after low tide",
+    "Not exactly a dry walkable route.",
+)
+
+
+def transcript(folder: Path, name: str, text: str = SPOKEN, encoding: str = "utf-16") -> Path:
+    """A transcript as the phone saves it: ``utf-16`` writes a little-endian BOM."""
+    folder.mkdir(exist_ok=True)
+    path = folder / name
+    path.write_bytes(text.encode(encoding))
+    return path
+
+
+@pytest.mark.parametrize(
+    "encoding,bom",
+    [("utf-16-le", b"\xff\xfe"), ("utf-16-be", b"\xfe\xff"), ("utf-16-le", b""),
+     ("utf-16-be", b""), ("utf-8", b""), ("utf-8", b"\xef\xbb\xbf")],
+)  # fmt: skip
+def test_a_transcript_reads_in_utf16_either_way_with_or_without_a_bom_or_utf8(
+    tmp_path, encoding, bom
+):
+    path = tmp_path / "Voice 261205_093319_original.txt"
+    path.write_bytes(bom + SPOKEN.encode(encoding))
+    got, why = tr.read(path)
+    assert why == "" and got.start == datetime(2026, 12, 5, 9, 33, 19)
+    assert [(s.offset_s, s.text) for s in got.segments] == list(zip((2, 7, 15), SAID))
+
+
+def test_a_long_recordings_offsets_and_what_is_not_a_transcript():
+    assert [s.offset_s for s in tr.parse_body("59:58\nnearly\n1:00:03\nan hour in\n")] == [
+        3598,
+        3603,
+    ]
+    # A "time" said earlier than the last offset is words, not a new segment.
+    assert tr.parse_body("00:30\nmeet at\n00:10\n")[0].text == "meet at 00:10"
+    assert tr.parse_body("Dear diary\n00:02\nhello") is None
+    assert tr.name_time("Voice 261205_093319_original.txt") == datetime(2026, 12, 5, 9, 33, 19)
+    assert tr.name_time("Voice 001.txt") is None
+    assert tr.name_time("Voice 261332_093319.txt") is None  # month 13: never guessed
+
+
+def test_each_transcript_segment_is_a_voice_note_placed_by_the_track(tmp_path, day_track):
+    folder = tmp_path / "voice"
+    transcript(folder, "Voice 261205_111300_original.txt")  # on the track
+    transcript(folder, "Voice 261205_160000_original.txt")  # hours after it
+    transcript(folder, "Voice memo.txt")  # no time in the name
+    notes, warnings = tk.load_voice_notes(folder, day_track, tk.zone_named("Europe/Dublin"))
+    start = datetime(2026, 12, 5, 11, 13, tzinfo=timezone.utc)  # Dublin is UTC in December
+    assert [(n.file, n.at) for n in notes] == [
+        (f"Voice 261205_111300_original.txt at 00:{s:02d}", start + timedelta(seconds=s))
+        for s in (2, 7, 15)
+    ]
+    assert all((n.lat, n.lon) == (day_track.match(n.at).lat, day_track.match(n.at).lon)
+               for n in notes)  # fmt: skip
+    assert any(
+        "Voice 261205_160000_original.txt: 3 of 3 segment(s) have no GPX track point" in w
+        for w in warnings
+    )
+    assert (
+        "voice note Voice memo.txt left out: no YYMMDD_HHMMSS recording time in its file name"
+        in warnings
+    )
+    # One file works too; without a time zone its local time is never put on the UTC line.
+    one = folder / "Voice 261205_111300_original.txt"
+    assert len(tk.load_voice_notes(one, day_track, tk.zone_named("Europe/Dublin"))[0]) == 3
+    none, why = tk.load_voice_notes(one, day_track, None)
+    assert none == [] and "needs the day's time zone" in why[0]
+
+
+def test_the_build_places_an_off_track_photo_from_a_transcript_flagged(tmp_path):
+    folder, gpx, gaz = _day(tmp_path)
+    save_photo(folder / "E_after.jpg", 5, datetime(2026, 12, 5, 11, 30), "+00:00")
+    voice = tmp_path / "voice"
+    # 11:25:02, six minutes after the track's last point: the track gives it a place.
+    transcript(voice, "Voice 261205_112500_original.txt", "00:02\nStill on the beach road.\n")
+    out = tmp_path / "out"
+    result = build.run(
+        folder, NOTES, 20, out, "ireland-2026-11", gazetteer=gaz,
+        hints={"country": "Ireland", "region": "Donegal"}, gpx_dir=gpx, voice_notes=voice,
+        time_zone="Europe/Dublin",
+    )  # fmt: skip
+    assert result.errors == [], result.errors
+    run = {p["id"]: p for p in json.loads((out / "run.json").read_text())["photos"]}
+    assert run["A_walk.jpg"]["gps_source"] == tk.GPX  # the track still comes first
+    assert run["E_after.jpg"]["gps_source"] == tk.VOICE
+    assert run["E_after.jpg"]["gps"] == [54.79, -8.43]
+    assert run["D_late.jpg"]["gps_source"] == gp.NONE
+    record = {r["file"]: r for r in json.loads((out / gp.RECORD_NAME).read_text())["photos"]}
+    assert record["E_after.jpg"]["voice_note"] == {
+        "file": "Voice 261205_112500_original.txt at 00:02",
+        "gap_s": 298.0,
+    }
+    assert record["E_after.jpg"]["flag"] == tk.VOICE_FLAG
+
+
+def test_notes_from_transcripts_in_time_order_headed_by_their_local_time(tmp_path):
+    plain = tmp_path / "notes.md"
+    plain.write_text("# Day 20\n\nA windy start.\n", encoding="utf-8")
+    voice = tmp_path / "voice"
+    transcript(voice, "Voice 261205_141500_original.txt", "00:01\n Ardara for tea. \n")
+    transcript(voice, "Voice 261205_093319_original.txt", encoding="utf-16-be")
+    transcript(voice, "shopping.txt", "milk\nbread\n", encoding="utf-8")
+    text, warnings = tr.day_notes([plain, voice])
+    assert text == (
+        "# Day 20\n\nA windy start.\n\nVoice note 09:33\n" + "\n".join(SAID)
+        + "\n\nVoice note 14:15\nArdara for tea."
+    )  # fmt: skip
+    assert warnings == [
+        "voice note shopping.txt left out: not a voice-note transcript (no MM:SS offset line first)"
+    ]
+    # One plain notes file alone is read exactly as before.
+    assert tr.day_notes([plain]) == (plain.read_text(encoding="utf-8"), [])
+    # One transcript file alone is the day's notes.
+    one = voice / "Voice 261205_141500_original.txt"
+    assert tr.day_notes([one]) == ("Voice note 14:15\nArdara for tea.", [])
+
+
+def test_the_cli_takes_notes_and_voice_notes_from_transcripts(tmp_path, capsys):
+    from gomoveshift.cli.handlers import journal_day as jd
+    from gomoveshift.cli.parser import _build_parser
+
+    folder, gpx, gaz = _day(tmp_path)
+    notes = tmp_path / "notes.md"
+    notes.write_text("# Day 20\n\nWe parked at Narin and walked the beach.\n")
+    voice = tmp_path / "voice"
+    transcript(voice, "Voice 261205_103000_original.txt", "00:05\nThe tide is out at Narin.\n")
+    transcript(voice, "Voice 99.txt", "00:01\nno time in this name\n")
+    out = tmp_path / "journal-day-20"
+    args = _build_parser().parse_args(
+        ["journal-day", str(folder), "--notes", str(notes), "--notes", str(voice),
+         "--voice-notes", str(voice), "--trip", "ireland-2026-11", "--day", "20",
+         "--ai", "none", "--gpx-dir", str(gpx), "--time-zone", "Europe/Dublin",
+         "--gazetteer", str(gaz), "--country", "Ireland", "--region", "Donegal",
+         "--out", str(out), "--no-used-ledger"]
+    )  # fmt: skip
+    code = jd.cmd_journal_day(args)
+    printed = capsys.readouterr().out
+    assert code == 0, printed
+    assert (
+        "warning: voice note Voice 99.txt left out: no YYMMDD_HHMMSS recording time in its "
+        "file name" in printed
+    )
+    post = (out / "Day 20 post picks" / "post.txt").read_text(encoding="utf-8")
+    assert "The tide is out at Narin." in post
+    assert (
+        "Voice note 10:30"
+        in json.loads((out / "run.json").read_text())["draft"]["paragraphs"][1]["text"]
+    )
+
+
+def test_notes_that_are_all_left_out_stop_the_day(tmp_path, capsys):
+    from gomoveshift.cli.handlers import journal_day as jd
+    from gomoveshift.cli.parser import _build_parser
+
+    voice = tmp_path / "voice"
+    transcript(voice, "Voice 99.txt", "00:01\nno time in this name\n")
+    args = _build_parser().parse_args(
+        ["journal-day", str(tmp_path), "--notes", str(voice), "--trip", "t", "--day", "1"]
+    )
+    assert jd.cmd_journal_day(args) == 2
+    assert "ERROR: --notes: no notes text" in capsys.readouterr().out

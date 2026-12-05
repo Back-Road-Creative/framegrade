@@ -1752,7 +1752,15 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     p.add_argument("photos", type=Path, help="Folder with the day's photos.")
     p.add_argument(
-        "--notes", type=Path, required=True, help="The owner's notes for the day (text file)."
+        "--notes",
+        type=Path,
+        action="append",
+        required=True,
+        metavar="PATH",
+        help="The owner's notes for the day: a text file, a Samsung Voice Recorder "
+        "transcript (Voice YYMMDD_HHMMSS....txt, UTF-16 or UTF-8), or a folder of "
+        "transcripts; give it more than once to combine them. Transcripts are added in "
+        "time order, each headed by its local time, words as the phone wrote them.",
     )
     p.add_argument(
         "--day",
@@ -1961,10 +1969,11 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         metavar="PATH",
         help="gms.voice_notes/v1 (each recording's timestamp and coordinates), or the "
-        "phone's voice memos: a folder of audio files (.m4a .mp3 .wav .ogg .3gp .aac) or "
-        "one, timed by their creation_time (else a YYYYMMDD_HHMMSS name in --time-zone) "
-        "and placed by the GPX track at that time. Used for a photo only when no GPX "
-        "track covers it, flagged as possibly lagging.",
+        "phone's own voice notes, one file or a folder: Samsung Voice Recorder transcripts "
+        "(.txt; each segment at the name's YYMMDD_HHMMSS in --time-zone plus its offset) "
+        "or audio files (.m4a .mp3 .wav .ogg .3gp .aac; their creation_time, else a "
+        "YYYYMMDD_HHMMSS name in --time-zone), placed by the GPX track at that time. Used "
+        "for a photo only when no GPX track covers it, flagged as possibly lagging.",
     )
     p.add_argument(
         "--time-zone",

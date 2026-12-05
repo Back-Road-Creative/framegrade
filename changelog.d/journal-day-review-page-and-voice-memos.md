@@ -7,8 +7,12 @@
 
 ### Added
 
-- `journal-day --voice-notes` also takes the phone's own voice memos: a folder
-  of audio files (`.m4a`, `.mp3`, `.wav`, `.ogg`, `.3gp`, `.aac`) or one file.
-  Each is timed by its `creation_time` (ffprobe), else a `YYYYMMDD_HHMMSS` file
-  name in `--time-zone`, and placed by the day's GPX track at that time; one
-  with no time or no track places nothing and is named in a warning.
+- `journal-day --notes` takes Samsung Voice Recorder transcripts (UTF-16 or
+  UTF-8 `Voice YYMMDD_HHMMSS....txt`), one or a folder, and can be given more
+  than once: the day's notes are the plain notes, then the transcripts in time
+  order, each headed by its local time, words as the phone wrote them.
+- `journal-day --voice-notes` takes the same transcripts (each segment at the
+  file name's time plus its offset) and the phone's audio memos (`creation_time`
+  from ffprobe, else a `YYYYMMDD_HHMMSS` name), one or a folder, placed by the
+  day's GPX track at that time; one with no time or no track places nothing and
+  is named in a warning.

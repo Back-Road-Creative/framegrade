@@ -9,14 +9,15 @@ The order, for each photo (decided by the owner, 2026-12-05):
 2. **A voice note's time**, only when no track covers the photo: the recording time
    of a note (Samsung Voice Recorder) with its coordinates. A recording can be saved
    some time after the moment it is about, so a photo placed this way is flagged as
-   possibly lagging. The notes come either as ``voice-notes.json``
-   (``gms.voice_notes/v1``: each recording's time and the coordinates it carries) or
-   as the phone's audio files themselves (a folder of them, or one file). An audio
-   file carries no GPS: its time is the container's ``creation_time`` (ffprobe), else
-   a ``YYYYMMDD_HHMMSS`` stamp in its file name read in the day's time zone, and its
-   coordinates are the GPX track's at that time (:meth:`Track.match`, the same
-   ``MATCH_MAX_GAP_S`` rule as a photo). A file with no time, or no track at its
-   time, places nothing and is said in a warning.
+   possibly lagging. The notes come as ``voice-notes.json`` (``gms.voice_notes/v1``:
+   each recording's time and the coordinates it carries), or as the phone's own
+   files (a folder of them, or one): speech-to-text transcripts (``transcripts``:
+   each segment at the file name's local time plus its offset) or audio recordings
+   (the container's ``creation_time`` from ffprobe, else a ``YYYYMMDD_HHMMSS`` file
+   name in the day's time zone). Neither carries GPS: its coordinates are the GPX
+   track's at that time (:meth:`Track.match`, the same ``MATCH_MAX_GAP_S`` rule as a
+   photo). A file with no time, or a moment with no track, places nothing and is
+   said in a warning.
 3. **The Google location route** (``gps.resolve``: EXIF GPS from a Google Photos full
    original, else a map pin in ``gps-sidecar.json``).
 4. **The day's county**, when none of the above gives the photo a fix.
@@ -53,6 +54,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import gps as gp
+from . import transcripts
 
 #: A photo farther than this from every track point has no track (next source).
 MATCH_MAX_GAP_S = 600
@@ -271,20 +273,35 @@ def load_voice_notes(
 ) -> tuple[list[VoiceNote], list[str]]:
     """``(notes, warnings)`` from ``--voice-notes``; ``([], [])`` when there is none.
 
-    A folder, or a file with an audio suffix (``AUDIO_SUFFIXES``), is the phone's own
-    recordings: :func:`load_audio_notes` with the day's ``track`` and ``zone``.
-    Any other file is ``gms.voice_notes/v1``. Each note: ``file`` (the recording's
-    name), ``recorded_at`` (the recording's own timestamp, ISO-8601 with a UTC offset)
-    and ``lat``/``lon`` (the position the recording itself carries). A note without
+    The phone's own recordings are placed by the day's ``track`` in ``zone``: a
+    ``.txt`` file is a speech-to-text transcript (:func:`load_transcript_notes`), a
+    file with an audio suffix (``AUDIO_SUFFIXES``) a recording
+    (:func:`load_audio_notes`), and a folder holds either or both. Any other file is
+    ``gms.voice_notes/v1``. Each note: ``file`` (the recording's name),
+    ``recorded_at`` (the recording's own timestamp, ISO-8601 with a UTC offset) and
+    ``lat``/``lon`` (the position the recording itself carries). A note without
     coordinates places nothing and is left out, said in a warning; a file that is not
     that schema raises ``ValueError``."""
     if path is None:
         return [], []
-    if Path(path).is_dir() or (Path(path).is_file() and is_audio(path)):
-        return load_audio_notes(path, track, zone, probe)
-    if not Path(path).is_file():
+    path = Path(path)
+    if path.is_dir():
+        texts, audio = transcripts.files(path), audio_files(path)
+        if not texts and not audio:
+            kinds = ", ".join((transcripts.SUFFIX, *AUDIO_SUFFIXES))
+            return [], [f"voice notes: no transcripts or audio files ({kinds}) in {path.name}"]
+        notes, warnings = load_transcript_notes(texts, track, zone)
+        if audio:
+            more, more_warnings = load_audio_notes(audio, track, zone, probe)
+            notes, warnings = notes + more, warnings + more_warnings
+        return sorted(notes, key=lambda n: (n.at, n.file)), warnings
+    if not path.is_file():
         return [], []
-    name = Path(path).name
+    if path.suffix.lower() == transcripts.SUFFIX:
+        return load_transcript_notes([path], track, zone)
+    if is_audio(path):
+        return load_audio_notes([path], track, zone, probe)
+    name = path.name
     try:
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -324,13 +341,54 @@ def load_voice_notes(
     return sorted(notes, key=lambda n: (n.at, n.file)), warnings
 
 
-def audio_files(path: Path) -> list[Path]:
-    """The audio files directly in a folder (not its subfolders), by name; or the
-    one file given."""
-    path = Path(path)
-    if path.is_dir():
-        return sorted(p for p in path.iterdir() if p.is_file() and is_audio(p))
-    return [path]
+def audio_files(folder: Path) -> list[Path]:
+    """The audio files directly in a folder (not its subfolders), by name."""
+    return sorted(p for p in Path(folder).iterdir() if p.is_file() and is_audio(p))
+
+
+def _offset_label(seconds: int) -> str:
+    hours, rest = divmod(seconds, 3600)
+    return (
+        f"{hours}:{rest // 60:02d}:{rest % 60:02d}"
+        if hours
+        else f"{rest // 60:02d}:{rest % 60:02d}"
+    )
+
+
+def load_transcript_notes(
+    paths, track: Track | None, zone: tzinfo | None
+) -> tuple[list[VoiceNote], list[str]]:
+    """``(notes, warnings)`` from voice-note transcripts (``transcripts``): one note
+    per segment, at the file name's local time in ``zone`` plus the segment's
+    offset, with the GPX ``track``'s position at that time. A file left out, and the
+    segments with no track point within ``MATCH_MAX_GAP_S`` (no coordinates, so they
+    place nothing), are said in warnings. Without a ``zone`` nothing is placed: the
+    name's wall time is never guessed onto the UTC line."""
+    found, warnings = transcripts.load(paths)
+    if found and zone is None:
+        names = ", ".join(t.file for t in found)
+        warnings.append(
+            f"voice note {names} left out: the time in the file name is local, and placing "
+            "it needs the day's time zone (--time-zone)"
+        )
+        return [], warnings
+    notes = []
+    for t in found:
+        missed = 0
+        for at, segment in t.segment_times(zone):
+            hit = track.match(at) if track else None
+            if hit is None:
+                missed += 1
+                continue
+            label = f"{t.file} at {_offset_label(segment.offset_s)}"
+            notes.append(VoiceNote(label, at, hit.lat, hit.lon))
+        if missed:
+            warnings.append(
+                f"voice note {t.file}: {missed} of {len(t.segments)} segment(s) have no GPX "
+                f"track point within {MATCH_MAX_GAP_S // 60} min, so they have no coordinates "
+                "and place nothing"
+            )
+    return sorted(notes, key=lambda n: (n.at, n.file)), warnings
 
 
 def probe_creation_time(path: Path) -> str:
@@ -399,19 +457,15 @@ def audio_time(path: Path, zone: tzinfo | None, probe=None) -> tuple[datetime | 
 
 
 def load_audio_notes(
-    path: Path, track: Track | None, zone: tzinfo | None, probe=None
+    files, track: Track | None, zone: tzinfo | None, probe=None
 ) -> tuple[list[VoiceNote], list[str]]:
-    """``(notes, warnings)`` from the phone's voice-memo files (a folder of them, or
-    one). Each recording's time comes from :func:`audio_time`; its coordinates from
-    the day's GPX ``track`` at that time. A recording with no time, or no track point
-    within ``MATCH_MAX_GAP_S`` of it, places nothing and is left out, said in a
-    warning. Raises ``ValueError`` when ffprobe is not installed."""
-    files = audio_files(path)
-    if not files:
-        kinds = ", ".join(AUDIO_SUFFIXES)
-        return [], [f"voice notes: no audio files ({kinds}) in {Path(path).name}"]
+    """``(notes, warnings)`` from the phone's voice-memo audio files. Each
+    recording's time comes from :func:`audio_time`; its coordinates from the day's
+    GPX ``track`` at that time. A recording with no time, or no track point within
+    ``MATCH_MAX_GAP_S`` of it, places nothing and is left out, said in a warning.
+    Raises ``ValueError`` when ffprobe is not installed."""
     notes, warnings = [], []
-    for file in files:
+    for file in map(Path, files):
         label = f"voice note {file.name}"
         try:
             when, how = audio_time(file, zone, probe)

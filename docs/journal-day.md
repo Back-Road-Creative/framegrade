@@ -10,6 +10,23 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
     --ai claude-cli --gazetteer <CC>.txt
 ```
 
+## The notes
+
+`--notes` is a plain notes file, a Samsung Voice Recorder transcript, or a
+folder of transcripts; give it more than once to combine them (`--notes
+notes.txt --notes "Voice notes"`). A transcript is the phone's speech-to-text
+file, e.g. `Voice 261205_093319_original.txt`: the name's `YYMMDD_HHMMSS` is the
+recording's local start time, the text is UTF-16 (LE or BE, with or without a
+byte-order mark) or UTF-8, and the body is blocks of an `MM:SS` (or `H:MM:SS`)
+offset line followed by the words said from then (`journal_day/transcripts.py`).
+This shape comes from one real file of 2026-12-05; other versions of the app are
+not verified. The day's notes are the plain files in the order given, then the
+transcripts in time order, each headed `Voice note HH:MM` (its local start
+time) with its words exactly as the phone wrote them; the AI cleanup step
+interprets them. A transcript whose name has no recording time, or that is not
+offset blocks, is left out with the reason printed; when nothing is left the
+run stops. One plain notes file alone is read as before.
+
 ## The journey, the day and the facts
 
 - **Journey and day.** `--trip` and `--day` are optional. Left out, they come
@@ -25,7 +42,8 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
   or photos from several dates (a recap) stop the run and say which flag to
   pass. Given flags always win.
 - **Facts.** `--facts` names the verified-facts file. Left out, the run uses
-  `verified-facts.md` beside the notes when there is one. The file used (or
+  `verified-facts.md` beside the (first) `--notes` path, or inside it when it
+  is a folder, when there is one. The file used (or
   none) is printed and recorded as `facts_file` in `run.json`.
 - **Country and region.** `--country` (`Ireland`, `United States`, ...) and
   `--region` (an Irish county, a US state, a province; `--county` still works)
@@ -57,15 +75,17 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
      `--voice-notes PATH`. PATH is either a `gms.voice_notes/v1` file
      (`{"schema": "gms.voice_notes/v1", "notes": [{"recorded_at": "<ISO-8601
      with an offset>", "lat", "lon"}]}`; an entry without an offset or a fix is
-     left out), or the phone's own recordings: a folder of audio files
-     (`.m4a`, `.mp3`, `.wav`, `.ogg`, `.3gp`, `.aac`, directly in it) or one
-     such file. A recording carries no GPS: its start time is the container's
-     `creation_time` (read with ffprobe), else, only when the file has none, a
-     `YYYYMMDD_HHMMSS` stamp in its name read in the day's time zone (the
-     Samsung Voice Recorder name format is not verified); its coordinates are
-     the GPX track's at that time, by the same 10-minute rule as a photo. A
-     recording with no time, or no track at its time, places nothing and is
-     named in a warning; without ffprobe the day is blocked. The note recorded
+     left out), or the phone's own voice notes, one file or a folder of them
+     (directly in it): transcripts (`.txt`, as under "The notes"; each segment
+     is a note at the name's local time in the day's time zone plus its offset)
+     or audio files (`.m4a`, `.mp3`, `.wav`, `.ogg`, `.3gp`, `.aac`; the
+     container's `creation_time` read with ffprobe, else, only when the file
+     has none, a `YYYYMMDD_HHMMSS` stamp in its name in the day's time zone).
+     Neither carries GPS: the coordinates are the GPX track's at that time, by
+     the same 10-minute rule as a photo. A file with no time, or a moment with
+     no track, places nothing and is named in a warning; without a time zone a
+     transcript places nothing, and without ffprobe a folder with audio files
+     blocks the day. The note recorded
      nearest the photo, within `VOICE_MAX_GAP_S` (15 min), places it, flagged
      in `gps.json` and on the review page as `voice-note time: the recording
      may lag the photo`. Missing, the path counts as absent.
