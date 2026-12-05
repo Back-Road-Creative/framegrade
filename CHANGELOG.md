@@ -5,6 +5,21 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.231] - 2026-12-05
+
+### Added
+
+- A reel the media bridge delivers (`FacebookReelDelivery`) now reaches its
+  story too: its new `story=` step (`meta_surfaces.reel_story_step`) runs once,
+  when the reel is first confirmed published, and records it
+  (`meta_story_reels`) for the recurring story pass (`meta_surfaces.reel_contents`).
+  The brand's `surfaces: reel:` decide as for a day reel: Facebook's story is
+  Meta's own card, checked, and posted from the reel's own file only when none
+  came; posted once, never twice, one alert on failure.
+- A video story is posted only from a file that is there and, when the approved
+  reel's sha256 is known, still matches it; otherwise it is refused before any
+  request, with one alert.
+
 ## [0.3.230] - 2026-12-05
 
 ### Added
@@ -2664,7 +2679,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.230...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.231...HEAD
+[0.3.231]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.230...v0.3.231
 [0.3.230]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.229...v0.3.230
 [0.3.229]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.228...v0.3.229
 [0.3.228]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.227...v0.3.228
