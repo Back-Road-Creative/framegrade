@@ -1589,11 +1589,19 @@ def _add_enqueue_plan_parser(subparsers: argparse._SubParsersAction) -> None:
         "ammunition in the queue.",
     )
     p.add_argument(
+        "--approved-in-chat",
+        default=None,
+        metavar="EVIDENCE",
+        help="The owner's approval of this day reel given in a chat, recorded verbatim "
+        "with the queued rows and bound to this exact render: "
+        "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"'.",
+    )
+    p.add_argument(
         "--await-approval",
         action="store_true",
         help="Queue a day reel that is still waiting for its approval anyway (it holds "
-        "until approved, with a queued_unapproved alert). Without this, an unapproved "
-        "day reel is refused and nothing is queued.",
+        "until approved, with a queued_unapproved alert). Without this, or "
+        "--approved-in-chat, an unapproved day reel is refused and nothing is queued.",
     )
 
 
@@ -1655,11 +1663,19 @@ def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Spool as a REHEARSAL that can never be published (same as enqueue-plan --shadow).",
     )
     p.add_argument(
+        "--approved-in-chat",
+        default=None,
+        metavar="EVIDENCE",
+        help="The owner's approval of this day reel given in a chat, recorded verbatim "
+        "with the queued rows and bound to this exact render: "
+        "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"'.",
+    )
+    p.add_argument(
         "--await-approval",
         action="store_true",
         help="Queue a day reel that is still waiting for its approval anyway (it holds "
-        "until approved, with a queued_unapproved alert). Without this, an unapproved "
-        "day reel is refused and nothing is queued.",
+        "until approved, with a queued_unapproved alert). Without this, or "
+        "--approved-in-chat, an unapproved day reel is refused and nothing is queued.",
     )
 
 
@@ -1678,9 +1694,10 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         "pending: the reels waiting for the owner (--json for the day page). discard: "
         "cancel one reel on all three platforms (--project). already-posted: record that "
         "a reel is live on one platform already (--project --platform --url), so it is "
-        "never posted there again. record-approval: for the media bridge only, after it "
-        "verified the owner's signed Approve on the day page (--project --sha256 --evidence), "
-        "or the day's own Approve for every reel of that day (--from-day-approval).",
+        "never posted there again. record-approval: after the media bridge verified the "
+        "owner's signed Approve on the day page, or for an approval the owner gave in a chat "
+        "(--project --sha256 --evidence); or the day's own Approve for every reel of that day "
+        "(--from-day-approval).",
     )
     p.add_argument(
         "--apply",
@@ -1712,7 +1729,9 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
     )  # fmt: skip
     p.add_argument(
         "--evidence", default=None,
-        help="With record-approval: the day page's signed entry, as the bridge verified it "
+        help="With record-approval: the day page's signed entry, as the bridge verified it, "
+        "or the owner's chat approval: "
+        "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"' "
         "(with --from-day-approval, the day's signed Approve).",
     )  # fmt: skip
 
@@ -1836,6 +1855,15 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "post published outside the media bridge (e.g. from Meta Business Suite) "
         "(day-reel request 'photo_post_at'). Used only while the media bridge has no "
         "published row for the day; the reel's outcome says the time was owner-stated.",
+    )
+    p.add_argument(
+        "--reel-approved-in-chat",
+        default=None,
+        metavar="EVIDENCE",
+        help="The owner's approval of the reel given in a chat (day-reel request "
+        "'approved_in_chat'), recorded verbatim with the reel's queued rows and bound to "
+        "the render queued, so it posts in its slot with no further approval: "
+        "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"'.",
     )
     p.add_argument(
         "--recording-date",
@@ -2087,6 +2115,14 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     qd.add_argument("sidecar", type=Path, help="The item's *_publish_plan.json.")
     qd.add_argument(
+        "--approved-in-chat",
+        default=None,
+        metavar="EVIDENCE",
+        help="The owner's approval of this day reel given in a chat, recorded verbatim with "
+        "the rows and bound to this exact render: "
+        "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"'.",
+    )
+    qd.add_argument(
         "--await-approval",
         action="store_true",
         help="Queue a day reel still waiting for its approval anyway (it holds until "
@@ -2098,10 +2134,10 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Every live queue alert, every kind of item, newest first: queued before its "
         "approval (queued_unapproved), failed a queue-time check (queue_check_failed), "
         "missed its slot (slot_missed), a day reel's journal day not public when queued "
-        "(day_not_public), its photo post time unreadable "
-        "(photo_post_unknown) or still not live a day on (photo_post_waiting), released late "
-        "and moved to its next slot (reslotted_late), re-rendered after its approval "
-        "(rerendered_after_approval). Read-only",
+        "(day_not_public), its photo post time unreadable (photo_post_unknown) or still "
+        "not live a day on (photo_post_waiting), released late and moved to its next slot "
+        "(reslotted_late), re-rendered after its approval (rerendered_after_approval). "
+        "Read-only",
     )
     qa.add_argument("--json", action="store_true", help="One gms.queue_alerts/v1 document.")
     qa.add_argument(

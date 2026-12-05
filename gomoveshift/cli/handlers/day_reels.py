@@ -150,8 +150,8 @@ def _queue_action(args, config, now: str) -> int:
             queue_time.ensure_schema(conn)
             reels = day_reel_gate.pending(conn, now=now)
             # Additive to v1: slot_at / slot_waits_for_photo_post / hold_reason /
-            # slot_missed / approval_source per reel, and the day reels' live alerts
-            # (every kind), newest first, and push: whether any alert reaches the phone.
+            # slot_missed / approval_source per reel, the day reels' live alerts (every
+            # kind), newest first, and push: whether any alert reaches the phone.
             alerts = [
                 {k: a[k] for k in ("kind", "project", "day_link", "slot_at", "reason", "at")}
                 for a in queue_time.alerts(conn, now=now, prefix=day_reel_gate.PROJECT_PREFIX)
@@ -219,14 +219,16 @@ def _queue_action(args, config, now: str) -> int:
                     raise
                 except Exception as exc:  # noqa: BLE001 -- approval kept; dispatch moves it
                     print(
-                        f"DAY_REEL approved {project}, after its slot; its new slot can't be set "
+                        f"DAY_REEL approved {project} ({day_reel_gate.approval_source(evidence)}: "
+                        f"{evidence}), after its slot; its new slot can't be set "
                         f"yet ({exc}), so it holds until dispatch can move it"
                     )
                     return 0
                 when = f", moved to {moved[1]} (approved after its slot)" if moved else ""
+                source = day_reel_gate.approval_source(evidence)
                 print(
-                    f"DAY_REEL approved {project}: posts to Facebook, Instagram and YouTube"
-                    f" in its slot{when}"
+                    f"DAY_REEL approved {project} ({source}: {evidence}): posts to Facebook, "
+                    f"Instagram and YouTube in its slot{when}"
                 )
             else:
                 day_reel_gate.mark_already_live(

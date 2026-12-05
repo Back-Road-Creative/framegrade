@@ -235,9 +235,9 @@ def approve(
 ) -> Optional[Tuple[str, str]]:
     """The owner's one tap: this render, to all three. ``evidence`` says where the
     approval came from, for every caller, and is checked here (:func:`approval_evidence`,
-    ValueError otherwise): the day page's signed reel entry (:data:`PAGE_EVIDENCE`) or
-    the day's own signed Approve (:data:`DAY_APPROVAL_EVIDENCE`). Free text is never an
-    approval.
+    ValueError otherwise): the day page's signed reel entry (:data:`PAGE_EVIDENCE`), the
+    day's own signed Approve (:data:`DAY_APPROVAL_EVIDENCE`) or the owner's recorded
+    words in a chat (:data:`CHAT_EVIDENCE`). Free text is never an approval.
 
     Refused (ValueError, nothing written) for a discarded reel, a render other than
     the one queued, or a reel that is not queued on all three. Approved after its
@@ -259,10 +259,14 @@ def approve(
     for row in rows:
         if render_sha256(row) != media_sha256:
             raise ValueError(f"{project}: the approved render is not the one queued")
+    decided = now
+    if approval_source(evidence) == "chat":
+        # A chat approval is decided when the owner said so (``record_chat_approval``).
+        decided = chat_said_at(evidence)
     with conn:
         conn.execute(
             "INSERT OR REPLACE INTO day_reel_approvals VALUES (?,?,?,?,?)",
-            (project, APPROVED, media_sha256, evidence.strip(), now),
+            (project, APPROVED, media_sha256, evidence, decided),
         )
     return reslot_late(conn, project, now=now, slot_for=slot_for) if slot_for else None
 
@@ -518,18 +522,48 @@ PAGE_EVIDENCE = re.compile(
 )
 
 
+#: An owner approval given in a chat with Claude, as the session that queues the reel
+#: records it: the message's id, its time (with its UTC offset) and the owner's words
+#: quoted verbatim. Bound to the exact render's sha256 like a day-page approval.
+CHAT_EVIDENCE = re.compile(
+    r"chat message (?P<id>[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}) by owner at "
+    r"(?P<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?"
+    r'(?:Z|[+-][0-9]{2}:[0-9]{2})): "(?P<words>[^"\r\n]{1,1000})"'
+)
+CHAT_EVIDENCE_FORMAT = 'chat message <message id> by owner at <ISO time>: "<quoted words>"'
+
+
+def chat_evidence(text: str) -> str:
+    """``text`` verbatim when it names the owner's approval in a chat, else ValueError."""
+    found = CHAT_EVIDENCE.fullmatch(text or "")
+    if not found:
+        raise ValueError(f"a chat approval must read exactly: {CHAT_EVIDENCE_FORMAT}")
+    _when(found["at"])  # a time that does not exist is no evidence
+    return text
+
+
+def chat_said_at(evidence: str) -> str:
+    """When the owner gave a chat approval, ISO-8601 UTC: the approval's ``decided_at``."""
+    found = CHAT_EVIDENCE.fullmatch(chat_evidence(evidence))
+    return _when(found["at"]).astimezone(timezone.utc).isoformat()
+
+
 def approval_evidence(text: str) -> str:
-    """``text`` verbatim when it is approval evidence: the day page's signed reel entry
-    (:data:`PAGE_EVIDENCE`) or the day's own signed Approve (:data:`DAY_APPROVAL_EVIDENCE`),
-    else ValueError (``page_evidence``'s)."""
-    if DAY_APPROVAL_EVIDENCE.fullmatch(text or ""):
+    """``text`` verbatim when it is any kind of approval evidence: the day page's signed
+    reel entry (:data:`PAGE_EVIDENCE`), the day's own signed Approve
+    (:data:`DAY_APPROVAL_EVIDENCE`) or the owner's words in a chat (:data:`CHAT_EVIDENCE`)."""
+    if PAGE_EVIDENCE.fullmatch(text or "") or DAY_APPROVAL_EVIDENCE.fullmatch(text or ""):
         return text
+    if (text or "").startswith("chat message "):
+        return chat_evidence(text)
     return page_evidence(text)
 
 
 def approval_source(evidence: Optional[str]) -> Optional[str]:
-    """``"day_page"`` for a recorded approval's evidence, None for none."""
-    return "day_page" if evidence else None
+    """``"chat"`` or ``"day_page"`` for a recorded approval's evidence, None for none."""
+    if not evidence:
+        return None
+    return "chat" if str(evidence).startswith("chat message ") else "day_page"
 
 
 def decision_source(conn, project: str) -> Optional[str]:
@@ -539,6 +573,27 @@ def decision_source(conn, project: str) -> Optional[str]:
     if not decision or decision["state"] != APPROVED:
         return None
     return approval_source(decision["evidence"])
+
+
+def record_chat_approval(conn, project: str, *, media_sha256: str, evidence: str):
+    """Record the owner's chat approval of this render, verbatim, INSIDE the caller's
+    transaction (no schema write, no commit): the enqueue that carries it writes the
+    rows and the approval together or not at all. ValueError for a bad evidence line,
+    a discarded reel or a render that is not a sha256. ``decided_at`` is the chat
+    message's own time."""
+    if not project.startswith(PROJECT_PREFIX):
+        raise ValueError(f"{project!r} is not a day reel; --approved-in-chat names a day reel")
+    chat_evidence(evidence)
+    _sha_arg(media_sha256)
+    prior = _decision(conn, project)
+    if prior and prior["state"] == DISCARDED:
+        raise ValueError(f"{project} was discarded; it cannot be approved")
+    # Decided when the owner said so, not when a session got round to queuing it: an
+    # approval given before the slot posts in that slot (``reslot_late``).
+    conn.execute(
+        "INSERT OR REPLACE INTO day_reel_approvals VALUES (?,?,?,?,?)",
+        (project, APPROVED, media_sha256, evidence, chat_said_at(evidence)),
+    )
 
 
 def page_evidence(text: str) -> str:
@@ -696,7 +751,7 @@ def mark_already_live(conn, project: str, platform: str, url: str, *, source: st
 # --- the checks ----------------------------------------------------------------
 
 
-#: Why a day reel cannot go out that only the owner can change: the first two are
+#: Why a day reel cannot go out that only the owner can change: the first three are
 #: an approval to give (or give again), the last two are not (``owner_problem``).
 APPROVAL_CODES = ("not_approved", "rerendered")
 OWNER_CODES = APPROVAL_CODES + ("discarded", "not_on_all_three")
@@ -972,7 +1027,7 @@ def pending(conn, now: Optional[str] = None) -> List[Dict[str, Any]]:
     the gate's reason now -- an owner reason (``owner_problem``) first, else the last
     hold the drain noted -- or null, ``slot_missed`` true once the slot plus
     ``queue_time.SLOT_MISSED_GRACE`` has passed with the reel not out everywhere, and
-    ``approval_source`` where its approval came from (``"day_page"``/null)."""
+    ``approval_source`` where its approval came from (``"day_page"``/``"chat"``/null)."""
     from .queue_time import SLOT_MISSED_GRACE
 
     ensure_schema(conn)

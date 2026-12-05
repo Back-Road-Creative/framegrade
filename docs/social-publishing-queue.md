@@ -1082,7 +1082,13 @@ only when the reel is queued on Facebook, Instagram and YouTube (none cancelled 
 went out), the owner approved this render (its media sha256), and its journal day is public at that
 moment. The approval is the owner's tap on the day page: the media bridge verifies the page's signed
 entry and records it with `day-reels record-approval` (evidence names the signed entry; there is no
-plain approve command). `day-reels discard --project day-reel-<id>` (or Discard on the day page)
+plain approve command). Or it is the owner's own words in a chat, recorded verbatim as
+`chat message <message id> by owner at <ISO time with offset>: "<quoted words>"` and bound to the
+exact render like a day-page approval, decided at the message's own time: passed at queue time
+(`--approved-in-chat`, `journal-day --reel-approved-in-chat`, the request's `approved_in_chat`) it
+is written in the same transaction as the rows, so a reel approved once needs nothing more to post
+in its slot (see "Queue-time checks" below). A line in any other form is refused and nothing is
+queued. `record-approval` takes either kind. `day-reels discard --project day-reel-<id>` (or Discard on the day page)
 cancels all three, refused once any has started. `day-reels pending [--json]` lists what waits.
 Right before each upload the reel is looked for on that platform: a mark from `day-reels
 already-posted --project --platform --url`, else the account's latest 50 posts (Instagram media, the
@@ -1270,7 +1276,8 @@ or not at all; `queue.recover_terminal_delivery` checks the row it inserts the s
   problem refuses (`queue_time.QueueCheckRefusedError`, or `RecoveryRefusedError` for a recovery;
   exit 2, or 1 for `enqueue-plan`), the transaction rolls back
   and nothing is queued; the message names the reason and the step that clears it. A day reel with
-  no approval is refused unless it is queued with `--await-approval` (queued, held until approved,
+  no approval is refused unless it is queued with `--approved-in-chat "<evidence>"` (the owner's
+  chat approval, recorded with the rows) or `--await-approval` (queued, held until approved,
   one `queued_unapproved` alert). Any other problem (a discarded reel, one approved for another
   render, an unreadable slot, a bare-country place label) refuses even with `--await-approval`.
 - **Pipeline routes** (`day-reels process`, the drive pipeline's auto-enqueue, the dispatch pass's
@@ -1303,7 +1310,7 @@ discarded or cancelled, or `ALERT_TTL` (7 days) old.
 **Missed slots, every kind.** Each `dispatch-queue` pass: before the drain,
 `queue_time.before_drain` finds every item not out `SLOT_MISSED_GRACE` (5 minutes) after its slot
 (slots older than `ALERT_TTL`, 7 days, are left alone; a paused platform's item is alerted too, its
-cause the pause) and, for one whose approval is on record (a day reel's `day_page` approval, or
+cause the pause) and, for one whose approval is on record (a day reel's `day_page`/`chat` approval, or
 `plan_review` for every other item) and whose cause a retry can fix (an ordinary failure waiting out
 its `retry_backoff`), clears that backoff once per slot so this very pass sends it through the
 ordinary drain, its gates and the already-live look included: nothing unapproved posts and nothing
@@ -1357,7 +1364,7 @@ Facebook.
 approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
 `queue_check_failed` / `day_not_public` / `photo_post_unknown` / `photo_post_waiting` / `reslotted_late` /
 `rerendered_after_approval`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
-`plan_review` / null. `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each
+`chat` / `plan_review` / null. `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each
 reel adds `slot_at` (ISO-8601 UTC or null), `hold_reason` (the gate's owner reason now, else the
 drain's last hold, or null), `slot_missed` (bool) and `approval_source`, and the document adds
 `alerts`: the day reels' live alerts as `{kind, project, day_link, slot_at, reason, at}`.
@@ -1365,7 +1372,7 @@ drain's last hold, or null), `slot_missed` (bool) and `approval_source`, and the
 **Proof on the box.** `gomoveshift queue check --dry-run [--json]` opens the real queue database
 read-only and runs every queue-time check against every open item, one verdict each: `ok`,
 `ok_pending`, `await_approval_only` or `refuse_on_hand_route` (exit 1 when any). It writes nothing
-and records no alert. `gomoveshift queue add <sidecar> [--await-approval] [--apply]` is the hand
+and records no alert. `gomoveshift queue add <sidecar> [--approved-in-chat E | --await-approval] [--apply]` is the hand
 route for an already-written plan; without `--apply` it runs on an in-memory copy of the queue and
 writes nothing.
 

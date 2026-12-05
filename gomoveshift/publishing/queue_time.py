@@ -6,9 +6,9 @@ readable time, a place label that may not publish, media whose privacy was never
 attested. Found at the slot, each one is a missed post. :func:`check_item` runs the
 same checks right after an item's rows are written, inside the same transaction, so
 
-* a hand route (``enqueue-plan``, ``enqueue-asset``, ``queue add``, ``queue
-  recover-terminal`` and its kin, a console one-off) refuses:
-  :class:`QueueCheckRefusedError` rolls the rows back, and the message names the reason and the step that clears it;
+* a hand route (``enqueue-plan``, ``enqueue-asset``, ``queue recover-terminal`` and
+  its kin, a console one-off) refuses: :class:`QueueCheckRefusedError` rolls the rows
+  back, and the message names the reason and the step that clears it;
 * a pipeline route (``day-reels process``, the drive pipeline's auto-enqueue, the
   slot refill) keeps the rows and records an alert (:data:`QUEUED_UNAPPROVED` for an
   approval still to give, :data:`QUEUE_CHECK_FAILED` for anything else).
@@ -103,7 +103,9 @@ PLAN_REVIEW = "plan_review"
 _NO_RETRY_CAUSES = ("approval", "content")
 
 _ENQUEUE_STEP = (
-    "approve it on the day page, or pass --await-approval to queue it and wait for the approval"
+    "approve it on the day page, or pass --approved-in-chat "
+    f"'{day_reel_gate.CHAT_EVIDENCE_FORMAT}' with the owner's own message, "
+    "or --await-approval to queue it and wait for the approval"
 )
 
 SCHEMA = """
@@ -237,7 +239,7 @@ def _day_link(project: str, rows: Sequence[Mapping[str, Any]]) -> Optional[str]:
 
 
 def approval_of(conn, project: str) -> Optional[str]:
-    """The item's approval on record: ``"day_page"`` for an approved day reel
+    """The item's approval on record: ``"day_page"``/``"chat"`` for an approved day reel
     (``day_reel_gate.decision_source``), :data:`PLAN_REVIEW` for any other item, None
     for a day reel with no approval."""
     if not project.startswith(day_reel_gate.PROJECT_PREFIX):
@@ -375,12 +377,14 @@ def check_item(
     route: str,
     record: Any = None,
     await_approval: bool = False,
+    approved_in_chat: Optional[str] = None,
     day_not_public: Optional[str] = None,
     now: Optional[str] = None,
 ) -> CheckOutcome:
     """THE queue-time check, run by every route that writes a delivery row, right after
     the item's rows are written and INSIDE that transaction (no schema write, no commit:
-    :func:`ensure_schema` first).
+    :func:`ensure_schema` first). ``approved_in_chat`` (``day_reel_gate.CHAT_EVIDENCE``)
+    records the owner's chat approval of this exact render in the same transaction.
 
     Raises :class:`QueueCheckRefusedError` on a ``hand`` route with a problem (an approval
     still to give is let through with ``await_approval``), so the caller's rollback
@@ -392,6 +396,15 @@ def check_item(
         raise ValueError(f"route must be one of {ROUTES}, not {route!r}")
     now = now or _now()
     rows = _item_rows(conn, project, short_index)
+    if approved_in_chat:
+        if record is None:
+            raise ValueError("a chat approval needs the record being queued")
+        try:
+            day_reel_gate.record_chat_approval(
+                conn, project, media_sha256=str(record.media.sha256), evidence=approved_in_chat
+            )  # fmt: skip
+        except ValueError as exc:
+            raise QueueCheckRefusedError(project, short_index, [Problem("approval", str(exc))], "")
     outcome = CheckOutcome(project, short_index)
     outcome.problems = item_problems(conn, project, short_index, record)
     outcome.notes = slot_notes(project, rows, conn)
@@ -962,7 +975,7 @@ def _pushes(row) -> bool:
         return True
     # A day not public is the day page's to show while the reel waits for its approval
     # anyway; once the reel is approved, it is the one thing in the way: pushed.
-    return row["kind"] == DAY_NOT_PUBLIC and row["approval_source"] == "day_page"
+    return row["kind"] == DAY_NOT_PUBLIC and row["approval_source"] in ("day_page", "chat")
 
 
 def to_push(conn) -> List[Dict[str, Any]]:

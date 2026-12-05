@@ -1,6 +1,6 @@
 """``gomoveshift queue add``, ``queue alerts`` and ``queue check --dry-run``.
 
-``queue add <sidecar> [--await-approval] [--apply]``: the hand
+``queue add <sidecar> [--approved-in-chat E | --await-approval] [--apply]``: the hand
 route for an item whose publish plan is already written (a rendered day reel, an
 asset bundle): its rows and its queue-time check in one transaction. Without
 ``--apply`` the same thing runs on an in-memory copy of the queue and nothing is
@@ -103,6 +103,7 @@ def cmd_queue_add(args, config) -> int:
             Path(args.sidecar),
             route=queue_time.HAND,
             await_approval=bool(args.await_approval),
+            approved_in_chat=args.approved_in_chat,
             day_public=queue_time.site_day_public,
         )
     except (

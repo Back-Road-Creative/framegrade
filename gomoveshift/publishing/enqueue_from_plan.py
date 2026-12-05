@@ -339,6 +339,7 @@ def enqueue_from_plan_sidecar(
     review: bool = True,
     route: str = queue_time.PIPELINE,
     await_approval: bool = False,
+    approved_in_chat: Optional[str] = None,
     day_public: Optional[Callable[[str], bool]] = None,
 ) -> EnqueueResult:
     """Enqueue every ``routes.selected`` platform of every short in the
@@ -391,14 +392,17 @@ def enqueue_from_plan_sidecar(
     :class:`queue_time.QueueCheckRefusedError` and writes nothing for that record;
     ``route="pipeline"`` (the default, for ``day-reels process`` and the drive pipeline)
     keeps the rows and records an alert. ``await_approval`` lets a hand route queue a
-    day reel still waiting for its approval (with a ``queued_unapproved`` alert).
-    A shadow row is a rehearsal and is not checked.
+    day reel still waiting for its approval (with a ``queued_unapproved`` alert);
+    ``approved_in_chat`` records the owner's chat approval of the record's exact render
+    in that same transaction. A shadow row is a rehearsal and is not checked.
     ``day_public(link)`` (``day_reels.journal_day_public``) is asked, BEFORE the write,
     whether each day reel's journal day is public; one that is not (or can't be read)
     is queued with a ``day_not_public`` alert recorded at once, never found at the slot.
     """
     path = Path(sidecar_path)
     payload = _load_sidecar(path)
+    if approved_in_chat:
+        day_reel_gate.chat_evidence(approved_in_chat)  # a bad line refuses before any write
     if not shadow:
         queue_time.ensure_schema(conn)
 
@@ -424,7 +428,7 @@ def enqueue_from_plan_sidecar(
         _enqueue_records(
             conn, path, capped, refusals=refusals, channel=channel, shadow=shadow,
             stagger_hours=stagger_hours, route=route, await_approval=await_approval,
-            day_notes=day_notes, enqueued=enqueued,
+            approved_in_chat=approved_in_chat, day_notes=day_notes, enqueued=enqueued,
             already_present=already_present, refused=refused, checks=checks,
         )  # fmt: skip
 
@@ -447,6 +451,7 @@ def _enqueue_records(
     stagger_hours: Optional[int],
     route: str,
     await_approval: bool,
+    approved_in_chat: Optional[str],
     day_notes: dict,
     enqueued: list,
     already_present: list,
@@ -597,6 +602,9 @@ def _enqueue_records(
                 queue_time.check_item(
                     conn, project_name, short_index, route=route,
                     record=_plan_record(path, short_index), await_approval=await_approval,
+                    approved_in_chat=approved_in_chat
+                    if project_name.startswith(day_reel_gate.PROJECT_PREFIX)
+                    else None,
                     day_not_public=day_notes.get((project_name, short_index)),
                 )
             )  # fmt: skip

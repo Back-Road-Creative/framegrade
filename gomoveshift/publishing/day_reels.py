@@ -91,6 +91,7 @@ _FIELDS = {
     "country",
     "quote",
     "photo_post_at",
+    "approved_in_chat",
 }
 _JOURNAL_URL = re.compile(r"https://(?:www\.)?gomoveshift\.com/[^\s<>\"]{0,300}")
 _HASHTAG = re.compile(r"#(\w+)")
@@ -141,6 +142,10 @@ class DayReelRequest:
     #: has no published row for the day (:func:`_reel_slot`). A value that is not a
     #: time with a UTC offset is kept as given and holds the reel, saying why.
     photo_post_at: Optional[str] = None
+    #: The owner's approval of this reel given in a chat
+    #: (``day_reel_gate.CHAT_EVIDENCE``), recorded verbatim with the queued rows and
+    #: bound to the render queued; None when the approval is still to come.
+    approved_in_chat: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -258,6 +263,13 @@ def parse_request(name: str, text: str) -> DayReelRequest:
             if not isinstance(photo_post_at, str):
                 photo_post_at = f"{photo_post_at!r} (not a string)"
 
+    approved_in_chat = doc.get("approved_in_chat")
+    if approved_in_chat is not None:
+        try:
+            day_reel_gate.chat_evidence(approved_in_chat)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name}: approved_in_chat {exc}") from None
+
     return DayReelRequest(
         name=name,
         video_file_id=video_file_id,
@@ -270,6 +282,7 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         country=country.strip() if country else None,
         quote=" ".join(quote.split()) if quote else "",
         photo_post_at=photo_post_at,
+        approved_in_chat=approved_in_chat,
     )
 
 
@@ -787,6 +800,7 @@ def drop_local_request(
     place: str = "",
     at: Optional[str] = None,
     photo_post_at: Optional[str] = None,
+    approved_in_chat: Optional[str] = None,
 ) -> Path:
     """Put a reel and its request in the local inbox for the next ``day-reels``
     run. It goes to every platform (Facebook, Instagram, YouTube) and opens
@@ -796,7 +810,9 @@ def drop_local_request(
     video is copied first and the request written last, atomically, so a run
     never sees a request without its whole reel. Returns the request's path.
     Raises ``ValueError`` for a request ``parse_request`` would refuse, or a
-    ``photo_post_at`` that is not a time with a UTC offset."""
+    ``photo_post_at`` that is not a time with a UTC offset. ``approved_in_chat`` (the
+    owner's chat approval, ``day_reel_gate.CHAT_EVIDENCE``) rides in the request and is
+    recorded with the reel's rows when it is queued; a line in any other form refuses."""
     video = Path(video)
     if video.suffix.lower() not in _LOCAL_VIDEO_SUFFIXES or not video.is_file():
         raise ValueError(f"{video}: not a reel video file (.mp4, .mov or .m4v)")
@@ -823,6 +839,8 @@ def drop_local_request(
         except ValueError as exc:
             raise ValueError(f"{reel_id}.json: photo_post_at {exc}") from None
         doc["photo_post_at"] = photo_post_at
+    if approved_in_chat is not None:
+        doc["approved_in_chat"] = approved_in_chat
     name = f"{reel_id}.json"
     parse_request(name, json.dumps(doc))  # refuse here, not an hour from now
     inbox = Path(inbox)
@@ -2448,9 +2466,13 @@ def _process_one(
             # Before the rows: its placeholder slot is never taken as its slot.
             _record_basis(conn, project, slot_basis, now_utc)
         # The pipeline route: a reel queued ahead of its approval records a
-        # queued_unapproved alert.
+        # queued_unapproved alert; a chat approval in the request is recorded with the rows.
         result = enqueue_from_plan_sidecar(
-            conn, sidecar_path, route=queue_time.PIPELINE, day_public=day_public
+            conn,
+            sidecar_path,
+            route=queue_time.PIPELINE,
+            approved_in_chat=request.approved_in_chat,
+            day_public=day_public,
         )
         if slot_basis and slot_basis.get("unknown"):
             refused, paused = queue_time.refused_token(slot_basis.get("error")), None
@@ -2466,7 +2488,7 @@ def _process_one(
             _write_json(ledger, {"name": request.name, "state": "rerendered", "note": rerender})
             return Outcome(request.name, "rerendered", rerender)
         return _refuse(ledger, request, f"queue refused the reel: {exc}")
-    except (PublishPlanSidecarError, sqlite3.Error) as exc:
+    except (PublishPlanSidecarError, ValueError, sqlite3.Error) as exc:
         # Recorded so this one request is not retried every hour, and never
         # stops the requests after it in the folder.
         return _refuse(ledger, request, f"queue refused the reel: {exc}")
@@ -2493,7 +2515,9 @@ def _process_one(
     _write_json(ledger, record)
     sources = {c.approval_source for c in result.checks}
     approval = (
-        f"; approved ({next(iter(sources))})"
+        f"; approved ({next(iter(sources))}: {request.approved_in_chat})"
+        if request.approved_in_chat and sources == {"chat"}
+        else f"; approved ({next(iter(sources))})"
         if sources and None not in sources
         else "; waiting for your approval on the day page (alert recorded)"
     )
