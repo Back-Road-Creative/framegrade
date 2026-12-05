@@ -81,6 +81,7 @@ WEIGHT_FILES = {
 PICK_LIMIT = 16
 OPENCV_ZOOM = 1.04
 OPENCV_RADIUS = 15
+MOTION_WINDOW = 15  # stabilize.MOTION_SMOOTH_WINDOW, checked at run time
 
 
 # --------------------------------------------------------------------------- helpers (unit-tested)
@@ -110,15 +111,24 @@ def trajectory_residual(traj: np.ndarray, window: int = 15) -> float:
     return float(np.sqrt(np.mean(np.sum((traj - smooth) ** 2, axis=1))))
 
 
-def true_residual(input_positions: np.ndarray, shifts: np.ndarray, window: int = 15) -> float:
-    """Residual shake of an output whose frame k shows the input's frame k moved by ``shifts[k]``.
+def output_camera_path(x, y, angle_deg, warps, centre) -> tuple[np.ndarray, np.ndarray]:
+    """Camera centre (px) and roll (deg) of each OUTPUT frame of a known-path input.
 
-    ``input_positions`` is the known camera path of the input (px, output scale);
-    ``shifts`` the ``cv2.phaseCorrelate(input_k, output_k)`` result per frame. A
-    frame whose content moved by +d was taken by a camera at ``position - d``.
+    Input frame k maps its pixel ``u`` to world ``R(a_k)(u - c) + (x_k, y_k)``;
+    ``warps[k]`` is the 2x3 Euclidean warp with ``output_k(u) ~ input_k(W u)``
+    (``cv2.findTransformECC(output_k, input_k)``), so the output's centre sits at
+    ``R(a_k)(W c - c) + t_k`` and its roll is ``a_k`` plus the warp's angle.
     """
-    pos = np.asarray(input_positions, dtype=np.float64) - np.asarray(shifts, dtype=np.float64)
-    return trajectory_residual(pos, window)
+    c = np.asarray(centre, dtype=np.float64)
+    pos, roll = [], []
+    for xk, yk, ak, w in zip(x, y, angle_deg, warps):
+        w = np.asarray(w, dtype=np.float64)
+        a = math.radians(ak)
+        rot = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
+        wc = w[:, :2] @ c + w[:, 2]
+        pos.append(rot @ (wc - c) + (xk, yk))
+        roll.append(ak + math.degrees(math.atan2(w[1, 0], w[0, 0])))
+    return np.asarray(pos), np.asarray(roll)
 
 
 def make_shake_path(n: int, seed: int, *, pan_px: float, shake_px: float, rot_deg: float) -> dict:
@@ -513,72 +523,100 @@ def list_media(folder: Path | None, exts) -> list[Path]:
     return sorted(p for p in folder.rglob("*") if p.suffix.lower() in exts)
 
 
-def bench_photos(args, out: Path) -> dict:
+MEASURE_FIELDS = ("width", "height", "sharpness", "exposure", "colour", "phash", "faces")
+
+
+def _bench_one(args, out: Path, src: Path, bench, scorer, failed: dict) -> dict:
+    """Run every method on one photo; score, pick-measure and sheet it, then drop the outputs."""
     import cv2
     from PIL import Image
 
     from gomoveshift.journal_day import photos as jp
     from gomoveshift.pipeline.photos import develop as dev
 
+    raw = dev.decode(src).rgb
+    raw = raw if raw.dtype == np.uint8 else np.rint(raw / 257.0).astype(np.uint8)
+    path = src
+    if args.max_dim:
+        raw = bounded(raw, args.max_dim)
+        path = out / "inputs" / f"{src.stem}.png"  # develop re-decodes from this file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(raw).save(path)
+    outputs: dict = {}
+    rec: dict = {"scores": {}, "sec": {}, "measure": {}}
+    for method in args.methods:
+        if method in failed:
+            continue
+        t0 = time.perf_counter()
+        try:
+            outputs[method] = bench.run(method, path, raw)
+        except Exception as exc:
+            failed[method] = f"{type(exc).__name__}: {str(exc)[:200]}"
+            print(f"[bench] method {method} skipped: {failed[method]}", file=sys.stderr)
+            continue
+        rec["sec"][method] = time.perf_counter() - t0
+        mdir = out / "photos" / method.replace("+", "_")
+        mdir.mkdir(parents=True, exist_ok=True)
+        png = mdir / f"{src.stem}.png"
+        Image.fromarray(outputs[method]).save(png)
+        photo = jp.measure(png)  # the journal pick measure, on this method's own pixels
+        rec["measure"][method] = {k: getattr(photo, k) for k in MEASURE_FIELDS}
+        if not args.keep_outputs:
+            png.unlink()
+    ref = bounded(raw, args.score_max_dim)
+    for method, rgb in outputs.items():
+        small = bounded(rgb, args.score_max_dim)
+        if small.shape != ref.shape:
+            small = cv2.resize(small, (ref.shape[1], ref.shape[0]), interpolation=cv2.INTER_AREA)
+        rec["scores"][method] = scorer.score(small, ref)
+    sheet = contact_sheet(outputs)
+    cv2.imwrite(
+        str(out / "sheets" / f"{src.stem}.jpg"),
+        cv2.cvtColor(sheet, cv2.COLOR_RGB2BGR),
+        [cv2.IMWRITE_JPEG_QUALITY, 90],
+    )
+    if args.max_dim and not args.keep_outputs:
+        path.unlink()
+    return rec
+
+
+def bench_photos(args, out: Path) -> dict:
+    from gomoveshift.journal_day import photos as jp
+
     paths = list_media(args.photos, PHOTO_EXTS)[: args.limit or None]
     bench = PhotoBench(args.weights, args.device)
     scorer = Scorer(args.device, set(args.metrics))
     per_photo: dict = {}
     timings: dict = {m: [] for m in args.methods}
+    measured: dict = {m: [] for m in args.methods}
     failed: dict = {}
     (out / "sheets").mkdir(parents=True, exist_ok=True)
-    for i, path in enumerate(paths, 1):
-        raw = dev.decode(path).rgb
-        raw = raw if raw.dtype == np.uint8 else np.rint(raw / 257.0).astype(np.uint8)
-        if args.max_dim:
-            raw = bounded(raw, args.max_dim)
-            path = out / "inputs" / f"{path.stem}.png"  # develop re-decodes from this file
-            path.parent.mkdir(parents=True, exist_ok=True)
-            Image.fromarray(raw).save(path)
-        outputs: dict = {}
-        for method in args.methods:
-            if method in failed:
-                continue
-            t0 = time.perf_counter()
-            try:
-                outputs[method] = bench.run(method, path, raw)
-            except Exception as exc:
-                failed[method] = f"{type(exc).__name__}: {str(exc)[:200]}"
-                print(f"[bench] method {method} skipped: {failed[method]}", file=sys.stderr)
-                continue
-            timings[method].append(time.perf_counter() - t0)
-            mdir = out / "photos" / method.replace("+", "_")
-            mdir.mkdir(parents=True, exist_ok=True)
-            Image.fromarray(outputs[method]).save(mdir / f"{path.stem}.png")
-        ref = bounded(raw, args.score_max_dim)
-        per_photo[path.name] = {}
-        for method, rgb in outputs.items():
-            small = bounded(rgb, args.score_max_dim)
-            if small.shape != ref.shape:
-                small = cv2.resize(
-                    small, (ref.shape[1], ref.shape[0]), interpolation=cv2.INTER_AREA
-                )
-            per_photo[path.name][method] = scorer.score(small, ref)
-        sheet = contact_sheet(outputs)
-        cv2.imwrite(
-            str(out / "sheets" / f"{path.stem}.jpg"),
-            cv2.cvtColor(sheet, cv2.COLOR_RGB2BGR),
-            [cv2.IMWRITE_JPEG_QUALITY, 90],
-        )
-        print(f"[bench] photo {i}/{len(paths)} {path.name}", file=sys.stderr)
+    partial = out / "partial"
+    partial.mkdir(exist_ok=True)
+    for i, src in enumerate(paths, 1):
+        done = partial / f"{src.stem}.json"
+        if done.exists():  # resume: a photo already scored in an earlier run
+            rec = json.loads(done.read_text(encoding="utf-8"))
+        else:
+            rec = _bench_one(args, out, src, bench, scorer, failed)
+            done.write_text(json.dumps(rec), encoding="utf-8")
+        per_photo[src.name] = rec["scores"]
+        for method, sec in rec["sec"].items():
+            timings[method].append(sec)
+        for method, attrs in rec["measure"].items():
+            measured[method].append(jp.Photo(path=Path(f"{src.stem}.png"), **attrs))
+        print(f"[bench] photo {i}/{len(paths)} {src.name}", file=sys.stderr)
 
     # top-16 pick set per method, measured on each method's own output
     picks: dict = {}
     for method in args.methods:
-        mdir = out / "photos" / method.replace("+", "_")
-        if method in failed or not mdir.exists():
+        if not measured[method]:
             continue
-        measured = [jp.measure(p) for p in sorted(mdir.glob("*.png"))]
-        jp.mark_duplicates(measured)
-        chosen = jp.choose_candidates(measured, limit=PICK_LIMIT)
+        jp.mark_duplicates(measured[method])
+        chosen = jp.choose_candidates(measured[method], limit=PICK_LIMIT)
         picks[method] = {
             "ids": [p.path.stem for p in chosen],
-            "mean_pick_score": float(np.mean([p.score for p in measured])) if measured else None,
+            "mean_pick_score": float(np.mean([p.score for p in measured[method]])),
         }
     summary: dict = {}
     for method in args.methods:
@@ -868,24 +906,42 @@ def stabilise(name: str, src: Path, dst: Path) -> dict:
     raise ValueError(f"unknown stabiliser {name}")
 
 
-def synthetic_true_residual(meta: dict, src: Path, out: Path) -> float:
-    """Register every output frame against the input frame of known position; RMS high-freq residual (output px)."""
+def synthetic_true_residual(meta: dict, src: Path, out: Path) -> tuple[float, float]:
+    """Residual shake of ``out`` against the KNOWN camera path of the synthetic ``src``.
+
+    Every output frame is registered to the input frame it came from (Euclidean ECC,
+    phase-correlation start, at 640 px) and composed with that frame's known pose,
+    giving the output camera's true centre and roll. Returns (translation residual in
+    output px, roll residual in degrees), both against a ``MOTION_SMOOTH_WINDOW`` mean.
+    """
     import cv2
 
     from gomoveshift.pipeline import stabilize as st
 
     w, h = 640, 360
+    k_scale = meta["width"] / w
     a = read_frames(src, w, h, 100000, grey=True)
     b = read_frames(out, w, h, 100000, grey=True)
     n = min(len(a), len(b))
     win = cv2.createHanningWindow((w, h), cv2.CV_32F)
-    shifts = [
-        cv2.phaseCorrelate(a[k].astype(np.float32), b[k].astype(np.float32), win)[0]
-        for k in range(n)
-    ]
-    k_scale = w / meta["width"]
-    pos = np.stack([np.asarray(meta["x"][:n]), np.asarray(meta["y"][:n])], axis=1) * k_scale
-    return true_residual(pos, np.asarray(shifts), st.MOTION_SMOOTH_WINDOW) / k_scale
+    crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 100, 1e-6)
+    warps = []
+    for k in range(n):
+        fa, fb = a[k].astype(np.float32), b[k].astype(np.float32)
+        (dx, dy), _ = cv2.phaseCorrelate(fa, fb, win)
+        warp = np.array([[1, 0, -dx], [0, 1, -dy]], dtype=np.float32)
+        try:
+            _, warp = cv2.findTransformECC(fb, fa, warp, cv2.MOTION_EUCLIDEAN, crit, None, 5)
+        except cv2.error:
+            pass  # keep the phase-correlation translation
+        full = warp.astype(np.float64)
+        full[:, 2] *= k_scale
+        warps.append(full)
+    centre = (meta["width"] / 2.0, meta["height"] / 2.0)
+    pos, roll = output_camera_path(meta["x"][:n], meta["y"][:n], meta["angle"][:n], warps, centre)
+    if st.MOTION_SMOOTH_WINDOW != MOTION_WINDOW:
+        raise RuntimeError("stabilize.MOTION_SMOOTH_WINDOW moved; update MOTION_WINDOW")
+    return trajectory_residual(pos, MOTION_WINDOW), trajectory_residual(roll, MOTION_WINDOW)
 
 
 def grade_clip(name: str, src: Path, dst: Path, work: Path) -> None:
@@ -946,6 +1002,12 @@ def bench_clips(args, out: Path) -> dict:
     for clip, meta in clips:
         label = clip.name + (" (synthetic)" if meta else "")
         stab[label] = {}
+        if meta:  # the floor: a perfect stabiliser lands exactly on the shake-free path
+            smooth = np.stack([meta["x_smooth"], meta["y_smooth"]], axis=1)
+            stab[label]["ideal (shake-free path)"] = {
+                "true_residual": trajectory_residual(smooth, MOTION_WINDOW),
+                "true_roll_residual": 0.0,
+            }
         for name in args.stabilisers:
             dst = vdir / f"{clip.stem}.{name}.mp4"
             t0 = time.perf_counter()
@@ -959,7 +1021,9 @@ def bench_clips(args, out: Path) -> dict:
             row["shake_residual"] = st.shake_residual(frames)
             row["border_coverage"] = st.border_coverage(frames)
             if meta:
-                row["true_residual"] = synthetic_true_residual(meta, clip, dst)
+                row["true_residual"], row["true_roll_residual"] = synthetic_true_residual(
+                    meta, clip, dst
+                )
             stab[label][name] = row
         grades[label] = {}
         w, h, _ = _probe(clip)
@@ -1045,6 +1109,7 @@ def write_report(results: dict, out: Path) -> str:
                     [
                         ("shake_residual", "shake residual px@160 ↓"),
                         ("true_residual", "true residual px@1280 ↓"),
+                        ("true_roll_residual", "true roll residual ° ↓"),
                         ("border_coverage", "black border ↓"),
                         ("gate_passed", "gate kept"),
                         ("sec", "s"),
@@ -1059,7 +1124,12 @@ def write_report(results: dict, out: Path) -> str:
             mean_rows = {
                 n: {
                     k: mean_or_none([r.get(n, {}).get(k) for r in syn])
-                    for k in ("shake_residual", "true_residual", "border_coverage")
+                    for k in (
+                        "shake_residual",
+                        "true_residual",
+                        "true_roll_residual",
+                        "border_coverage",
+                    )
                 }
                 for n in names
             }
@@ -1071,6 +1141,7 @@ def write_report(results: dict, out: Path) -> str:
                     [
                         ("shake_residual", "shake residual px@160 ↓"),
                         ("true_residual", "true residual px@1280 ↓"),
+                        ("true_roll_residual", "true roll residual ° ↓"),
                         ("border_coverage", "black border ↓"),
                     ],
                     "stabiliser",
@@ -1140,6 +1211,9 @@ def parse_args(argv=None):
         type=int,
         default=0,
         help="downscale every input to this long side before ALL methods (0 = native)",
+    )
+    ap.add_argument(
+        "--keep-outputs", action="store_true", help="keep every method's PNG under photos/"
     )
     ap.add_argument("--limit", type=int, default=0, help="first N photos only (0 = all)")
     return ap.parse_args(argv)

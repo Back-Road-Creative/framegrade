@@ -35,22 +35,38 @@ def test_make_shake_path_is_deterministic_and_scaled():
     assert b.make_shake_path(180, 8, pan_px=500, shake_px=6, rot_deg=0.35)["x"][5] != a["x"][5]
 
 
-def test_true_residual_sign_matches_phase_correlation():
-    """A frame cut from a still at a known camera offset registers back to that offset."""
-    rng = np.random.default_rng(0)
-    still = cv2.GaussianBlur(rng.integers(0, 255, (400, 600)).astype(np.float32), (0, 0), 2.0)
-    window = cv2.createHanningWindow((200, 150), cv2.CV_32F)
-    positions = np.array([[100.0, 100.0], [104.0, 97.0], [99.0, 103.0], [106.0, 101.0]] * 6)
-    crop = [still[int(y) : int(y) + 150, int(x) : int(x) + 200] for x, y in positions]
-    # a "perfect stabiliser" output: every frame is the crop at the mean camera position
-    mx, my = positions.mean(axis=0).round().astype(int)
-    steady = still[my : my + 150, mx : mx + 200]
-    shifts = np.array([cv2.phaseCorrelate(c, steady, window)[0] for c in crop])
-    assert b.true_residual(positions, shifts, 5) == pytest.approx(0.0, abs=0.3)
-    # an output identical to the input keeps all of the input's residual
-    same = np.zeros_like(positions)
-    assert b.true_residual(positions, same, 5) == pytest.approx(b.trajectory_residual(positions, 5))
-    assert b.trajectory_residual(positions, 5) > 2.0
+def _rot(deg):
+    a = np.radians(deg)
+    return np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+
+
+def test_output_camera_path_identity_warp_keeps_the_input_path():
+    path = b.make_shake_path(60, 3, pan_px=200, shake_px=5, rot_deg=0.4)
+    eye = [np.array([[1.0, 0, 0], [0, 1.0, 0]])] * 60
+    pos, roll = b.output_camera_path(path["x"], path["y"], path["angle"], eye, (640, 360))
+    assert np.allclose(pos[:, 0], path["x"]) and np.allclose(pos[:, 1], path["y"])
+    assert np.allclose(roll, path["angle"])
+
+
+def test_output_camera_path_of_a_perfect_stabiliser_is_the_smooth_path():
+    """Warps that turn every shaky input frame into the shake-free view give the smooth path."""
+    path = b.make_shake_path(90, 5, pan_px=300, shake_px=6, rot_deg=0.35)
+    c = np.array([640.0, 360.0])
+    warps = []
+    for k in range(90):
+        r_inv = _rot(-path["angle"][k])
+        s_minus_t = np.array(
+            [path["x_smooth"][k] - path["x"][k], path["y_smooth"][k] - path["y"][k]]
+        )
+        t = c - r_inv @ c + r_inv @ s_minus_t
+        warps.append(np.hstack([r_inv, t[:, None]]))
+    pos, roll = b.output_camera_path(path["x"], path["y"], path["angle"], warps, c)
+    assert np.allclose(pos[:, 0], path["x_smooth"]) and np.allclose(pos[:, 1], path["y_smooth"])
+    assert np.allclose(roll, 0.0, atol=1e-9)
+    smooth = np.stack([path["x_smooth"], path["y_smooth"]], axis=1)
+    assert b.trajectory_residual(pos, 15) == pytest.approx(b.trajectory_residual(smooth, 15))
+    shaky = np.stack([path["x"], path["y"]], axis=1)
+    assert b.trajectory_residual(shaky, 15) > 3.0
 
 
 def test_pick_set_change_reports_overlap_and_moves():
