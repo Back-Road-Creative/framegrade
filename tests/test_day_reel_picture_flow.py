@@ -38,7 +38,7 @@ def _steps(seen):
 
 
 def _rendering(sources):
-    def render(source, output, mask, title=""):
+    def render(source, output, mask, title="", **_shown):
         sources.append(Path(source).read_bytes())
         output.write_bytes(b"blurred reel")
         return {"masked_frames": 3}
