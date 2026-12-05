@@ -1238,10 +1238,16 @@ review applies; the drain's one-Short-per-hour rule may move it to the next free
 
 **Every day reel shows the site and links its journal day, on every route.** `_default_renderer`
 burns `gomoveshift.com` (`ffmpeg_filters.WEBSITE_TEXT`) over the blurred render for the whole
-reel (`burn_site_text`): small (3.2% of the frame's short side), semi-transparent white with a
-dark edge, at the bottom right but 18% of the width in from the right edge, clear of the
-like/comment/share column Instagram Reels and YouTube Shorts draw there, and above the bottom
-220/1920 band they keep for the caption and progress bar (route-story's `SHORT_BOTTOM_SAFE_PX`).
+reel (`burn_site_text`), at the bottom right of the platforms' safe zone
+(`gomoveshift/reel_safe_zone.py`: the stricter of YouTube's and Meta's published margins, 65..888
+x 288..1248 at 1080x1920, and left of Meta's icon column at x 853), on a dark backing box. Before
+the encode, `reel_safe_zone.check_filter_graph` refuses any text or overlay outside that zone,
+without a backing box, under 3.5% of the frame's short side, a line measuring under 4% of it
+(`LINE_MIN`, 43 px at 1080 wide), or moving. The place line never shrinks under that floor
+(`day_reels.fit_place_label`): a long name wraps to two lines at a space, one too long for two
+gives way to the clip's county, and a county too long as well means no place line; the swap or
+drop is named on the outcome and in the receipt (`place_note`). Route Story's portrait
+`SHORT_BOTTOM_SAFE_PX` is the same zone's bottom margin (672 of 1920).
 It is a second encode (CRF 18, metadata stripped again), because redactcam's
 `apply_blur` takes no extra filter; the receipt's evidence records `site_text`. The same
 encode checks and fixes the sound (note 193): a 100 Hz rumble cut and one linear gain toward

@@ -11,11 +11,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# Portrait (9:16 social) safe zone reserved for the platform's own UI chrome
-# (caption text, share/like rail, progress bar) at the bottom of the frame.
-# Nothing HUD-drawn may render below ``height - SHORT_BOTTOM_SAFE_PX``.
-# Adjustable: raise it if a platform's chrome grows.
-SHORT_BOTTOM_SAFE_PX = 220
+from gomoveshift import reel_safe_zone
+
+# Portrait (9:16 social) safe zone reserved for the platforms' own UI chrome
+# (caption text, share/like rail, progress bar) at the bottom of the frame: the
+# one shared zone, ``gomoveshift.reel_safe_zone``, the day reels use too (35 % of
+# the height, YouTube's 672 px of 1920 and Meta's 35 %). At 220 px the caption
+# band covered the HUD's lowest text (owner, 2026-12-04). Nothing HUD-drawn may
+# render below ``height - short_bottom_safe_px``; this is the 1920-tall value.
+SHORT_BOTTOM_SAFE_PX = reel_safe_zone.bottom_margin_px(1920)
 
 # Vertical gap between the stacked portrait badges/watermark.
 _PORTRAIT_STACK_GAP_PX = 10
@@ -106,7 +110,8 @@ def hud_layout(width: int, height: int) -> HudLayout:
 
     panel_height = max(72, int(width * 0.135))
     slot = _badge_slot_height(width)
-    floor = height - SHORT_BOTTOM_SAFE_PX - panel_height
+    bottom_safe = reel_safe_zone.bottom_margin_px(height)
+    floor = height - bottom_safe - panel_height
     summit_top = floor - slot
     arrival_top = summit_top - _PORTRAIT_STACK_GAP_PX - slot
     watermark_y = arrival_top - _PORTRAIT_STACK_GAP_PX
@@ -127,7 +132,7 @@ def hud_layout(width: int, height: int) -> HudLayout:
         watermark_anchor="ms",
         photo_label_x=int(width * 0.055),
         photo_label_y=int(arrival_top - slot * 1.5),
-        short_bottom_safe_px=SHORT_BOTTOM_SAFE_PX,
+        short_bottom_safe_px=bottom_safe,
         profile_left=int(width * 0.045),
         profile_right=int(width * 0.955),
         profile_top=floor - profile_height,
