@@ -716,6 +716,9 @@ def cmd_queue(args, config) -> int:
         "check-place-labels",
         "attest-bracket-place",
         "restore-cancelled",
+        "alerts",
+        "check",
+        "add",
     ):
         print(f"Error: unknown queue action {args.queue_action!r}", file=sys.stderr)
         return 2
@@ -726,6 +729,15 @@ def cmd_queue(args, config) -> int:
             file=sys.stderr,
         )
         return 1
+    if args.queue_action in ("alerts", "check", "add"):
+        from . import queue_time as handler
+
+        run = {
+            "alerts": handler.cmd_queue_alerts,
+            "check": handler.cmd_queue_check,
+            "add": handler.cmd_queue_add,
+        }[args.queue_action]
+        return run(args, config)
     if args.queue_action == "mark-missing-remote":
         return _cmd_mark_missing_remote(args, config)
     if args.queue_action == "accept-missing":

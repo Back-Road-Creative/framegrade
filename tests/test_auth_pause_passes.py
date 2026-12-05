@@ -328,6 +328,9 @@ _NO_PLATFORM_CALL = {
     "publishing/plan_bracket_sync.py:sync_bracket_short_text": "the local text generator",
     "publishing/queue_repair.py:repair_queued_shorts": "local plans and the geocoder",
     "publishing/queue_short_text.py:_generate": "the local text generator",
+    "publishing/queue_time.py:dry_run": (
+        "queue check --dry-run: the local queue database and plan sidecars, read-only"
+    ),
     "publishing/queue_short_text.py:sync_short_text": "local sidecar writes",
     "publishing/queue_slot_refill.py:refill_slots": "local plan review",
     "publishing/replace_relink.py:relink_replaced_lf": "local stores",
@@ -376,6 +379,20 @@ def test_every_per_row_catch_in_a_publishing_pass_routes_a_refused_token():
 #: re-raise nor route a refusal) and need no auth routing, and why. A catch
 #: around a platform call does not belong here: route the refusal.
 _NO_TOKEN_CATCH = {
+    "publishing/day_reel_gate.py:owner_problem": (
+        "the local plan sidecar's render sha256; unreadable is a content problem that holds"
+    ),
+    "publishing/day_reel_gate.py:queue_time_problem": (
+        "the local plan sidecar's journal link; unreadable is a content problem that holds"
+    ),
+    "publishing/enqueue_from_plan.py:_plan_record": "the local plan sidecar being queued",
+    "publishing/queue_time.py:_day_link": "the local plan sidecar, for an alert's day link",
+    "publishing/queue_time.py:_classify": (
+        "the local plan sidecar and queue, to say why a slot was missed"
+    ),
+    "publishing/queue_time.py:dry_run": (
+        "queue check --dry-run: the local queue database and plan sidecars, read-only"
+    ),
     "publishing/anti_spam_gate.py:queued_youtube_records": "local plan sidecars",
     "publishing/anti_spam_gate.py:recent_text_entries": "local plan sidecars",
     "publishing/day_reel_cpu.py:main": (
@@ -399,12 +416,17 @@ _NO_TOKEN_CATCH = {
         "the local brand cadence (brand.yaml seo.cadence); an unreadable one holds the reel"
     ),
     "publishing/day_reels.py:_register_tracking_safely": "local tracking files",
+    "publishing/day_reels.py:_record_slot_basis_safely": "the local queue database",
     "publishing/day_reels.py:_trip_country_or_none": (
         "the site's own public trip list, for the title card's flag; no platform token"
     ),
     "publishing/day_reels.py:checked_place": (
         "the reverse geocoder, for the county a reel's place is checked against; no platform "
         "token (a failed lookup burns no place)"
+    ),
+    "publishing/day_reels.py:names_county_or_broader": (
+        "the forward geocoder, for whether a no-GPS reel's place is a county or broader; no "
+        "platform token (a failed lookup burns no place)"
     ),
     "publishing/dispatch.py:drain_queue": (
         "local privacy-attestation and place-label reads; every handler is wrapped in "

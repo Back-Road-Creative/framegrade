@@ -1588,6 +1588,21 @@ def _add_enqueue_plan_parser(subparsers: argparse._SubParsersAction) -> None:
         "row. Use this to prove the chain end to end without leaving live "
         "ammunition in the queue.",
     )
+    p.add_argument(
+        "--approved-in-chat",
+        default=None,
+        metavar="EVIDENCE",
+        help="The owner's approval of this day reel given in a chat, recorded verbatim "
+        "with the queued rows and bound to this exact render: "
+        "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"'.",
+    )
+    p.add_argument(
+        "--await-approval",
+        action="store_true",
+        help="Queue a day reel that is still waiting for its approval anyway (it holds "
+        "until approved, with a queued_unapproved alert). Without this, or "
+        "--approved-in-chat, an unapproved day reel is refused and nothing is queued.",
+    )
 
 
 def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -1647,6 +1662,21 @@ def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Spool as a REHEARSAL that can never be published (same as enqueue-plan --shadow).",
     )
+    p.add_argument(
+        "--approved-in-chat",
+        default=None,
+        metavar="EVIDENCE",
+        help="The owner's approval of this day reel given in a chat, recorded verbatim "
+        "with the queued rows and bound to this exact render: "
+        "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"'.",
+    )
+    p.add_argument(
+        "--await-approval",
+        action="store_true",
+        help="Queue a day reel that is still waiting for its approval anyway (it holds "
+        "until approved, with a queued_unapproved alert). Without this, or "
+        "--approved-in-chat, an unapproved day reel is refused and nothing is queued.",
+    )
 
 
 def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -1664,8 +1694,10 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         "pending: the reels waiting for the owner (--json for the day page). discard: "
         "cancel one reel on all three platforms (--project). already-posted: record that "
         "a reel is live on one platform already (--project --platform --url), so it is "
-        "never posted there again. record-approval: for the media bridge only, after it "
-        "verified the owner's signed Approve on the day page (--project --sha256 --evidence).",
+        "never posted there again. record-approval: after the media bridge verified the "
+        "owner's signed Approve on the day page, or for an approval the owner gave in a chat "
+        "(--project --sha256 --evidence); or the day's own Approve for every reel of that day "
+        "(--from-day-approval).",
     )
     p.add_argument(
         "--apply",
@@ -1684,10 +1716,23 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         help="With already-posted: where it is live.",
     )  # fmt: skip
     p.add_argument("--url", default=None, help="With already-posted: the live post's link.")
-    p.add_argument("--sha256", default=None, help="With record-approval: the approved render.")
+    p.add_argument(
+        "--sha256", default=None, action="append",
+        help="With record-approval: the approved render. With --from-day-approval: each "
+        "reel render the day page showed at the Approve (repeat for more than one).",
+    )  # fmt: skip
+    p.add_argument(
+        "--from-day-approval", action="store_true",
+        help="With record-approval: the evidence is the day's own Approve (day page or the "
+        "email's Approve button); it approves every reel of that day waiting for the owner "
+        "whose render is one the page showed (--sha256), with no second reel approval.",
+    )  # fmt: skip
     p.add_argument(
         "--evidence", default=None,
-        help="With record-approval: the day page's signed entry, as the bridge verified it.",
+        help="With record-approval: the day page's signed entry, as the bridge verified it, "
+        "or the owner's chat approval: "
+        "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"' "
+        "(with --from-day-approval, the day's signed Approve).",
     )  # fmt: skip
 
 
@@ -1765,6 +1810,13 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--candidates", type=int, default=16, help="How many photos the AI step sees (default 16)."
     )
     p.add_argument(
+        "--keep-photos",
+        action="store_true",
+        help="Use every photo in the folder, in file-name order: no re-pick, re-sort or "
+        "look-alike drop (the owner already chose them). Each still gets its place from "
+        "its own time.",
+    )
+    p.add_argument(
         "--reel-video-id",
         default=None,
         help="Drive file id of the day's reel: also write a day-reel request.",
@@ -1788,6 +1840,97 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         help="One line (a proverb or saying) the reel shows after its title card, "
         "placed where it covers no scenery. Goes into the day-reel request from "
         "--reel-video or --reel-video-id; day-reels refuses one that cannot fit.",
+    )
+    p.add_argument(
+        "--reel-place",
+        default=None,
+        help="The place line the reel burns (day-reel request 'place'). Checked against "
+        "the clip's GPS; a reel with no GPS (e.g. from 'photos reel') shows it only when "
+        "it is a county or broader area, never a town. Goes into the request from "
+        "--reel-video or --reel-video-id.",
+    )
+    p.add_argument(
+        "--reel-at",
+        default=None,
+        help="The earliest the reel may post, ISO-8601 with a UTC offset "
+        "(day-reel request 'at'); it still waits for its calendar slot.",
+    )
+    p.add_argument(
+        "--reel-photo-post-at",
+        default=None,
+        help="When the day's photo post went live, ISO-8601 with a UTC offset, for a photo "
+        "post published outside the media bridge (e.g. from Meta Business Suite) "
+        "(day-reel request 'photo_post_at'). Used only while the media bridge has no "
+        "published row for the day; the reel's outcome says the time was owner-stated.",
+    )
+    p.add_argument(
+        "--reel-approved-in-chat",
+        default=None,
+        metavar="EVIDENCE",
+        help="The owner's approval of the reel given in a chat (day-reel request "
+        "'approved_in_chat'), recorded verbatim with the reel's queued rows and bound to "
+        "the render queued, so it posts in its slot with no further approval: "
+        "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"'.",
+    )
+    p.add_argument(
+        "--reel-stills",
+        nargs="+",
+        default=None,
+        metavar="PHOTO",
+        help="Make the day's reel from these photos of the folder (file names): journal-day "
+        "plans it now, before the Approve, and writes reel-plan.json beside the developed "
+        "stills it keeps (reel-stills/); with --apply, day-reels later renders exactly that "
+        "plan. Capture-time order unless --reel-keep-order. Not with --reel-video.",
+    )
+    p.add_argument(
+        "--reel-keep-order",
+        action="store_true",
+        help="Keep the --reel-stills in the order given instead of capture-time order.",
+    )
+    p.add_argument(
+        "--reel-only",
+        action="store_true",
+        help="With --apply and --reel-stills: hand over only the day's photo reel, for the "
+        "day an earlier --apply saved from this folder (no model call, no website save, no "
+        "captions). A reel already handed over for the day is left as it is.",
+    )
+    p.add_argument(
+        "--reel-focus",
+        action="append",
+        default=None,
+        metavar="N=X,Y",
+        help="Still N's subject (1-based, fractions of its frame), as 'photos reel --focus'; "
+        "needs --reel-keep-order. Repeat for more stills.",
+    )
+    p.add_argument(
+        "--reel-seconds",
+        type=float,
+        default=None,
+        help="Base seconds per reel still before its move scales it (default as 'photos reel').",
+    )
+    p.add_argument(
+        "--gps-sidecar",
+        type=Path,
+        default=None,
+        help="GPS read from elsewhere (gms.gps_sidecar/v1: per photo file or sha256, lat, "
+        "lon, source exif or google-photos-pin, read_at), used where a photo's own EXIF GPS "
+        "is missing or zeroed. Default: gps-sidecar.json in the photos folder, if there.",
+    )
+    p.add_argument(
+        "--gps-originals",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Google Photos full-original downloads (may be the photos folder itself): the "
+        "only files whose EXIF GPS is used. Coordinates in any other copy (an email "
+        "attachment, a Drive or Media Bridge upload) are ignored. Default: none, so only "
+        "gps-sidecar.json map pins refine the notes-and-capture-order placement.",
+    )
+    p.add_argument(
+        "--gps-bounds",
+        default=None,
+        metavar="S,W,N,E",
+        help="The day's route bounds in degrees: a GPS fix outside them is not used.",
     )
     p.add_argument(
         "--recording-date",
@@ -2043,6 +2186,66 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         "--lf", type=int, action="append", default=None, help="Only this LF index; repeatable."
     )
     at.add_argument("--apply", action="store_true", help="Write the files (default: dry run).")
+    qd = actions.add_parser(
+        "add",
+        help="Queue an item whose publish plan is already written (a rendered day reel, an "
+        "asset bundle), by hand: its rows and its queue-time check in one transaction; a "
+        "failed check refuses and queues nothing. Dry run unless --apply",
+    )
+    qd.add_argument("sidecar", type=Path, help="The item's *_publish_plan.json.")
+    qd.add_argument(
+        "--approved-in-chat",
+        default=None,
+        metavar="EVIDENCE",
+        help="The owner's approval of this day reel given in a chat, recorded verbatim with "
+        "the rows and bound to this exact render: "
+        "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"'.",
+    )
+    qd.add_argument(
+        "--await-approval",
+        action="store_true",
+        help="Queue a day reel still waiting for its approval anyway (it holds until "
+        "approved; a queued_unapproved alert is recorded).",
+    )
+    qd.add_argument("--apply", action="store_true", help="Write it (default: dry run).")
+    qa = actions.add_parser(
+        "alerts",
+        help="Every live queue alert, every kind of item, newest first: queued before its "
+        "approval (queued_unapproved), failed a queue-time check (queue_check_failed), "
+        "missed its slot (slot_missed), a day reel's journal day not public when queued "
+        "(day_not_public), its photo post time unreadable (photo_post_unknown) or still "
+        "not live a day on (photo_post_waiting), released late and moved to its next slot "
+        "(reslotted_late), re-rendered after its approval (rerendered_after_approval). "
+        "Read-only",
+    )
+    qa.add_argument("--json", action="store_true", help="One gms.queue_alerts/v1 document.")
+    qa.add_argument(
+        "--kind",
+        action="append",
+        choices=(
+            "queued_unapproved",
+            "slot_missed",
+            "queue_check_failed",
+            "day_not_public",
+            "photo_post_unknown",
+            "photo_post_waiting",
+            "reslotted_late",
+            "rerendered_after_approval",
+        ),
+        default=None,
+        help="Only this kind; repeatable.",
+    )
+    qc = actions.add_parser(
+        "check",
+        help="Run every queue-time check against every open item in the real queue "
+        "database, opened read-only, and print one verdict per item (--dry-run only)",
+    )
+    qc.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Required: read-only, writes nothing and records no alert.",
+    )
+    qc.add_argument("--json", action="store_true", help="One gms.queue_check/v1 document.")
     rc = actions.add_parser(
         "restore-cancelled",
         help="Put ONE cancelled, never-uploaded YouTube row back in the queue at its own slot "

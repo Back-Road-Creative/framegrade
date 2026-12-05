@@ -652,11 +652,11 @@ def test_a_queue_refusal_is_recorded_and_later_requests_still_run(tmp_path, monk
     real = day_reels.enqueue_from_plan_sidecar
     seen = []
 
-    def enqueue(conn, sidecar_path):
+    def enqueue(conn, sidecar_path, **route):
         seen.append(sidecar_path)
         if len(seen) == 1:
             raise day_reels.DeliveryPlanConflictError("an ACTIVE delivery already exists")
-        return real(conn, sidecar_path)
+        return real(conn, sidecar_path, **route)
 
     monkeypatch.setattr(day_reels, "enqueue_from_plan_sidecar", enqueue)
     drive = FakeDrive(

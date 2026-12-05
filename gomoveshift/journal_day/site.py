@@ -8,6 +8,9 @@ Signing matches ``svc-media-bridge/approval-app/JournalServer.gs``:
 ``fetch_trips`` reads the site's public ``/journal-trips.json`` (no signing) and
 ``resolve_trip_day`` turns it and the photos' capture dates into the journey
 slug and day number, so neither is ever hardcoded.
+
+Every request names its agent (``site_http.site_headers``): the site answers HTTP 403
+to Python's default agents.
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from PIL import Image
+
+from ..site_http import site_headers
 
 MAX_BASE64 = 1_400_000
 MAX_PHOTOS = 10
@@ -97,7 +102,7 @@ class JournalClient:
             method,
             self.origin + path,
             data=body.encode() if body else None,
-            headers=headers,
+            headers=site_headers(headers),
             timeout=60,
         )
         if not 200 <= response.status_code <= 299:
@@ -171,7 +176,7 @@ def fetch_trips(origin: str, session=None, timeout: float = 20.0) -> str:
         session = requests.Session()
     url = origin.rstrip("/") + "/journal-trips.json"
     try:
-        response = session.get(url, timeout=timeout, allow_redirects=False)
+        response = session.get(url, timeout=timeout, allow_redirects=False, headers=site_headers())
     except Exception as exc:  # any network failure: the caller asks for --trip/--day
         raise JournalError(f"could not read {url} ({type(exc).__name__}: {exc})") from exc
     if response.status_code != 200:
@@ -224,6 +229,87 @@ def _trips(text: str) -> list[tuple[str, date, int | None, timezone | ZoneInfo]]
         ok = isinstance(days, int) and not isinstance(days, bool) and days >= 1
         out.append((slug, first, days if ok else None, _zone(trip.get("timezone"))))
     return out
+
+
+BASE_REGION_KEY = "base_region"
+BASE_REGIONS_KEY = "base_regions"
+
+
+def _day_range_region(entries, day: int) -> tuple[str, str]:
+    """``(region, why)`` from ``trip.base_regions`` for ``day``: a list of
+    ``{from_day, to_day, region}``, both days inclusive (``to_day`` defaults to
+    ``from_day``). Entries that are not well formed are skipped and named in
+    ``why``; two entries giving different regions for the day give none."""
+    if entries is None:
+        return "", ""
+    if not isinstance(entries, list):
+        return "", f"trip.{BASE_REGIONS_KEY} is not a list, so it was not used"
+    hits: list[tuple[str, int, int]] = []
+    bad = 0
+    for entry in entries:
+        start = entry.get("from_day") if isinstance(entry, dict) else None
+        stop = entry.get("to_day", start) if isinstance(entry, dict) else None
+        region = entry.get("region") if isinstance(entry, dict) else None
+        valid = (
+            all(isinstance(n, int) and not isinstance(n, bool) for n in (start, stop))
+            and start <= stop
+            and isinstance(region, str)
+            and region.strip()
+        )
+        if not valid:
+            bad += 1
+        elif start <= day <= stop:
+            hits.append((" ".join(region.split()), start, stop))
+    skipped = (
+        f"{bad} entr{'y' if bad == 1 else 'ies'} of trip.{BASE_REGIONS_KEY} not well formed, skipped"
+        if bad
+        else ""
+    )
+    if len({h[0] for h in hits}) > 1:
+        names = ", ".join(sorted({h[0] for h in hits}))
+        why = f"trip.{BASE_REGIONS_KEY} gives Day {day} more than one region ({names}), so none was used"
+        return "", "; ".join(x for x in (why, skipped) if x)
+    if hits:
+        region, start, stop = hits[0]
+        days = f"Day {start}" if start == stop else f"Days {start}-{stop}"
+        return region, f"trip.{BASE_REGIONS_KEY} ({days})"
+    return "", "; ".join(
+        x for x in (f"no trip.{BASE_REGIONS_KEY} entry covers Day {day}", skipped) if x
+    )
+
+
+def journey_base_region(
+    site_root: Path | None, slug: str, day: int | None = None
+) -> tuple[str, str]:
+    """``(region, note)``: the county (or broader region) of the journey's base on
+    ``day``, from the journey's own file (``<photos.site_root>/content/journeys/<slug>.md``).
+    ``trip.base_regions``, a list of ``{from_day, to_day, region}``, gives it per day or
+    day range; a day no entry covers (or no ``day``) falls back to ``trip.base_region``.
+    A day whose notes name no place and whose photos have no GPS is labelled with it.
+    ``("", why)`` when neither is set or the file cannot be read; never a guess."""
+    if not site_root:
+        return "", "photos.site_root is not configured, so the journey's base county is unknown"
+    path = Path(site_root).expanduser() / "content" / "journeys" / f"{slug}.md"
+    if not SLUG.match(slug or "") or not path.is_file():
+        return "", f"no journey file {path}, so the journey's base county is unknown"
+    from ..pipeline.journal_publisher import load_journey
+
+    try:
+        doc, _ = load_journey(path)
+    except Exception as exc:  # a broken file must not stop the day: said instead
+        return "", f"{path.name} unreadable ({type(exc).__name__}: {exc})"
+    trip = doc.get("trip") if isinstance(doc, dict) else None
+    trip = trip if isinstance(trip, dict) else {}
+    ranged, range_why = (
+        ("", "") if day is None else _day_range_region(trip.get(BASE_REGIONS_KEY), day)
+    )
+    if ranged:
+        return ranged, f"{range_why} in {path.name}"
+    value = trip.get(BASE_REGION_KEY)
+    lead = f"{range_why}; " if range_why else ""
+    if not isinstance(value, str) or not value.strip():
+        return "", f"{lead}{path.name} sets no trip.{BASE_REGION_KEY} (the journey's base county)"
+    return " ".join(value.split()), f"{lead}trip.{BASE_REGION_KEY} in {path.name}"
 
 
 def resolve_trip_day(trips_text: str, slug: str | None, dates, day: int | None) -> tuple[str, int]:

@@ -19,6 +19,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -29,11 +30,12 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, Iterable, Iterator, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, Tuple
 
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
-from . import day_reel_schedule
+from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
+from . import day_reel_gate, day_reel_schedule, queue_time
 from .asset_plan import build_asset_sidecar, write_asset_bundle
 from .dispatch import PRIVACY_REQUIRED_CLASSES, PRIVACY_VERIFIED
 from .enqueue_from_plan import (
@@ -43,7 +45,7 @@ from .enqueue_from_plan import (
 )
 from .media_fingerprint import fingerprint_media, verify_media
 from .plan_io import load_publish_plan
-from .queue import open_queue_db
+from .queue import open_queue_db, pause_for_auth
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +90,12 @@ _FIELDS = {
     "place",
     "country",
     "quote",
+    "photo_post_at",
+    # A photo reel: the sha256 of its reel-plan.json (journal-day, before the Approve).
+    "reel_plan_sha256",
+    "approved_in_chat",
 }
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 _JOURNAL_URL = re.compile(r"https://(?:www\.)?gomoveshift\.com/[^\s<>\"]{0,300}")
 _HASHTAG = re.compile(r"#(\w+)")
 _DRIVE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{9,127}")
@@ -107,6 +114,12 @@ LINK_HOLD_INCIDENT_AFTER = timedelta(hours=24)
 LINK_HOLD_KIND = "day_reel_held_for_link"
 #: A reel held this long for its day's photo post to go live raises one incident too.
 PHOTO_HOLD_KIND = "day_reel_held_for_photo_post"
+#: A photo reel whose plan is missing, changed or does not match its stills: refused,
+#: never re-planned, with one health incident so it does not go quiet.
+PLAN_REFUSED_KIND = "day_reel_plan_refused"
+#: A photo reel's folder in the local inbox: ``<reel id>.photo-reel/`` holding
+#: ``reel-plan.json`` and the developed stills it names.
+PHOTO_REEL_SUFFIX = ".photo-reel"
 
 
 class DriveReadError(RuntimeError):
@@ -133,6 +146,18 @@ class DayReelRequest:
     country: Optional[str] = None
     #: A short line of words faded in after the title card; "" for none.
     quote: str = ""
+    #: When the owner says the day's photo post went live (UTC ISO), for a photo post
+    #: published outside the media bridge (from a browser). Used only while the spool
+    #: has no published row for the day (:func:`_reel_slot`). A value that is not a
+    #: time with a UTC offset is kept as given and holds the reel, saying why.
+    photo_post_at: Optional[str] = None
+    #: A photo reel: the sha256 of the reel-plan.json it must be rendered from
+    #: (:func:`drop_local_photo_reel`); "" for a reel video.
+    reel_plan_sha256: str = ""
+    #: The owner's approval of this reel given in a chat
+    #: (``day_reel_gate.CHAT_EVIDENCE``), recorded verbatim with the queued rows and
+    #: bound to the render queued; None when the approval is still to come.
+    approved_in_chat: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -241,6 +266,27 @@ def parse_request(name: str, text: str) -> DayReelRequest:
             "characters naming the day; every day reel opens with its Day N card"
         )
 
+    photo_post_at = doc.get("photo_post_at")
+    if photo_post_at is not None:
+        try:
+            photo_post_at = day_reel_schedule.owner_stated_time(photo_post_at).isoformat()
+        except ValueError:
+            # Held (not refused) by the slot step, so the owner can fix the file.
+            if not isinstance(photo_post_at, str):
+                photo_post_at = f"{photo_post_at!r} (not a string)"
+
+    reel_plan_sha256 = doc.get("reel_plan_sha256")
+    if reel_plan_sha256 is not None and (
+        not isinstance(reel_plan_sha256, str) or not _SHA256.fullmatch(reel_plan_sha256)
+    ):
+        raise ValueError(f"{name}: reel_plan_sha256 must be 64 lower-case hex digits")
+    approved_in_chat = doc.get("approved_in_chat")
+    if approved_in_chat is not None:
+        try:
+            day_reel_gate.chat_evidence(approved_in_chat)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name}: approved_in_chat {exc}") from None
+
     return DayReelRequest(
         name=name,
         video_file_id=video_file_id,
@@ -252,6 +298,9 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         place=place.strip() if place else "",
         country=country.strip() if country else None,
         quote=" ".join(quote.split()) if quote else "",
+        photo_post_at=photo_post_at,
+        reel_plan_sha256=reel_plan_sha256 or "",
+        approved_in_chat=approved_in_chat,
     )
 
 
@@ -348,9 +397,9 @@ def youtube_description(caption: str, journal_url: str) -> str:
 JOURNAL_SITE = "https://gomoveshift.com"
 JOURNAL_TRIPS_URL = JOURNAL_SITE + "/journal-trips.json"
 # The site answers HTTP 403 to urllib's default "Python-urllib/3.x" agent (2026-12-04:
-# every day reel held as "no journal day link"), so its reads name themselves.
-SITE_USER_AGENT = "gomoveshift-day-reels"
-_SITE_HEADERS = {"Accept": "application/json", "User-Agent": SITE_USER_AGENT}
+# every day reel held as "no journal day link"), so its reads go through ``site_http``,
+# which names the agent (SITE_USER_AGENT) on every request to the site.
+_SITE_HEADERS = {"Accept": "application/json"}
 MAX_JOURNAL_TRIPS_BYTES = 256 * 1024
 _TRIP_SLUG = re.compile(r"[a-z0-9-]{1,60}")
 
@@ -419,10 +468,10 @@ def fetch_journal_trips(timeout_s: float = 20.0) -> Optional[str]:
 
 def _fetch_trips(timeout_s: float = 20.0) -> Tuple[Optional[str], str]:
     """``(text, "")``, or ``(None, why the fetch failed)``."""
-    opener = urllib.request.build_opener(_NoRedirect())
-    request = urllib.request.Request(JOURNAL_TRIPS_URL, headers=_SITE_HEADERS)
     try:
-        with opener.open(request, timeout=timeout_s) as response:
+        with open_site(
+            JOURNAL_TRIPS_URL, timeout=timeout_s, headers=_SITE_HEADERS, handlers=(_NoRedirect(),)
+        ) as response:
             if response.status != 200:
                 return None, f"HTTP {response.status}"
             data = response.read(MAX_JOURNAL_TRIPS_BYTES + 1)
@@ -458,10 +507,10 @@ def journal_day_public(link: str, timeout_s: float = 20.0) -> bool:
         raise JournalDayUnknownError(f"{link!r} names no /journeys/<trip>/#day-N page")
     slug, n = match.groups()
     url = f"{JOURNAL_SITE}/api/journal/{slug}"
-    opener = urllib.request.build_opener(_NoRedirect())
-    request = urllib.request.Request(url, headers=_SITE_HEADERS)
     try:
-        with opener.open(request, timeout=timeout_s) as response:
+        with open_site(
+            url, timeout=timeout_s, headers=_SITE_HEADERS, handlers=(_NoRedirect(),)
+        ) as response:
             if response.status != 200:
                 raise JournalDayUnknownError(f"{url} answered HTTP {response.status}")
             data = response.read(MAX_JOURNAL_TRIP_BYTES + 1)
@@ -482,19 +531,6 @@ def journal_day_public(link: str, timeout_s: float = 20.0) -> bool:
     if not isinstance(days, dict):
         raise JournalDayUnknownError(f"{url} answered no days")
     return bool(days.get(n))
-
-
-def _day_public_or_why(day_public: Callable[[str], bool], link: str) -> str:
-    """Empty when the reel's day is public; otherwise why the reel holds."""
-    try:
-        if day_public(link):
-            return ""
-    except JournalDayUnknownError as exc:
-        return f"can't tell whether its day is public on the site: {exc}"
-    return (
-        f"its day ({link}) is not public on the site yet: a draft day goes public on "
-        "the day's Approve"
-    )
 
 
 def lookup_journal_link(recording_date: str) -> str:
@@ -767,10 +803,27 @@ class LocalInbox:
                 return target
         raise DriveReadError(f"local reel {file_id} is not in {self._folder}")
 
+    def fetch_photo_reel(self, file_id: str, dest_dir: Path) -> Path:
+        """Copy a photo reel's folder (its plan and developed stills) into
+        ``dest_dir`` and return the copy. Raises ``ReelPlanError`` when it is not there."""
+        from ..pipeline.photos.reel_plan import ReelPlanError
 
-def drop_local_request(
-    inbox: Path,
-    video: Path,
+        if not _DRIVE_ID.fullmatch(file_id):
+            raise ReelPlanError(f"local reel id {file_id!r} is malformed")
+        source = self._folder / f"{file_id}{PHOTO_REEL_SUFFIX}"
+        if not source.is_dir():
+            raise ReelPlanError(
+                f"photo reel {file_id} has no plan folder in {self._folder}: a photo reel renders "
+                "only from the reel-plan.json journal-day wrote before the Approve"
+            )
+        target = Path(dest_dir) / source.name
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(source, target)
+        return target
+
+
+def _local_request_doc(
     *,
     reel_id: str,
     caption: str,
@@ -779,16 +832,11 @@ def drop_local_request(
     title_card: Optional[str] = None,
     country: str = "",
     quote: str = "",
-) -> Path:
-    """Put a reel and its request in the local inbox for the next ``day-reels``
-    run. It goes to every platform (Facebook, Instagram, YouTube) and opens
-    with its Day N card; ``title_card`` only changes the words. The
-    video is copied first and the request written last, atomically, so a run
-    never sees a request without its whole reel. Returns the request's path.
-    Raises ``ValueError`` for a request ``parse_request`` would refuse."""
-    video = Path(video)
-    if video.suffix.lower() not in _LOCAL_VIDEO_SUFFIXES or not video.is_file():
-        raise ValueError(f"{video}: not a reel video file (.mp4, .mov or .m4v)")
+    place: str = "",
+    at: Optional[str] = None,
+    photo_post_at: Optional[str] = None,
+    approved_in_chat: Optional[str] = None,
+) -> dict:
     doc = {
         "schema": REQUEST_SCHEMA,
         "video_file_id": reel_id,
@@ -802,6 +850,37 @@ def drop_local_request(
         doc["country"] = country.strip()
     if quote.strip():
         doc["quote"] = quote.strip()
+    if place.strip():
+        doc["place"] = place.strip()
+    if at is not None:
+        doc["at"] = at
+    if photo_post_at is not None:
+        try:
+            day_reel_schedule.owner_stated_time(photo_post_at)
+        except ValueError as exc:
+            raise ValueError(f"{reel_id}.json: photo_post_at {exc}") from None
+        doc["photo_post_at"] = photo_post_at
+    if approved_in_chat is not None:
+        doc["approved_in_chat"] = approved_in_chat
+    return doc
+
+
+def drop_local_request(inbox: Path, video: Path, *, reel_id: str, **fields) -> Path:
+    """Put a reel and its request in the local inbox for the next ``day-reels``
+    run. It goes to every platform (Facebook, Instagram, YouTube) and opens
+    with its Day N card; ``title_card`` only changes the words. ``place``,
+    ``at`` and ``photo_post_at`` (the owner's word on when the day's photo post
+    went live, for one posted from a browser) go into the request as given. The
+    video is copied first and the request written last, atomically, so a run
+    never sees a request without its whole reel. Returns the request's path.
+    Raises ``ValueError`` for a request ``parse_request`` would refuse, or a
+    ``photo_post_at`` that is not a time with a UTC offset. ``approved_in_chat`` (the
+    owner's chat approval, ``day_reel_gate.CHAT_EVIDENCE``) rides in the request and is
+    recorded with the reel's rows when it is queued; a line in any other form refuses."""
+    video = Path(video)
+    if video.suffix.lower() not in _LOCAL_VIDEO_SUFFIXES or not video.is_file():
+        raise ValueError(f"{video}: not a reel video file (.mp4, .mov or .m4v)")
+    doc = _local_request_doc(reel_id=reel_id, **fields)
     name = f"{reel_id}.json"
     parse_request(name, json.dumps(doc))  # refuse here, not an hour from now
     inbox = Path(inbox)
@@ -810,6 +889,57 @@ def drop_local_request(
     if request.exists():
         raise ValueError(f"{request} already exists: that reel was already handed over")
     shutil.copyfile(video, inbox / f"{reel_id}{video.suffix.lower()}")
+    _write_json(request, doc)
+    return request
+
+
+def drop_local_photo_reel(
+    inbox: Path, plan: Path, stills_dir: Path, *, reel_id: str, **fields
+) -> Path:
+    """Put a photo reel's plan and the developed stills it names in the local inbox
+    (``<reel id>.photo-reel/``), then its request, which pins the plan by sha256
+    (``reel_plan_sha256``). The plan is checked first (its stills present and
+    matching), so a bad plan is refused here, before the Approve, not an hour after
+    it. The plan's quote is the request's quote. Same fields and refusals as
+    :func:`drop_local_request`. Returns the request's path."""
+    from ..pipeline.photos.reel_plan import (
+        PLAN_NAME,
+        ReelPlanError,
+        load_plan,
+        sha256_file,
+        verify_stills,
+    )
+
+    try:
+        doc_plan = load_plan(plan)
+        verify_stills(doc_plan, stills_dir)
+    except ReelPlanError as exc:
+        raise ValueError(str(exc)) from None
+    if " ".join((fields.get("quote") or "").split()) != doc_plan["quote"]:
+        raise ValueError(
+            f"the reel's quote {fields.get('quote')!r} is not the plan's {doc_plan['quote']!r}"
+        )
+    doc = _local_request_doc(reel_id=reel_id, **fields)
+    doc["reel_plan_sha256"] = sha256_file(plan)
+    name = f"{reel_id}.json"
+    parse_request(name, json.dumps(doc))
+    inbox = Path(inbox)
+    inbox.mkdir(parents=True, exist_ok=True)
+    request = inbox / name
+    if request.exists():
+        raise ValueError(f"{request} already exists: that reel was already handed over")
+    folder = inbox / f"{reel_id}{PHOTO_REEL_SUFFIX}"
+    staging = Path(tempfile.mkdtemp(prefix=f".{folder.name}.", dir=inbox))
+    try:
+        shutil.copyfile(plan, staging / PLAN_NAME)
+        for entry in doc_plan["stills"]:
+            shutil.copyfile(Path(stills_dir) / entry["file"], staging / entry["file"])
+        if folder.exists():
+            shutil.rmtree(folder)
+        os.replace(staging, folder)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     _write_json(request, doc)
     return request
 
@@ -1680,14 +1810,17 @@ def checked_place(
     locate: Optional[Callable[[Path], Optional[Tuple[float, float]]]] = None,
     county_of: Optional[Callable[[float, float], dict]] = None,
     places_fn: Optional[Callable[[str], list]] = None,
+    fixes: Optional[list] = None,
 ) -> Tuple[str, str]:
     """``(place to burn, note)`` for a reel, from the clip's own GPS (R6), by the
     rule the Shorts' place gate uses (``gps_enrichment.settlement_trace_problem``,
     #730/#733): a named town stands only within ``SHORT_PLACE_KM`` of the clip's
     fix; a county the fix is in stands; a bare country never does. Anything else,
     or no place named, burns the clip's county. With no GPS or no county found,
-    nothing is burned. The note (``""`` when the named place stands) says what
-    changed and why; it goes on the outcome line, never silently."""
+    nothing is burned, except that with no GPS fix a named county or broader area
+    stands (:func:`_place_without_gps`; a town still needs the fix). The note (``""``
+    when the named place stands on the fix) says what changed and why; it goes on
+    the outcome line, never silently."""
     from ..pipeline.gopro_gps import extract_location_coords
     from ..pipeline.gps_enrichment import settlement_trace_problem
     from ..pipeline.validation.content_gates import _place_name_key, bare_country_problem
@@ -1695,7 +1828,7 @@ def checked_place(
     named = f"place {place!r}" if place else "no place named"
     fix = (locate or extract_location_coords)(Path(source))
     if fix is None:
-        return "", f"{named}; none shown: the clip has no GPS to check a place against"
+        return _place_without_gps(place, named, places_fn)
     lat, lon = float(fix[0]), float(fix[1])
     try:
         where = (county_of or _county_at)(lat, lon) or {}
@@ -1713,13 +1846,120 @@ def checked_place(
         return county, f"{named} names only a country; {instead}"
     if places_fn is None:
         from ..pipeline.forward_geocode import forward_geocode_place_hits as places_fn
-    # A phone clip's location tag is one fix: the clip stood there for its length.
-    points = [{"time": 0.0, "lat": lat, "lon": lon}, {"time": 1.0, "lat": lat, "lon": lon}]
+    # A phone clip's location tag is one fix: the clip stood there for its length. A
+    # photo reel passes its stills' ``fixes``: the town may stand near any of them.
+    spots = list(fixes) if fixes else [(lat, lon)]
+    if len(spots) == 1:
+        spots = spots * 2
+    points = [{"time": float(i), "lat": a, "lon": b} for i, (a, b) in enumerate(spots)]
     dom = SimpleNamespace(name=place, county=county, state=state)
     problem = settlement_trace_problem(dom, points, places_fn, rank="day reel")
     if problem is None:
         return place, ""
     return county, f"{named} not at the clip ({problem}); {instead}"
+
+
+def _place_without_gps(
+    place: str, named: str, places_fn: Optional[Callable[[str], list]]
+) -> Tuple[str, str]:
+    """``(place to burn, note)`` for a clip with no GPS fix (a ``photos reel`` render).
+    A named county or broader area (:func:`names_county_or_broader`) stands: it claims
+    only that the footage is somewhere inside it. A town, or anything the geocoder
+    can't show is a county or broader, needs a fix, so nothing is burned. Either way
+    the note says so."""
+    from ..pipeline.validation.content_gates import bare_country_problem
+
+    no_gps = "the clip has no GPS"
+    if not place:
+        return "", f"{named}; none shown: {no_gps} to check a place against"
+    if bare_country_problem(place):
+        return "", f"{named} names only a country; none shown: {no_gps}"
+    broad, why = names_county_or_broader(place, places_fn)
+    if broad:
+        return (
+            place,
+            f"{named} shown without a GPS check: {no_gps}, and it names a county or broader area",
+        )
+    return "", f"{named}; none shown: {no_gps}, and a town needs it ({why})"
+
+
+def checked_place_from_stills(
+    stills_gps: list,
+    place: str,
+    *,
+    county_of: Optional[Callable[[float, float], dict]] = None,
+    places_fn: Optional[Callable[[str], list]] = None,
+) -> Tuple[str, str]:
+    """``(place to burn, note)`` for a photo reel, from its stills' GPS (the plan's
+    per-still records: a camera fix, ``exif``, or a Google Photos map pin) by the
+    same rule as :func:`checked_place`: a named town stands only within
+    ``SHORT_PLACE_KM`` of one of the stills' fixes, the county of the first fix
+    stands, a bare country never does; anything else burns that county. With no
+    still placed by GPS it falls back as a clip with no GPS does (a named county or
+    broader area stands, else none). The note names how many fixes were map pins."""
+    fixes = [
+        (float(g["lat"]), float(g["lon"]))
+        for g in stills_gps
+        if isinstance(g, dict) and g.get("lat") is not None and g.get("lon") is not None
+    ]
+    fixes = [f for f in fixes if f != (0.0, 0.0)]
+    pins = sum(
+        1 for g in stills_gps if isinstance(g, dict) and g.get("source") == "google-photos-pin"
+    )
+    if not fixes:
+        named = f"place {place!r}" if place else "no place named"
+        burned, note = _place_without_gps(place, named, places_fn)
+        return burned, note.replace("the clip has no GPS", "no reel still has GPS")
+    burned, note = checked_place(
+        Path("photo-reel"),
+        place,
+        locate=lambda _source: fixes[0],
+        county_of=county_of,
+        places_fn=places_fn,
+        fixes=fixes,
+    )
+    source = f"{len(fixes)} of {len(stills_gps)} still(s) placed by GPS"
+    if pins:
+        source += f", {pins} of them by Google Photos map pin"
+    return burned, f"{note}; {source}" if note else ""
+
+
+def names_county_or_broader(
+    place: str, places_fn: Optional[Callable[[str], list]] = None
+) -> Tuple[bool, str]:
+    """``(True, "")`` when ``place`` names a county or a broader area inside a country
+    (a state, province or region), by the geocoder's own kind for it; else ``(False,
+    why)``. Any location: nothing here names a country's counties. The name before the
+    first comma must match a hit exactly (``"Sullivan County, Tennessee"``), every
+    exact hit that is a settlement or boundary must be such an area
+    (``forward_geocode.BROAD_AREA_KINDS``), and at least one must be. A town or
+    townland sharing the name, a hit of unknown kind, no hits or a failing geocoder:
+    not shown to be one (fail closed, treated as a town)."""
+    from ..pipeline.forward_geocode import BROAD_AREA_KINDS
+    from ..pipeline.validation.content_gates import _place_name_key
+
+    if places_fn is None:
+        from ..pipeline.forward_geocode import forward_geocode_place_hits as places_fn
+    key = _place_name_key(place.split(",")[0])
+    try:
+        hits = list(places_fn(place) or [])
+    except Exception as exc:  # noqa: BLE001 -- not shown to be a county: treated as a town
+        return False, f"the geocoder failed: {exc}"
+    exact = [h for h in hits if _place_name_key(h[0]) == key]
+    kinds = []
+    for hit in exact:
+        if len(hit) < 5:
+            return False, "the geocoder gave no kind for it"
+        if str(hit[3]) in ("place", "boundary"):
+            kinds.append(str(hit[4]))
+    unbroad = sorted({k for k in kinds if k not in BROAD_AREA_KINDS})
+    if unbroad:
+        return False, f"the geocoder has it as {', '.join(unbroad) or 'a place'}"
+    if not kinds:
+        # The forward geocoder answers [] for an unreachable server too (it logs that),
+        # so this never claims the place is unknown.
+        return False, "the geocoder gave no county or broader area of that name, or was unreachable"
+    return True, ""
 
 
 def _default_location_check(path: Path) -> bool:
@@ -1923,6 +2163,9 @@ def process_requests(
     cpu_renderer: Callable = None,
     place_check: Callable[[Path, str], Tuple[str, str]] = None,
     day_public: Callable[[str], bool] = None,
+    photo_reel_renderer: Callable[[Path, Path, Path], Path] = None,
+    stills_place_check: Callable[[list, str], Tuple[str, str]] = None,
+    meta_photo_post: Optional[Callable[[str], Optional[datetime]]] = None,
 ) -> list:
     """Handle every request in the folder once. Returns one :class:`Outcome`
     per request. A dry run (``apply=False``) reads and validates requests
@@ -1936,8 +2179,24 @@ def process_requests(
     reel renders through ``cpu_renderer`` instead of waiting. ``place_check(source,
     place)`` gives the place to burn and a note (:func:`checked_place`).
     ``day_public(link)`` says whether the reel's journal day is public on the site
-    (:func:`journal_day_public`); a draft day, or one that can't be read, holds the
-    reel, so its link never goes out before the page it points at."""
+    (:func:`journal_day_public`). A draft day, or one that can't be read, does not stop
+    the render: the reel is queued with a ``day_not_public`` alert recorded at once, and
+    the drain's gate holds it until the day is public, so its link never goes out before
+    the page it points at -- and the day's approval can cover the reel too.
+
+    The reel renders and queues as soon as its inputs exist (the request, its journal
+    day link, the source video); only its SLOT waits for the day's photo post. The
+    photo post's time comes from the spool, then Meta (``meta_photo_post(link)``,
+    ``day_reel_live.build_photo_post_lookup``) when the spool has no row, then the
+    request's owner-stated ``photo_post_at``. While none says it is live the reel is
+    queued with its slot waiting (``day_reel_gate.AWAITING_PHOTO_POST``; the drain holds
+    it, ``dispatch-queue`` books the slot once the photo post is live); a time that
+    can't be read records a ``photo_post_unknown`` alert, never a guess.
+
+    A photo reel (``reel_plan_sha256``) is rendered by ``photo_reel_renderer(plan,
+    stills_dir, output)`` (``reel_plan.render_from_plan``) from the plan journal-day wrote
+    before the Approve, and nothing else; its place line is checked against its stills'
+    GPS by ``stills_place_check(gps records, place)`` (:func:`checked_place_from_stills`)."""
     cpu_renderer = cpu_renderer or render_on_cpu
     day_public = day_public or journal_day_public
     place_check = place_check or checked_place
@@ -1988,21 +2247,21 @@ def process_requests(
         if not link:
             outcomes.append(_hold_for_link(state_dir, request, now_utc, why))
             continue
-        why = _day_public_or_why(day_public, link)
-        if why:
-            outcomes.append(_hold_for_link(state_dir, request, now_utc, why))
-            continue
         try:
             title_card_text(request, link)
         except ValueError as exc:
             outcomes.append(_refuse(ledger, request, f"not queued: {exc}"))
             continue
-        slot, why = _reel_slot(
-            request, link, now_utc, photo_post_live, cadence, _taken_slots(storage_path)
-        )
+        booking = _reel_slot(
+            request, link, now_utc, photo_post_live, cadence, _taken_slots(storage_path),
+            meta_photo_post,
+        )  # fmt: skip
+        slot, why, photo_live_at = booking.slot, booking.note, booking.live
         if slot is None:
             outcomes.append(_hold_for_photo_post(state_dir, request, now_utc, why))
             continue
+        if why:  # how the slot was found, or why it waits: said on the outcome line
+            logger.info("day reel %s: %s", name, why)
         country = request.country
         if country is None:
             country = _trip_country_or_none(trip_country_lookup, request, link)
@@ -2018,6 +2277,18 @@ def process_requests(
             country=country,
             scheduled_at_utc=slot,
             place_check=place_check,
+            photo_reel_renderer=photo_reel_renderer,
+            stills_place_check=stills_place_check,
+            slot_note=why,
+            slot_basis={
+                "basis": booking.basis,
+                "photo_live_at": photo_live_at.isoformat() if photo_live_at else "",
+                "photo_post_at": request.photo_post_at,
+                "floor_at": request.at,
+                "unknown": booking.unknown,
+                "error": booking.error,
+            },
+            day_public=day_public,
         )
         try:
             with gpu_lock():
@@ -2047,6 +2318,22 @@ def _taken_slots(storage_path) -> set:
         conn.close()
 
 
+@dataclass(frozen=True)
+class ReelBooking:
+    """What :func:`_reel_slot` found. ``slot`` None holds the reel (``note`` says why);
+    with ``basis`` :data:`day_reel_gate.AWAITING_PHOTO_POST` the reel is queued now at a
+    placeholder ``slot`` (the earliest it could ever take) and its slot is booked once
+    the photo post is live; ``unknown`` is why the photo post's time can't be read."""
+
+    slot: Optional[str]
+    note: str
+    live: Optional[datetime] = None
+    basis: str = "spool"
+    unknown: Optional[str] = None
+    #: the failed read itself, so a refused Meta token pauses Facebook (queue_time)
+    error: Optional[BaseException] = None
+
+
 def _reel_slot(
     request: DayReelRequest,
     link: str,
@@ -2054,23 +2341,167 @@ def _reel_slot(
     photo_post_live: Callable,
     cadence: Callable,
     taken: Iterable[datetime] = (),
-) -> Tuple[Optional[str], str]:
-    """``(slot UTC ISO, "")`` for the reel, or ``(None, why)`` to hold it: about three
-    hours after its photo post went live, at a free brand slot, never "now" (R11, R2)."""
+    meta_photo_post: Optional[Callable[[str], Optional[datetime]]] = None,
+) -> ReelBooking:
+    """The reel's slot: about three hours after its photo post went live, at a free
+    brand slot, never "now" (R11, R2).
+
+    The live time is the spool's (``photo_post_live``); when the spool was read and has
+    no published row, Meta's (``meta_photo_post``); only then the request's
+    ``photo_post_at`` (the owner's word, for a photo post published from a browser), and
+    ``note`` says which. While none says the photo post is live -- or its time can't be
+    read (``unknown``), never guessed -- the reel still renders and queues, its slot
+    waiting (:data:`day_reel_gate.AWAITING_PHOTO_POST`) at the earliest slot it could
+    take. An owner-stated time that is not a time, or a cadence that can't be read,
+    holds the reel (``slot`` None)."""
+    now = datetime.fromisoformat(now_utc)
+    now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    requested = datetime.fromisoformat(request.at) if request.at else None
+    note, basis, unknown, error = "", "spool", None, None
     try:
         live = photo_post_live(link)
+        if live is None and meta_photo_post is not None:
+            live = day_reel_schedule.meta_photo_post_time(meta_photo_post, link)
+            if live is not None:
+                basis = "meta"
+                note = f"photo post live time {live.isoformat()} read from Meta"
     except day_reel_schedule.PhotoPostUnknownError as exc:
-        return None, str(exc)
-    if live is None:
-        return None, f"no published photo post links {link} yet"
-    requested = datetime.fromisoformat(request.at) if request.at else None
+        live, unknown, error = None, str(exc), exc
+    if live is None and unknown is None and request.photo_post_at is not None:
+        try:
+            stated = day_reel_schedule.owner_stated_time(request.photo_post_at)
+        except ValueError as exc:
+            return ReelBooking(None, f"photo_post_at can't be used: {exc}")
+        if stated <= now:
+            live, basis = stated, "owner_stated"
+            note = (
+                f"photo post live time {stated.isoformat()} is owner-stated (photo_post_at): "
+                "no published row for the day in the media bridge spool"
+            )
     try:
-        slot = day_reel_schedule.reel_slot(
-            live, datetime.fromisoformat(now_utc), cadence(), requested, taken
-        )
+        if live is not None:
+            slot = day_reel_schedule.reel_slot(live, now, cadence(), requested, taken)
+            return ReelBooking(slot.isoformat(), note, live, basis)
+        # Its slot waits: queued now at the earliest slot it could ever take.
+        placeholder = day_reel_schedule.reel_slot(now, now, cadence(), requested, taken)
     except Exception as exc:  # noqa: BLE001 -- an unreadable cadence holds, never posts "now"
-        return None, f"no calendar slot for the reel: {exc}"
-    return slot.isoformat(), ""
+        return ReelBooking(None, f"no calendar slot for the reel: {exc}")
+    why = unknown or f"no published photo post links {link} yet"
+    return ReelBooking(
+        placeholder.isoformat(),
+        f"queued; its slot waits for the day's photo post ({why}): it posts about "
+        f"{_gap_hours()} h after it, at a calendar slot",
+        None,
+        day_reel_gate.AWAITING_PHOTO_POST,
+        unknown,
+        error,
+    )
+
+
+def _record_basis(conn, project: str, basis: dict, now_utc: str) -> None:
+    day_reel_gate.record_slot_basis(
+        conn, project, basis=basis["basis"], photo_live_at=basis["photo_live_at"],
+        photo_post_at=basis.get("photo_post_at"), now=now_utc, floor_at=basis.get("floor_at"),
+    )  # fmt: skip
+
+
+def _record_slot_basis_safely(
+    storage_path: Path, project: str, basis: dict, now_utc: str
+) -> Optional[str]:
+    """Record what the queued reel's slot was booked on. Never fails the reel (it is
+    queued); without the record a late approval holds as before. Returns a note on
+    failure."""
+    try:
+        conn = open_queue_db(storage_path)
+        try:
+            _record_basis(conn, project, basis, now_utc)
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 -- the reel is queued; a late approval holds instead
+        return f"booking basis not recorded: {exc}"
+    return None
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+#: The burn's version: bump it when the same inputs would burn differently (layout,
+#: font, how a label is fitted), so an approval never carries across that change.
+RENDER_VERSION = "day-reel-burn/1"
+#: The render's own record (its evidence) of the text it actually burned.
+BURNED_KEYS = ("title_card", "place", "quote", "site_text")
+
+
+def burned_labels(evidence: Any) -> Dict[str, Any]:
+    """The on-screen text the render reports it burned (``None`` for what it does
+    not report): the fitted label, which can differ from the one asked for."""
+    evidence = evidence if isinstance(evidence, dict) else {}
+    return {key: evidence.get(key) for key in BURNED_KEYS}
+
+
+def render_inputs_sha256(
+    *,
+    source_sha: str,
+    shown: Mapping,
+    request: "DayReelRequest",
+    link: str,
+    platforms,
+    burned: Optional[Mapping] = None,
+) -> str:
+    """One digest of everything a day reel's render is made from: the source video's
+    bytes, what is asked to be burned on it (title card, place, quote, flag), what the
+    render reports it actually burned (``burned``, :func:`burned_labels`: a place that
+    no longer fits shows the county or nothing), the burn's :data:`RENDER_VERSION`,
+    its words on every platform, its journal link and where it goes. Two renders with
+    the same digest differ only in their encode (``day_reel_gate.rerendered`` carries
+    the approval)."""
+    inputs = {
+        "source_sha256": source_sha,
+        "shown": dict(sorted(shown.items())),
+        "burned": dict(sorted((burned or {}).items())),
+        "render_version": RENDER_VERSION,
+        "caption": request.caption,
+        "recording_date": request.recording_date,
+        "link": link,
+        "platforms": sorted(platforms),
+    }
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _note_rerender(conn, project: str, media_sha: str, inputs_sha: str, now_utc: str) -> str:
+    """Record this render's inputs, and when the reel was approved as another render,
+    carry the approval (a re-encode) or ask for it again, with an alert at once
+    (``queue_time.RERENDERED``). Returns what to say on the outcome line, or ""."""
+    found = day_reel_gate.rerendered(
+        conn, project, media_sha256=media_sha, inputs_sha256=inputs_sha, now=now_utc
+    )
+    day_reel_gate.record_render(
+        conn, project, media_sha256=media_sha, inputs_sha256=inputs_sha, now=now_utc
+    )
+    if found is None:
+        return ""
+    outcome, old = found
+    if outcome == "carried":
+        said = (
+            f"day reel {project} was re-rendered after your approval with the same plan "
+            f"inputs (a re-encode): your approval carries over from {old} to {media_sha}"
+        )
+    else:
+        said = (
+            f"day reel {project} was re-rendered after your approval and its content "
+            f"changed ({old} -> {media_sha}): approve the new render"
+        )
+    queue_time.record_alert(
+        conn, queue_time.RERENDERED, project, said,
+        cause="approval_carried" if outcome == "carried" else "approval", now=now_utc,
+        replace=True,
+    )  # fmt: skip
+    return said
 
 
 def _trip_country_or_none(lookup: Callable, request: DayReelRequest, link: str) -> Optional[str]:
@@ -2087,6 +2518,87 @@ def _refuse(ledger: Path, request: DayReelRequest, reason: str) -> Outcome:
     record = {"name": request.name, "state": "refused", "reason": reason}
     _write_json(ledger, {**record, "video_file_id": request.video_file_id})
     return Outcome(request.name, "refused", reason)
+
+
+def _render_photo_reel(drive, request: DayReelRequest, incoming: Path, renderer=None):
+    """``(video, plan)``: the photo reel rendered from the plan the request pins, and
+    nothing else. Raises ``ReelPlanError`` when the source keeps no plan, the plan is
+    missing or changed since journal-day wrote it (its sha256), its quote is not the
+    request's, or a still does not match; never re-plans to get past any of them."""
+    from ..pipeline.photos.reel_plan import (
+        PLAN_NAME,
+        ReelPlanError,
+        load_plan,
+        render_from_plan,
+        sha256_file,
+    )
+
+    fetch = getattr(drive, "fetch_photo_reel", None)
+    if fetch is None:
+        raise ReelPlanError(
+            f"{request.name} names a reel plan, but this source keeps none: a photo reel comes "
+            "only from journal-day's local inbox, with the plan it wrote before the Approve"
+        )
+    incoming.mkdir(parents=True, exist_ok=True)
+    folder = fetch(request.video_file_id, incoming)
+    plan_path = Path(folder) / PLAN_NAME
+    if not plan_path.is_file():
+        raise ReelPlanError(f"{request.name}: no {PLAN_NAME} in {folder}")
+    got = sha256_file(plan_path)
+    if got != request.reel_plan_sha256:
+        raise ReelPlanError(
+            f"{request.name}: {PLAN_NAME} sha256 {got[:12]}... is not the "
+            f"{request.reel_plan_sha256[:12]}... journal-day wrote: the plan changed after it"
+        )
+    plan = load_plan(plan_path)
+    if plan["quote"] != request.quote:
+        raise ReelPlanError(
+            f"{request.name}: the request's quote {request.quote!r} is not the plan's "
+            f"{plan['quote']!r}"
+        )
+    video = (renderer or render_from_plan)(plan_path, Path(folder), incoming / "photo-reel.mp4")
+    return Path(video), plan
+
+
+def _refuse_plan(ledger: Path, request: DayReelRequest, why: str, now_utc: str) -> Outcome:
+    """Refuse a photo reel whose plan can't be rendered as written, and raise one
+    health incident: after the Approve it is never re-planned, so a person must look."""
+    reason = f"photo reel not rendered: {why}"
+    outcome = _refuse(ledger, request, reason)
+    _raise_plan_incident(request, why, now_utc)
+    return Outcome(outcome.name, outcome.state, outcome.reason + "; health incident raised")
+
+
+def _raise_plan_incident(request: DayReelRequest, why: str, now_utc: str) -> None:
+    from ..health.store import (
+        default_data_root,
+        default_incidents_dir,
+        new_incident,
+        safe_name,
+        write_row,
+    )
+
+    key = f"{PLAN_REFUSED_KIND}:{request.name}"
+    detail = (
+        f"Photo reel {request.name} (day {request.recording_date}) was refused: {why}. It "
+        "renders only from the reel-plan.json journal-day wrote before the Approve and is never "
+        "re-planned after it; run journal-day again for the day to make a new plan."
+    )
+    try:
+        row = new_incident(
+            PLAN_REFUSED_KIND,
+            key,
+            f"{PLAN_REFUSED_KIND}_{safe_name(request.name)}.json",
+            now_utc,
+            request=request.name,
+            recording_date=request.recording_date,
+            video_file_id=request.video_file_id,
+            cause=why,
+            detail=detail,
+        )
+        write_row(default_incidents_dir(default_data_root()), row)
+    except OSError as exc:
+        logger.warning("could not record the reel plan incident %s: %s", key, exc)
 
 
 def _process_one(
@@ -2106,10 +2618,24 @@ def _process_one(
     scheduled_at_utc: str,
     place_check: Optional[Callable[[Path, str], Tuple[str, str]]] = None,
     route: str = "",
+    slot_note: str = "",
+    slot_basis: Optional[dict] = None,
+    photo_reel_renderer: Optional[Callable[[Path, Path, Path], Path]] = None,
+    stills_place_check: Optional[Callable[[list, str], Tuple[str, str]]] = None,
+    day_public: Optional[Callable[[str], bool]] = None,
 ) -> Outcome:
     """One reel: download, place check, privacy render, queue at ``scheduled_at_utc``
-    (its calendar slot: there is no "now" default)."""
-    notes = [route] if route else []
+    (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
+    found, e.g. on an owner-stated photo post time) goes on the outcome line;
+    ``slot_basis`` is recorded with the queued reel (``day_reel_gate.record_slot_basis``)
+    so a late approval can move it when the spool shows no photo post (and, for a reel
+    whose slot waits for its photo post, BEFORE the rows: a reel never sits queued at
+    its placeholder time unmarked). ``day_public`` is asked at queue time
+    (``enqueue_from_plan_sidecar``): a day not public records an alert at once.
+    A render of a reel approved as another render is said at once
+    (``day_reel_gate.rerendered``): the approval carries over when only the encode
+    changed (same plan inputs, :func:`render_inputs_sha256`), else it is asked again."""
+    notes = [n for n in (route, slot_note) if n]
     if work.exists():
         shutil.rmtree(work)
     incoming = work / "incoming"
@@ -2120,11 +2646,27 @@ def _process_one(
             check_flag(country)  # before the download: a flag this host can't draw holds the reel
         except FlagUnavailableError as exc:
             return Outcome(request.name, "held", f"title card flag for {country}: {exc}")
-        try:
-            source = drive.download(request.video_file_id, incoming)
-        except DriveReadError as exc:
-            return Outcome(request.name, "held", str(exc))
-        place, place_note = (place_check or checked_place)(source, request.place)
+        if request.reel_plan_sha256:
+            from ..pipeline.photos.reel import ReelError
+            from ..pipeline.photos.reel_plan import ReelPlanError
+
+            try:
+                source, plan = _render_photo_reel(drive, request, incoming, photo_reel_renderer)
+            except ReelPlanError as exc:
+                return _refuse_plan(ledger, request, str(exc), now_utc)
+            except ReelError as exc:  # the render itself failed: same plan, next hour
+                return Outcome(request.name, "held", f"photo reel render failed: {exc}")
+            stills_gps = [entry.get("gps") for entry in plan["stills"]]
+            place, place_note = (stills_place_check or checked_place_from_stills)(
+                stills_gps, request.place
+            )
+        else:
+            try:
+                source = drive.download(request.video_file_id, incoming)
+            except DriveReadError as exc:
+                return Outcome(request.name, "held", str(exc))
+            place, place_note = (place_check or checked_place)(source, request.place)
+        source_sha = _file_sha256(source)
         if place_note:
             notes.append(place_note)
         try:
@@ -2177,10 +2719,46 @@ def _process_one(
     receipt.update(output_sha256=doc["shorts"][0]["media"]["sha256"], evidence=evidence)
     _write_json(work / "day_reel_receipt.json", {**receipt, "privacy_classes": privacy})
     verify_media(load_publish_plan(sidecar_path).shorts[0])
+    project = doc["shorts"][0]["project_name"]
+    media_sha = doc["shorts"][0]["media"]["sha256"]
+    inputs_sha = render_inputs_sha256(
+        source_sha=source_sha, shown=shown, request=request, link=link, platforms=platforms,
+        burned=burned_labels(evidence),
+    )  # fmt: skip
     conn = open_queue_db(storage_path)
     try:
-        result = enqueue_from_plan_sidecar(conn, sidecar_path)
-    except (DeliveryPlanConflictError, PublishPlanSidecarError) as exc:
+        # Said at render time, never first at the slot: a render of a reel approved as
+        # another one carries the approval (a re-encode) or asks for it again.
+        rerender = _note_rerender(conn, project, media_sha, inputs_sha, now_utc)
+        if rerender:
+            note = f"{note}; {rerender}" if note else rerender
+        if slot_basis and slot_basis.get("basis") == day_reel_gate.AWAITING_PHOTO_POST:
+            # Before the rows: its placeholder slot is never taken as its slot.
+            _record_basis(conn, project, slot_basis, now_utc)
+        # The pipeline route: a reel queued ahead of its approval records a
+        # queued_unapproved alert; a chat approval in the request is recorded with the rows.
+        result = enqueue_from_plan_sidecar(
+            conn,
+            sidecar_path,
+            route=queue_time.PIPELINE,
+            approved_in_chat=request.approved_in_chat,
+            day_public=day_public,
+        )
+        if slot_basis and slot_basis.get("unknown"):
+            refused, paused = queue_time.refused_token(slot_basis.get("error")), None
+            if refused is not None:  # Meta refused its token: pause Facebook, as every pass
+                paused = pause_for_auth(conn, "facebook", refused)
+                conn.commit()
+            queue_time.photo_post_unknown(
+                conn, project, slot_basis["unknown"], now=now_utc,
+                short_index=doc["shorts"][0]["short_index"], paused=paused,
+            )  # fmt: skip
+    except DeliveryPlanConflictError as exc:
+        if rerender:  # the queued rows read this very sidecar: said, not refused
+            _write_json(ledger, {"name": request.name, "state": "rerendered", "note": rerender})
+            return Outcome(request.name, "rerendered", rerender)
+        return _refuse(ledger, request, f"queue refused the reel: {exc}")
+    except (PublishPlanSidecarError, ValueError, sqlite3.Error) as exc:
         # Recorded so this one request is not retried every hour, and never
         # stops the requests after it in the folder.
         return _refuse(ledger, request, f"queue refused the reel: {exc}")
@@ -2192,6 +2770,10 @@ def _process_one(
         return _refuse(ledger, request, f"queue refused the reel: {result.refused[0][2]}")
     delivery_ids = tuple(int(entry[3]) for entry in result.enqueued)
     present = result.already_present_count
+    if slot_basis and slot_basis.get("photo_live_at"):
+        basis_note = _record_slot_basis_safely(storage_path, project, slot_basis, now_utc)
+        if basis_note:
+            note = f"{note}; {basis_note}" if note else basis_note
     tracking_note = _register_tracking_safely(
         register_tracking, doc["shorts"][0]["project_name"], doc["shorts"][0]
     )
@@ -2201,8 +2783,21 @@ def _process_one(
     record.update(video_file_id=request.video_file_id, delivery_ids=list(delivery_ids))
     record.update(platforms=list(platforms), scheduled_at=scheduled_at_utc)
     _write_json(ledger, record)
+    sources = {c.approval_source for c in result.checks}
+    approval = (
+        f"; approved ({next(iter(sources))}: {request.approved_in_chat})"
+        if request.approved_in_chat and sources == {"chat"}
+        else f"; approved ({next(iter(sources))})"
+        if sources and None not in sources
+        else "; waiting for your approval on the day page (alert recorded)"
+    )
+    for check in result.checks:
+        if check.day_not_public:  # recorded as an alert now, never found first at the slot
+            note = f"{note}; {check.day_not_public}" if note else check.day_not_public
+    waits = bool(slot_basis) and slot_basis.get("basis") == day_reel_gate.AWAITING_PHOTO_POST
+    when = "a slot booked once the day's photo post is live" if waits else scheduled_at_utc
     reason = (
         f"{len(delivery_ids)} new, {present} already queued ({', '.join(platforms)}) "
-        f"for {scheduled_at_utc}"
+        f"for {when}{approval}"
     )
     return Outcome(request.name, "enqueued", reason + (f"; {note}" if note else ""), delivery_ids)

@@ -346,7 +346,9 @@ def test_record_approval_needs_the_signed_page_entry(world, tmp_path, capsys, mo
     # A real finder never returns a slot before now, so the fake gives one after the clock.
     later = (datetime.now(timezone.utc) + timedelta(days=1)).replace(microsecond=0).isoformat()
     monkeypatch.setattr(
-        day_reel_schedule, "late_slot_finder", lambda: lambda link, now, taken: (later, "the label")
+        day_reel_schedule,
+        "late_slot_finder",
+        lambda: lambda link, now, taken, basis=None: (later, "the label"),
     )
     assert _cli(world, tmp_path, "record-approval", "--project", PROJECT, "--sha256", world.sha,
                 "--evidence", EVIDENCE) == 0  # fmt: skip
@@ -505,6 +507,11 @@ def test_approved_late_without_a_move_it_moves_at_send_time(world):
 
 
 def test_a_late_reel_whose_new_slot_cannot_be_found_holds(world):
+    # A reel queued before its booking was recorded: with the spool showing no photo post,
+    # nothing says when it went live (a recorded booking moves it instead: see
+    # tests/test_day_reel_late_owner_stated.py).
+    world.conn.execute("DELETE FROM day_reel_slot_basis")
+    world.conn.commit()
     world.approve(AFTER_SLOT)
     unknown = day_reel_schedule.late_slot_finder(
         photo_live=lambda link: None, cadence=lambda: NL_CADENCE

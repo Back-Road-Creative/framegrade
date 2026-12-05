@@ -229,6 +229,28 @@ def test_apply_enqueues_and_is_idempotent(tmp_path, capsys):
     assert rows == ["tiktok", "youtube"]
 
 
+def test_an_approved_in_chat_line_not_in_its_exact_form_is_an_error_and_queues_nothing(
+    tmp_path, capsys
+):
+    out = tmp_path / "out"
+    out.mkdir()
+    _sidecar(out, _record(selected=("youtube", "tiktok")))
+    state_path = out / "pipeline_state.json"
+    state_path.write_text("{}", encoding="utf-8")
+
+    with mock.patch(
+        "gomoveshift.cli.handlers.enqueue_plan._load_state",
+        return_value=_approved_state(out),
+    ):
+        args = _args(state_path, apply=True, approved_in_chat="the owner said yes")
+        assert cmd_enqueue_plan(args, _config(tmp_path)) == 1
+    assert "Error:" in capsys.readouterr().out
+
+    conn = open_queue_db(tmp_path)
+    assert conn.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0] == 0
+    conn.close()
+
+
 def test_unreviewed_run_enqueues_through_the_automated_gates(tmp_path, capsys):
     out = tmp_path / "out"
     out.mkdir()

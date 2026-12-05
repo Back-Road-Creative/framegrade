@@ -25,6 +25,7 @@ import math
 import os
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
@@ -457,17 +458,37 @@ def _quality_problems(path: Path, a: StillAnalysis, size) -> list[str]:
     return problems
 
 
-def _check(paths, output) -> tuple[list[Path], Path]:
-    """Upstream gate: refuse at the door, before a byte is decoded or encoded."""
+def _check_stills(paths) -> list[Path]:
     stills = [Path(p) for p in paths]
     if not stills:
         raise ReelError("no stills given: a reel needs at least one photo")
     if missing := [str(p) for p in stills if not p.is_file()]:
         raise ReelError(f"unreadable still(s): {', '.join(missing)}")
+    return stills
+
+
+def _check_output(output) -> Path:
     out = Path(output).expanduser()
     if not (out.parent.is_dir() and os.access(out.parent, os.W_OK)):
         raise ReelError(f"cannot write {out}: {out.parent} is not a writable directory")
-    return stills, out
+    return out
+
+
+def _check(paths, output) -> tuple[list[Path], Path]:
+    """Upstream gate: refuse at the door, before a byte is decoded or encoded."""
+    return _check_stills(paths), _check_output(output)
+
+
+@contextmanager
+def _one_thread():
+    """cv2's thread pool is not deterministic across runs; pin it for the whole
+    plan and render, exactly as the Mertens fuse does."""
+    pool = cv2.getNumThreads()
+    cv2.setNumThreads(1)
+    try:
+        yield
+    finally:
+        cv2.setNumThreads(pool)
 
 
 def build_encode_cmd(out: Path, fps: int, size: tuple[int, int]) -> list[str]:
@@ -485,6 +506,51 @@ def build_encode_cmd(out: Path, fps: int, size: tuple[int, int]) -> list[str]:
         "-color_primaries", LONGFORM_COLOR_PRIMARIES, "-color_trc", LONGFORM_COLOR_TRC,
         "-movflags", "+faststart", str(out),
     ]  # fmt: skip
+
+
+def _plan(stills, seconds, size, focus, allow_low_quality) -> list:
+    """``[(path, analysis, shot), ...]``: the analysis and planning half of a render,
+    with threads already pinned by the caller."""
+    analyses = []
+    for path in stills:
+        try:
+            analyses.append(analyse_still(np.asarray(_load_still(path))))
+        except (OSError, PhotoDecodeError, ValueError) as exc:
+            raise ReelError(f"cannot read {path}: {exc}") from exc
+    if not allow_low_quality:
+        problems = [
+            p for path, a in zip(stills, analyses) for p in _quality_problems(path, a, size)
+        ]
+        if problems:
+            raise ReelError("refusing low-quality still(s): " + "; ".join(problems))
+    # A reviewer's focus replaces the analysed subject before planning, so
+    # the plan the log and ``on_plan`` show is the plan that renders.
+    for index, (fx, fy) in (focus or {}).items():
+        analyses[index] = analyses[index]._replace(subject_x=float(fx), subject_y=float(fy))
+    shots = plan_shots(analyses, size, seconds)
+    for index, (path, a, shot) in enumerate(zip(stills, analyses, shots)):
+        logger.info(
+            "Reel still %d/%d %s: %s %.1fs, subject (%.2f, %.2f), sharpness %.2f",
+            index + 1, len(stills), path.name, shot.move, shot.duration,
+            a.subject_x, a.subject_y, a.sharpness,
+        )  # fmt: skip
+    return list(zip(stills, analyses, shots))
+
+
+def plan_reel(
+    paths,
+    seconds=REEL_SECONDS_PER_STILL,
+    size=REEL_SIZE,
+    *,
+    focus=None,
+    allow_low_quality=False,
+) -> list:
+    """Analyse and plan ``paths`` without rendering: ``[(path, analysis, shot), ...]``,
+    exactly what :func:`render_reel` would render (``reel_plan`` saves it before the
+    day's Approve). Refuses what ``render_reel`` refuses, naming the still."""
+    stills = _check_stills(paths)
+    with _one_thread():
+        return _plan(stills, seconds, size, focus, allow_low_quality)
 
 
 def render_reel(
@@ -506,49 +572,52 @@ def render_reel(
     is called once with ``[(path, analysis, shot), ...]`` before encoding.
     """
     stills, out = _check(paths, output)
-    pool = cv2.getNumThreads()
-    try:
-        # cv2's thread pool is not deterministic across runs; pin it for the
-        # whole render, exactly as the Mertens fuse does.
-        cv2.setNumThreads(1)
-        analyses = []
-        for path in stills:
-            try:
-                analyses.append(analyse_still(np.asarray(_load_still(path))))
-            except (OSError, PhotoDecodeError, ValueError) as exc:
-                raise ReelError(f"cannot read {path}: {exc}") from exc
-        if not allow_low_quality:
-            problems = [
-                p for path, a in zip(stills, analyses) for p in _quality_problems(path, a, size)
-            ]
-            if problems:
-                raise ReelError("refusing low-quality still(s): " + "; ".join(problems))
-        # A reviewer's focus replaces the analysed subject before planning, so
-        # the plan the log and ``on_plan`` show is the plan that renders.
-        for index, (fx, fy) in (focus or {}).items():
-            analyses[index] = analyses[index]._replace(subject_x=float(fx), subject_y=float(fy))
-        shots = plan_shots(analyses, size, seconds)
-        for index, (path, a, shot) in enumerate(zip(stills, analyses, shots)):
-            logger.info(
-                "Reel still %d/%d %s: %s %.1fs, subject (%.2f, %.2f), sharpness %.2f",
-                index + 1, len(stills), path.name, shot.move, shot.duration,
-                a.subject_x, a.subject_y, a.sharpness,
-            )  # fmt: skip
+    with _one_thread():
+        rows = _plan(stills, seconds, size, focus, allow_low_quality)
         if on_plan is not None:
-            on_plan(list(zip(stills, analyses, shots)))
-        _encode(stills, shots, out, fps, size)
-    finally:
-        cv2.setNumThreads(pool)
+            on_plan(list(rows))
+        _encode(stills, [shot for _p, _a, shot in rows], out, fps, size)
     return out
 
 
-def _shot_frames(path: Path, shot: Shot, fps: int, size):
-    rgb = _working_copy(np.ascontiguousarray(np.asarray(_load_still(path))[..., :3]), shot, size)
+def developed_still(path: Path, shot: Shot, size=REEL_SIZE) -> np.ndarray:
+    """The exact rgb24 pixels ``render_reel`` moves over for ``shot``: the developed
+    still (``hud._load_still``), area-averaged down to what the shot's tightest window
+    uses at 1:1. Saved losslessly, it renders the same frames with no original and no
+    grade (``render_shots(..., developed=True)``)."""
+    return _working_copy(np.ascontiguousarray(np.asarray(_load_still(path))[..., :3]), shot, size)
+
+
+def _load_developed(path: Path) -> np.ndarray:
+    """A still :func:`developed_still` saved: read as is (no grade, no rescale)."""
+    bgr = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise ReelError(f"cannot read developed still {path}")
+    return np.ascontiguousarray(bgr[..., ::-1])
+
+
+def render_shots(
+    paths, shots, output, fps=REEL_FPS, size=REEL_SIZE, *, developed: bool = False
+) -> Path:
+    """Render ``paths`` with ``shots`` exactly as given: no analysis, no planning.
+    The one way a saved plan becomes a video (``reel_plan.render_from_plan``). With
+    ``developed`` each path is a still :func:`developed_still` saved, used as is."""
+    stills, out = _check(paths, output)
+    shots = list(shots)
+    if len(shots) != len(stills):
+        raise ReelError(f"{len(stills)} still(s) but {len(shots)} shot(s): the plan does not fit")
+    with _one_thread():
+        _encode(stills, shots, out, fps, size, developed=developed)
+    return out
+
+
+def _shot_frames(path: Path, shot: Shot, fps: int, size, developed: bool = False):
+    rgb = _load_developed(path) if developed else developed_still(path, shot, size)
     for rect in plan_motion((rgb.shape[1], rgb.shape[0]), shot, size, fps):
         yield _frame(rgb, rect, size)
 
 
-def _encode(stills, shots, out: Path, fps: int, size) -> None:
+def _encode(stills, shots, out: Path, fps: int, size, developed: bool = False) -> None:
     cmd = build_encode_cmd(out, fps, size)
     fade = crossfade_frames(shots, fps)
     with tempfile.TemporaryFile() as errfile:
@@ -559,7 +628,7 @@ def _encode(stills, shots, out: Path, fps: int, size) -> None:
                 count = max(2, round(shot.duration * fps))
                 closing = index == len(stills) - 1
                 held: list[np.ndarray] = []
-                for k, frame in enumerate(_shot_frames(path, shot, fps, size)):
+                for k, frame in enumerate(_shot_frames(path, shot, fps, size, developed)):
                     if k < len(pending):
                         # Dissolve: the outgoing still's last frames under this
                         # one's first, both still moving.
@@ -573,7 +642,7 @@ def _encode(stills, shots, out: Path, fps: int, size) -> None:
                 pending = held
             proc.stdin.close()
             code, why = proc.wait(timeout=REEL_TIMEOUT_S), ""
-        except (OSError, PhotoDecodeError, ValueError, subprocess.TimeoutExpired) as exc:
+        except (OSError, PhotoDecodeError, ValueError, ReelError, subprocess.TimeoutExpired) as exc:
             proc.kill()
             code, why = -1, f"{exc}: "
         if code != 0 or not out.is_file():
