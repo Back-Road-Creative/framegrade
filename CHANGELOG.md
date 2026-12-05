@@ -5,6 +5,66 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.232] - 2026-12-05
+
+### Added
+
+- A reel that goes `failed_permanent` on Instagram now gets one replacement row on its own.
+  Each `dispatch-queue --apply` pass runs `queue recover-terminal`'s Instagram gates (old
+  container gone, no duplicate on the account, media deliverable, privacy) on every non-shadow
+  Instagram failure from the last 7 days that has no recovery row, and queues one new row in
+  the next free Instagram slot (`IG_REPLACE` line). A replacement that fails too is not
+  replaced again: one automatic replacement per original, then it is a person's
+  (`QUEUE_SLOT_SKIPPED` names it). A refused gate prints `IG_REPLACE_REFUSED` and is tried again next
+  pass until the failure leaves the 7-day window.
+
+### Fixed
+
+- `queue recover-terminal` (and the automatic Instagram replacement) no longer refuse a row
+  with "remote scan of 50 media does not reach back to the row's creation". The duplicate scan
+  now follows Graph's paging cursor until it reaches the row's creation, the account runs out,
+  or 500 media are read; only a scan stopped by that cap still refuses.
+
+## [0.3.231] - 2026-12-05
+
+### Added
+
+- A reel the media bridge delivers (`FacebookReelDelivery`) now reaches its
+  story too: its new `story=` step (`meta_surfaces.reel_story_step`) runs once,
+  when the reel is first confirmed published, and records it
+  (`meta_story_reels`) for the recurring story pass (`meta_surfaces.reel_contents`).
+  The brand's `surfaces: reel:` decide as for a day reel: Facebook's story is
+  Meta's own card, checked, and posted from the reel's own file only when none
+  came; posted once, never twice, one alert on failure.
+- A video story is posted only from a file that is there and, when the approved
+  reel's sha256 is known, still matches it; otherwise it is refused before any
+  request, with one alert.
+
+## [0.3.230] - 2026-12-05
+
+### Added
+
+- `python -m gomoveshift.publishing.day_reel_text_check CLIP [--title] [--country] [--place]
+  [--quote] [--png]` prints a real clip's subject boxes, where each line would go and whether the
+  gate passes, without rendering.
+
+### Fixed
+
+- Day reels and standalone phone reels no longer burn text over the clip's subject. The title
+  card and the place line sat at fixed heights (26 % down, and just above the caption band), so
+  the sheep reel had both over the sheep. The burn now boxes every person and animal the COCO
+  detector finds (5 frames a second, with one sample either side of each line's seconds) and
+  places each line where it misses them for the seconds it is shown and stays inside the
+  platforms' safe zone, moving, aligning or wrapping it at its readable size as needed. Text that
+  still touches the subject refuses the render, so it is never posted, and the receipt records the
+  subject boxes and each line's box.
+
+- Burned reel text may use what the platforms' interfaces leave free on an organic reel, not
+  their ad margins: the safe zone grows from 15-65 % of the height and 6-82.2 % of the width to
+  13-77.1 % and 6-94 %, with the right-hand button column kept clear only where it is (its steps
+  from 26 % down) instead of as a full-height strip. Each platform's own numbers are in
+  `reel_safe_zone.PLATFORM_UI`; a reel posted to all three keeps clear of the union.
+
 ## [0.3.229] - 2026-12-05
 
 ### Fixed
@@ -2639,7 +2699,10 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.229...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.232...HEAD
+[0.3.232]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.231...v0.3.232
+[0.3.231]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.230...v0.3.231
+[0.3.230]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.229...v0.3.230
 [0.3.229]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.228...v0.3.229
 [0.3.228]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.227...v0.3.228
 [0.3.227]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.226...v0.3.227

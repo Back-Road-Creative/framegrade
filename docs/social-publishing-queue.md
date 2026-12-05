@@ -235,6 +235,19 @@ exactly the file that produced the row, never a directory guess.
   The plan builder (`plan_builder.build_publish_plan`) first drops a Short's unreviewable
   tags with `reviewable_short_tags`, the filter `queue sync-plan-tags` applies, and logs
   a warning for a Short that still fails.
+- **Which posts get stories**: every one. Owner, 2026-12-05: every Facebook and
+  Instagram post and reel gets its stories, every time. The recurring story pass
+  (`dispatch-queue`) and `queue share-story` select by delivery state, never by project
+  name: any published, non-shadow Facebook or Instagram video delivery qualifies (day
+  reels `day-reel-*`, `queue enqueue-asset` reels `asset:<sha8>`, long-form Shorts such
+  as `nctopa-*` and `ireland-*`). Photo deliveries are left to the photo ledger
+  (`meta_surfaces.photo_contents`), by upload kind. Once the feed delivery is confirmed
+  published, the pass posts the Instagram story and checks Facebook's own card (posting
+  it once if Meta made none), within `meta_surfaces.STORY_POST_WINDOW` (12 hours) of the
+  feed post going live. A plan's first short is keyed by the bare project name, a later
+  one `<project>#<short_index>`. A post whose publish plan cannot be read is reported
+  (`stories: <project>#<n> skipped`) and the pass goes on. `tests/test_reel_stories_hand_closed.py`
+  walks every name shape and fails if a project-name filter returns.
 - **The same content never queues twice under two names**: the queue's own
   uniqueness knows a row only by `(project, short_index, platform)`, and a day reel is
   `day-reel-<drive file id>`, so it and the drive Short of the same footage both went
@@ -516,7 +529,7 @@ three paths: the platform call it may be mid-flight on cannot be un-sent.
 `retry_delivery` and `cancel_delivery` refuse terminal rows by design, and raw SQL is not an
 approved way past that. `gomoveshift queue recover-terminal --id N --authorized-by "<who/when>"
 [--sidecar-dir DIR] [--apply]` is the audited one. It is an operator-only command: the hourly
-drain never calls it, and each invocation handles exactly one named row. Without `--apply` it is
+drain never calls it (its automatic Instagram replacement, below, goes through the same insert), and each invocation handles exactly one named row. Without `--apply` it is
 a dry run: every gate below runs (the same platform reads), it prints `dry run: delivery N passes
 every recovery gate; nothing written` and exits 0, and nothing is written. Re-queueing any
 specific row is the operator's per-row decision. It never edits row `N`: with `--apply`, on success it inserts ONE new
@@ -539,7 +552,11 @@ For Instagram it refuses (one `REFUSED:` line, exit 1, nothing written) unless a
    exposes no media hash, so the live fingerprint leg can only match when a client supplies one;
    the caption leg is the one that fires against the real account. A full page of 50 must reach
    back past the row's `created_at`, or the scan refuses: a post the failed attempt made could
-   sit beyond it;
+   sit beyond it. `recover-terminal` and the automatic replacement therefore follow Graph's
+   `paging.cursors.after` (`InstagramReelsAdapter.list_recent_media(until=created_at)`, the
+   lister the reconcile also uses) page by page until the oldest media read is at or before
+   `created_at`, the account runs out (then the scan is the whole account), or 500 media have
+   been read (`MEDIA_SCAN_CAP`); only a scan that hits the cap short of `created_at` refuses;
 4. the sidecar record loads and its media verifies and resolves to the same Instagram rendition
    path the drain uploads (`ensure_instagram_rendition`; never the over-cap master);
 5. `dispatch.privacy_hold_reason` returns no hold on the run's merged attestations; an absent
@@ -547,6 +564,32 @@ For Instagram it refuses (one `REFUSED:` line, exit 1, nothing written) unless a
 
 The Graph reads are `InstagramReelsAdapter.check_container_status` and `list_recent_media`
 (read-only); tests inject fakes.
+
+### Automatic replacement of a failed Instagram reel
+
+The hourly drain does the same for a reel that just failed. Each `dispatch-queue --apply` pass
+(after the YouTube repair, before the drain reads the queue) calls
+`queue_slot_refill.replace_failed_instagram` on every non-shadow Instagram row that is
+`failed_permanent`, went terminal within the last 7 days (`REPLACE_WINDOW`) and has no
+recovery row. For each it runs the five gates above (the same `_instagram_gates`; Graph reads
+only), and on a pass inserts ONE `queued` row through `recover_terminal_delivery` on the
+pipeline route (so `queue_time.check_item` alerts instead of refusing), with
+`recovery_authorized_by` set to `AUTO_REPLACE_AUTHORIZED_BY`. Its `scheduled_at` is the next
+free time of the Short's regional Waypost shorts grid at least an hour ahead, in an hour no
+other live Instagram row holds. The sidecar is not touched (its `publishAt` is the Short's
+YouTube slot). Output: `IG_REPLACE <id> -> <slot> queued_as:<new id>`, or
+`IG_REPLACE_REFUSED <id> <reason>` when a gate refuses (tried again next pass until the row
+leaves the window; a container still not `EXPIRED` is the usual reason for the first hours).
+
+Bound: one automatic replacement per original. A row that is itself a replacement made by this
+gate, or recovers one, is never replaced again; the drain prints `QUEUE_SLOT_SKIPPED <id> its
+automatic replacement already failed` and the failure stays for a person
+(`recover-terminal`, or leave it). A person's own recovery row does not use the replacement
+up, so a hand-recovered row that fails gets one automatic one. Never a shadow row, never an
+older failure (those stay `recover-terminal`'s, one named row at a time), and a dry-run
+`dispatch-queue` calls nothing. The anti-spam and weekly-ceiling gates run at enqueue and are
+not re-run: the replacement carries the content that already passed them, and the platform's
+own publishing limit still applies at publish.
 
 For a YouTube `missing_remote` row it refuses unless all hold, in order:
 
@@ -1006,6 +1049,14 @@ since review" (exit 2).
 required class (`dispatch.PRIVACY_REQUIRED_CLASSES`) is written `inconclusive`, holding the
 delivery like any other unattested one.
 
+**The owner's review of one render** -- `--privacy-owner-reviewed` with `--approved-in-chat
+'<the owner's words>'` (required; not with `--receipt`) is for a clip with no detector record
+that the owner watched and approved. Each class is written `owner_reviewed` (never `verified`)
+with those words and the sha256 of the file just fingerprinted. `privacy_hold_reason` passes it
+only with both, and the drain's `PrivacyAttestationLoader` turns it back to `inconclusive` unless
+that sha256 is a file in the row's own publish plan (`dispatch.bind_owner_reviews`), so a changed
+or different render stays held. Worst-wins ranks it below `verified` and above `inconclusive`.
+
 **The bundle is a normal sidecar directory** -- `<project>_publish_plan.json` plus an attestation
 file matching `dispatch.PRIVACY_ATTESTATION_GLOB`, written into `--bundle-dir` (default: next to
 the video) so the existing drain serves it unchanged. There is no rollback
@@ -1182,7 +1233,12 @@ and recorded in the render evidence. It is checked against the clip's own GPS (i
 tag, read before the blur strips it) by the Shorts' rule (`settlement_trace_problem`, #730/#733):
 a named town stands only within 0.5 km of the fix, the clip's own county stands, a bare country
 never does. Anything else, or no `"place"` at all, burns the clip's county (reverse geocoded);
-with no county found, no line. A clip with no GPS fix (a `photos reel` render) can't check a
+with no county found, no line, and no render. A phone clip with no GPS tag takes its fix from the
+day's GPX tracks (`photos.gpx_dir`) at the clip's recording time, a point within 120 s
+(`GPX_MATCH_MAX_S`); the outcome line says `place found by GPX <s>s from <time>`. With neither the
+reel is refused before any render (`PlaceNotFoundError`); the county is never typed in. One pre-render
+gate (`required_text_problems`) also refuses a reel with no flag, title card, place line or site text,
+naming each, and the real renderer burns with the same check on. A photo reel's stills with no GPS can't check a
 town, so a `"place"` stands without a fix only when it names a county or a broader area inside
 a country (a state, province or region): the geocoder's own kind for the name before the first
 comma decides (`names_county_or_broader`, kinds `forward_geocode.BROAD_AREA_KINDS`), never a

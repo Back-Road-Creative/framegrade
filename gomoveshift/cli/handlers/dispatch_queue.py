@@ -34,8 +34,10 @@ from ...publishing import queue_time
 from ...publishing.dispatch import (
     PRIVACY_ATTESTATION_GLOB,
     TransientMediaError,
+    bind_owner_reviews,
     drain_queue,
     merge_privacy_attestations,
+    plan_media_sha256s,
     reconcile_awaiting_ig,
     reconcile_awaiting_manual,
 )
@@ -170,7 +172,12 @@ class PrivacyAttestationLoader:
                 # A malformed attestation is not a pass: let it raise, and the
                 # drain's fail-closed handler turns it into a hold.
                 docs.append(json.loads(path.read_text(encoding="utf-8")))
-            self._cache[key] = merge_privacy_attestations(docs)
+            sidecars = (
+                [Path(sidecar_path)] if sidecar_path else sorted(base.glob("*_publish_plan.json"))
+            )
+            self._cache[key] = bind_owner_reviews(
+                merge_privacy_attestations(docs), plan_media_sha256s(sidecars)
+            )
         return self._cache[key]
 
 
@@ -392,6 +399,35 @@ def _run_slot_refill(conn, config, repairs, *, apply: bool) -> None:
         print(f"QUEUE_SLOT skipped ({exc.__class__.__name__}: {exc})")
 
 
+def _run_instagram_replace(conn, config, sidecar_dir: Path) -> None:
+    """One automatic replacement row for each Instagram row that just went
+    ``failed_permanent``, behind ``queue recover-terminal``'s own Instagram gates
+    (``publishing/queue_slot_refill.replace_failed_instagram``). One ``IG_REPLACE`` /
+    ``IG_REPLACE_REFUSED`` line per row. Never fatal: a Graph blip must not stop the drain."""
+    from ...publishing.queue_slot_refill import config_grid, replace_failed_instagram
+    from .queue_recover import _build_real_deps, _instagram_gates
+
+    try:
+        # The deps are built lazily (credentials, Graph client) only when a row needs them.
+        failed = conn.execute(
+            "SELECT 1 FROM deliveries WHERE platform='instagram' AND shadow=0 "
+            "AND status='failed_permanent' LIMIT 1"
+        ).fetchone()
+        if failed is None:
+            return
+        deps = _build_real_deps(conn, config, sidecar_dir, "instagram")
+        for action in replace_failed_instagram(
+            conn,
+            apply=True,
+            now=datetime.now(timezone.utc),
+            grid_for=config_grid(config),
+            gates=lambda row, now: _instagram_gates(row, deps, now),
+        ):
+            print(action.line())
+    except Exception as exc:  # noqa: BLE001
+        print(f"IG_REPLACE skipped ({exc.__class__.__name__}: {exc})")
+
+
 def _hold_roots(config) -> List[Path]:
     """The config's ``intermediate_folder``, where a drive run off a drvfs output stages (and so
     where its ``no-auto-resume`` hold sits), for the drain's operator hold."""
@@ -527,6 +563,10 @@ def _dispatch_queue(args, config) -> int:
         # the drain reads.
         if "youtube" in routed:
             _run_queue_repair(conn, config, apply=True)
+        # A reel that just went failed_permanent gets one automatic replacement row, so the
+        # loader and drain below see it this same pass when its slot is already due.
+        if "instagram" in routed:
+            _run_instagram_replace(conn, config, sidecar_dir)
 
         loader = SidecarRecordLoader(sidecar_dir, conn=conn)
         # U-R5(b): Instagram rows parked on "Media ID is not available" are
@@ -1212,7 +1252,7 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
         platforms = [p for p in platforms if p not in paused]
         if not platforms:
             return None
-        contents = _day_reel_contents(conn, load_publish_plan)
+        contents = _reel_story_contents(conn, load_publish_plan)
         contents += meta_surfaces.photo_contents(conn, datetime.now(timezone.utc))
         if not contents:
             return None
@@ -1261,29 +1301,36 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
     return result
 
 
-def _day_reel_contents(conn, load_plan):
-    """Each day reel whose Facebook or Instagram feed delivery is confirmed
-    published, with what its stories need. A reel is published only after the
-    owner's approval (that gate sits before dispatch), so its story inherits it."""
+def _reel_story_contents(conn, load_plan):
+    """Each video post whose Facebook or Instagram feed delivery is confirmed
+    published, with what its stories need. Owner, 2026-12-04, widened 2026-12-05:
+    every Facebook and Instagram post and reel gets its stories, every time, so no
+    project name selects here: day reels, ``queue enqueue-asset`` reels and
+    long-form Shorts alike. Photo deliveries are left out by their upload kind (the
+    photo ledger, ``meta_surfaces.photo_contents``, owns them), never by name. A
+    post is published only after the owner's approval (that gate sits before
+    dispatch), so its story inherits it. A post whose publish plan cannot be read is
+    reported and left out; the others are still listed."""
     from ...publishing import meta_surfaces
+    from ...publishing.post_receipt import PHOTO_UPLOAD_KINDS
 
     rows = conn.execute(
-        "SELECT project_name, platform, platform_post_id, published_at, sidecar_path, "
-        "first_comment_text, permalink FROM deliveries WHERE project_name LIKE ? AND shadow=0 "
+        "SELECT project_name, short_index, platform, platform_post_id, published_at, "
+        "sidecar_path, first_comment_text, permalink, upload_kind FROM deliveries WHERE shadow=0 "
         "AND status='published' AND platform IN ('facebook','instagram') "
         "AND (platform_post_id IS NOT NULL OR permalink IS NOT NULL) "
-        "AND published_at IS NOT NULL ORDER BY id",
-        ("day-reel-%",),
+        "AND published_at IS NOT NULL ORDER BY id"
     ).fetchall()
     grouped = {}
-    for project, platform, post_id, published_at, sidecar, comment, link in (
+    for project, index, platform, post_id, published_at, sidecar, comment, link, kind in (
         tuple(r) for r in rows
     ):
         live = meta_surfaces._when(published_at)
-        if live is None:
+        if live is None or kind in PHOTO_UPLOAD_KINDS:
             continue
         entry = grouped.setdefault(
-            project, dict(feed={}, sidecar=sidecar, texts=[], hand_closed=[])
+            (project, int(index or 0)),
+            dict(feed={}, sidecar=sidecar, texts=[], hand_closed=[]),
         )
         if post_id is None:
             # Closed as already-posted / live elsewhere: only the link is known, so the
@@ -1295,8 +1342,18 @@ def _day_reel_contents(conn, load_plan):
         if comment:
             entry["texts"].append(comment)
     contents = []
-    for project, entry in grouped.items():
-        record = load_plan(entry["sidecar"]).shorts[0]
+    for (project, index), entry in grouped.items():
+        key = project
+        try:
+            shorts = load_plan(entry["sidecar"]).shorts
+            record = next(s for s in shorts if getattr(s, "short_index", index) == index)
+            if record is not shorts[0]:  # the plan's first short keeps the bare project key
+                key = f"{project}#{index}"
+        except Exception as exc:  # noqa: BLE001 -- one bad plan never stops the others' stories
+            print(f"  error: stories: {project}#{index} skipped ({exc.__class__.__name__}: {exc})")
+            continue
+        if str(getattr(record, "format", "") or "") in ("photo", "carousel"):
+            continue  # a photo post: the photo ledger posts its story
         payloads = record.payloads
         texts = list(entry["texts"])
         for payload, attr in ((payloads.facebook, "description"), (payloads.instagram, "caption")):
@@ -1304,7 +1361,7 @@ def _day_reel_contents(conn, load_plan):
                 texts.append(getattr(payload, attr))
         contents.append(
             meta_surfaces.Content(
-                key=project,
+                key=key,
                 kind="video",
                 feed=entry["feed"],
                 hand_closed=tuple(entry["hand_closed"]),

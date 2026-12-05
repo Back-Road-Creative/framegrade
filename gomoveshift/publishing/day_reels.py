@@ -12,6 +12,7 @@ it, at a brand calendar slot (``day_reel_schedule``), never "now". See
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 import logging
@@ -2626,6 +2627,26 @@ def _check_subject_clear(boxes, samples, record: dict) -> None:
         )
 
 
+def required_text_problems(*, title: str, place: str, flag: bool, vf: Optional[str] = None) -> list:
+    """What a day reel lacks that every one must carry: the Day N title card, a place
+    line, the country flag over the card and (when the filter graph ``vf`` is given)
+    :data:`SITE_TEXT` in it. One sentence per missing item, ``[]`` when all are there.
+    The pre-render gate: :func:`_process_one` runs it before any download is rendered,
+    and :func:`burn_site_text` (``require_complete``) before the encode. Text on the
+    subject or inside the platforms' interface is refused by the same burn
+    (:func:`_check_subject_clear`, ``reel_safe_zone.check_filter_graph``)."""
+    problems = []
+    if not title:
+        problems.append("no title card")
+    if not place:
+        problems.append("no place line (no county was found to show)")
+    if not flag:
+        problems.append("no country flag")
+    if vf is not None and escape_ffmpeg_text(SITE_TEXT) not in vf:
+        problems.append(f"no site text ({SITE_TEXT})")
+    return problems
+
+
 def burn_site_text(
     source: Path,
     output: Path,
@@ -2635,6 +2656,7 @@ def burn_site_text(
     country: Optional[str] = None,
     quote: str = "",
     report: Optional[dict] = None,
+    require_complete: bool = False,
 ) -> Path:
     """Re-encode ``source`` with the site (and the title card, given a
     ``title``) burned in and all metadata stripped again. The sound is copied,
@@ -2646,10 +2668,14 @@ def burn_site_text(
     not burned, and why is put in ``report["place_note"]``. Every line goes where
     the clip's subject is not (:func:`plan_text_layout`), recorded in
     ``report["text_layout"]``; text that would still touch it raises
-    :class:`SubjectCoveredError` before anything is encoded."""
+    :class:`SubjectCoveredError` before anything is encoded. With ``require_complete``
+    (every day-reel render, :func:`_default_renderer`) a plan with no title card, place
+    line, flag or site text is refused the same way (:func:`required_text_problems`)."""
     with tempfile.TemporaryDirectory(prefix="day-reel-flag-") as flags:
         flag = draw_flag(country, Path(flags)) if title else None
-        return _burn_site_text(source, output, title, audio_filter, place, flag, quote, report)
+        return _burn_site_text(
+            source, output, title, audio_filter, place, flag, quote, report, require_complete
+        )
 
 
 def _flag_size(flag: Optional[Path], frame: Tuple[int, int]) -> Optional[Tuple[int, int]]:
@@ -2747,8 +2773,17 @@ def _burn_site_text(
     flag: Optional[Path],
     quote: str,
     report: Optional[dict] = None,
+    require_complete: bool = False,
 ) -> Path:
     plan = plan_burn(source, title, place, flag, quote, report)
+    if require_complete:
+        bands = plan.record.get("bands", {})
+        problems = required_text_problems(
+            title="title" in bands and title, place="place" in bands and plan.place,
+            flag="flag" in bands, vf=plan.vf,
+        )  # fmt: skip
+        if problems:
+            raise RuntimeError("site text burn refused: " + "; ".join(problems))
     # The gate: none of it touches the subject, or nothing is encoded.
     _check_subject_clear(plan.boxes, plan.samples, plan.record)
     vf = plan.vf
@@ -2793,7 +2828,7 @@ def _default_renderer(
         audio = plan_reel_audio(blurred)
         burn_site_text(
             blurred, output, title, audio.audio_filter, place=place, country=country,
-            quote=quote, report=report,
+            quote=quote, report=report, require_complete=True,
         )  # fmt: skip
     finally:
         blurred.unlink(missing_ok=True)
@@ -2955,6 +2990,52 @@ def _county_at(lat: float, lon: float) -> dict:
     return geocoder.reverse_geocode_detailed(lat, lon) or {}
 
 
+#: A GPX point stands for a clip's place only within this many seconds of its recording
+#: time (owner, 2026-12-05); the nearest point further off is no evidence of where it was.
+GPX_MATCH_MAX_S = 120
+
+
+class PlaceNotFoundError(RuntimeError):
+    """A phone clip has no GPS and the day's GPX does not place it: the reel is refused
+    before any render, never given a guessed or typed county."""
+
+
+def _gpx_fix(
+    source: Path,
+    gpx_dir: Optional[Path],
+    clip_time: Optional[Callable[[Path], Optional[datetime]]],
+) -> Tuple[Tuple[float, float], str]:
+    """``((lat, lon), how)`` from the day's GPX at the clip's recording time (its
+    container ``creation_time``), the GPX the journal-day photo placement reads
+    (``photos.gpx_dir``, :mod:`journal_day.track`). Raises :class:`PlaceNotFoundError`
+    naming what was missing."""
+    from ..journal_day import track as tk
+
+    lacks = "the clip has no GPS"
+    if gpx_dir is None:
+        raise PlaceNotFoundError(f"{lacks} and no GPX folder is set (photos.gpx_dir) to place it")
+
+    def recorded(path: Path) -> Optional[datetime]:
+        try:
+            return tk.parse_time(tk.probe_creation_time(path))
+        except (ValueError, RuntimeError):
+            return None
+
+    when = (clip_time or recorded)(Path(source))
+    if when is None:
+        raise PlaceNotFoundError(f"{lacks} and no recording time to look up in the GPX")
+    points, _warnings = tk.load_track(tk.gpx_files(Path(gpx_dir)))
+    if not points:
+        raise PlaceNotFoundError(f"{lacks} and no GPX points were found in {gpx_dir}")
+    match = points.match(when)
+    if match is None or match.gap_s > GPX_MATCH_MAX_S:
+        raise PlaceNotFoundError(
+            f"{lacks} and no GPX point is within {GPX_MATCH_MAX_S} s of its recording "
+            f"time {when.isoformat()}"
+        )
+    return (match.lat, match.lon), f"GPX {match.gap_s:.0f}s from {when.isoformat()}"
+
+
 def checked_place(
     source: Path,
     place: str,
@@ -2963,14 +3044,19 @@ def checked_place(
     county_of: Optional[Callable[[float, float], dict]] = None,
     places_fn: Optional[Callable[[str], list]] = None,
     fixes: Optional[list] = None,
+    gpx_dir: Optional[Path] = None,
+    clip_time: Optional[Callable[[Path], Optional[datetime]]] = None,
 ) -> Tuple[str, str]:
-    """``(place to burn, note)`` for a reel, from the clip's own GPS (R6), by the
+    """``(place to burn, note)`` for a reel, from the clip's own GPS (R6), else the
+    day's GPX at the clip's recording time (:func:`_gpx_fix`, the note says how:
+    ``GPX 0s from <time>``), else :class:`PlaceNotFoundError` (the reel is refused),
+    by the
     rule the Shorts' place gate uses (``gps_enrichment.settlement_trace_problem``,
     #730/#733): a named town stands only within ``SHORT_PLACE_KM`` of the clip's
     fix; a county the fix is in stands; a bare country never does. Anything else,
-    or no place named, burns the clip's county. With no GPS or no county found,
-    nothing is burned, except that with no GPS fix a named county or broader area
-    stands (:func:`_place_without_gps`; a town still needs the fix). What is chosen
+    or no place named, burns the clip's county. With no county found, nothing is
+    burned (and the pre-render gate, :func:`required_text_problems`, refuses the reel).
+    What is chosen
     must also be readable (:func:`fit_place_label`): a place too long for two lines
     at the floor gives way to the county, and a county too long is not burned. The
     note (``""`` when the named place stands on the fix) says what changed and why;
@@ -2981,8 +3067,9 @@ def checked_place(
 
     named = f"place {place!r}" if place else "no place named"
     fix = (locate or extract_location_coords)(Path(source))
+    found_by = ""
     if fix is None:
-        return _place_without_gps(place, named, places_fn)
+        fix, found_by = _gpx_fix(source, gpx_dir, clip_time)
     lat, lon = float(fix[0]), float(fix[1])
     try:
         where = (county_of or _county_at)(lat, lon) or {}
@@ -2995,7 +3082,8 @@ def checked_place(
 
     def readable(label: str, note: str) -> Tuple[str, str]:
         shown, fit_note = fit_place_label(label, county)
-        return shown, "; ".join(n for n in (note, fit_note) if n)
+        how = f"place found by {found_by}" if found_by else ""
+        return shown, "; ".join(n for n in (how, note, fit_note) if n)
 
     if not place:
         return readable(county, f"{named}; {instead}")
@@ -3326,8 +3414,10 @@ def process_requests(
     stills_place_check: Callable[[list, str], Tuple[str, str]] = None,
     meta_photo_post: Optional[Callable[[str], Optional[datetime]]] = None,
     picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
+    gpx_dir: Optional[Path] = None,
 ) -> list:
-    """Handle every request in the folder once. Returns one :class:`Outcome`
+    """Handle every request in the folder once. ``gpx_dir`` (``photos.gpx_dir``) is the
+    day's GPX a phone clip with no GPS is placed from (:func:`checked_place`). Returns one :class:`Outcome`
     per request. A dry run (``apply=False``) reads and validates requests
     only: no download, no render, no file written. ``journal_link`` returns the
     reel's journal day link, or None or ``JournalLinkMissingError`` (saying why) to hold it.
@@ -3452,6 +3542,7 @@ def process_requests(
             },
             day_public=day_public,
             picture_steps=picture_steps,
+            gpx_dir=gpx_dir,
         )
         try:
             with gpu_lock():
@@ -3787,6 +3878,7 @@ def _process_one(
     stills_place_check: Optional[Callable[[list, str], Tuple[str, str]]] = None,
     day_public: Optional[Callable[[str], bool]] = None,
     picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
+    gpx_dir: Optional[Path] = None,
 ) -> Outcome:
     """One reel: download, place check, privacy render, queue at ``scheduled_at_utc``
     (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
@@ -3834,7 +3926,17 @@ def _process_one(
                 source = drive.download(request.video_file_id, incoming)
             except DriveReadError as exc:
                 return Outcome(request.name, "held", str(exc))
-            place, place_note = (place_check or checked_place)(source, request.place)
+            try:
+                place, place_note = (
+                    place_check or functools.partial(checked_place, gpx_dir=gpx_dir)
+                )(source, request.place)
+            except PlaceNotFoundError as exc:  # no GPS, no GPX: never a guessed county
+                return _refuse(ledger, request, f"place not found, not rendered: {exc}")
+        missing = required_text_problems(
+            title=title_card_text(request, link), place=place, flag=country is not None
+        )  # the pre-render gate: before the stabilise, the privacy pass and the encode
+        if missing:
+            return _refuse(ledger, request, "not rendered: " + "; ".join(missing))
         source_sha = _file_sha256(source)
         if place_note:
             notes.append(place_note)

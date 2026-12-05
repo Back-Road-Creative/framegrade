@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List
@@ -30,6 +31,23 @@ from gomoveshift.publishing.queue import is_auth_blocked
 
 #: Page stories API: "a video story can't exceed 60 seconds", at least 3.
 FB_VIDEO_STORY_SECONDS = (3.0, 60.0)
+
+
+def _story_video(content: Content) -> bytes:
+    """The reel's bytes for its video story, read before any request: no file is
+    refused for good, as is one that no longer matches the approved reel
+    (``video_sha256``); a read that fails sends nothing and is asked again."""
+    if not content.video_path:
+        raise StoryNotSentError("video story needs the reel's video file", permanent=True)
+    try:
+        data = Path(content.video_path).read_bytes()
+    except OSError as exc:
+        raise StoryNotSentError(f"reel video file unreadable: {exc}") from exc
+    if content.video_sha256 and hashlib.sha256(data).hexdigest() != content.video_sha256:
+        raise StoryNotSentError(
+            "reel video file no longer matches the approved reel", permanent=True
+        )
+    return data
 
 
 class FacebookStoryClient(FacebookReelsAdapter):
@@ -116,12 +134,13 @@ class FacebookStoryClient(FacebookReelsAdapter):
                     f"{seconds if seconds is not None else 'of unknown length'} s",
                     permanent=True,
                 )
+            data = _story_video(content)
             try:
                 start = self._post(
                     f"{self._base}/{self._page_id}/video_stories",
                     data={"upload_phase": "start", "access_token": self._access_token},
                 )
-                self.upload_video(start["upload_url"], Path(content.video_path).read_bytes())
+                self.upload_video(start["upload_url"], data)
             except Exception as exc:  # noqa: BLE001 -- an upload session is no story
                 if is_auth_blocked(exc):
                     raise
@@ -184,6 +203,7 @@ class InstagramStoryClient(InstagramReelsAdapter):
                     },
                 )
                 return str(body["id"])
+            data = _story_video(content)
             body = self._post(
                 f"{self._base}/{self._ig_user_id}/media",
                 op="create_story_container",
@@ -193,7 +213,7 @@ class InstagramStoryClient(InstagramReelsAdapter):
                     "access_token": self._access_token,
                 },
             )
-            self.upload_video(body["uri"], Path(content.video_path).read_bytes())
+            self.upload_video(body["uri"], data)
             return str(body["id"])
         except StoryNotSentError:
             raise

@@ -288,7 +288,7 @@ def _rerender(tmp_path, drive, output=b"blurred reel, encoded again"):
     for ledger in (tmp_path / "state" / "requests").glob("*.json"):
         ledger.unlink()
 
-    def render(source, out, mask, title=""):
+    def render(source, out, mask, title="", **_shown):
         out.write_bytes(output)
         return {"masked_frames": 12}
 

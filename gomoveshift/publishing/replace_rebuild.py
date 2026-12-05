@@ -41,6 +41,7 @@ from typing import Any, Callable, Dict, List, Optional
 from gomoveshift.publishing.asset_plan import review_hash
 from gomoveshift.publishing.dispatch import (
     PRIVACY_ATTESTATION_GLOB,
+    bind_owner_reviews,
     merge_privacy_attestations,
     privacy_hold_reason,
 )
@@ -100,7 +101,8 @@ def privacy_refusal(stages_dir: Path) -> Optional[str]:
         docs = [json.loads(p.read_text(encoding="utf-8")) for p in paths]
     except (OSError, ValueError) as exc:
         return f"privacy attestation unreadable: {exc}"
-    return privacy_hold_reason(merge_privacy_attestations(docs))
+    # A rebuilt drive run has no owner-reviewed file: such a record never passes here.
+    return privacy_hold_reason(bind_owner_reviews(merge_privacy_attestations(docs), ()))
 
 
 def _audit_entry(stages_dir: Path, date: str, rank: int) -> Optional[dict]:

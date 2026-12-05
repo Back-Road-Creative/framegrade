@@ -117,7 +117,7 @@ def _process(tmp_path, drive, *, live, **over):
         trip_country_lookup=lambda link, d: "Ireland",
         photo_post_live=live,
         cadence=_cadence,
-        place_check=lambda source, place: (place, ""),
+        place_check=lambda source, place: (place or "County Donegal", ""),
     )
     kwargs.update(over)
     return day_reels.process_requests(drive, **kwargs), seen
@@ -264,9 +264,7 @@ def _no_fix(path):
     ],
 )
 def test_without_gps_a_named_county_or_broader_area_stands_and_says_so(place, hits):
-    shown, note = day_reels.checked_place(
-        Path("reel.mp4"), place, locate=_no_fix, places_fn=_hits(*hits)
-    )
+    shown, note = day_reels._place_without_gps(place, f"place {place!r}", _hits(*hits))
     assert shown == place
     assert "no GPS" in note and "county or broader" in note
 
@@ -283,9 +281,7 @@ def test_without_gps_a_named_county_or_broader_area_stands_and_says_so(place, hi
     ],
 )
 def test_without_gps_a_town_or_unknown_place_is_not_burned_and_says_why(place, hits):
-    shown, note = day_reels.checked_place(
-        Path("reel.mp4"), place, locate=_no_fix, places_fn=_hits(*hits)
-    )
+    shown, note = day_reels._place_without_gps(place, f"place {place!r}", _hits(*hits))
     assert shown == ""
     assert "no GPS" in note and repr(place) in note
 
@@ -294,9 +290,7 @@ def test_without_gps_a_failing_geocoder_burns_nothing():
     def down(query):
         raise RuntimeError("nominatim down")
 
-    shown, note = day_reels.checked_place(
-        Path("reel.mp4"), "County Donegal", locate=_no_fix, places_fn=down
-    )
+    shown, note = day_reels._place_without_gps("County Donegal", "place 'County Donegal'", down)
     assert shown == "" and "no GPS" in note
 
 
@@ -313,19 +307,36 @@ def test_with_gps_the_request_place_is_checked_against_the_fix_as_before():
     assert "county or broader" not in note
 
 
-def test_the_no_gps_county_is_burned_and_named_on_the_outcome(tmp_path, probe, monkeypatch):
+def test_the_gpx_county_is_burned_and_named_on_the_outcome(tmp_path, probe, monkeypatch):
     from gomoveshift.pipeline import forward_geocode, gopro_gps
 
     monkeypatch.setattr(gopro_gps, "extract_location_coords", _no_fix)
     monkeypatch.setattr(forward_geocode, "forward_geocode_place_hits", _hits(COUNTY))
+    gpx = tmp_path / "gpx"
+    gpx.mkdir()
+    (gpx / "d.gpx").write_text(
+        '<gpx version="1.1" creator="t" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>'
+        '<trkpt lat="54.9" lon="-8.0"><time>2026-12-04T10:00:00Z</time></trkpt>'
+        "</trkseg></trk></gpx>",
+        encoding="utf-8",
+    )
+    when = datetime(2026, 12, 4, 10, 0, tzinfo=UTC)
+
+    def place_check(source, place):
+        return day_reels.checked_place(
+            source,
+            place,
+            gpx_dir=gpx,
+            clip_time=lambda p: when,
+            county_of=lambda lat, lon: {"county": "County Donegal", "state": ""},
+        )
+
     live = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
     drive = _Drive(r=_request(place="County Donegal"))
-    outcomes, seen = _process(
-        tmp_path, drive, live=lambda link: live, place_check=day_reels.checked_place
-    )
+    outcomes, seen = _process(tmp_path, drive, live=lambda link: live, place_check=place_check)
     assert outcomes[0].state == "enqueued", outcomes[0].reason
     assert seen[0]["place"] == "County Donegal"
-    assert "county or broader" in outcomes[0].reason
+    assert "GPX 0s" in outcomes[0].reason
 
 
 # --- 3. the request fields reach the inbox ----------------------------------------

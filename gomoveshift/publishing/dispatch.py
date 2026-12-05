@@ -23,7 +23,18 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from ..console.settings import current_brand
 from ..operator_hold import PublishHeldError, publish_hold
@@ -170,6 +181,12 @@ PRIVACY_REQUIRED_CLASSES = ("people", "faces", "plates", "vehicle_occupants")
 PRIVACY_VERIFIED = "verified"
 PRIVACY_FAILED = "failed"
 PRIVACY_INCONCLUSIVE = "inconclusive"
+#: No detector record, but the owner watched this exact render and approved it
+#: in a chat (``enqueue-asset --privacy-owner-reviewed``). Passes only with the
+#: owner's words and the render's sha256 on the entry; never written as ``verified``.
+PRIVACY_OWNER_REVIEWED = "owner_reviewed"
+#: Fields an ``owner_reviewed`` entry must carry to pass.
+OWNER_REVIEW_FIELDS = ("approved_in_chat", "media_sha256")
 
 #: Filename glob of the per-day attestations beside a run's publish plan. The
 #: day-master encoder writes them into the stage dir; Phase D places them (or
@@ -179,11 +196,50 @@ PRIVACY_ATTESTATION_GLOB = "day_*_privacy_attestation.json"
 
 #: Worst-wins ordering when a run's days disagree. An unrecognised state
 #: sorts worst of all: a state this code doesn't understand is not a pass.
-_PRIVACY_STATE_RANK = {PRIVACY_VERIFIED: 0, PRIVACY_INCONCLUSIVE: 1, PRIVACY_FAILED: 2}
+_PRIVACY_STATE_RANK = {
+    PRIVACY_VERIFIED: 0,
+    PRIVACY_OWNER_REVIEWED: 1,
+    PRIVACY_INCONCLUSIVE: 2,
+    PRIVACY_FAILED: 3,
+}
 
 
 def _state_rank(state: Any) -> int:
-    return _PRIVACY_STATE_RANK.get(state, 3)
+    return _PRIVACY_STATE_RANK.get(state, len(_PRIVACY_STATE_RANK))
+
+
+def bind_owner_reviews(
+    attestation: Optional[Mapping[str, Any]], media_sha256s: Iterable[str]
+) -> Optional[Dict[str, Any]]:
+    """Downgrade every ``owner_reviewed`` entry whose ``media_sha256`` is not one
+    of the queued files' (the plan's fingerprints) to ``inconclusive``: the
+    owner approved another file, so it says nothing about this one."""
+    if not attestation:
+        return attestation
+    shas = {str(s) for s in media_sha256s if s}
+    classes = {}
+    for name, entry in (attestation.get("classes") or {}).items():
+        entry = dict(entry or {})
+        if entry.get("state") == PRIVACY_OWNER_REVIEWED and entry.get("media_sha256") not in shas:
+            entry["state"] = PRIVACY_INCONCLUSIVE
+            entry["reason"] = "owner review was for another file than the one queued"
+        classes[name] = entry
+    return {**attestation, "classes": classes}
+
+
+def plan_media_sha256s(sidecars: Iterable[Path]) -> List[str]:
+    """Every short's file fingerprint in these publish plans: what an owner
+    review must name to count (``bind_owner_reviews``). An unreadable plan
+    contributes none, so a review it would have matched stays held."""
+    shas = []
+    for path in sidecars:
+        try:
+            doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        for short in doc.get("shorts") or []:
+            shas.append(((short or {}).get("media") or {}).get("sha256"))
+    return [s for s in shas if s]
 
 
 def merge_privacy_attestations(
@@ -210,7 +266,8 @@ def merge_privacy_attestations(
 
 
 def privacy_hold_reason(attestation: Optional[Mapping[str, Any]]) -> Optional[str]:
-    """``None`` when every required privacy class is attested ``verified``;
+    """``None`` when every required privacy class is attested ``verified``, or
+    ``owner_reviewed`` with the owner's words and the render's sha256;
     otherwise the one-line reason this delivery is HELD.
 
     Fail-closed at both ends: an absent attestation and an absent class are
@@ -229,6 +286,12 @@ def privacy_hold_reason(attestation: Optional[Mapping[str, Any]]) -> Optional[st
             continue
         state = entry.get("state")
         if state == PRIVACY_VERIFIED:
+            continue
+        if state == PRIVACY_OWNER_REVIEWED:
+            missing = [f for f in OWNER_REVIEW_FIELDS if not str(entry.get(f) or "").strip()]
+            if not missing:
+                continue
+            problems.append(f"{name}={state} (no {', '.join(missing)})")
             continue
         reason = entry.get("reason")
         problems.append(f"{name}={state}" + (f" ({reason})" if reason else ""))

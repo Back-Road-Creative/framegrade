@@ -59,6 +59,9 @@ CONTAINER_READY_TIMEOUT_S = 300
 #: between them. 2026-11-14: 15 of 19 rows since 10-31 failed one rupload POST
 #: and went permanent.
 UPLOAD_ATTEMPTS = 3
+#: Most media a duplicate scan reads while paging back to a row's creation. A scan that
+#: stops here without reaching back is still refused (``ig_media_scan``).
+MEDIA_SCAN_CAP = 500
 #: rupload's answer when Meta's own processing after the last byte runs past
 #: its ~33 s limit (2026-11-30: passes came back at ~22 s, failures at ~33 s,
 #: for the same file minutes apart, 13.7-92 MB alike). Not caused by the file,
@@ -75,6 +78,12 @@ UPLOAD_RETRY_BACKOFF_S = 30
 #: rupload's ``debug_info.message`` is response data: one line, this long at most.
 _RUPLOAD_MESSAGE_MAX = 300
 _RUPLOAD_TYPE_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
+
+
+def _media_time(media: dict) -> Optional[datetime]:
+    from .ig_media_scan import parse_ts
+
+    return parse_ts(media.get("timestamp"))
 
 
 class InstagramPublishError(Exception):  # queue_state names the queue.py state this maps to
@@ -432,16 +441,53 @@ class InstagramReelsAdapter:
         permalink = self._fetch_permalink(media_id) if media_id else None
         return {"media_id": media_id, "permalink": permalink}
 
-    def list_recent_media(self, limit: int = 50) -> list:
+    def list_recent_media(
+        self,
+        limit: int = 50,
+        *,
+        until: Optional[datetime] = None,
+        cap: Optional[int] = None,
+    ) -> list:
         """Read-only: the account's most recent media (newest first), for the
-        remote duplicate scan in ``queue recover-terminal``. Publishes nothing."""
-        body = self._get(
-            f"{self._base}/{self._ig_user_id}/media",
-            op="list_recent_media",
-            params={"fields": "id,caption,permalink,timestamp,media_product_type", "limit": limit},
-            headers=self._auth_headers,
-        )
-        return list(body.get("data") or [])
+        remote duplicate scan in ``queue recover-terminal`` and
+        ``reconcile_awaiting_ig``. Publishes nothing.
+
+        One page of ``limit``. With ``until``, follows Graph's ``paging.cursors.after``
+        until the oldest media read is at or before ``until``, the account runs out, or
+        ``cap`` media are read. ``listing_complete`` then says whether the account ran
+        out: a scan that stopped at the cap is not the whole account."""
+        cap = cap or MEDIA_SCAN_CAP
+        out: list = []
+        after: Optional[str] = None
+        self.listing_complete = False
+        while True:
+            params = {
+                "fields": "id,caption,permalink,timestamp,media_product_type",
+                "limit": limit,
+            }
+            if after:
+                params["after"] = after
+            body = self._get(
+                f"{self._base}/{self._ig_user_id}/media",
+                op="list_recent_media",
+                params=params,
+                headers=self._auth_headers,
+            )
+            page = list(body.get("data") or [])
+            out.extend(page)
+            after = ((body.get("paging") or {}).get("cursors") or {}).get("after")
+            has_next = bool((body.get("paging") or {}).get("next")) and bool(after)
+            if not has_next:
+                self.listing_complete = True
+                break
+            if until is None:
+                break
+            stamps = [_media_time(m) for m in page]
+            if any(t is None for t in stamps) or not page:
+                break  # an unreadable stamp: stop; the reach-back check refuses it
+            if min(stamps) <= until or len(out) >= cap:
+                break
+        return out
 
     def check_container_status(self, container_id: str) -> dict:
         """Live read of a container's publish state — used to reconcile after

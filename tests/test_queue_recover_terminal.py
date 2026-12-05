@@ -39,7 +39,7 @@ class FakeGraph:
         self.calls.append(("container", container_id))
         return self.state
 
-    def recent_media(self, limit):
+    def recent_media(self, limit, until=None):
         self.calls.append(("media", limit))
         return self.media
 
@@ -334,4 +334,85 @@ def test_full_scan_page_reaching_past_the_row_passes(conn, tmp_path):
     did = _terminal_row(conn)
     _created(conn, did, "2026-10-01T00:00:00+00:00")
     deps = _deps(tmp_path, FakeGraph(media=_full_page("2026-09-20T00:00:00+0000")))[0]
+    assert recover_terminal(conn, did, "operator", deps, now=NOW)
+
+
+class _PagedReels:
+    """The real ``InstagramReelsAdapter.list_recent_media`` over canned Graph pages."""
+
+    def __init__(self, pages, state="EXPIRED"):
+        from gomoveshift.publishing.instagram_adapter import InstagramReelsAdapter
+
+        self._real = InstagramReelsAdapter.__new__(InstagramReelsAdapter)
+        self._real._base, self._real._ig_user_id = "b", "u"
+        self._real._access_token = "t"  # noqa: S105
+        self.fetched = []
+        self._pages = pages
+        self._state = state
+
+        def _get(url, op=None, params=None, headers=None):
+            index = int((params or {}).get("after", 0))
+            self.fetched.append(index)
+            nxt = index + 1 < len(self._pages)
+            paging = {"cursors": {"after": str(index + 1)}, "next": "https://x"} if nxt else {}
+            return {"data": self._pages[index], "paging": paging}
+
+        self._real._get = _get
+
+    def check_container_status(self, cid):
+        return {"status_code": self._state}
+
+    def list_recent_media(self, limit, **kwargs):
+        return self._real.list_recent_media(limit, **kwargs)
+
+    @property
+    def listing_complete(self):
+        return self._real.listing_complete
+
+
+def _paged_deps(tmp_path, pages):
+    deps, _ = _deps(tmp_path, InstagramRecoveryGraph(_PagedReels(pages)))
+    return deps
+
+
+def _page(n, ts, prefix="p"):
+    return [
+        {"id": f"{prefix}{i}", "caption": f"other {prefix}{i}", "timestamp": ts} for i in range(n)
+    ]
+
+
+def test_scan_pages_back_until_it_reaches_the_rows_creation(conn, tmp_path):
+    did = _terminal_row(conn)
+    _created(conn, did, "2026-10-01T00:00:00+00:00")
+    pages = [_page(50, "2026-10-12T00:00:00+0000", "a"), _page(50, "2026-09-20T00:00:00+0000", "b")]
+    deps = _paged_deps(tmp_path, pages)
+    assert recover_terminal(conn, did, "operator", deps, now=NOW)
+    assert deps.graph._reels.fetched == [0, 1]
+
+
+def test_scan_stops_at_the_cap_and_still_refuses(conn, tmp_path, monkeypatch):
+    from gomoveshift.publishing import instagram_adapter
+
+    monkeypatch.setattr(instagram_adapter, "MEDIA_SCAN_CAP", 100)
+    did = _terminal_row(conn)
+    _created(conn, did, "2026-10-01T00:00:00+00:00")
+    pages = [_page(50, "2026-10-12T00:00:00+0000", c) for c in "abcd"]
+    deps = _paged_deps(tmp_path, pages)
+    _refuses(conn, did, deps, "does not reach back")
+    assert deps.graph._reels.fetched == [0, 1]  # 100 media read, then stopped
+
+
+def test_duplicate_on_the_second_page_is_found(conn, tmp_path):
+    did = _terminal_row(conn)
+    _created(conn, did, "2026-10-01T00:00:00+00:00")
+    second = _page(50, "2026-09-20T00:00:00+0000", "b")
+    second[7]["caption"] = CAPTION
+    deps = _paged_deps(tmp_path, [_page(50, "2026-10-12T00:00:00+0000", "a"), second])
+    _refuses(conn, did, deps, "duplicate")
+
+
+def test_account_that_runs_out_before_reaching_back_passes(conn, tmp_path):
+    did = _terminal_row(conn)
+    _created(conn, did, "2026-10-01T00:00:00+00:00")
+    deps = _paged_deps(tmp_path, [_page(50, "2026-10-12T00:00:00+0000")])
     assert recover_terminal(conn, did, "operator", deps, now=NOW)
