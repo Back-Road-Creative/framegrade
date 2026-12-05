@@ -490,35 +490,38 @@ PLATFORM = "instagram"
 STATUS_QUEUED, STATUS_SUBMITTING, STATUS_UPLOADED = "queued", "submitting", "uploaded"
 STATUS_PUBLISHED = "published"
 
-#: Containers whose bytes rupload accepted. A container the row holds without this mark
-#: never got its bytes (the pass died or broke off mid-upload): it can never turn
-#: ``FINISHED``, nothing was ever published from it (``media_publish`` runs only after the
-#: upload), so the next pass drops it and starts a fresh one instead of polling it until
-#: Meta expires it a day later (the rehearsal found that loop, 2026-12-04).
-_DELIVERED_SCHEMA = """
+#: Containers this adapter created, and whether rupload accepted their bytes. A
+#: container recorded here with no ``uploaded_at`` never got its bytes (the pass died or
+#: broke off mid-upload): it can never turn ``FINISHED`` and nothing was ever published
+#: from it (``media_publish`` runs only after the upload), so the next pass drops it and
+#: starts a fresh one instead of polling it until Meta expires it a day later (the
+#: rehearsal found that loop, 2026-12-04). A container with no record at all (created
+#: before this table, or by another path) is polled as before: only a proven
+#: never-uploaded container is dropped, so one still processing is never re-uploaded.
+_UPLOADS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS instagram_container_uploads (
-    container_id TEXT PRIMARY KEY, delivery_id INTEGER NOT NULL, uploaded_at TEXT NOT NULL
+    container_id TEXT PRIMARY KEY, delivery_id INTEGER NOT NULL, uploaded_at TEXT
 )
 """
 
 
-def _mark_delivered(conn, delivery_id: int, container_id: str) -> None:
-    conn.execute(_DELIVERED_SCHEMA)
+def _note_container(conn, delivery_id: int, container_id: str, uploaded: bool) -> None:
+    conn.execute(_UPLOADS_SCHEMA)
     conn.execute(
         "INSERT OR REPLACE INTO instagram_container_uploads VALUES (?, ?, ?)",
-        (container_id, delivery_id, datetime.now(timezone.utc).isoformat()),
+        (container_id, delivery_id, datetime.now(timezone.utc).isoformat() if uploaded else None),
     )
     conn.commit()
 
 
-def _delivered(conn, container_id: str) -> bool:
-    conn.execute(_DELIVERED_SCHEMA)
-    return (
-        conn.execute(
-            "SELECT 1 FROM instagram_container_uploads WHERE container_id=?", (container_id,)
-        ).fetchone()
-        is not None
-    )
+def _never_uploaded(conn, container_id: str) -> bool:
+    """True only for a container recorded as created whose upload never completed."""
+    conn.execute(_UPLOADS_SCHEMA)
+    row = conn.execute(
+        "SELECT uploaded_at FROM instagram_container_uploads WHERE container_id=?",
+        (container_id,),
+    ).fetchone()
+    return row is not None and row[0] is None
 
 
 # Ceiling on a single container-create-through-publish attempt's worker
@@ -668,6 +671,7 @@ class InstagramShortsAdapter:
                 STATUS_UPLOADED,
                 platform_upload_id=handle.container_id,
             )
+            _note_container(conn, delivery_id, handle.container_id, uploaded=False)
             from_status = STATUS_UPLOADED
             try:
                 self._reels.upload_video(handle.upload_url, video_bytes)
@@ -675,7 +679,7 @@ class InstagramShortsAdapter:
                 if _RUPLOAD_PROCESSING_TIMEOUT in str(exc) and self._finished_after_timeout(
                     handle, video_bytes
                 ):
-                    _mark_delivered(conn, delivery_id, handle.container_id)
+                    _note_container(conn, delivery_id, handle.container_id, uploaded=True)
                     return handle.container_id
                 if attempt == UPLOAD_ATTEMPTS:
                     tries = "; ".join(f"{i}) {e}" for i, e in enumerate(earlier, 1))
@@ -716,7 +720,7 @@ class InstagramShortsAdapter:
                         else "the row changed meanwhile; the next pass reconciles it"
                     )
                 ) from exc
-            _mark_delivered(conn, delivery_id, handle.container_id)
+            _note_container(conn, delivery_id, handle.container_id, uploaded=True)
             return handle.container_id
         raise AssertionError("unreachable: the last attempt returns or raises")
 
@@ -843,8 +847,8 @@ class InstagramShortsAdapter:
             # starts over (queued, attempts reset) and the caller creates it.
             self._start_over(conn, delivery_id, existing["status"], container_id)
             return None, None, None
-        if status.get("status_code") != "FINISHED" and not _delivered(conn, container_id):
-            # Its bytes never arrived (see ``_DELIVERED_SCHEMA``): it can't finish and
+        if status.get("status_code") != "FINISHED" and _never_uploaded(conn, container_id):
+            # Its bytes never arrived (see ``_UPLOADS_SCHEMA``): it can't finish and
             # nothing was published from it. Let it go and start a fresh container now,
             # keeping the row's tries (a pass that dies every time still runs out).
             if not transition(
