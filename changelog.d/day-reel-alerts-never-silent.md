@@ -1,0 +1,4 @@
+### Changed
+
+- A day reel whose journal day is not public (or can't be read) is now queued, not held before render, with a `day_not_public` alert recorded at once on every queue route (`day-reels process`, `enqueue-plan`, `enqueue-asset`, `queue add`); it is pushed once the reel is approved. The drain still holds it until the day is public. A refused platform token on that read is re-raised for the pass to pause, never read as "not public".
+- No push destination is never silent: `gomoveshift doctor` fails `notify_destination`, `queue alerts` and `day-reels pending` add `push` (`configured`, `problem`) and a `..._NOT_PUSHED` text line, and a `dispatch-queue` pass with alerts it could not push says so on its error lines. A late re-slot whose Meta read is refused for its token pauses Facebook.

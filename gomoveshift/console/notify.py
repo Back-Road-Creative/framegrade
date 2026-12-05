@@ -1,7 +1,8 @@
 """Console failure webhooks: failures were discovered, never pushed.
 
 ``notify()`` POSTs a small JSON payload to ``GMS_CONSOLE_NOTIFY_URL`` -- else the first line of
-``notify_url`` under the config home (``gomoveshift.paths.gms_config_home``) -- and is a silent no-op when neither names a URL. A notify
+``notify_url`` under the config home (``gomoveshift.paths.gms_config_home``) -- and sends nothing when neither names a URL -- never silently: ``destination_problem`` says so in
+``doctor``, ``queue alerts``, ``day-reels pending`` and every ``dispatch-queue`` pass. A notify
 failure is logged, never raised: a broken webhook must never fail a job or a queue scan.
 
 ``notify()`` answers ``True`` (delivered), ``False`` (attempted, did not go out) or ``UNAVAILABLE``
@@ -143,6 +144,22 @@ def _destination_usable(url: str) -> bool:
     if (urlsplit(url).hostname or "").lower() == NTFY_HOST:
         return _ntfy_topic(url) is not None
     return True
+
+
+def destination_problem() -> Optional[str]:
+    """Why no alert can reach the phone, in plain words (never the URL or topic), or None
+    when a usable destination is set. ``doctor``, ``queue alerts``, ``day-reels pending``
+    and each ``dispatch-queue`` pass say it, so a missing URL is never silent."""
+    url, _source = _resolve_destination()
+    if not url:
+        return (
+            "no phone push destination is set (GMS_CONSOLE_NOTIFY_URL, or the first line of "
+            f"{NOTIFY_URL_FILE} under the config home): alerts are recorded, none reaches "
+            "the phone"
+        )
+    if not _destination_usable(url):
+        return "the notify URL names no valid ntfy topic: alerts are recorded, none is pushed"
+    return None
 
 
 def destination_status() -> Dict[str, Any]:
@@ -373,6 +390,8 @@ def _readable(event: str, identity: Dict[str, Any], status: str) -> Tuple[str, s
         heads = {
             "photo_post_unknown": "photo post time can't be read",
             "photo_post_waiting": "still waiting for its photo post",
+            "rerendered_after_approval": "re-rendered after approval",
+            "day_not_public": "its journal day is not public",
             "reslotted_late": "moved to its next slot",
         }
         head = heads.get(str(identity.get("kind")), "needs a look")
