@@ -54,7 +54,12 @@ def _copy_renderer(calls):
     def render(source, output, mask, **shown):
         calls.append(shown)
         shutil.copyfile(source, output)
-        return {"site_text": day_reels.SITE_TEXT, "title_card": "", **shown, "audio": {}}
+        return {
+            "site_text": day_reels.SITE_TEXT,
+            "title_card": "",
+            **shown,
+            "audio": {"checked": True},
+        }
 
     return render
 
