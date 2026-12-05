@@ -3067,3 +3067,105 @@ def _process_one(
         f"for {when}{approval}"
     )
     return Outcome(request.name, "enqueued", reason + (f"; {note}" if note else ""), delivery_ids)
+
+
+#: A standalone phone reel's receipt, beside its render (:func:`render_standalone_clip`).
+STANDALONE_RECEIPT_SCHEMA = "gms.standalone_reel_receipt/v1"
+
+
+class StandaloneRenderError(RuntimeError):
+    """A standalone phone reel was not rendered; the message says why in plain words."""
+
+
+def render_standalone_clip(
+    source: Path,
+    out_dir: Path,
+    *,
+    place: str = "",
+    privacy_reporter: Callable = _default_privacy_reporter,
+    renderer: Callable = _default_renderer,
+    cpu_renderer: Optional[Callable] = None,
+    gpu_lock: Callable = shared_gpu_lock,
+    location_check: Callable[[Path], bool] = _default_location_check,
+    place_check: Optional[Callable[[Path, str], Tuple[str, str]]] = None,
+    picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
+) -> dict:
+    """One phone clip made into a standalone reel (no journal day, no Day N card),
+    the same way a day reel's clip is: place checked on the clip's own GPS
+    (:func:`checked_place`, the county when none is named), stabilised and graded
+    (:func:`prepare_phone_clip`), privacy-blurred with the site and sound fix
+    burned over it (``renderer``; on the CPU while a backlog render holds the GPU),
+    location metadata checked gone, and vertical within a Short's length.
+
+    Writes ``<out_dir>/short_01.mp4`` and ``<out_dir>/short_01.receipt.json``, whose
+    ``privacy`` block is what ``gomoveshift enqueue-asset --receipt`` reads, so the
+    reel is queued through that reviewed door after the owner has watched it.
+    Nothing is queued here. Raises :class:`StandaloneRenderError` saying why, with
+    no render left behind."""
+    from ..pipeline.stabilize import StabilizeUnavailableError
+
+    source, out_dir = Path(source), Path(out_dir)
+    if not source.is_file():
+        raise StandaloneRenderError(f"no clip at {source}")
+    privacy = privacy_reporter(blur=True)
+    missing = _unverified(privacy)
+    if missing:
+        raise StandaloneRenderError("privacy models not verified for: " + ", ".join(missing))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    output = out_dir / RENDER_NAME
+    receipt_path = out_dir / f"{output.stem}.receipt.json"
+    for stale in (output, receipt_path):
+        stale.unlink(missing_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=".standalone-", dir=out_dir))
+    mask = work / "privacy-mask.mkv"
+    try:
+        shown_place, place_note = (place_check or checked_place)(source, place)
+        source_sha = _file_sha256(source)
+        try:
+            prepared, picture = (picture_steps or prepare_phone_clip)(source, work / "picture")
+        except StabilizeUnavailableError as exc:
+            raise StandaloneRenderError(f"clip not stabilised: {exc} (needs libvidstab)") from exc
+        except Exception as exc:  # nothing goes out unstabilised or ungraded
+            raise StandaloneRenderError(f"stabilise/grade failed: {exc}") from exc
+        shown = {"place": shown_place} if shown_place else {}
+        route = "gpu"
+        try:
+            try:
+                with gpu_lock():
+                    evidence = renderer(prepared, output, mask, **shown)
+            except GpuLockBusyError:
+                route = "cpu"
+                evidence = (cpu_renderer or render_on_cpu)(prepared, output, mask, **shown)
+        except Exception as exc:
+            raise StandaloneRenderError(f"privacy render failed: {exc}") from exc
+        if not output.is_file() or output.stat().st_size == 0:
+            raise StandaloneRenderError("privacy render produced no video")
+        if not location_check(output):
+            raise StandaloneRenderError("location metadata is still present in the render")
+        media = fingerprint_media(output)
+        if media.width > media.height:
+            raise StandaloneRenderError("landscape render: a reel must be vertical for Shorts")
+        if media.duration_seconds > MAX_SHORT_SECONDS:
+            raise StandaloneRenderError(
+                f"{media.duration_seconds:.0f} s is over a Short's {MAX_SHORT_SECONDS:.0f} s"
+            )
+        notes = [n for n in (place_note, evidence.get("place_note"), audio_note(evidence)) if n]
+        receipt = {
+            "schema": STANDALONE_RECEIPT_SCHEMA,
+            "source_name": source.name,
+            "source_sha256": source_sha,
+            "output_sha256": _file_sha256(output),
+            "route": route,
+            "place_requested": place,
+            "place_shown": shown_place,
+            "notes": notes,
+            "evidence": {**evidence, "picture": picture},
+            "privacy": {"classes": privacy},
+        }
+        _write_json(receipt_path, receipt)
+        return receipt
+    except BaseException:
+        output.unlink(missing_ok=True)
+        raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)

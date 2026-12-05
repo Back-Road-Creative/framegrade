@@ -14,6 +14,7 @@ content.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -71,6 +72,24 @@ def _load_privacy_attestation(receipt_path) -> dict | None:
     return raw.get("privacy")
 
 
+def confirm_hash(reviewed_plan_hash: str, caption: str | None, facebook_caption: str | None) -> str:
+    """What ``--confirm`` must match: the record's review hash, and, when the post
+    text is given whole (``--caption``/``--facebook-caption``), that text too, so a
+    caption changed after review is refused like any other change. With neither,
+    it is the record's hash unchanged."""
+    if caption is None and facebook_caption is None:
+        return reviewed_plan_hash
+    canonical = json.dumps(
+        {
+            "reviewed_plan_hash": reviewed_plan_hash,
+            "caption": caption,
+            "facebook_caption": facebook_caption,
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def cmd_enqueue_asset(args, config) -> int:
     video = Path(args.video).resolve()
     metadata = _load_metadata(args)
@@ -87,13 +106,19 @@ def cmd_enqueue_asset(args, config) -> int:
             scheduled_at_utc=args.at,
             display_timezone=args.display_timezone,
             privacy_attestation=privacy_attestation,
+            caption=getattr(args, "caption", None),
+            facebook_caption=getattr(args, "facebook_caption", None),
         )
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
         print(f"Error: {exc}")
         return 1
 
     record = doc["shorts"][0]
-    review = record["reviewed_plan_hash"]
+    review = confirm_hash(
+        record["reviewed_plan_hash"],
+        getattr(args, "caption", None),
+        getattr(args, "facebook_caption", None),
+    )
     media = record["media"]
 
     print(f"Asset: {video}")

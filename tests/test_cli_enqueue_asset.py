@@ -136,3 +136,33 @@ def test_apply_with_no_receipt_spools_but_privacy_attestation_holds(tmp_path, vi
     attestation = json.loads((bundle_dir / ASSET_ATTESTATION_FILENAME).read_text())
     merged = dispatch.merge_privacy_attestations([attestation])
     assert dispatch.privacy_hold_reason(merged) is not None
+
+
+def test_caption_flags_set_each_platforms_text_and_are_covered_by_confirm(tmp_path, video):
+    from gomoveshift.cli.handlers.enqueue_asset import confirm_hash
+
+    reel = "Sheep of Donegal checking me out\n\nFull story at the link in our bio."
+    plain = "Sheep of Donegal checking me out"
+    record_hash = review_hash(
+        "A Drive Through the Hills", "Scenic loop.", ["ireland"], _sha256_of(video)
+    )
+    expected = confirm_hash(record_hash, reel, plain)
+    assert expected != record_hash  # the captions are part of what is confirmed
+    assert confirm_hash(record_hash, None, None) == record_hash  # unchanged without them
+
+    over = dict(caption=reel, facebook_caption=plain, platform=["facebook", "instagram"])
+    stale = confirm_hash(record_hash, reel + "!", plain)
+    rc = cmd_enqueue_asset(_args(video, apply=True, confirm=stale, **over), _config(tmp_path))
+    assert rc == 2  # a caption changed after review is refused
+
+    bundle = tmp_path / "bundle"
+    rc = cmd_enqueue_asset(
+        _args(video, apply=True, confirm=expected, bundle_dir=str(bundle), **over),
+        _config(tmp_path),
+    )
+    assert rc == 0
+    [sidecar] = bundle.glob("*_publish_plan.json")
+    record = json.loads(sidecar.read_text())["shorts"][0]
+    assert record["payloads"]["instagram"] == {"caption": reel}
+    assert record["payloads"]["facebook"] == {"description": plain}
+    assert record["reviewed_plan_hash"] == record_hash  # the record's own hash is unchanged
