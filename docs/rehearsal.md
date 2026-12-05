@@ -107,6 +107,25 @@ cron jobs. Nothing here posts, uploads, signs in or deletes anything.
 
 3. Make the copy of the day to rehearse, as in *Making the copy* above.
 
+3a. Give the journey its base county per day. On the posting computer, open the
+   journey file under `photos.site_root`:
+   `<photos.site_root>/content/journeys/ireland-2026-11.md`. In its front matter,
+   under `trip:` (after `country: Ireland`), add exactly this block. Leave
+   `trip.base_region` unset. Edit the local file only: do not commit, push or
+   sync it.
+
+   ```yaml
+     base_regions:
+     - {from_day: 1, to_day: 1, region: County Kerry}
+     - {from_day: 3, to_day: 5, region: County Kerry}
+     - {from_day: 12, to_day: 13, region: County Cork}
+     - {from_day: 16, to_day: 19, region: County Donegal}
+   ```
+
+   Check it: `journal-day` prints `journey base county: County Donegal
+   (trip.base_regions (Days 16-19) in ireland-2026-11.md)` for Day 16-19, and
+   `none (...)` for a day no entry covers (Days 2, 6-11, 14, 15 and 20 and later).
+
 4. Rehearse the real day on the copy:
 
    ```sh
