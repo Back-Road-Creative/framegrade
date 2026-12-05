@@ -16,7 +16,9 @@ while both keep moving, and pipes rgb24 to ffmpeg over stdin.
 ``assembly.encoder.VideoEncoder`` is not reused: every one of its methods takes
 a video *file*, never a raw stream. Each still is the route-story developed
 still (``hud._load_still``): one grade for the reel, the still cards and the
-inserts. A soft or undersized still is refused at the door, naming it, because a
+inserts. A still that was already graded upstream (a journal day's enhanced photo)
+is given as ``pixels`` and read as is (``hud._load_pregraded_still``): never graded
+twice. A soft or undersized still is refused at the door, naming it, because a
 reel is only as good as its weakest frame.
 """
 
@@ -116,11 +118,12 @@ REEL_RANGE_FILTER = (
 )
 
 
-def _load_still(path: Path):
-    """``route_story.hud._load_still``, imported late (hud imports this package)."""
+def _load_still(path: Path, pregraded: bool = False):
+    """``route_story.hud._load_still`` (or, for a still graded upstream,
+    ``hud._load_pregraded_still``), imported late (hud imports this package)."""
     from ..route_story import hud
 
-    return hud._load_still(path)
+    return hud._load_pregraded_still(path) if pregraded else hud._load_still(path)
 
 
 class ReelError(RuntimeError):
@@ -508,15 +511,18 @@ def build_encode_cmd(out: Path, fps: int, size: tuple[int, int]) -> list[str]:
     ]  # fmt: skip
 
 
-def _plan(stills, seconds, size, focus, allow_low_quality) -> list:
+def _plan(stills, seconds, size, focus, allow_low_quality, pixels=None) -> list:
     """``[(path, analysis, shot), ...]``: the analysis and planning half of a render,
-    with threads already pinned by the caller."""
+    with threads already pinned by the caller. With ``pixels`` (one pre-graded file
+    per still) each still is analysed on its pre-graded file; ``path`` stays the
+    still's own, so every message names it."""
     analyses = []
-    for path in stills:
+    for index, path in enumerate(stills):
+        source = pixels[index] if pixels else path
         try:
-            analyses.append(analyse_still(np.asarray(_load_still(path))))
+            analyses.append(analyse_still(np.asarray(_load_still(source, bool(pixels)))))
         except (OSError, PhotoDecodeError, ValueError) as exc:
-            raise ReelError(f"cannot read {path}: {exc}") from exc
+            raise ReelError(f"cannot read {source}: {exc}") from exc
     if not allow_low_quality:
         problems = [
             p for path, a in zip(stills, analyses) for p in _quality_problems(path, a, size)
@@ -544,13 +550,19 @@ def plan_reel(
     *,
     focus=None,
     allow_low_quality=False,
+    pixels=None,
 ) -> list:
     """Analyse and plan ``paths`` without rendering: ``[(path, analysis, shot), ...]``,
     exactly what :func:`render_reel` would render (``reel_plan`` saves it before the
-    day's Approve). Refuses what ``render_reel`` refuses, naming the still."""
+    day's Approve). Refuses what ``render_reel`` refuses, naming the still. ``pixels``
+    (one per still, in order) are the stills' pre-graded files, used as is."""
     stills = _check_stills(paths)
+    if pixels is not None:
+        pixels = _check_stills(pixels)
+        if len(pixels) != len(stills):
+            raise ReelError(f"{len(stills)} still(s) but {len(pixels)} pre-graded file(s)")
     with _one_thread():
-        return _plan(stills, seconds, size, focus, allow_low_quality)
+        return _plan(stills, seconds, size, focus, allow_low_quality, pixels)
 
 
 def render_reel(
@@ -580,12 +592,16 @@ def render_reel(
     return out
 
 
-def developed_still(path: Path, shot: Shot, size=REEL_SIZE) -> np.ndarray:
+def developed_still(
+    path: Path, shot: Shot, size=REEL_SIZE, *, pregraded: bool = False
+) -> np.ndarray:
     """The exact rgb24 pixels ``render_reel`` moves over for ``shot``: the developed
-    still (``hud._load_still``), area-averaged down to what the shot's tightest window
-    uses at 1:1. Saved losslessly, it renders the same frames with no original and no
-    grade (``render_shots(..., developed=True)``)."""
-    return _working_copy(np.ascontiguousarray(np.asarray(_load_still(path))[..., :3]), shot, size)
+    still (``hud._load_still``; with ``pregraded``, ``path`` already graded upstream and
+    read as is), area-averaged down to what the shot's tightest window uses at 1:1.
+    Saved losslessly, it renders the same frames with no original and no grade
+    (``render_shots(..., developed=True)``)."""
+    rgb = np.asarray(_load_still(path, pregraded))
+    return _working_copy(np.ascontiguousarray(rgb[..., :3]), shot, size)
 
 
 def _load_developed(path: Path) -> np.ndarray:

@@ -1950,6 +1950,72 @@ def _default_renderer(
     }
 
 
+def stabilise_phone_clip(source: Path, work: Path) -> Tuple[Path, dict]:
+    """The one function that stabilises a phone clip: OpenCV feature tracking and a
+    smoothed camera path (no libvidstab), kept only when it measurably steadied the
+    clip (``stabilize.stabilise_clip``). Raises ``RuntimeError`` on a clip it cannot
+    read or encode, which :func:`prepare_phone_clip` turns into the clip as shot."""
+    from ..pipeline.stabilize import stabilise_clip
+
+    return stabilise_clip(source, work)
+
+
+def grade_phone_clip(source: Path, work: Path) -> Tuple[Path, dict]:
+    """The one function that grades a phone clip: the measured grade in its video
+    mode (``clip_grade.grade_clip``)."""
+    from ..pipeline.clip_grade import grade_clip
+
+    return grade_clip(source, work)
+
+
+def prepare_phone_clip(source: Path, work: Path) -> Tuple[Path, dict]:
+    """A phone clip made ready for the privacy render: stabilised
+    (:func:`stabilise_phone_clip`), then graded (:func:`grade_phone_clip`). The
+    site text, title card and quote are burned after both (``_default_renderer``),
+    so no overlay ever shakes or is cropped. Returns the file to render and the
+    record of both steps, which goes into the reel's evidence as ``picture``. A
+    photo reel never comes here: its stills were graded when the day was built.
+
+    Both steps are enhancements, so both fail open: a step that cannot run here (an
+    ffmpeg without lut3d) or that fails passes the clip on as it got it, with
+    ``applied: False`` and the reason in its record (:func:`picture_note` puts it on
+    the outcome line). A reel is never held or refused for its picture."""
+    work = Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    source = Path(source)
+    steady, stabilise = _fail_open("stabilise", stabilise_phone_clip, source, work)
+    graded, grade = _fail_open("grade", grade_phone_clip, steady, work)
+    if steady != source and graded != steady:
+        steady.unlink(missing_ok=True)
+    return graded, {"stabilise": stabilise, "grade": grade}
+
+
+def _fail_open(step: str, run: Callable[[Path, Path], Tuple[Path, dict]], source, work):
+    """``run(source, work)``, or ``source`` as it is and why when it can't."""
+    try:
+        return run(source, work)
+    except Exception as exc:
+        logger.warning("phone clip %s: not %sd, used as it is: %s", source.name, step, exc)
+        return source, {"applied": False, "reason": f"not {step}d: {exc}"}
+
+
+def picture_note(evidence: dict) -> str:
+    """The outcome line's word on a phone clip's picture: each step that did not run
+    because it could not (not a stabilise the gate turned down, which is a measured
+    choice). Empty for a photo reel, or when both steps ran or chose not to."""
+    picture = evidence.get("picture") if isinstance(evidence, dict) else None
+    if not isinstance(picture, dict):
+        return ""
+    if picture.get("failed"):
+        return f"phone clip used as shot: {picture['failed']}"
+    said = []
+    for step in ("stabilise", "grade"):
+        record = picture.get(step)
+        if isinstance(record, dict) and str(record.get("reason", "")).startswith(f"not {step}d:"):
+            said.append(record["reason"])
+    return "; ".join(said)
+
+
 def audio_note(evidence: dict) -> str:
     """The outcome line's word on the reel's sound: what the render could not
     fix, or that it could not check. Empty when the sound is clean or fixed."""
@@ -2393,6 +2459,7 @@ def process_requests(
     photo_reel_renderer: Callable[[Path, Path, Path], Path] = None,
     stills_place_check: Callable[[list, str], Tuple[str, str]] = None,
     meta_photo_post: Optional[Callable[[str], Optional[datetime]]] = None,
+    picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
 ) -> list:
     """Handle every request in the folder once. Returns one :class:`Outcome`
     per request. A dry run (``apply=False``) reads and validates requests
@@ -2423,7 +2490,9 @@ def process_requests(
     A photo reel (``reel_plan_sha256``) is rendered by ``photo_reel_renderer(plan,
     stills_dir, output)`` (``reel_plan.render_from_plan``) from the plan journal-day wrote
     before the Approve, and nothing else; its place line is checked against its stills'
-    GPS by ``stills_place_check(gps records, place)`` (:func:`checked_place_from_stills`)."""
+    GPS by ``stills_place_check(gps records, place)`` (:func:`checked_place_from_stills`).
+    A phone clip is stabilised and graded by ``picture_steps(source, work)``
+    (:func:`prepare_phone_clip`) before its privacy render."""
     cpu_renderer = cpu_renderer or render_on_cpu
     day_public = day_public or journal_day_public
     place_check = place_check or checked_place
@@ -2516,6 +2585,7 @@ def process_requests(
                 "error": booking.error,
             },
             day_public=day_public,
+            picture_steps=picture_steps,
         )
         try:
             with gpu_lock():
@@ -2850,6 +2920,7 @@ def _process_one(
     photo_reel_renderer: Optional[Callable[[Path, Path, Path], Path]] = None,
     stills_place_check: Optional[Callable[[list, str], Tuple[str, str]]] = None,
     day_public: Optional[Callable[[str], bool]] = None,
+    picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
 ) -> Outcome:
     """One reel: download, place check, privacy render, queue at ``scheduled_at_utc``
     (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
@@ -2861,8 +2932,13 @@ def _process_one(
     (``enqueue_from_plan_sidecar``): a day not public records an alert at once.
     A render of a reel approved as another render is said at once
     (``day_reel_gate.rerendered``): the approval carries over when only the encode
-    changed (same plan inputs, :func:`render_inputs_sha256`), else it is asked again."""
+    changed (same plan inputs, :func:`render_inputs_sha256`), else it is asked again.
+    A phone clip is stabilised and graded (``picture_steps``, :func:`prepare_phone_clip`)
+    between its place check and its privacy render; what they did is the evidence's
+    ``picture``. Both fail open: a clip that can't be stabilised or graded here (an
+    ffmpeg without lut3d) is rendered as it is, and the outcome line says why."""
     notes = [n for n in (route, slot_note) if n]
+    picture = None
     if work.exists():
         shutil.rmtree(work)
     incoming = work / "incoming"
@@ -2896,6 +2972,12 @@ def _process_one(
         source_sha = _file_sha256(source)
         if place_note:
             notes.append(place_note)
+        if not request.reel_plan_sha256:
+            try:
+                source, picture = (picture_steps or prepare_phone_clip)(source, work / "picture")
+            except Exception as exc:  # an enhancement: never holds or refuses the reel
+                logger.warning("day reel %s: phone clip used as shot: %s", request.name, exc)
+                picture = {"failed": str(exc)}
         try:
             shown = {"title": title_card_text(request, link)}
             if place:
@@ -2911,7 +2993,10 @@ def _process_one(
             return _refuse(ledger, request, f"privacy render failed: {exc}")
     finally:
         shutil.rmtree(incoming, ignore_errors=True)
+        shutil.rmtree(work / "picture", ignore_errors=True)
         mask.unlink(missing_ok=True)
+    if picture is not None:
+        evidence = {**evidence, "picture": picture}
 
     if not output.is_file() or output.stat().st_size == 0:
         return _refuse(ledger, request, "privacy render produced no video")
@@ -2925,6 +3010,8 @@ def _process_one(
         notes.append(evidence["place_note"])
     if audio_note(evidence):
         notes.append(audio_note(evidence))
+    if picture_note(evidence):
+        notes.append(picture_note(evidence))
     note = "; ".join(notes)
     if note:
         logger.warning("day reel %s: %s", request.name, note)

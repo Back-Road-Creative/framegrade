@@ -22,6 +22,7 @@ from tests.test_day_reels import (  # noqa: F401 -- the two autouse fixtures app
     _fake_ffprobe,
     _run,
     flag_without_a_font,
+    phone_clip_as_shot,
 )
 from tests.test_journal_day import _save as _save_jpeg
 from tests.test_photo_reel import _landscape

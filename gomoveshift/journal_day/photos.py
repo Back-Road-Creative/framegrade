@@ -58,6 +58,12 @@ class Photo:
     time_source: str = ""  # TIME_EXIF | TIME_MTIME | TIME_INPUT (``capture_order``)
     order: int = -1  # 0-based place in capture order (``capture_order``); -1 unset
     parts: dict = field(default_factory=dict)
+    # The enhanced file (``enhance.enhance``) its scores were measured on, and the file
+    # every published copy and reel still is made from; None when measured raw.
+    enhanced: Optional[Path] = None
+    # The enhanced file's own pHash; ``phash`` is always the original's, so the
+    # used-media ledger never drifts with the enhance (``used_media.mark_used``).
+    enhanced_phash: Optional[int] = None
 
     @property
     def id(self) -> str:
@@ -222,9 +228,13 @@ def _faces(gray: np.ndarray) -> int:
     return len(found)
 
 
-def measure(path: Path) -> Photo:
-    im = open_upright(path)
-    photo = Photo(path=path, width=im.width, height=im.height)
+def measure(path: Path, enhanced: Optional[Path] = None) -> Photo:
+    """Score a photo. The EXIF (time, GPS, camera) is always the original's at
+    ``path``; the pixels are ``enhanced``'s when given (``enhance.enhance``). The
+    pHash is always the original's (``phash``), as every used-media row made before
+    photos were enhanced holds it; the enhanced file's is ``enhanced_phash``."""
+    im = open_upright(enhanced or path)
+    photo = Photo(path=path, width=im.width, height=im.height, enhanced=enhanced)
     photo.taken, photo.gps = read_exif(path)
     photo.offset = read_offset(path) if photo.taken else None
     photo.camera = read_camera(path)
@@ -243,6 +253,10 @@ def measure(path: Path) -> Photo:
         min(colourfulness / 100.0, 1.0), 4
     )  # Hasler-Suesstrunk, ~100 = very colourful
     photo.phash = phash(gray)
+    if enhanced is not None:
+        photo.enhanced_phash = photo.phash
+        original = _bounded(np.asarray(open_upright(path)))
+        photo.phash = phash(cv2.cvtColor(original, cv2.COLOR_RGB2GRAY))
     photo.faces = _faces(gray)
     photo.parts = dict(
         laplacian=round(lap, 1),
@@ -366,6 +380,14 @@ def in_capture_order(photos) -> list[Photo]:
     return sorted(
         photos, key=lambda p: (p.order < 0, p.order, p.taken is None, p.taken or datetime.min, p.id)
     )
+
+
+def pixels(photo: Photo) -> Path:
+    """The file a photo's published copies and reel still are made from: its
+    enhanced file. A photo measured raw has none, and is refused, never published raw."""
+    if photo.enhanced is None:
+        raise ValueError(f"{photo.id} was not enhanced; refusing to publish the raw photo")
+    return photo.enhanced
 
 
 def export_jpeg(path: Path, target: Path, max_dim: int, quality: int = 90) -> None:
