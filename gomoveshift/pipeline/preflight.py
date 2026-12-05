@@ -550,23 +550,23 @@ def check_picture_filters(*, stabilize: bool, deflicker: bool, capabilities=None
 #: ffmpeg filters a day reel's phone clip needs before its privacy render: the
 #: vidstab two-pass (``stabilize.stabilise_clip``) and the LUT its measured grade is
 #: baked into (``clip_grade.grade_clip``).
-DAY_REEL_PICTURE_FILTERS = ("vidstabdetect", "vidstabtransform", "lut3d")
+#: What ffmpeg needs for a day reel's phone clip: the grade's LUT. The stabiliser
+#: is OpenCV (``stabilize.stabilise_clip``), so no libvidstab.
+DAY_REEL_PICTURE_FILTERS = ("lut3d",)
 
 
 def check_day_reel_filters(capabilities=None) -> None:
-    """Raise RuntimeError when this ffmpeg cannot stabilise and grade a day reel's
-    phone clip. Run by ``gomoveshift doctor`` (a WARN: both steps fail open, so such
-    a host posts its phone clips as shot), so a host without libvidstab is known
-    before posting day, not first from a reel's outcome line."""
+    """Raise RuntimeError when this ffmpeg cannot grade a day reel's phone clip (the
+    stabiliser is OpenCV and needs no ffmpeg filter). Run by ``gomoveshift doctor``
+    (a WARN: the step fails open, so such a host posts its phone clips ungraded), so
+    it is known before posting day, not first from a reel's outcome line."""
     from . import stabilize as _stab
 
     caps = capabilities if capabilities is not None else _stab.probe_ffmpeg_filters()
     missing = [f for f in DAY_REEL_PICTURE_FILTERS if f not in caps.available]
     if missing:
-        why = f" ({_stab.VIDSTAB_MISSING_REASON})" if not caps.has_vidstab else ""
         raise RuntimeError(
-            f"day reel phone clips cannot be stabilised and graded: ffmpeg lacks "
-            f"{', '.join(missing)}{why}"
+            f"day reel phone clips cannot be graded: ffmpeg lacks {', '.join(missing)}"
         )
 
 

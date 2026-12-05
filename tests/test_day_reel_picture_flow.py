@@ -6,6 +6,7 @@ reel, with the clip as it was and the reason on the outcome line and in the rece
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 from pathlib import Path
@@ -60,33 +61,48 @@ def test_the_privacy_render_gets_the_stabilised_graded_clip(tmp_path):
     assert not list((tmp_path / "state").rglob("ready.mp4")), "the intermediate is removed"
 
 
-#: ``ffmpeg -filters`` of a build without libvidstab: lut3d and the rest, no vidstab.
-FILTERS_WITHOUT_VIDSTAB = """Filters:
- ... lut3d             V->V       Adjust colors using a 3D LUT.
- ... deshake           V->V       Stabilize shaky video.
- TSC scale             V->V       Scale the input video size and/or convert the image format.
-"""
-
-
 def _receipt(tmp_path):
     return json.loads(next((tmp_path / "state").rglob("day_reel_receipt.json")).read_text())
 
 
-def test_an_ffmpeg_without_libvidstab_still_queues_the_graded_clip(tmp_path, monkeypatch):
-    """The real prepare_phone_clip on a host whose ffmpeg lacks libvidstab: the clip
-    is graded as shot, rendered and queued, and the reason is said and recorded."""
-    probe = subprocess.run  # the plumbing's ffprobe fake (``_fake_ffprobe``)
-    filters_asked = []
+class _UnreadableDecode:
+    """An ffmpeg decode of a clip it cannot read: no frames, an error, rc 1."""
 
-    def ffmpeg_without_vidstab(cmd, **kw):
-        if Path(cmd[0]).name == "ffmpeg" and "-filters" in cmd:
-            filters_asked.append(cmd)
-            return subprocess.CompletedProcess(cmd, 0, FILTERS_WITHOUT_VIDSTAB, "")
-        if Path(cmd[0]).name == "ffmpeg":  # nothing may encode a vidstab pass
-            raise AssertionError(f"unexpected ffmpeg run: {cmd}")
+    def __init__(self, argv, **kw):
+        self.argv = argv
+        self.stdout = io.BytesIO(b"")
+        self.stderr = io.BytesIO(b"Invalid data found when processing input")
+        self.stdin = io.BytesIO()
+
+    def wait(self, timeout=None):
+        return 1
+
+    def poll(self):
+        return 1
+
+    def kill(self):
+        pass
+
+
+def test_a_clip_the_stabiliser_cannot_read_still_queues_the_graded_clip(tmp_path, monkeypatch):
+    """The real prepare_phone_clip and the real OpenCV stabiliser through the queue:
+    no vidstab is asked for or run, and a clip it cannot read is graded as shot,
+    rendered and queued, with the reason said and recorded."""
+    probe = subprocess.run  # the plumbing's ffprobe fake (``_fake_ffprobe``)
+    ran, decoded = [], []
+
+    def no_vidstab(cmd, **kw):
+        ran.append(cmd)
+        assert not any("vidstab" in str(a) for a in cmd), f"vidstab run: {cmd}"
         return probe(cmd, **kw)
 
-    monkeypatch.setattr(subprocess, "run", ffmpeg_without_vidstab)
+    def decode(argv, **kw):
+        assert not any("vidstab" in str(a) for a in argv), f"vidstab run: {argv}"
+        decoded.append(argv)
+        return _UnreadableDecode(argv, **kw)
+
+    monkeypatch.setattr(subprocess, "run", no_vidstab)
+    monkeypatch.setattr(subprocess, "Popen", decode)
     graded_from = []
 
     def grade(source, work):
@@ -103,13 +119,14 @@ def test_an_ffmpeg_without_libvidstab_still_queues_the_graded_clip(tmp_path, mon
         picture_steps=day_reels.prepare_phone_clip,
     )  # fmt: skip
     assert [o.state for o in outcomes] == ["enqueued"], outcomes
-    assert filters_asked, "the build was asked what it has"
+    assert decoded and "rawvideo" in decoded[0], "the OpenCV stabiliser tried to decode it"
+    assert not any("-filters" in cmd for cmd in ran), "no ffmpeg build check is needed"
     assert graded_from == [b"phone reel with gps tags"], "graded from the clip as shot"
     assert sources == [b"graded as shot"], "the render gets the graded clip"
     assert len(_rows(tmp_path)) == 3, "queued for Facebook, Instagram and YouTube"
     stabilise = _receipt(tmp_path)["evidence"]["picture"]["stabilise"]
-    assert stabilise["applied"] is False and VIDSTAB_MISSING_REASON in stabilise["reason"]
-    assert "not stabilised" in outcomes[0].reason and "libvidstab" in outcomes[0].reason
+    assert stabilise["applied"] is False and "Invalid data found" in stabilise["reason"]
+    assert "not stabilised" in outcomes[0].reason
 
 
 def test_picture_steps_that_fail_outright_queue_the_clip_as_shot(tmp_path):

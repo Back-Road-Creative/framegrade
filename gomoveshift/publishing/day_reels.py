@@ -1951,10 +1951,10 @@ def _default_renderer(
 
 
 def stabilise_phone_clip(source: Path, work: Path) -> Tuple[Path, dict]:
-    """The one function that stabilises a phone clip: the vidstab two-pass, kept only
-    when it measurably steadied the clip (``stabilize.stabilise_clip``). Raises
-    ``StabilizeUnavailableError`` on an ffmpeg without libvidstab, which
-    :func:`prepare_phone_clip` turns into the clip as shot."""
+    """The one function that stabilises a phone clip: OpenCV feature tracking and a
+    smoothed camera path (no libvidstab), kept only when it measurably steadied the
+    clip (``stabilize.stabilise_clip``). Raises ``RuntimeError`` on a clip it cannot
+    read or encode, which :func:`prepare_phone_clip` turns into the clip as shot."""
     from ..pipeline.stabilize import stabilise_clip
 
     return stabilise_clip(source, work)
@@ -1977,7 +1977,7 @@ def prepare_phone_clip(source: Path, work: Path) -> Tuple[Path, dict]:
     photo reel never comes here: its stills were graded when the day was built.
 
     Both steps are enhancements, so both fail open: a step that cannot run here (an
-    ffmpeg without libvidstab) or that fails passes the clip on as it got it, with
+    ffmpeg without lut3d) or that fails passes the clip on as it got it, with
     ``applied: False`` and the reason in its record (:func:`picture_note` puts it on
     the outcome line). A reel is never held or refused for its picture."""
     work = Path(work)
@@ -2936,7 +2936,7 @@ def _process_one(
     A phone clip is stabilised and graded (``picture_steps``, :func:`prepare_phone_clip`)
     between its place check and its privacy render; what they did is the evidence's
     ``picture``. Both fail open: a clip that can't be stabilised or graded here (an
-    ffmpeg without libvidstab) is rendered as it is, and the outcome line says why."""
+    ffmpeg without lut3d) is rendered as it is, and the outcome line says why."""
     notes = [n for n in (route, slot_note) if n]
     picture = None
     if work.exists():

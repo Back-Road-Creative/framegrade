@@ -32,7 +32,10 @@ in without touching the plumbing.
 
 **Phone clips in day reels (`publishing/day_reels.prepare_phone_clip`).** Between a
 phone clip's place check and its privacy render, two steps, each one function:
-`stabilise_phone_clip` (`stabilize.stabilise_clip`: the vidstab two-pass, kept only
+`stabilise_phone_clip` (`stabilize.stabilise_clip`, OpenCV: corners tracked frame to
+frame at up to 1280 px wide, one shift-and-roll per frame pair, the camera path
+smoothed over 31 frames, each frame warped onto it inside a 4 % zoom so no edge shows,
+in 16-bit YUV 4:4:4 so the clip's depth, range and colour tags are kept; kept only
 when `judge_stabilisation` finds the shake residual fell and the borders stayed
 clean; otherwise the clip goes on as shot and the reason is recorded) and
 `grade_phone_clip` (`clip_grade.grade_clip`: frames sampled across the clip in its
@@ -45,17 +48,24 @@ did is the reel evidence's `picture` (in `day_reel_receipt.json`). Photo reels s
 both: their stills were enhanced when the day was built.
 
 **Both fail open.** They are enhancements, so a reel is never held or refused for
-its picture. An ffmpeg without libvidstab raises `StabilizeUnavailableError`
-(`stabilize.stabilise_clip` itself stays strict, before any encode), and
+its picture. A clip the stabiliser cannot read or encode raises `RuntimeError`
+(`stabilize.stabilise_clip` itself stays strict and leaves nothing behind), and
 `prepare_phone_clip` passes the clip on as shot, still graded; a grade that cannot
 run or fails passes it on ungraded. Each such step is recorded with `applied: false`
 and its reason in the receipt's `picture`, and said on the reel's outcome line
 (`picture_note`). A stabilise the gate turned down is a measured choice, recorded but
 not said. `gomoveshift doctor` WARNs `day_reel_picture` on a host that cannot
-(`preflight.check_day_reel_filters`: vidstabdetect, vidstabtransform, lut3d), so it
-is known before posting day.
+(`preflight.check_day_reel_filters`: lut3d; the stabiliser needs no ffmpeg filter,
+so no libvidstab), so it is known before posting day.
+
+**Why OpenCV, not vidstab.** The enhance/stabilise benchmark (`tools/bench_enhance.py`
+on bench/enhance-stabilize) kept the develop as the photo grade and, on three
+synthetic shaken 720p clips, measured this stabiliser's true residual at 1.16 px and
+0.041 degrees of roll against vidstab's (smoothing 10) 1.93 px and 0.072 degrees. It
+also drops the libvidstab dependency, which not every ffmpeg build has.
 
 **Cost.** Developing is per photo and dominated by the measured denoise, which only
 runs when the frame is noisy; a re-run of a day costs a decode per photo (the cache
-key needs the measured params). A phone clip costs a vidstab analysis pass, one x265
-encode when the stabilised clip is kept, and one x265 encode for the grade.
+key needs the measured params). A phone clip costs two decodes for the stabiliser
+(a grey one to track, a full one to warp), one x265 encode, and one more for the
+grade.

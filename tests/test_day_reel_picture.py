@@ -60,10 +60,21 @@ def _caps(*names):
     return stabilize.FfmpegFilterCapabilities(frozenset(names))
 
 
-ALL = _caps("vidstabdetect", "vidstabtransform", "lut3d")
-
-
 # --- stabilise ---------------------------------------------------------------
+
+#: The benchmark's bound, set here: a shaken clip (6 px of hand shake) comes out with
+#: less than this shake residual (px of the 160x90 measuring frame, as the gate
+#: measures it), and at most a quarter of what went in.
+STEADY_RESIDUAL_PX = 0.2
+
+
+def _probe(path: Path, entries: str) -> dict:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+         f"stream={entries}", "-of", "json", str(path)],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    return json.loads(out.stdout)["streams"][0]
 
 
 @needs_ffmpeg
@@ -71,10 +82,14 @@ def test_a_shaky_clip_is_stabilised_and_the_numbers_are_kept(tmp_path):
     src = _clip(tmp_path / "shaky.mp4", jitter=6)
     out, record = stabilize.stabilise_clip(src, tmp_path / "work")
     assert out != src and out.is_file() and out.parent == tmp_path / "work"
-    assert record["applied"] is True and record["method"] == "vidstab"
-    assert record["output_residual"] <= record["input_residual"] * 0.75
-    assert record["border_coverage"] <= stabilize.MOTION_MAX_BORDER_COVERAGE
-    assert not list((tmp_path / "work").glob("*.trf")), "the transforms file is removed"
+    assert record["applied"] is True and record["method"] == "opencv"
+    assert record["input_residual"] > 1.0, "the clip really shakes"
+    assert record["output_residual"] < STEADY_RESIDUAL_PX
+    assert record["output_residual"] <= record["input_residual"] * 0.25
+    assert record["border_coverage"] == 0.0, "no black edge: the zoom covers the warp"
+    assert abs(_luma(out).mean() - _luma(src).mean()) < 2.0, "the picture is not regraded"
+    assert _probe(out, "color_range")["color_range"] == "tv"
+    assert [p.name for p in (tmp_path / "work").iterdir()] == [out.name]
 
 
 @needs_ffmpeg
@@ -86,28 +101,73 @@ def test_a_steady_clip_is_left_as_shot_and_the_reason_recorded(tmp_path):
     assert list((tmp_path / "work").iterdir()) == [], "the discarded output is removed"
 
 
-def test_no_libvidstab_is_refused_before_any_encode(tmp_path):
-    ran = []
-    with pytest.raises(stabilize.StabilizeUnavailableError, match="libvidstab"):
-        stabilize.stabilise_clip(
-            tmp_path / "in.mp4", tmp_path / "w", capabilities=_caps("lut3d"),
-            run=lambda *a, **k: ran.append(a),
-        )  # fmt: skip
-    assert ran == []
+@needs_ffmpeg
+def test_the_gate_still_rejects_a_result_shakier_than_the_clip(tmp_path, monkeypatch):
+    """A stabiliser that makes it worse (here: corrections that shake the frame
+    harder) is measured by the same gate and thrown away, the clip kept as shot."""
+    src = _clip(tmp_path / "shaky.mp4", jitter=3)
+    rng = np.random.default_rng(7)
+
+    def worse(path, geometry, **kw):
+        jolts = rng.integers(-14, 15, (60, 3)).astype(np.float64)
+        jolts[:, 2] = 0.0
+        return jolts
+
+    monkeypatch.setattr(stabilize, "clip_corrections", worse)
+    out, record = stabilize.stabilise_clip(src, tmp_path / "work")
+    assert out == src and record["applied"] is False
+    assert record["output_residual"] > record["input_residual"]
+    assert "residual" in record["reason"] and "nothing to stabilise" not in record["reason"]
+    assert list((tmp_path / "work").iterdir()) == [], "the rejected output is removed"
 
 
-def test_a_failed_vidstab_encode_raises_and_leaves_nothing(tmp_path):
-    def run(argv, **kw):
-        if argv[0] == "ffprobe":
-            return subprocess.CompletedProcess(argv, 0, '{"streams": [{}]}', "")
-        if "-f" in argv:  # pass 1
-            return subprocess.CompletedProcess(argv, 0, "", "")
-        Path(argv[-1]).write_bytes(b"half a file")
-        return subprocess.CompletedProcess(argv, 1, "", "transform broke")
+@needs_ffmpeg
+def test_a_ten_bit_rotated_phone_clip_keeps_its_depth_tags_and_orientation(tmp_path):
+    shot = _clip(tmp_path / "shot.mp4", jitter=6)
+    src = tmp_path / "phone.mov"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-display_rotation", "90", "-i", str(shot),
+         "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
+         "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709",
+         "-color_trc", "bt709", "-x265-params", "log-level=error", str(src)],
+        check=True,
+    )  # fmt: skip
+    out, record = stabilize.stabilise_clip(src, tmp_path / "work")
+    assert record["applied"] is True, record
+    got = _probe(out, "width,height,pix_fmt,color_range,color_space")
+    assert (got["width"], got["height"]) == (H, W), "upright, as the phone showed it"
+    assert got["pix_fmt"] == "yuv420p10le" and got["color_range"] == "tv"
+    assert got["color_space"] == "bt709"
 
-    with pytest.raises(RuntimeError, match="transform broke"):
-        stabilize.stabilise_clip(tmp_path / "in.mp4", tmp_path / "w", capabilities=ALL, run=run)
+
+def test_an_unreadable_clip_raises_naming_it_and_leaves_nothing(tmp_path):
+    src = tmp_path / "IMG_0042.mov"
+    src.write_bytes(b"not a video")
+
+    def ffprobe(argv, **kw):
+        return subprocess.CompletedProcess(argv, 1, "", "moov atom not found")
+
+    with pytest.raises(RuntimeError, match="IMG_0042.mov.*moov atom"):
+        stabilize.stabilise_clip(src, tmp_path / "w", run=ffprobe)
     assert list((tmp_path / "w").iterdir()) == []
+
+
+@needs_ffmpeg
+def test_a_failed_encode_raises_and_leaves_nothing(tmp_path, monkeypatch):
+    src = _clip(tmp_path / "shaky.mp4", jitter=6)
+    monkeypatch.setattr(stabilize, "intermediate_video_args", lambda spec: ["-c:v", "nope"])
+    with pytest.raises(RuntimeError, match="encode failed"):
+        stabilize.stabilise_clip(src, tmp_path / "w")
+    assert list((tmp_path / "w").iterdir()) == []
+
+
+def test_the_camera_path_is_smoothed_not_flattened():
+    """A steady pan is its own average (nothing to correct); a jolt is."""
+    pan = np.arange(40, dtype=np.float64)[:, None] * 3.0
+    assert np.allclose(stabilize.moving_average(pan, 31), pan)
+    jolt = pan.copy()
+    jolt[20] += 9.0
+    assert abs((stabilize.moving_average(jolt, 31) - jolt)[20, 0]) > 8.0
 
 
 # --- grade -------------------------------------------------------------------
@@ -232,16 +292,16 @@ def test_prepare_on_a_real_shaky_clip(tmp_path):
 
 
 def test_both_steps_fail_open_and_say_why(tmp_path, monkeypatch):
-    """A step that can't run here (no libvidstab) or fails passes the clip on as it got
+    """A step that can't run here (no lut3d) or fails passes the clip on as it got
     it, and the outcome line says so; a reel is never held for its picture."""
 
-    def no_vidstab(source, work):
-        raise stabilize.StabilizeUnavailableError(stabilize.VIDSTAB_MISSING_REASON)
+    def unreadable(source, work):
+        raise RuntimeError(f"{Path(source).name}: decode failed: moov atom not found")
 
     def grade_broke(source, work):
         raise clip_grade.ClipGradeError(f"{Path(source).name}: lut3d broke")
 
-    monkeypatch.setattr(day_reels, "stabilise_phone_clip", no_vidstab)
+    monkeypatch.setattr(day_reels, "stabilise_phone_clip", unreadable)
     monkeypatch.setattr(day_reels, "grade_phone_clip", grade_broke)
     src = tmp_path / "clip.mp4"
     src.write_bytes(b"shot")
@@ -249,10 +309,10 @@ def test_both_steps_fail_open_and_say_why(tmp_path, monkeypatch):
     assert out == src and out.read_bytes() == b"shot"
     assert record["stabilise"]["applied"] is False and record["grade"]["applied"] is False
     assert record["stabilise"]["reason"].startswith("not stabilised:")
-    assert "libvidstab" in record["stabilise"]["reason"]
+    assert "clip.mp4: decode failed" in record["stabilise"]["reason"]
     assert record["grade"]["reason"] == "not graded: clip.mp4: lut3d broke"
     note = day_reels.picture_note({"picture": record})
-    assert "not stabilised:" in note and "libvidstab" in note and "not graded:" in note
+    assert "not stabilised:" in note and "decode failed" in note and "not graded:" in note
 
 
 def test_a_measured_choice_not_to_stabilise_is_not_an_outcome_note():
@@ -277,49 +337,50 @@ def _ffmpeg_without_vidstab(bin_dir: Path) -> None:
         f'  "{real}" -hide_banner -filters | grep -v vidstab\n'
         "  exit 0\n"
         "fi\n"
+        'for a in "$@"; do case "$a" in *vidstab*) echo "no vidstab here" >&2; exit 1;; esac; done\n'
         f'exec "{real}" "$@"\n'
     )
     fake.chmod(0o755)
 
 
 @needs_ffmpeg
-def test_an_ffmpeg_without_libvidstab_still_grades_the_shaky_clip(tmp_path, monkeypatch):
+def test_an_ffmpeg_without_libvidstab_stabilises_and_grades_the_shaky_clip(tmp_path, monkeypatch):
     _ffmpeg_without_vidstab(tmp_path / "bin")
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
     assert not stabilize.probe_ffmpeg_filters().has_vidstab, "the fake hides vidstab"
     src = _clip(tmp_path / "phone.mp4", jitter=6)
     out, record = day_reels.prepare_phone_clip(src, tmp_path / "work")
-    assert record["stabilise"]["applied"] is False
-    assert "libvidstab" in record["stabilise"]["reason"]
-    assert record["grade"]["applied"] is True and out.name == "phone.graded.mp4"
+    assert record["stabilise"]["applied"] is True and record["stabilise"]["method"] == "opencv"
+    assert record["stabilise"]["output_residual"] < STEADY_RESIDUAL_PX
+    assert record["grade"]["applied"] is True
+    assert out.name == "phone.stabilised.graded.mp4"
     assert [p.name for p in (tmp_path / "work").iterdir()] == [out.name]
 
 
 # --- caught before posting day -------------------------------------------------------
 
 
-def test_preflight_names_what_this_ffmpeg_lacks():
-    preflight.check_day_reel_filters(ALL)
-    with pytest.raises(RuntimeError, match="vidstabdetect, vidstabtransform.*libvidstab"):
-        preflight.check_day_reel_filters(_caps("lut3d"))
-    with pytest.raises(RuntimeError, match="lacks lut3d$"):
+def test_preflight_needs_only_the_grades_lut_not_libvidstab():
+    preflight.check_day_reel_filters(_caps("lut3d"))  # no vidstab: still fine
+    with pytest.raises(RuntimeError, match="cannot be graded: ffmpeg lacks lut3d$"):
         preflight.check_day_reel_filters(_caps("vidstabdetect", "vidstabtransform"))
 
 
-def test_doctor_warns_a_host_that_cannot_stabilise_phone_clips():
-    """A WARN, not a FAIL: both steps fail open, so such a host still posts."""
+def test_doctor_warns_a_host_that_cannot_grade_phone_clips():
+    """A WARN, not a FAIL: the step fails open, so such a host still posts."""
 
     def missing():
-        raise RuntimeError("day reel phone clips cannot be stabilised and graded: no vidstab")
+        raise RuntimeError("day reel phone clips cannot be graded: ffmpeg lacks lut3d")
 
     def no_ffmpeg():
         raise FileNotFoundError("ffmpeg")
 
     bad = doctor.check_day_reel_picture(missing)
     assert (bad.name, bad.status) == ("day_reel_picture", doctor.WARN)
-    assert "no vidstab" in bad.detail and "posted as shot" in bad.detail
+    assert "lacks lut3d" in bad.detail and "posted ungraded" in bad.detail
     assert doctor.check_day_reel_picture(no_ffmpeg).status == doctor.WARN
-    assert doctor.check_day_reel_picture(lambda: None).status == doctor.OK
+    good = doctor.check_day_reel_picture(lambda: None)
+    assert good.status == doctor.OK and "vidstab" not in good.detail
 
 
 @needs_ffmpeg
