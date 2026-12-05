@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 LEDGER_ENV = "GMS_SPEND_LEDGER"
 RUN_ENV = "GMS_RUN_ID"
 SCHEMA_ID = "gms.spend_ledger/v1"
+NO_MODEL = "none"  # the model name of a measured zero (journal-day --ai none)
 _RUN: contextvars.ContextVar[str | None] = contextvars.ContextVar("gms_spend_run", default=None)
 _INPUT_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
@@ -110,7 +111,10 @@ def read(path: Path | None = None) -> list[dict]:
 
 
 def totals(run: str | None = None, day: str | None = None, month: str | None = None) -> dict:
-    """Sum the ledger for one run, one UTC day (YYYY-MM-DD) or month (YYYY-MM)."""
+    """Sum the ledger for one run, one UTC day (YYYY-MM-DD) or month (YYYY-MM).
+    ``calls`` counts model calls that ran: the email kick-off's gate refuses a
+    journal day's preview while its run shows 0, since JP's rule is that every
+    journal day gets the language cleanup."""
     t = {
         "input_tokens": 0,
         "output_tokens": 0,
@@ -130,6 +134,8 @@ def totals(run: str | None = None, day: str | None = None, month: str | None = N
         if not line.get("counted"):
             t["not_counted"] += 1
             continue
+        if line.get("model") == NO_MODEL:
+            continue  # a measured zero: no model ran, so no call and no tokens
         t["calls"] += 1
         t["input_tokens"] += _int(line.get("input_tokens"))
         t["output_tokens"] += _int(line.get("output_tokens"))

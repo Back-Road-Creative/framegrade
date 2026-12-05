@@ -73,7 +73,10 @@ line has a `run_id` (the journal day's own name, `journal:<trip>/day-<N>`, for
 journal-day; `GMS_RUN_ID` elsewhere), the step (`journal_draft`,
 `photo_captions`), the model, input tokens (cache reads and writes included),
 output tokens and the cost the call reported. `--ai none` writes a measured zero
-for `journal_draft`, so the receipt shows 0 rather than "not counted". A step that
+for `journal_draft`, so the receipt shows 0 rather than "not counted"; it is not
+a model call, so `calls` stays 0. Every journal day gets the language cleanup, so
+the email kick-off runs `--ai claude-cli` and refuses the preview while the day's
+run shows `calls: 0` (`gomoveshift spend --run journal:<trip>/day-<N> --json`). A step that
 can't be measured is written as "not counted", never estimated.
 `gomoveshift spend --run <run_id>` (or `--day YYYY-MM-DD`, `--month YYYY-MM`,
 `--json`) prints the totals. On a Max plan the cost is a usage gauge, not a bill.
