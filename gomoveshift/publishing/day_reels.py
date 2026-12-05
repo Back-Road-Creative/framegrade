@@ -1931,7 +1931,8 @@ def _default_renderer(
 def stabilise_phone_clip(source: Path, work: Path) -> Tuple[Path, dict]:
     """The one function that stabilises a phone clip: the vidstab two-pass, kept only
     when it measurably steadied the clip (``stabilize.stabilise_clip``). Raises
-    ``StabilizeUnavailableError`` on an ffmpeg without libvidstab."""
+    ``StabilizeUnavailableError`` on an ffmpeg without libvidstab, which
+    :func:`prepare_phone_clip` turns into the clip as shot."""
     from ..pipeline.stabilize import stabilise_clip
 
     return stabilise_clip(source, work)
@@ -1951,14 +1952,46 @@ def prepare_phone_clip(source: Path, work: Path) -> Tuple[Path, dict]:
     site text, title card and quote are burned after both (``_default_renderer``),
     so no overlay ever shakes or is cropped. Returns the file to render and the
     record of both steps, which goes into the reel's evidence as ``picture``. A
-    photo reel never comes here: its stills were graded when the day was built."""
+    photo reel never comes here: its stills were graded when the day was built.
+
+    Both steps are enhancements, so both fail open: a step that cannot run here (an
+    ffmpeg without libvidstab) or that fails passes the clip on as it got it, with
+    ``applied: False`` and the reason in its record (:func:`picture_note` puts it on
+    the outcome line). A reel is never held or refused for its picture."""
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
-    steady, stabilise = stabilise_phone_clip(Path(source), work)
-    graded, grade = grade_phone_clip(steady, work)
-    if steady != Path(source) and graded != steady:
+    source = Path(source)
+    steady, stabilise = _fail_open("stabilise", stabilise_phone_clip, source, work)
+    graded, grade = _fail_open("grade", grade_phone_clip, steady, work)
+    if steady != source and graded != steady:
         steady.unlink(missing_ok=True)
     return graded, {"stabilise": stabilise, "grade": grade}
+
+
+def _fail_open(step: str, run: Callable[[Path, Path], Tuple[Path, dict]], source, work):
+    """``run(source, work)``, or ``source`` as it is and why when it can't."""
+    try:
+        return run(source, work)
+    except Exception as exc:
+        logger.warning("phone clip %s: not %sd, used as it is: %s", source.name, step, exc)
+        return source, {"applied": False, "reason": f"not {step}d: {exc}"}
+
+
+def picture_note(evidence: dict) -> str:
+    """The outcome line's word on a phone clip's picture: each step that did not run
+    because it could not (not a stabilise the gate turned down, which is a measured
+    choice). Empty for a photo reel, or when both steps ran or chose not to."""
+    picture = evidence.get("picture") if isinstance(evidence, dict) else None
+    if not isinstance(picture, dict):
+        return ""
+    if picture.get("failed"):
+        return f"phone clip used as shot: {picture['failed']}"
+    said = []
+    for step in ("stabilise", "grade"):
+        record = picture.get(step)
+        if isinstance(record, dict) and str(record.get("reason", "")).startswith(f"not {step}d:"):
+            said.append(record["reason"])
+    return "; ".join(said)
 
 
 def audio_note(evidence: dict) -> str:
@@ -2880,9 +2913,8 @@ def _process_one(
     changed (same plan inputs, :func:`render_inputs_sha256`), else it is asked again.
     A phone clip is stabilised and graded (``picture_steps``, :func:`prepare_phone_clip`)
     between its place check and its privacy render; what they did is the evidence's
-    ``picture``. An ffmpeg without libvidstab holds the reel, saying so."""
-    from ..pipeline.stabilize import StabilizeUnavailableError
-
+    ``picture``. Both fail open: a clip that can't be stabilised or graded here (an
+    ffmpeg without libvidstab) is rendered as it is, and the outcome line says why."""
     notes = [n for n in (route, slot_note) if n]
     picture = None
     if work.exists():
@@ -2921,13 +2953,9 @@ def _process_one(
         if not request.reel_plan_sha256:
             try:
                 source, picture = (picture_steps or prepare_phone_clip)(source, work / "picture")
-            except StabilizeUnavailableError as exc:  # this host, not the reel: held
-                logger.error("day reel %s: phone clip cannot be stabilised: %s", request.name, exc)
-                return Outcome(
-                    request.name, "held", f"phone clip not stabilised: {exc} (needs libvidstab)"
-                )
-            except Exception as exc:  # nothing is queued unstabilised or ungraded
-                return _refuse(ledger, request, f"phone clip stabilise/grade failed: {exc}")
+            except Exception as exc:  # an enhancement: never holds or refuses the reel
+                logger.warning("day reel %s: phone clip used as shot: %s", request.name, exc)
+                picture = {"failed": str(exc)}
         try:
             shown = {"title": title_card_text(request, link)}
             if place:
@@ -2960,6 +2988,8 @@ def _process_one(
         notes.append(evidence["place_note"])
     if audio_note(evidence):
         notes.append(audio_note(evidence))
+    if picture_note(evidence):
+        notes.append(picture_note(evidence))
     note = "; ".join(notes)
     if note:
         logger.warning("day reel %s: %s", request.name, note)
