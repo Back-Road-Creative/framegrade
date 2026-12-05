@@ -632,6 +632,7 @@ def cmd_dispatch_queue(args, config) -> int:
         # Every other day-reel hold reaches the owner's phone once per reason.
         try:
             push_day_reel_holds(conn)
+            push_day_reel_nudges(conn)
         except Exception:  # noqa: BLE001 -- an observer must never fail the drain
             logger.exception("dispatch-queue: day-reel hold push failed; continuing")
 
@@ -1039,6 +1040,31 @@ def push_day_reel_holds(conn, data_dir=None) -> int:
     return sent
 
 
+def push_day_reel_nudges(conn, data_dir=None, now=None) -> int:
+    """Warn the phone that a queued day reel still needs its Approve: on the first pass
+    that sees it, and once more when its slot is two hours off. Marked only when
+    delivered, so an unsent warning stays due; returns how many went out."""
+    from ...publishing import day_reel_gate
+
+    now = now or datetime.now(timezone.utc)
+    if isinstance(now, str):
+        now = datetime.fromisoformat(now.replace("Z", "+00:00"))
+    sent = 0
+    for nudge in day_reel_gate.nudges_to_push(conn, now):
+        delivered = notify._deliver(  # noqa: SLF001 -- the outbox's own retry/backoff
+            data_dir,
+            "day_reel",
+            f"{nudge['project']}#approve-{nudge['kind']}",
+            lambda nudge=nudge: notify.notify(
+                "day_reel_held", {"project": nudge["project"]}, nudge["text"]
+            ),
+        )
+        if delivered:
+            day_reel_gate.mark_nudged(conn, nudge["project"], nudge["kind"], now.isoformat())
+            sent += 1
+    return sent
+
+
 def _meta_comment_factories(config, routed):
     """platform -> lazy zero-arg factory building the Graph adapter that posts
     that platform's first comments. Only routed platforms; credentials load
@@ -1141,17 +1167,27 @@ def _day_reel_contents(conn, load_plan):
 
     rows = conn.execute(
         "SELECT project_name, platform, platform_post_id, published_at, sidecar_path, "
-        "first_comment_text FROM deliveries WHERE project_name LIKE ? AND shadow=0 "
+        "first_comment_text, permalink FROM deliveries WHERE project_name LIKE ? AND shadow=0 "
         "AND status='published' AND platform IN ('facebook','instagram') "
-        "AND platform_post_id IS NOT NULL AND published_at IS NOT NULL ORDER BY id",
+        "AND (platform_post_id IS NOT NULL OR permalink IS NOT NULL) "
+        "AND published_at IS NOT NULL ORDER BY id",
         ("day-reel-%",),
     ).fetchall()
     grouped = {}
-    for project, platform, post_id, published_at, sidecar, comment in (tuple(r) for r in rows):
+    for project, platform, post_id, published_at, sidecar, comment, link in (
+        tuple(r) for r in rows
+    ):
         live = meta_surfaces._when(published_at)
         if live is None:
             continue
-        entry = grouped.setdefault(project, dict(feed={}, sidecar=sidecar, texts=[]))
+        entry = grouped.setdefault(
+            project, dict(feed={}, sidecar=sidecar, texts=[], hand_closed=[])
+        )
+        if post_id is None:
+            # Closed as already-posted / live elsewhere: only the link is known, so the
+            # story pass reads the live post (id, time) from the account's feed.
+            entry["hand_closed"].append(platform)
+            post_id = link
         entry["feed"][platform] = meta_surfaces.FeedPost(str(post_id), live)
         entry["sidecar"] = entry["sidecar"] or sidecar
         if comment:
@@ -1169,6 +1205,7 @@ def _day_reel_contents(conn, load_plan):
                 key=project,
                 kind="video",
                 feed=entry["feed"],
+                hand_closed=tuple(entry["hand_closed"]),
                 match_texts=tuple(texts),
                 video_path=Path(record.media.path),
                 video_seconds=float(record.media.duration_seconds),
