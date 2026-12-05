@@ -274,6 +274,9 @@ def cmd_day_reels(args, config) -> int:
 
     meta_photo_post = build_photo_post_lookup(lambda: Path(config.seo.credentials_dir))
 
+    configured = getattr(getattr(config, "photos", None), "gpx_dir", "") or ""
+    gpx_dir = Path(configured) if configured else None  # a GPS-less phone clip is placed by it
+
     def run(source) -> None:
         outcomes.extend(
             process_requests(
@@ -283,6 +286,7 @@ def cmd_day_reels(args, config) -> int:
                 apply=bool(args.apply),
                 now_utc=now,
                 meta_photo_post=meta_photo_post,
+                gpx_dir=gpx_dir,
             )
         )
 
