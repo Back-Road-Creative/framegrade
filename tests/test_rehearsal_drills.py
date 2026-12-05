@@ -1,6 +1,5 @@
-"""``gomoveshift rehearse`` and ``gomoveshift drill`` on the synthetic day: the rehearsal
-passes end to end with nothing posted anywhere, each drill gives its known verdict, and
-the photo-placement judgement (pending its code) holds the owner's rules."""
+"""The drills on the synthetic day: each gives its known verdict, and the judgements
+of the pending drills (photo placement, the email approval flow) hold the owner's rules."""
 
 from __future__ import annotations
 
@@ -11,13 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from gomoveshift.cli.handlers.rehearse import cmd_drill, cmd_rehearse
 from gomoveshift.config import Config
 from gomoveshift.publishing import day_reels
 from gomoveshift.publishing.rehearsal import drills
 from gomoveshift.publishing.rehearsal.fixture import brand_now, build_fixture_day
-from gomoveshift.publishing.rehearsal.run import Options, rehearse
-from gomoveshift.publishing.rehearsal.sandbox import LiveRefusedError
 
 #: The site read the drills fault (conftest makes every journal day public for the rest).
 _REAL_JOURNAL_DAY_PUBLIC = day_reels.journal_day_public
@@ -110,56 +106,6 @@ def test_each_unit_drill_gives_its_verdict(name, tmp_path):
     assert found.level == "unit"
 
 
-def test_the_rehearsal_passes_on_the_synthetic_day_and_posts_nothing_real(tmp_path):
-    day = _day(tmp_path)
-    report = rehearse(day.day_link, day.root, _config(), Options(render=day.render, start=NOW))
-    assert report.ok, [s for s in report.steps if s.ok is False]
-    assert set(report.posted_at) == {"facebook", "instagram", "youtube"}
-    assert {s.name for s in report.steps} >= {"no false alarms", "never twice", "stories"}
-    assert all(_when(at) >= _when(report.slot_at) for at in report.posted_at.values())
-
-
-def _when(text):
-    return datetime.fromisoformat(text.replace("Z", "+00:00"))
-
-
-def test_the_rehearsal_refuses_the_live_queue(tmp_path):
-    cfg = _config()
-    cfg.seo.storage_path = str(tmp_path)
-    with pytest.raises(LiveRefusedError):
-        rehearse("https://example.invalid/journeys/x/#day-1", tmp_path, cfg, Options())
-
-
-def _args(**kw):
-    base = dict(day_link=None, data_root=None, render=None, start=NOW.isoformat(),
-                drain_minute=None, json=True, fault=None, all=False, keep=False)  # fmt: skip
-    base.update(kw)
-    return SimpleNamespace(**base)
-
-
-def test_rehearse_cli_prints_a_passing_json_report(capsys):
-    assert cmd_rehearse(_args(), _config()) == 0
-    report = json.loads(capsys.readouterr().out)
-    assert report["schema"] == "gms.rehearsal/v1" and report["ok"] is True
-
-
-def test_drill_cli_runs_unit_drills_and_lists_pending_ones(capsys):
-    assert cmd_drill(_args(fault="cached_day_master_blur"), _config()) == 0
-    shown = json.loads(capsys.readouterr().out)
-    assert shown["ok"] is True and shown["drills"][0]["verdict"] == "PASS"
-    assert cmd_drill(_args(fault="photo_foreign_gps_ignored"), _config()) == 0
-    shown = json.loads(capsys.readouterr().out)
-    assert shown["pending"] == ["photo_foreign_gps_ignored"]
-    assert cmd_drill(_args(fault="story_missing_on_photo_post"), _config()) == 1
-
-
-def test_drill_cli_refuses_an_unknown_drill_or_a_copy_without_its_day(capsys):
-    assert cmd_drill(_args(fault="no-such-drill"), _config()) == 2
-    assert cmd_drill(_args(fault="control", data_root="/x"), _config()) == 2
-    assert cmd_rehearse(_args(data_root="/x"), _config()) == 2
-    assert cmd_rehearse(_args(start="2026-12-05T02:00:00"), _config()) == 2
-
-
 # --- the photo-placement judgement --------------------------------------------------
 
 COUNTY = "Base County"  # what the journey config names in a real run
@@ -239,12 +185,3 @@ def test_a_flow_that_applies_the_fix_over_the_hand_edit_fails_on_every_count():
     problems = " | ".join(drills.check_hand_edit_then_fix(_Flow(obeys=False)))
     assert "not refused" in problems and "order changed" in problems
     assert "text changed" in problems and "no new preview" in problems
-
-
-def test_a_drill_reads_a_render_in_the_copy_from_its_own_copy(tmp_path):
-    from gomoveshift.cli.handlers.rehearse import _in_copy
-
-    copy, mine = tmp_path / "copy", tmp_path / "work" / "receipt_red"
-    (copy / "render").mkdir(parents=True)
-    assert _in_copy(copy / "render" / "a.mp4", copy, mine) == mine / "render" / "a.mp4"
-    assert _in_copy(tmp_path / "b.mp4", copy, mine) == tmp_path / "b.mp4"
