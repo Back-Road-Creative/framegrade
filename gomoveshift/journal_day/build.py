@@ -286,9 +286,10 @@ def record_used(used: um.UsedMedia, trip: str, day: int, picked) -> int:
     return sum(used.record(p.phash, use, str(p.path), p.taken) for p in picked)
 
 
-def post_text(draft: ai.Draft, numbering: dict[str, int]) -> str:
+def post_text(draft: ai.Draft, numbering: dict[str, int], walks=()) -> str:
     """``# Heading``, then each paragraph with its ``[photo N]`` lines before the
-    words that describe them (the checklist: the words after [photo N] describe it)."""
+    words that describe them (the checklist: the words after [photo N] describe it),
+    then the day's walks as one last paragraph (:func:`walk_paragraph`)."""
     out = [f"# {draft.heading}", ""]
     for para in draft.paragraphs:
         for pid in para["photos"]:
@@ -296,7 +297,15 @@ def post_text(draft: ai.Draft, numbering: dict[str, int]) -> str:
         if para["text"]:
             out.append(para["text"])
         out.append("")
+    if walk_paragraph(walks):
+        out += [walk_paragraph(walks), ""]
     return "\n".join(out).rstrip() + "\n"
+
+
+def walk_paragraph(walks) -> str:
+    """The walks' fixed sentences (the ``sentence`` each has in ``walks.json``), in
+    the order walked, as one paragraph; no model words them. "" with no walk."""
+    return " ".join(w.sentence() for w in walks)
 
 
 def _crop_4_3(src: Path, dst: Path) -> None:
@@ -368,7 +377,7 @@ def _review(path: Path, all_photos, numbering, result: Result, cost: dict, notes
         changes = (
             "<h2>Changes from your notes</h2><p>Inserted words are <ins>underlined</ins>, "
             "removed words <del>struck</del>.</p>"
-            f"<p class=diff>{_diff_html(notes, _final_text(result.draft))}</p>"
+            f"<p class=diff>{_diff_html(notes, _final_text(result.draft, result.walks))}</p>"
         )
     path.write_text(
         f"""<!doctype html><meta charset=utf-8><title>Journal day review</title>
@@ -398,7 +407,7 @@ def phone_review(
         "schema": REVIEW_SCHEMA,
         "trip": trip,
         "day": day,
-        "changes": [[op, words] for op, words in checks.word_diff(notes, _final_text(draft))]
+        "changes": [[op, words] for op, words in checks.word_diff(notes, _final_text(draft, walks))]
         if notes.strip()
         else [],
         "warnings": list(warnings),
@@ -409,8 +418,11 @@ def phone_review(
     }
 
 
-def _final_text(draft: ai.Draft) -> str:
-    return "\n\n".join([draft.heading, *(p["text"] for p in draft.paragraphs if p["text"])])
+def _final_text(draft: ai.Draft, walks=()) -> str:
+    """The post's words as published: the heading, the paragraphs and, with ``walks``,
+    the walk paragraph (so the Approve preview's diff shows it as added)."""
+    texts = [draft.heading, *(p["text"] for p in draft.paragraphs if p["text"])]
+    return "\n\n".join([*texts, walk_paragraph(walks)] if walk_paragraph(walks) else texts)
 
 
 def pick_record(measured, skipped, candidates, numbering, draft, limit) -> dict:
@@ -743,7 +755,7 @@ def run(
             ph.export_jpeg(by_id[pid].path, target, PUBLISH_DIM)
             _crop_4_3(target, insta / target.name)
             result.picked.append(by_id[pid])
-        (picks / "post.txt").write_text(post_text(draft, numbering), encoding="utf-8")
+        (picks / "post.txt").write_text(post_text(draft, numbering, result.walks), encoding="utf-8")
         (picks / REVIEW_FILE).write_text(
             json.dumps(
                 phone_review(notes, draft, caps, result.warnings, day, trip, result.walks),
@@ -908,11 +920,13 @@ def _name_walks(walks, note_places, gazetteer, draft) -> None:
 
 
 def plan_reel_only(
-    folder: Path, out: Path, names, *, keep_order=False, focus=None, seconds=None, quote=""
-) -> Result:
+    folder: Path, out: Path, names, *, keep_order=False, focus=None, seconds=None, quote="",
+    gpx_dir=None, gpx_files=(), voice_notes=None, time_zone="",
+) -> Result:  # fmt: skip
     """``--reel-only``: the photo reel's plan alone, into ``out``. The day's photos are
-    measured, put in capture order and given their GPS as :func:`run` does; nothing
-    else is built (no model call, draft, captions or picks)."""
+    measured, put in capture order and given their GPS as :func:`run` does (the
+    Google fixes, then the GPX track and voice notes over them, :func:`_track_sources`);
+    nothing else is built (no model call, draft, captions or picks)."""
     from ..pipeline.photos.reel_plan import write_plan
 
     out.mkdir(parents=True, exist_ok=True)
@@ -932,6 +946,9 @@ def plan_reel_only(
         return result
     records, gps_warnings = gp.resolve(measured, entries, None, gp.read_originals(None))
     result.warnings += sidecar_warnings + gps_warnings
+    _track_sources(result, measured, records, None, gpx_dir, gpx_files, voice_notes, time_zone)
+    if result.errors:
+        return result
     by_id = {p.id: p for p in measured}
     plan = _plan_reel(
         result, folder, out, names, by_id, records, focus or {}, seconds, keep_order, quote

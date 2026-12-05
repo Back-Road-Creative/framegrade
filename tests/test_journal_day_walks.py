@@ -158,6 +158,10 @@ def test_the_build_writes_the_walks_with_their_place_and_photos(tmp_path):
     assert json.loads((out / "run.json").read_text())["walks"][0]["sentence"] == sentence
     review = json.loads((out / "Day 20 post picks" / build.REVIEW_FILE).read_text())
     assert review["walks"] == [sentence]
+    # The post text ends with it, and the Approve preview's diff shows it as added.
+    post = (out / "Day 20 post picks" / "post.txt").read_text()
+    assert post.rstrip().endswith("\n\n" + sentence)
+    assert [op for op, words in review["changes"] if "out and back" in words] == ["+"]
 
 
 def test_a_walk_far_from_every_named_place_is_told_by_its_county(tmp_path):
@@ -172,3 +176,20 @@ def test_a_walk_far_from_every_named_place_is_told_by_its_county(tmp_path):
     assert result.walks[0].sentence() == (
         "Walked about 3 km east in County Donegal, about 40 minutes, out and back."
     )
+
+
+def test_the_walk_paragraph_is_the_walks_sentences_in_order_and_absent_without_walks():
+    from gomoveshift.journal_day import ai
+
+    draft = ai.Draft(heading="Day 20", paragraphs=[{"text": "We walked.", "photos": ["a"]}])
+    assert build.post_text(draft, {"a": 1}) == "# Day 20\n\n[photo 1]\nWe walked.\n"
+    one, two = (wk.Walk(_pt(0), _pt(15), [], d, "east", wk.ONE_WAY) for d in (1080, 2349))
+    for w, place in ((one, "Narin"), (two, "Ardara")):
+        w.place, w.place_is_county = place, False
+    paragraph = build.walk_paragraph([one, two])
+    assert paragraph == (
+        "Walked about 1.1 km east from Narin, about 15 minutes. "
+        "Walked about 2.3 km east from Ardara, about 15 minutes."
+    )
+    assert build.post_text(draft, {"a": 1}, [one, two]).endswith(f"We walked.\n\n{paragraph}\n")
+    assert build.walk_paragraph([]) == ""

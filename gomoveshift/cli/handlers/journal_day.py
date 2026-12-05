@@ -157,15 +157,15 @@ def cmd_journal_day(args, config=None) -> int:
     except ValueError as exc:
         print(f"ERROR: {exc}")
         return 2
-    if getattr(args, "reel_only", False):
-        return _reel_only(build, args, out)
     try:
         _track_inputs(args, config, out)
-        if getattr(args, "route_reel", False):
+        if getattr(args, "route_reel", False) and not getattr(args, "reel_only", False):
             _route_reel_inputs(args, config)
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"ERROR: {exc}")
         return 2
+    if getattr(args, "reel_only", False):
+        return _reel_only(build, args, out)
     ledger = None if args.no_used_ledger else um.UsedMedia(args.used_ledger)
     try:
         result = _build(build, args, notes, out, facts, hints, ledger, facts_path)
@@ -582,7 +582,8 @@ def _reel_only(build, args, out) -> int:
     result = build.plan_reel_only(
         Path(args.photos), out, opts["reel_stills"], keep_order=opts["reel_keep_order"],
         focus=opts["reel_focus"], seconds=opts["reel_seconds"],
-        quote=getattr(args, "reel_quote", None) or "",
+        quote=getattr(args, "reel_quote", None) or "", gpx_dir=opts["gpx_dir"],
+        gpx_files=opts["gpx_files"], voice_notes=opts["voice_notes"], time_zone=opts["time_zone"],
     )  # fmt: skip
     for w in result.warnings:
         print(f"warning: {w}")

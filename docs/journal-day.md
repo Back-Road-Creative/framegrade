@@ -121,8 +121,9 @@ back near the start (out and back) or went round (a loop), and the photos taken
 during it. One fixed sentence tells it, rounded by named constants (50 m under
 1 km, then 0.1 km; 5 minutes): `Walked about 3 km east along Narin, about 40
 minutes, out and back.` They go in `walks.json` (`gms.day_walks/v1`),
-`run.json` (`walks`) and `review.json` (`walks`); they are not put in the post
-text.
+`run.json` (`walks`) and `review.json` (`walks`), and the same sentences, in the
+order walked, are the post text's last paragraph (`post.txt`), shown as added
+words in the Approve preview's diff.
 
 ## The route reel (`--route-reel`, opt-in)
 
@@ -155,7 +156,7 @@ the same approval, queue, digest and receipts.
 | Faces | OpenCV frontal-face cascade: a warning on the review page | free |
 | Tidy notes, place photos | One model call (below), at most 16 candidate photos | one call or none |
 | `--keep-photos` | For photos the owner already chose (the worker's GMS cleanup passes his journal-page day): every photo in file-name order, with no ledger skip, look-alike drop, re-pick or re-sort. Each keeps the paragraph the model gave it where that holds the order, else moves up to the next photo's. Places and time order still come from each photo's own time; the checks (faces, at most 10) still apply | free |
-| `--reel-only` | With `--apply` and `--reel-stills`: hands over only the day's photo reel, for the day an earlier `--apply` saved from the same folder (its `captions.json` and `run.json`). No model call, no website save, no captions. A reel already in the local inbox for the day is left as it is (exit 0), so the worker's GMS reel step can re-run without a second reel. A blocked reel plan exits 2 | free |
+| `--reel-only` | With `--apply` and `--reel-stills`: hands over only the day's photo reel, for the day an earlier `--apply` saved from the same folder (its `captions.json` and `run.json`). No model call, no website save, no captions. The stills get their GPS as the full run gives it (the GPX track and voice notes over the Google fixes, with the same `--gpx-dir`, `--gpx-drive-folder`, `--voice-notes` and `--time-zone`). A reel already in the local inbox for the day is left as it is (exit 0), so the worker's GMS reel step can re-run without a second reel. A blocked reel plan exits 2 | free |
 | Checks | Refuse added numbers, names or brochure words; both units; photo labels; faces the model saw; caption layout. Warn on every content word the notes and facts don't have | free |
 
 `--ai` picks the one call (default `claude-cli`):

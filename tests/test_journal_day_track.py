@@ -46,7 +46,9 @@ def write_gpx(path: Path, points, version="1.1") -> Path:
     return path
 
 
-def save_photo(path: Path, seed: int, taken: datetime, offset: str | None = None, gps=None):
+def save_photo(
+    path: Path, seed: int, taken: datetime, offset: str | None = None, gps=None, pixels=None
+):
     exif = Image.Exif()
     exif[271], exif[272] = "samsung", "SM-S918B"
     exif.get_ifd(0x8769)[36867] = taken.strftime("%Y:%m:%d %H:%M:%S")
@@ -61,7 +63,8 @@ def save_photo(path: Path, seed: int, taken: datetime, offset: str | None = None
                 4: _dms(gps[1]),
             }
         )
-    Image.fromarray(_scene(seed)).save(path, "JPEG", quality=95, exif=exif)
+    image = _scene(seed) if pixels is None else pixels
+    Image.fromarray(image).save(path, "JPEG", quality=95, exif=exif)
     return path
 
 
@@ -406,3 +409,64 @@ def test_rclone_drive_lists_gpx_entries_read_only(tmp_path):
         {"name": "20261205.GPX", "mod_time": "2026-12-05T18:00:00Z"}
     ]
     assert seen["argv"][1] == "lsjson" and seen["scope"] == "drive.readonly"
+
+
+def test_reel_only_places_its_stills_from_the_track_as_the_full_run_does(tmp_path):
+    from gomoveshift.pipeline.photos import reel_plan as rp
+    from tests.test_photo_reel import _landscape
+
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    for i, (name, minute) in enumerate((("A_walk.jpg", 30), ("D_late.jpg", 360))):
+        save_photo(
+            folder / name, i, datetime(2026, 12, 5, 10, 0) + timedelta(minutes=minute), "+00:00",
+            pixels=_landscape(0.3 + 0.4 * i, h=1560, w=2100, seed=i),
+        )  # fmt: skip
+    gpx = tmp_path / "gpx"
+    gpx.mkdir()
+    (gpx / FIXTURE.name).write_bytes(FIXTURE.read_bytes())
+    out = tmp_path / "out"
+    result = build.plan_reel_only(
+        folder, out, ["A_walk.jpg", "D_late.jpg"], keep_order=True, gpx_dir=gpx,
+        time_zone="Europe/Dublin",
+    )  # fmt: skip
+    assert result.errors == [], result.errors
+    stills = rp.load_plan(out / build.REEL_PLAN_NAME)["stills"]
+    walk, late = (s.get("gps") for s in stills)
+    assert walk["source"] == tk.GPX
+    assert (walk["lat"], walk["lon"]) == pytest.approx(PARK, abs=0.03)
+    assert late is None  # hours after the track: no fix, the county
+    assert any("1 photo(s) placed from it" in w for w in result.warnings)
+
+
+def test_reel_only_refuses_an_unknown_time_zone_like_the_full_run(tmp_path):
+    folder, gpx, _ = _day(tmp_path)
+    result = build.plan_reel_only(
+        folder, tmp_path / "out", ["A_walk.jpg"], gpx_dir=gpx, time_zone="Mars/Olympus"
+    )
+    assert any(e.startswith("--time-zone:") for e in result.errors)
+    assert not (tmp_path / "out" / build.REEL_PLAN_NAME).exists()
+
+
+def test_the_cli_reel_only_passes_the_track_inputs(tmp_path, monkeypatch):
+    from gomoveshift.cli.handlers import journal_day as jd
+    from tests.test_day_reel_photo_plan import _reel_only_args
+
+    folder, gpx, _ = _day(tmp_path)
+    (folder / "notes.txt").write_text("A calm day.")
+    out = tmp_path / "journal-day-10"
+    out.mkdir()
+    (out / "captions.json").write_text("{}")
+    monkeypatch.setattr(
+        "gomoveshift.cli.handlers.day_reels.local_inbox_dir", lambda: tmp_path / "inbox"
+    )
+    seen = {}
+
+    def plan(*a, **kw):
+        seen.update(kw)
+        return build.Result(out=out, errors=["stop here"])
+
+    monkeypatch.setattr(build, "plan_reel_only", plan)
+    args = _reel_only_args(folder, gpx_dir=gpx, time_zone="Europe/Dublin")
+    assert jd.cmd_journal_day(args) == 2
+    assert seen["gpx_dir"] == gpx and seen["time_zone"] == "Europe/Dublin"
