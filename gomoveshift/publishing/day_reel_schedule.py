@@ -19,6 +19,15 @@ post + :data:`PHOTO_POST_GAP`, the request's own ``at``, and now. A slot another
 reel already holds is skipped: two reels never share one slot. A reel the owner
 approves after its slot moves the same way (:func:`late_slot_finder`), never posts
 at once.
+
+Reels are also kept apart: no two different reels go out within :data:`REEL_SPACING` of
+each other on one platform (owner, 2026-12-05: a reel needs 2 to 3 hours alone before
+the next one cuts it off). The slot finder skips any slot that close to a reel already
+queued, counting EVERY short-form delivery on the queue (day reels, ``enqueue-asset``
+reels and pipeline Shorts; the queue holds shorts only, long-forms are booked
+elsewhere), and ``queue_time`` refuses a reel booked inside that gap on any route
+(:func:`spacing_conflict`). The same reel on Facebook, Instagram and YouTube at one
+time is not a conflict.
 """
 
 from __future__ import annotations
@@ -32,6 +41,11 @@ from typing import Callable, Iterable, Optional, Set, Tuple
 
 #: How long after its photo post a day reel goes out (owner, R11: "about 3 hours").
 PHOTO_POST_GAP = timedelta(hours=3)
+#: Least gap between two different reels on one platform. JP, 2026-12-05: "the Irish
+#: sheep reel got about 1,000 YouTube views fast, but the next reel probably cut it off.
+#: Space reels so each one gets 2 to 3 hours before the next goes out, and build that
+#: spacing into the schedule as a gate." 2 hours is the lower bound.
+REEL_SPACING = timedelta(hours=2)
 #: The media bridge's social queue (``<state>/framegrade-publication/social_queue.sqlite3``).
 PHOTO_POST_QUEUE_ENV = "GMS_PHOTO_POST_QUEUE_DB"
 #: Days searched ahead for a slot; a cadence with any shorts hour finds one on day 0 or 1.
@@ -116,17 +130,20 @@ def slot_hours(cadence):
 
 
 def next_slot(earliest: datetime, cadence, taken: Iterable[datetime] = ()) -> datetime:
-    """The first shorts hour at or after ``earliest`` that is not in ``taken``, in UTC."""
+    """The first shorts hour at or after ``earliest`` that is at least
+    :data:`REEL_SPACING` from every slot in ``taken`` (either side), in UTC."""
     hours, tz = slot_hours(cadence)
-    held = {_aware(t).astimezone(timezone.utc) for t in taken}
+    held = [_aware(t).astimezone(timezone.utc) for t in taken]
     earliest = _aware(earliest)
     local = earliest.astimezone(tz)
     for offset in range(_SLOT_SEARCH_DAYS):
         day = local.date() + timedelta(days=offset)
         for hour in hours:
             slot = datetime.combine(day, hour, tzinfo=tz)
-            if slot >= earliest and slot.astimezone(timezone.utc) not in held:
-                return slot.astimezone(timezone.utc)
+            if slot >= earliest:
+                at = slot.astimezone(timezone.utc)
+                if all(abs(at - other) >= REEL_SPACING for other in held):
+                    return at
     raise NoReelSlotError(f"no free shorts slot within {_SLOT_SEARCH_DAYS} days of {earliest}")
 
 
@@ -145,32 +162,72 @@ def reel_slot(
     return next_slot(earliest, cadence, taken)
 
 
-def taken_slots(conn, besides: str = "") -> Set[datetime]:
-    """Every slot another day reel (not ``besides``) holds in the queue, in UTC. A reel
-    still waiting for its photo post holds no slot yet (its time is a placeholder)."""
+def queued_reels(conn, besides: str = ""):
+    """``[(project, short_index, platform, when UTC)]`` for every short-form delivery on
+    the queue that holds a slot: not shadow, not cancelled/failed_permanent, not another
+    project than ``besides``. The queue carries shorts only (day reels, ``enqueue-asset``
+    reels, pipeline Shorts; ``deliveries.short_index`` is a short's index), so no row
+    needs telling apart. A day reel still waiting for its photo post holds no slot (its
+    time is a placeholder)."""
     waiting = "awaiting_photo_post"
     try:
         rows = conn.execute(
-            "SELECT DISTINCT scheduled_at FROM deliveries WHERE project_name LIKE 'day-reel-%' "
-            "AND project_name != ? AND shadow=0 AND status NOT IN ('cancelled', "
+            "SELECT project_name, short_index, platform, scheduled_at FROM deliveries "
+            "WHERE project_name != ? AND shadow=0 AND status NOT IN ('cancelled', "
             "'failed_permanent') AND project_name NOT IN (SELECT project_name FROM "
             "day_reel_slot_basis WHERE basis=?)",
             (besides, waiting),
         ).fetchall()
     except sqlite3.OperationalError:  # no booking recorded yet: none waits
         rows = conn.execute(
-            "SELECT DISTINCT scheduled_at FROM deliveries WHERE project_name LIKE 'day-reel-%' "
-            "AND project_name != ? AND shadow=0 AND status NOT IN ('cancelled', "
+            "SELECT project_name, short_index, platform, scheduled_at FROM deliveries "
+            "WHERE project_name != ? AND shadow=0 AND status NOT IN ('cancelled', "
             "'failed_permanent')",
             (besides,),
         ).fetchall()
-    out = set()
-    for (at,) in rows:
+    out = []
+    for project, index, platform, at in rows:
         try:
-            out.add(_aware(datetime.fromisoformat(str(at))).astimezone(timezone.utc))
+            when = _aware(datetime.fromisoformat(str(at))).astimezone(timezone.utc)
         except ValueError:
             continue  # an unreadable slot is held by dispatch on its own
+        out.append((project, index, platform, when))
     return out
+
+
+def taken_slots(conn, besides: str = "") -> Set[datetime]:
+    """Every slot another reel (project not ``besides``) holds in the queue, in UTC."""
+    return {when for _p, _i, _pl, when in queued_reels(conn, besides)}
+
+
+def spacing_conflict(conn, project: str, short_index: int) -> Optional[str]:
+    """Why reel ``(project, short_index)`` sits too close to a different reel already
+    queued on the same platform (inside :data:`REEL_SPACING`), or None. Names the other
+    reel, its time and the earliest allowed time. The reel's own rows never conflict, so
+    one reel posted to three platforms at one time is fine. Read-only."""
+    mine = [
+        (r[0], _aware(datetime.fromisoformat(str(r[1]))).astimezone(timezone.utc))
+        for r in conn.execute(
+            "SELECT platform, scheduled_at FROM deliveries WHERE project_name=? "
+            "AND short_index=? AND shadow=0 AND status NOT IN ('cancelled', "
+            "'failed_permanent')",
+            (project, short_index),
+        )
+        if r[1]
+    ]
+    others = [o for o in queued_reels(conn) if (o[0], o[1]) != (project, short_index)]
+    for platform, when in mine:
+        for other, other_index, other_platform, other_when in others:
+            if other_platform != platform or abs(when - other_when) >= REEL_SPACING:
+                continue
+            earliest = other_when + REEL_SPACING
+            hours = REEL_SPACING.total_seconds() / 3600
+            return (
+                f"reel spacing: {platform} slot {when.isoformat()} is within {hours:g} h of "
+                f"{other} short {other_index} at {other_when.isoformat()}; the earliest "
+                f"allowed time is {earliest.isoformat()}"
+            )
+    return None
 
 
 def local_label(when: datetime, cadence) -> str:
