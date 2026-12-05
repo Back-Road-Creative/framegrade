@@ -1888,6 +1888,13 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Keep the --reel-stills in the order given instead of capture-time order.",
     )
     p.add_argument(
+        "--reel-only",
+        action="store_true",
+        help="With --apply and --reel-stills: hand over only the day's photo reel, for the "
+        "day an earlier --apply saved from this folder (no model call, no website save, no "
+        "captions). A reel already handed over for the day is left as it is.",
+    )
+    p.add_argument(
         "--reel-focus",
         action="append",
         default=None,

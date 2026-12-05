@@ -280,3 +280,57 @@ def test_a_photo_reel_with_no_place_given_takes_the_days_county(tmp_path, monkey
         [None], request["place"], places_fn=lambda _: [county]
     )
     assert shown == "County Cork" and "without a GPS check" in note
+
+
+def _reel_only_args(folder, **kw):
+    fields = dict(
+        photos=folder, notes=folder / "notes.txt", trip="ireland-2026-11", day=10,
+        out=None, apply=True, reel_only=True, reel_stills=["IMG_0.jpg", "IMG_1.jpg"],
+        reel_keep_order=True, reel_video=None, reel_video_id=None, reel_title=None,
+        recording_date="2025-09-20", no_used_ledger=True, facts=None, heading=None,
+        place=None, country=None, region=None, area=None, gazetteer=None,
+    )  # fmt: skip
+    return SimpleNamespace(**(fields | kw))
+
+
+def test_reel_only_hands_over_just_the_reel_once(tmp_path, monkeypatch):
+    """The worker's GMS reel step: after the day was saved (its captions.json and
+    run.json beside the photos), only the reel goes, and a re-run adds nothing."""
+    from gomoveshift.cli.handlers import day_reels as dr_cli
+    from gomoveshift.cli.handlers import journal_day as jd
+    from gomoveshift.journal_day import site
+
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    t0 = datetime(2025, 9, 20, 10, 0)
+    for i, x in enumerate((0.3, 0.7)):
+        taken = t0 + timedelta(minutes=10 * (1 - i))
+        _save_jpeg(folder / f"IMG_{i}.jpg", _landscape(x, h=1560, w=2100, seed=i), taken)
+    (folder / "notes.txt").write_text("A calm day.")
+    args = _reel_only_args(folder)
+    assert jd.cmd_journal_day(args) == 2  # No saved day beside it yet.
+    out = tmp_path / "journal-day-10"
+    out.mkdir()
+    (out / "captions.json").write_text(json.dumps({"instagram": {"caption": "Day 10."}}))
+    inbox = tmp_path / "inbox"
+    monkeypatch.setattr(dr_cli, "local_inbox_dir", lambda: inbox)
+    monkeypatch.setattr(site, "publish", lambda *a, **k: pytest.fail("saved the day"))
+    assert jd.cmd_journal_day(args) == 0
+    doc = rp.load_plan(out / build.REEL_PLAN_NAME)
+    assert [e["source"]["file"] for e in doc["stills"]] == ["IMG_0.jpg", "IMG_1.jpg"]
+    assert doc["order_rule"] == "as given"
+    request = json.loads((inbox / f"{REEL_ID}.json").read_text())
+    assert request["reel_plan_sha256"] == rp.sha256_file(out / build.REEL_PLAN_NAME)
+    assert jd.cmd_journal_day(args) == 0  # Already handed over: nothing new, no error.
+    assert sorted(p.name for p in inbox.iterdir() if p.suffix == ".json") == [f"{REEL_ID}.json"]
+    assert not (out / "run.json").exists()  # Nothing of the day was built again.
+
+
+def test_reel_only_needs_reel_stills_and_apply(tmp_path):
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    (folder / "notes.txt").write_text("x")
+    assert jd.cmd_journal_day(_reel_only_args(folder, reel_stills=[])) == 2
+    assert jd.cmd_journal_day(_reel_only_args(folder, apply=False)) == 2

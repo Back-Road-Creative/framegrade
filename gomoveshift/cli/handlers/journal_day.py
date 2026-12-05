@@ -154,6 +154,8 @@ def cmd_journal_day(args, config=None) -> int:
     except ValueError as exc:
         print(f"ERROR: {exc}")
         return 2
+    if getattr(args, "reel_only", False):
+        return _reel_only(build, args, out)
     ledger = None if args.no_used_ledger else um.UsedMedia(args.used_ledger)
     try:
         result = _build(build, args, notes, out, facts, hints, ledger, facts_path)
@@ -360,6 +362,39 @@ def cmd_journal_captions(args, config=None) -> int:
     for name in skipped:
         print(f"skipped {name}: not a journal day's captions")
     return 0
+
+
+def _reel_only(build, args, out) -> int:
+    """``--reel-only``: hand over just the day's photo reel, for the day the last
+    ``--apply`` saved from this folder (its ``captions.json`` and ``run.json`` in the
+    output folder). No model call, no website save, no captions. A reel already
+    handed over for the day is left as it is (exit 0): a re-run never makes a second."""
+    from ..handlers.day_reels import local_inbox_dir
+
+    if not (args.apply and getattr(args, "reel_stills", None)) or args.reel_video:
+        print("ERROR: --reel-only needs --apply and --reel-stills (a photo reel)")
+        return 2
+    if not (out / "captions.json").is_file():
+        print(f"ERROR: --reel-only: no saved day in {out}; save it with --apply first")
+        return 2
+    request = local_inbox_dir() / f"{args.trip}-day{args.day}.json"
+    if request.exists():
+        print(f"reel: already handed over ({request.name}); nothing new")
+        return 0
+    opts = _build_options(args)
+    result = build.plan_reel_only(
+        Path(args.photos), out, opts["reel_stills"], keep_order=opts["reel_keep_order"],
+        focus=opts["reel_focus"], seconds=opts["reel_seconds"],
+        quote=getattr(args, "reel_quote", None) or "",
+    )  # fmt: skip
+    for w in result.warnings:
+        print(f"warning: {w}")
+    for e in result.errors:
+        print(f"ERROR: {e}")
+    if result.errors:
+        print("blocked: no reel handed over")
+        return 2
+    return _hand_over_reel(build, args, out, day_public=False)
 
 
 def _hand_over_reel(build, args, out, day_public: bool = True) -> int:

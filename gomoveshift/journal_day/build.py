@@ -804,6 +804,40 @@ def run(
     return result
 
 
+def plan_reel_only(
+    folder: Path, out: Path, names, *, keep_order=False, focus=None, seconds=None, quote=""
+) -> Result:
+    """``--reel-only``: the photo reel's plan alone, into ``out``. The day's photos are
+    measured, put in capture order and given their GPS as :func:`run` does; nothing
+    else is built (no model call, draft, captions or picks)."""
+    from ..pipeline.photos.reel_plan import write_plan
+
+    out.mkdir(parents=True, exist_ok=True)
+    result = Result(out=out)
+    (out / REEL_PLAN_NAME).unlink(missing_ok=True)
+    measured = []
+    for path in ph.list_photos(folder):
+        try:
+            measured.append(ph.measure(path))
+        except Exception as exc:  # as in run(): one unreadable photo is only skipped
+            result.warnings.append(f"skipped {path.name}: {exc}")
+    result.warnings += ph.capture_order(measured)
+    try:
+        entries, sidecar_warnings = gp.load_sidecar(Path(folder) / gp.SIDECAR_NAME)
+    except ValueError as exc:
+        result.errors.append(f"GPS sidecar: {exc}")
+        return result
+    records, gps_warnings = gp.resolve(measured, entries, None, gp.read_originals(None))
+    result.warnings += sidecar_warnings + gps_warnings
+    by_id = {p.id: p for p in measured}
+    plan = _plan_reel(
+        result, folder, out, names, by_id, records, focus or {}, seconds, keep_order, quote
+    )
+    if plan is not None:
+        write_plan(plan, out / REEL_PLAN_NAME)
+    return result
+
+
 def _plan_reel(
     result, folder, out, names, by_id, gps_records, focus, seconds, keep_order, quote
 ) -> dict | None:
