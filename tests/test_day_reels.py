@@ -978,8 +978,13 @@ def test_site_text_is_small_bottom_right_and_clear_of_the_button_column(
     lit = np.argwhere(np.frombuffer(frame, np.uint8).reshape(height, width) > 128)
     ys, xs = lit[:, 0] / height, lit[:, 1] / width
     assert len(lit), "the site text is drawn"
-    assert xs.min() > 0.3 and xs.max() < 0.822, "right half, left of the button column"
-    assert ys.min() > 0.55 and ys.max() < 0.65, (
+    # Intentionally changed (owner, 2026-12-05): the zone's bottom is 77.1 % (was 65 %)
+    # and the button column's lowest step is at 78.7 % of the width (was 82.2 %).
+    zone = reel_safe_zone.zone(width, height)
+    assert xs.min() > 0.3 and xs.max() < zone.corner_left / width, (
+        "right half, left of the button column"
+    )
+    assert ys.min() > 0.70 and ys.max() < zone.bottom / height, (
         "bottom edge of the app safe zone, above the caption"
     )
     assert ys.max() - ys.min() < 0.03, "small: one short line"
@@ -1104,11 +1109,12 @@ def test_place_filter_shows_the_place_for_the_whole_reel_beside_the_site():
 
 
 def test_place_line_sits_above_the_site_and_a_long_name_goes_on_two_lines():
-    # Intentionally changed (owner, 2026-12-04): the low lines end left of Meta's
-    # bottom-right icon column (x 853 at 1080 wide), not at the zone's right edge;
-    # a long name goes on two lines instead of shrinking past the readable floor.
+    # Intentionally changed (owner, 2026-12-04): the low lines end left of the
+    # bottom-right button column (x 850 at 1080 wide since 2026-12-05, was 853), not at
+    # the zone's right edge; a long name goes on two lines instead of shrinking past
+    # the readable floor.
     vf = day_reels.place_filter("County Donegal")
-    assert ":x='838-text_w'" in vf, "right edge: icon column 853 - box, outline, shadow"
+    assert ":x='835-text_w'" in vf, "right edge: button column 850 - box, outline, shadow"
     site_y = day_reels.site_box()[1]
     place_y = day_reels.place_box("County Donegal")
     assert place_y[1] + place_y[3] < site_y, "stacked above the site's box"
@@ -1395,7 +1401,9 @@ def test_a_tie_goes_to_the_higher_band_sky_first():
 
 def test_bands_outside_the_platform_safe_zone_are_never_chosen():
     low, high = day_reels._quote_safe_zone(*FRAME)
-    assert low >= 0.15 * 1920 - 1 and high < 0.65 * 1920
+    # Intentionally changed (owner, 2026-12-05): the zone is 13 % to 77.1 % (was 15-65 %).
+    area = reel_safe_zone.zone(*FRAME)
+    assert low >= area.top and high <= area.bottom
     scores = {0: 0, low - 1: 0, high - BLOCK + 1: 0, 1700: 0, low + 400: 9}
     assert day_reels.choose_quote_top(scores, BLOCK, FRAME) == low + 400
     with pytest.raises(ValueError, match="cover the scene"):

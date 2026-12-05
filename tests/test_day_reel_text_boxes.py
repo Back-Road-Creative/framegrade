@@ -18,8 +18,10 @@ def _flag(tmp_path):
     return path
 
 
-def test_safe_zone_at_1080x1920_is_the_stricter_of_youtube_and_meta():
-    assert day_reels.safe_zone(1080, 1920) == (65, 288, 888, 1248)
+def test_safe_zone_at_1080x1920_is_what_the_three_apps_cover():
+    # Intentionally changed (owner, 2026-12-05): the organic interfaces' union, not
+    # the ad margins (65, 288, 888, 1248); see test_reel_safe_zone.
+    assert day_reels.safe_zone(1080, 1920) == (65, 250, 1015, 1480)
 
 
 @pytest.mark.parametrize("frame", FRAMES)
@@ -60,10 +62,11 @@ def test_check_text_boxes_names_the_element():
 def test_site_sits_on_the_bottom_edge_with_place_stacked_above_it():
     site = day_reels.site_box((1080, 1920))
     place = day_reels.place_box(PLACE, (1080, 1920))
-    # Intentionally changed: the low lines end at Meta's icon column (x 853), not 888.
-    assert site[1] + site[3] == 1248 and site[0] + site[2] == 853
+    # Intentionally changed (owner, 2026-12-05): the zone's bottom is 1480 (was 1248)
+    # and the low lines end left of the button column's lowest step (x 850, was 853).
+    assert site[1] + site[3] == 1480 and site[0] + site[2] == 850
     assert place[1] + place[3] < site[1], "place ends above the site box"
-    assert place[0] + place[2] == 853
+    assert place[0] + place[2] == 850
 
 
 def test_place_and_site_have_the_quotes_dark_backing():
@@ -81,5 +84,5 @@ def test_site_text_is_not_smaller_than_the_place_line():
 
 def test_quote_stays_clear_of_the_stack_and_below_the_top():
     low, high = day_reels._quote_safe_zone(1080, 1920)
-    assert low >= 288
+    assert low >= 250  # Intentionally changed (owner, 2026-12-05): the top bar is 250 px
     assert high <= day_reels.place_box("x", (1080, 1920))[1]

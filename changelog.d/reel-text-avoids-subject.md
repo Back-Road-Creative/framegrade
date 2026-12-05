@@ -9,6 +9,12 @@
   still touches the subject refuses the render, so it is never posted, and the receipt records the
   subject boxes and each line's box.
 
+- Burned reel text may use what the platforms' interfaces leave free on an organic reel, not
+  their ad margins: the safe zone grows from 15-65 % of the height and 6-82.2 % of the width to
+  13-77.1 % and 6-94 %, with the right-hand button column kept clear only where it is (its steps
+  from 26 % down) instead of as a full-height strip. Each platform's own numbers are in
+  `reel_safe_zone.PLATFORM_UI`; a reel posted to all three keeps clear of the union.
+
 ### Added
 
 - `python -m gomoveshift.publishing.day_reel_text_check CLIP [--title] [--country] [--place]

@@ -1017,12 +1017,13 @@ def _default_privacy_reporter(*, blur: bool) -> dict:
 
 #: The site, burned small at the bottom right of every day reel for its whole length.
 SITE_TEXT = WEBSITE_TEXT
-#: Platform safe zone for burned text: ``reel_safe_zone.ZONE``, the stricter of
-#: YouTube's published sheet (1080x1920: top 288, bottom 672, left 48, right 192 px)
-#: and Meta's Reels guide (top 14%, bottom 35%, sides 6%; its icon column 21% wide
-#: up to 40% from the bottom). At 1080x1920 that is x 65..888, y 288..1248, and
-#: x up to 853 below y 1152. Every burned element (title card, flag, place, site,
-#: quote) is placed from it and checked by :func:`check_text_boxes`, and the whole
+#: Platform safe zone for burned text: ``reel_safe_zone.ZONE``, what the interfaces
+#: of Facebook, Instagram and YouTube (a day reel posts to all three) cover on an
+#: organic reel: top 13 %, bottom 22.9 %, sides 6 %, and the button column as steps
+#: down the right. At 1080x1920 that is x 65..1015, y 250..1480, and nothing right of
+#: x 936 below y 499, of x 880 below y 1040, of x 850 below y 1130. Every burned
+#: element (title card, flag, place, site, quote) is placed from it and checked by
+#: :func:`check_text_boxes`, and the whole
 #: filter graph by ``reel_safe_zone.check_filter_graph``, before any encode.
 #: Place and site lines: same size (the site is never smaller than the place line),
 #: each on the quote's black backing box, the site on the zone's bottom edge with
@@ -1347,19 +1348,24 @@ _BAND_NEAR = 0.05
 
 def title_font_size(title: str, frame: Tuple[int, int] = (1080, 1920)) -> float:
     """The title's font size as a share of ``min(w, h)``: :data:`_TITLE_FONT_SIZE`,
-    shrunk for a long title so it stays within the safe zone's width. Raises
+    shrunk for a long title so it stays within the safe zone's width where the card
+    usually sits (centred, beside the top of the button column). Raises
     ``ValueError`` when that would be under ``reel_safe_zone.TEXT_MIN`` (unreadable)."""
-    return title_lines_size((title,), frame)
+    return _title_geometry(title, frame, None, TextLayout())["size"]
 
 
 def title_lines_size(
-    lines: Tuple[str, ...], frame: Tuple[int, int] = (1080, 1920), beside: int = 0
+    lines: Tuple[str, ...],
+    frame: Tuple[int, int] = (1080, 1920),
+    beside: int = 0,
+    span: Optional[int] = None,
 ) -> float:
     """The size every line of a title on ``lines`` is drawn at: :func:`title_font_size`'s
-    rule, the longest line deciding, in the zone's width less ``beside`` pixels (a flag
-    beside the title)."""
+    rule, the longest line deciding, in ``span`` pixels (default: the zone's width)
+    less ``beside`` pixels (a flag beside the title)."""
     area = reel_safe_zone.zone(*frame)
-    room = area.inner_width - 2 * _margin(_TITLE_FONT_SIZE, frame, _TITLE_OUTLINE)[1] - beside
+    span = area.inner_width if span is None else span
+    room = span - 2 * _margin(_TITLE_FONT_SIZE, frame, _TITLE_OUTLINE)[1] - beside
     size = min(_fit(line, _TITLE_FONT_SIZE, room, frame) for line in lines)
     if not _readable(size, frame):
         raise ValueError(
@@ -1395,13 +1401,14 @@ def _row_pitch(size: float, frame: Tuple[int, int], outline: Tuple[int, int]) ->
 
 def _block_x(text_w: float, align: str, frame: Tuple[int, int], ink: int, right: int) -> int:
     """A line's left edge: on the zone's left edge, ending at ``right`` (both inside
-    its ``ink``), or centred in the zone."""
+    its ``ink``), or centred between them (``right``: the zone's right edge, or left
+    of the button column on a row beside it)."""
     area = reel_safe_zone.zone(*frame)
     if align == "left":
         return area.left + ink
     if align == "right":
         return math.floor(right - ink - text_w)
-    return round(area.left + (area.inner_width - text_w) / 2)
+    return round((area.left + right - text_w) / 2)
 
 
 def _title_geometry(
@@ -1418,24 +1425,31 @@ def _title_geometry(
     top = round(height * _FLAG_TOP) if layout.title_top is None else layout.title_top
     if flag is not None and layout.title_beside:
         return _title_beside_flag(lines, frame, flag, layout.title_align, top)
-    size = title_lines_size(lines, frame)
+    below_flag = 0 if flag is None else flag[1] + round(height * 0.025)
+    # The card stays left of the button column at its own height (measured at its
+    # largest size, so a smaller one stays clear too).
+    most = _row_pitch(_TITLE_FONT_SIZE, frame, _TITLE_OUTLINE) * len(lines)
+    right = area.right_at(
+        top + below_flag + most + _margin(_TITLE_FONT_SIZE, frame, _TITLE_OUTLINE)[1]
+    )
+    size = title_lines_size(lines, frame, span=right - area.left)
     px = min(frame) * size
     ink = _margin(size, frame, _TITLE_OUTLINE)[1]
+    pitch = _row_pitch(size, frame, _TITLE_OUTLINE)
     flag_box = None
     if flag is not None:
         if layout.title_align == "left":
             fx = area.left
         elif layout.title_align == "right":
-            fx = area.right - flag[0]
-        else:
-            fx = (width - flag[0]) // 2
+            fx = right - flag[0]
+        else:  # over the title's centre
+            fx = (area.left + right - flag[0]) // 2
         flag_box = (fx, top, flag[0], flag[1])
-        top += flag[1] + round(height * 0.025)
-    pitch = _row_pitch(size, frame, _TITLE_OUTLINE)
+        top += below_flag
     rows = []
     for i, line in enumerate(lines):
         text_w = _text_width(line, px)
-        x = _block_x(text_w, layout.title_align, frame, ink, area.right)
+        x = _block_x(text_w, layout.title_align, frame, ink, right)
         rows.append((line, x, top + i * pitch, text_w))
     return {"size": size, "lines": rows, "flag": flag_box}
 
@@ -1445,18 +1459,21 @@ def _title_beside_flag(lines, frame, flag, align: str, top: int) -> dict:
     in the safe zone and the lines centred down the flag's height."""
     area = reel_safe_zone.zone(*frame)
     gap = round(frame[0] * 0.02)
-    size = title_lines_size(lines, frame, flag[0] + gap)
+    most = _row_pitch(_TITLE_FONT_SIZE, frame, _TITLE_OUTLINE) * len(lines)
+    low = top + max(flag[1], most) + _margin(_TITLE_FONT_SIZE, frame, _TITLE_OUTLINE)[1]
+    right = area.right_at(low)  # left of the button column at the row's height
+    size = title_lines_size(lines, frame, flag[0] + gap, right - area.left)
     px = min(frame) * size
     ink = _margin(size, frame, _TITLE_OUTLINE)[1]
     widths = [_text_width(line, px) for line in lines]
     row_w = flag[0] + gap + 2 * ink + max(widths)
+    pitch = _row_pitch(size, frame, _TITLE_OUTLINE)
     if align == "left":
         fx = area.left
     elif align == "right":
-        fx = math.floor(area.right - row_w)
+        fx = math.floor(right - row_w)
     else:
-        fx = round(area.left + (area.inner_width - row_w) / 2)
-    pitch = _row_pitch(size, frame, _TITLE_OUTLINE)
+        fx = round((area.left + right - row_w) / 2)
     first = top + max(0, (flag[1] - pitch * (len(lines) - 1) - round(_text_height(px))) // 2)
     x = fx + flag[0] + gap + ink
     rows = [(line, x, first + i * pitch, w) for i, (line, w) in enumerate(zip(lines, widths))]
@@ -1510,7 +1527,7 @@ def title_card_filter(
     geo = _title_geometry(title, frame, flag_size, layout)
     if flag is not None:
         fx, fy, fw, fh = geo["flag"]
-        x, y = ("'(W-w)/2'", f"'H*{_FLAG_TOP:g}'") if usual else (str(fx), str(fy))
+        x, y = (str(fx), f"'H*{_FLAG_TOP:g}'") if usual else (str(fx), str(fy))
         parts.append(
             f"movie='{flag}',scale={fw}:{fh}[gmsflag];[in][gmsflag]overlay=x={x}:y={y}:{on}"
         )
@@ -1528,10 +1545,9 @@ def title_card_filter(
 
 
 def _low_right(frame: Tuple[int, int]) -> int:
-    """The right edge of the low lines (place, site): left of the button column
-    and of Meta's bottom-right icon column, which they sit beside."""
-    area = reel_safe_zone.zone(*frame)
-    return min(area.right, area.corner_left)
+    """The right edge of the low lines (place, site): left of every step of the
+    platforms' button column, which they sit beside."""
+    return reel_safe_zone.zone(*frame).corner_left
 
 
 def _place_fit(lines: Tuple[str, ...], frame: Tuple[int, int]) -> float:
@@ -1635,8 +1651,9 @@ def check_text_boxes(
         if not area.contains((x, y, x + w, y + h)):
             raise ValueError(
                 f"{name} box x {x}..{x + w}, y {y}..{y + h} crosses the safe zone "
-                f"x {left}..{right}, y {top}..{bottom} (x up to {area.corner_left} "
-                f"below y {area.corner_top})"
+                f"x {left}..{right}, y {top}..{bottom} (and left of the button column: "
+                + ", ".join(f"x {rx} below y {ry}" for rx, ry in area.rails)
+                + ")"
             )
 
 
@@ -1873,8 +1890,9 @@ def quote_region(
     area = reel_safe_zone.zone(width, height)
     if align == "left":
         x = area.left + px["border"]
-    elif align == "right":
-        x = area.right - px["border"] - px["shadow"] - region_w
+    elif align == "right":  # left of the button column at the box's own height
+        right = area.right_at(top + region_h + px["border"] + px["shadow"])
+        x = right - px["border"] - px["shadow"] - region_w
     else:
         x = (width - region_w) // 2
     return region_w, min(region_h, height - top), x, top
@@ -1926,17 +1944,22 @@ def _quote_spans(
     width: int, height: int, place: str = "x", layout: Optional["TextLayout"] = None
 ) -> list:
     """``[(top, bottom)]`` pixel bands the quote's box may sit in: below the platforms'
-    top bars and above Meta's icon column, and above or below the place-over-site
-    stack where ``layout`` puts it (its outline and shadow inside too)."""
+    top bars, above the bottom band and any step of the button column its width
+    reaches (a right-aligned quote moves left of it instead), and above or below the
+    place-over-site stack where ``layout`` puts it (its outline and shadow inside too)."""
     layout = layout or TextLayout()
     frame = (width, height)
     px = quote_style_px(width, height)
     area = reel_safe_zone.zone(width, height)
     gap = round(height * _STACK_GAP_PX)
     stack_top, stack_bottom = _stack_rows(place, frame, layout)
-    lowest = min(stack_top - gap, area.corner_top)
+    floor = area.bottom
+    if layout.quote_align != "right":
+        w, _, x, _ = quote_region(width, height, 1, 0, layout.quote_width, layout.quote_align)
+        floor = area.floor_at(x + w + px["border"] + px["shadow"])
+    lowest = min(stack_top - gap, floor)
     spans = [(area.top + px["border"], int(lowest) - px["border"] - px["shadow"])]
-    below = (stack_bottom + gap + px["border"], area.corner_top - px["border"] - px["shadow"])
+    below = (stack_bottom + gap + px["border"], floor - px["border"] - px["shadow"])
     if below[1] > below[0]:
         spans.append(below)
     return spans
@@ -2413,15 +2436,13 @@ def _plan_title(title, frame, flag, stack: "TextLayout", place: str, subject):
     candidates = []
     for wrap, (lines, beside) in enumerate(variants):
         for a, align in enumerate(_TITLE_ALIGNS):
-            shape = replace(
-                stack, title_top=0, title_lines=lines, title_align=align, title_beside=beside
-            )
-            try:
-                base = _title_boxes(title, frame, flag, shape)
-            except ValueError:  # too small to read in that shape
-                continue
+            shape = replace(stack, title_lines=lines, title_align=align, title_beside=beside)
             for top in _tops(frame, usual_top):
-                moved = [(x, y + top, w, h) for x, y, w, h in base.values()]
+                try:  # laid out at each height: beside the button column it is narrower
+                    boxes = _title_boxes(title, frame, flag, replace(shape, title_top=top))
+                except ValueError:  # too small to read in that shape there
+                    continue
+                moved = list(boxes.values())
                 if _inside(moved, frame) and _rows_clear(moved, rows, gap):
                     layout = replace(shape, title_top=top)
                     rank = (_near(top - usual_top, frame), wrap, a, abs(top - usual_top))

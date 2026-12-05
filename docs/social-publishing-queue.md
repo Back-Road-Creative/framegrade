@@ -1260,8 +1260,18 @@ review applies; the drain's one-Short-per-hour rule may move it to the next free
 **Every day reel shows the site and links its journal day, on every route.** `_default_renderer`
 burns `gomoveshift.com` (`ffmpeg_filters.WEBSITE_TEXT`) over the blurred render for the whole
 reel (`burn_site_text`), at the bottom right of the platforms' safe zone
-(`gomoveshift/reel_safe_zone.py`: the stricter of YouTube's and Meta's published margins, 65..888
-x 288..1248 at 1080x1920, and left of Meta's icon column at x 853), on a dark backing box. Before
+(`gomoveshift/reel_safe_zone.py`), on a dark backing box. The zone is what the three apps'
+own interfaces cover on an organic reel, per platform (`PLATFORM_UI`), and a reel posted to all
+three keeps clear of the union: top 13.0 % (250 px of 1920), bottom 22.9 % (440 px, from
+YouTube's Subscribe row), 6 % at each side, and the right-hand button column as steps down the
+lower right (nothing right of x 936 below y 499, of x 880 below y 1040, of x 850 below y 1130).
+At 1080x1920 that is x 65..1015, y 250..1480. Until 2026-12-05 it was the platforms' *ad*
+margins (YouTube's vertical-ad sheet and Meta's Reels ads guide: top 15 %, bottom 35 %, a
+full-height 17.8 % strip on the right and Meta's icon column 21 % wide up to 40 % from the
+bottom; x 65..888, y 288..1248), which keep room for a sponsor label and a call-to-action an
+organic reel never shows (owner, 2026-12-05: "the safe area is too small"). No platform
+publishes organic numbers; the measurements used, and their sources, are in the module and in
+PR #854. Before
 the encode, `reel_safe_zone.check_filter_graph` refuses any text or overlay outside that zone,
 without a backing box, under 3.5% of the frame's short side, a line measuring under 4% of it
 (`LINE_MIN`, 43 px at 1080 wide), or moving. The place line never shrinks under that floor
@@ -1270,12 +1280,10 @@ gives way to the clip's county, and a county too long as well means no place lin
 drop is named on the outcome and in the receipt (`place_note`).
 No burned line covers what the reel is of: `day_reels.find_subjects` reads every person and
 animal (COCO classes 0 and 14-23) with the privacy blur's own COCO model (`drive.person_model_*`)
-at 2 fps, each box grown by 1% of the short side. The place and site stack rises the least that
-clears every box in the clip (`choose_stack_lift`), the title card moves to the clear top nearest
-its usual one (`choose_title_top`, boxes shown in its first 3 s) and the quote skips any band that
-meets a box in its window (`choose_quote_top`). No clear spot, or a model that does not resolve,
-refuses the burn before any encode: text is never placed on a guess. Route Story's portrait
-`SHORT_BOTTOM_SAFE_PX` is the same zone's bottom margin (672 of 1920).
+at 5 fps, each box grown by 1% of the short side, and `plan_text_layout` places each line clear
+of them, above, beside or below (see "Text never covers the subject" above). A model that does
+not resolve refuses the burn before any encode: text is never placed on a guess. Route Story's
+portrait `SHORT_BOTTOM_SAFE_PX` is the same zone's bottom margin (440 of 1920, was 672).
 It is a second encode (CRF 18, metadata stripped again), because redactcam's
 `apply_blur` takes no extra filter; the receipt's evidence records `site_text`. The same
 encode checks and fixes the sound (note 193): a 100 Hz rumble cut and one linear gain toward

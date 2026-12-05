@@ -14,11 +14,12 @@ from dataclasses import dataclass
 from gomoveshift import reel_safe_zone
 
 # Portrait (9:16 social) safe zone reserved for the platforms' own UI chrome
-# (caption text, share/like rail, progress bar) at the bottom of the frame: the
-# one shared zone, ``gomoveshift.reel_safe_zone``, the day reels use too (35 % of
-# the height, YouTube's 672 px of 1920 and Meta's 35 %). At 220 px the caption
-# band covered the HUD's lowest text (owner, 2026-12-04). Nothing HUD-drawn may
-# render below ``height - short_bottom_safe_px``; this is the 1920-tall value.
+# (caption text, account line, progress bar) at the bottom of the frame: the one
+# shared zone, ``gomoveshift.reel_safe_zone``, the day reels use too (22.9 % of the
+# height since 2026-12-05: what Facebook, Instagram and YouTube cover on an organic
+# reel, was 35 %, the ad margins). At 220 px the caption band covered the HUD's
+# lowest text (owner, 2026-12-04). Nothing HUD-drawn may render below
+# ``height - short_bottom_safe_px``; this is the 1920-tall value (440).
 SHORT_BOTTOM_SAFE_PX = reel_safe_zone.bottom_margin_px(1920)
 
 # Vertical gap between the stacked portrait badges/watermark.

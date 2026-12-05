@@ -272,3 +272,55 @@ def test_lines_stay_in_their_usual_places_when_the_subject_is_elsewhere():
     assert layout.stack_lift == 0 and layout.stack_align == "right"
     assert layout.title_top == round(1920 * day_reels._FLAG_TOP)
     assert layout.title_align == "centre" and layout.title_lines == ()
+
+
+# --- the platforms' real interface: room beside and below the subject (owner, 2026-12-05) --
+
+
+def _guard_boxes(frame, layout, **text):
+    """``(label, (x0, y0, x1, y1))`` of every line the guard measures on ``layout``."""
+    return [(item.label, item.box) for item in _layout_boxes(frame, layout, **text)]
+
+
+def test_text_goes_below_a_subject_in_the_upper_half():
+    # A subject from under the top bar to the middle, across the frame: under the old
+    # ad margins (text only to 65 % down, the title over the subject) nothing could
+    # go below it but the place and site; now the title and the quote do too.
+    frame = (1080, 1920)
+    subject = (0, 250, 1080, 900)
+    text = {"title": "Day 19", "place": "County Donegal", "quote": QUOTE}
+    layout, record = day_reels.plan_text_layout(frame, _samples(subject), **text)
+    area = reel_safe_zone.zone(*frame)
+    for label, box in _guard_boxes(frame, layout, **text):
+        assert area.contains(box), (label, box)
+        assert box[1] > subject[3], f"{label} {box} is below the subject"
+    assert record["bands"]["title"]["subject_px"] == record["bands"]["quote"]["subject_px"] == 0
+    day_reels._check_subject_clear(_layout_boxes(frame, layout, **text), _samples(subject), record)
+
+
+def test_text_goes_beside_a_subject_down_the_left():
+    # A tall subject down the left of the frame: every line sits to its right, inside
+    # the zone and left of the button column at its own height.
+    frame = (1080, 1920)
+    subject = (0, 250, 300, 1480)
+    text = {"title": "Day 19", "place": "County Donegal", "quote": QUOTE}
+    layout, record = day_reels.plan_text_layout(frame, _samples(subject), **text)
+    area = reel_safe_zone.zone(*frame)
+    for label, box in _guard_boxes(frame, layout, **text):
+        assert area.contains(box), (label, box)
+        assert box[0] > subject[2], f"{label} {box} is beside the subject"
+    day_reels._check_subject_clear(_layout_boxes(frame, layout, **text), _samples(subject), record)
+    assert record["subject_clear"] is True
+
+
+def test_the_gate_refuses_text_under_the_platforms_interface_too():
+    # The guard runs before the subject gate: a line placed in the button column is
+    # refused whatever the subject, so text never trades the subject for the buttons.
+    area = reel_safe_zone.zone(1080, 1920)
+    x, y = area.rails[0]
+    vf = day_reels.site_text_filter(frame=(1080, 1920)) + (
+        f",drawtext=fontfile='{day_reels.FONT_PATH}':text='x':fontsize=48:fontcolor=white"
+        f":box=1:boxcolor=black@0.45:boxborderw=8:x='{x - 10}':y='{y + 20}'"
+    )
+    with pytest.raises(reel_safe_zone.SafeZoneError, match="button column"):
+        reel_safe_zone.check_filter_graph(vf, 1080, 1920)
