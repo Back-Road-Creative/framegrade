@@ -446,7 +446,14 @@ def test_dry_run_without_ai_writes_a_ready_day(day, tmp_path):
     assert "platforms" not in reel and "at" not in reel
     assert reel["recording_date"] == "2025-09-20" and reel["caption"] == ig
     record = json.loads((out / "run.json").read_text())
-    assert next(p for p in record["photos"] if p["id"] == "IMG_0.jpg")["place"] == "Kilcrohane"
+    # The notes name Kilcrohane, but notes never place a photo (owner, 2026-12-05):
+    # IMG_0's own EXIF GPS is not a Google Photos original, so it takes the county.
+    row = next(p for p in record["photos"] if p["id"] == "IMG_0.jpg")
+    assert (row["place"], row["place_source"], row["place_label"]) == (
+        None,
+        "county",
+        "County Cork",
+    )
     assert (out / "review.html").exists()
 
 
@@ -513,8 +520,10 @@ def test_keep_photos_places_every_photo_in_name_order(day, tmp_path):
     assert "place every photo, in label order" in seen["prompt"]
     record = {p["id"]: p for p in json.loads((out / "run.json").read_text())["photos"]}
     assert record["03-IMG_1b.jpg"]["duplicate_of"] is None
-    # Each photo's place and time order still come from its own capture time.
-    assert record["02-IMG_0.jpg"]["place"] == "Kilcrohane"
+    # Time order still comes from each photo's own capture time; the notes place no
+    # photo (owner, 2026-12-05), and with no GPS from any source it takes the county.
+    assert record["02-IMG_0.jpg"]["place"] is None
+    assert record["02-IMG_0.jpg"]["place_source"] == "county"
     by_time = sorted(record, key=lambda n: record[n]["taken"])
     assert [record[n]["order"] for n in by_time] == sorted(p["order"] for p in record.values())
     assert by_time[0] == "02-IMG_0.jpg" and record["01-IMG_3.jpg"]["number"] == 1

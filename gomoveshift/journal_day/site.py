@@ -231,6 +231,20 @@ def _trips(text: str) -> list[tuple[str, date, int | None, timezone | ZoneInfo]]
     return out
 
 
+def trip_zone_name(trips_text: str, slug: str) -> str:
+    """The journey's own ``timezone`` in the site's trip list, as written; "" when
+    the list does not name one (the site's UTC default is not a zone anyone chose)."""
+    try:
+        trips = json.loads(trips_text).get("trips")
+    except (TypeError, ValueError, AttributeError):
+        return ""
+    for trip in trips if isinstance(trips, list) else []:
+        if isinstance(trip, dict) and trip.get("slug") == slug:
+            name = trip.get("timezone")
+            return name.strip() if isinstance(name, str) else ""
+    return ""
+
+
 BASE_REGION_KEY = "base_region"
 BASE_REGIONS_KEY = "base_regions"
 
