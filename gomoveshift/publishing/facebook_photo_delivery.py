@@ -19,6 +19,7 @@ from .facebook_photo_client import (
     PhotoUploadUnknownError,
 )
 from .meta_status import NO_STATUS, status_of, with_status
+from .meta_surfaces import story_after_publish
 from .photo_alt import alt_for, snapshot_alts
 from .queue import (
     FACEBOOK_PHOTO_KIND,
@@ -89,9 +90,11 @@ class FacebookPhotoDelivery:
         authorize: Callable[[dict], AuthorizedPhoto] | None = None,
         worker_id: str = "adapter",
         clock: Callable[[], datetime] | None = None,
+        story: Callable[..., object] | None = None,
     ):
+        """``story``: ``meta_surfaces.photo_story_step``, run once the post is confirmed."""
         self._conn, self._client, self._authorize = conn, client, authorize
-        self._worker = worker_id
+        self._worker, self._story = worker_id, story
         self._clock = clock or (lambda: datetime.now(timezone.utc))
 
     def _now(self):
@@ -272,6 +275,7 @@ class FacebookPhotoDelivery:
                     self._conn, row["id"], status.photo_id, status.story_id, status.page_id
                 )
             ):
+                story_after_publish(self._story, self._row(row["id"]), attempt["request"])
                 return
         error = (PhotoDeliveryAuthBlockedError if refused else PhotoDeliveryPendingError)(
             "Photo publication unconfirmed; retain identity and read only"

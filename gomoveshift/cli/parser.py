@@ -2300,6 +2300,19 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Directory holding publish-plan sidecars (default: seo.storage_path), as dispatch-queue.",
     )
     rc.add_argument("--apply", action="store_true", help="Insert the row (default: dry run).")
+    st = actions.add_parser(
+        "share-story",
+        help="Share ONE live post or reel to its Facebook or Instagram story, by the "
+        "pipeline. Reads the story surface first and never doubles a story there. Dry run "
+        "unless --apply",
+    )
+    st.add_argument("--project", required=True, help="The queue project (day-reel-<id>, ...).")
+    st.add_argument("--platform", choices=("facebook", "instagram"), required=True)
+    st.add_argument(
+        "--image-url", default=None,
+        help="A photo post's first photo, public (Facebook photo rows keep none).",
+    )  # fmt: skip
+    st.add_argument("--apply", action="store_true", help="Post the story (default: dry run).")
     ss = actions.add_parser(
         "sync-short-text",
         help="Re-write each queued YouTube Short's title, description and tags (slot more "

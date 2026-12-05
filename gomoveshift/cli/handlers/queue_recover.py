@@ -727,6 +727,7 @@ def cmd_queue(args, config) -> int:
         "alerts",
         "check",
         "add",
+        "share-story",
     ):
         print(f"Error: unknown queue action {args.queue_action!r}", file=sys.stderr)
         return 2
@@ -778,6 +779,10 @@ def cmd_queue(args, config) -> int:
         return _cmd_attest_bracket_place(args, config)
     if args.queue_action == "restore-cancelled":
         return _cmd_restore_cancelled(args, config)
+    if args.queue_action == "share-story":
+        from .meta_stories import cmd_share_story
+
+        return cmd_share_story(args, config)
     if args.queue_action == "edit-facebook-caption":
         from .queue_facebook_caption import cmd_edit_facebook_caption
 

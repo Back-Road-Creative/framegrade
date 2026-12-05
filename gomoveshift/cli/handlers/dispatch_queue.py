@@ -697,8 +697,8 @@ def cmd_dispatch_queue(args, config) -> int:
                     print(f"  error: {err}")
             comment_results.append(("meta", mc_result))
 
-        # Each published day reel's Facebook and Instagram story, once its feed
-        # post there is live (meta_surfaces: never twice on any surface).
+        # Each published day reel's and photo post's Facebook and Instagram story,
+        # once its feed post there is live (meta_surfaces: never twice on any surface).
         _post_reel_stories(conn, config, routed)
 
         # The proof receipt of every item that has finished posting, on every route
@@ -1144,11 +1144,13 @@ def _meta_comment_factories(config, routed):
 
 
 def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfaces=None):
-    """Each published day reel's stories (``meta_surfaces.post_stories``) for the
-    routed Meta platforms the brand's ``surfaces: reel:`` lists: a ``pipeline``
-    story is posted once, an ``auto`` one (Facebook's own reel card) only
-    checked. The operator's hold stops it; any failure is said here and never
-    fails the drain."""
+    """The recurring story pass (``meta_surfaces.post_stories``): each published day
+    reel's stories, and each recorded photo post's (``meta_surfaces.photo_contents``,
+    posted first by the photo delivery's ``story=`` step), for the routed Meta
+    platforms the brand's ``surfaces: reel:`` / ``photo:`` lists. A ``pipeline``
+    story is posted once and read back (one alert when it does not read back or
+    fails again), an ``auto`` one (Facebook's own reel card) only checked. The
+    operator's hold stops it; any failure is said here and never fails the drain."""
     from ...operator_hold import publish_hold
     from ...publishing import meta_surfaces
     from ...publishing.queue import pause_for_auth
@@ -1160,7 +1162,7 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
         platforms = [
             p
             for p in ("facebook", "instagram")
-            if p in routed and meta_surfaces.STORY[p] in surfaces["reel"]
+            if p in routed and any(meta_surfaces.STORY[p] in surfaces[t] for t in ("reel", "photo"))
         ]
         # A paused platform (a refused token among the reasons) is left alone.
         paused = {r[0] for r in conn.execute("SELECT platform FROM platform_pauses")}
@@ -1168,11 +1170,12 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
         if not platforms:
             return None
         contents = _day_reel_contents(conn, load_publish_plan)
+        contents += meta_surfaces.photo_contents(conn, datetime.now(timezone.utc))
         if not contents:
             return None
         held = publish_hold()
         if held:
-            print(f"  error: reel stories held: {held}")
+            print(f"  error: stories held: {held}")
             return None
         if clients is None:
             from ...publishing.meta_auth import load_meta_credentials
@@ -1203,11 +1206,11 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
             pause=lambda platform, exc: pause_for_auth(conn, platform, exc),
         )
     except Exception as exc:  # noqa: BLE001 -- a story pass never fails the drain
-        print(f"  error: reel stories: not attempted ({exc.__class__.__name__}: {exc})")
+        print(f"  error: stories: not attempted ({exc.__class__.__name__}: {exc})")
         return None
     if result.posted or result.already_live or result.waiting or result.held:
         print(
-            f"reel stories: posted={result.posted} already_live={result.already_live} "
+            f"stories: posted={result.posted} already_live={result.already_live} "
             f"waiting={result.waiting} held={len(result.held)}"
         )
     for line in result.held:
