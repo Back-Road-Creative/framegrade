@@ -295,6 +295,14 @@ def item_problems(conn, project: str, short_index: int, record: Any = None) -> L
     privacy = _privacy_problem(live)
     if privacy:
         problems.append(Problem("privacy", f"privacy hold: {privacy}"))
+    try:
+        from .day_reel_schedule import spacing_conflict
+
+        crowded = spacing_conflict(conn, project, short_index)
+    except sqlite3.Error:  # no deliveries table to compare: nothing queued
+        crowded = None
+    if crowded:
+        problems.append(Problem("reel_spacing", crowded))
     if project.startswith(day_reel_gate.PROJECT_PREFIX):
         try:
             found = day_reel_gate.queue_time_problem(conn, project)
