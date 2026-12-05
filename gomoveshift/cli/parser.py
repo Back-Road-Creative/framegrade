@@ -2081,9 +2081,43 @@ def _add_dispatch_queue_parser(subparsers: argparse._SubParsersAction) -> None:
     )
 
 
+def _add_queue_receipt_parsers(actions) -> None:
+    """``queue receipt`` and ``queue receipt-check`` (``cli/handlers/queue_receipt.py``)."""
+    rr = actions.add_parser(
+        "receipt",
+        help="Print the proof receipt the pipeline wrote after an item posted: per platform "
+        "its slot and post time, live link, story, first comment and caption as read back "
+        "from the platform, green or red. Read-only",
+    )
+    rr.add_argument(
+        "item",
+        nargs="?",
+        default=None,
+        help="<project>#<short index>, or a project (all its items)",
+    )
+    rr.add_argument("--latest", action="store_true", help="The most recently written receipt.")
+    rr.add_argument(
+        "--json", action="store_true", help="The receipt as JSON (gms.post_receipt/v1)."
+    )
+    rc = actions.add_parser(
+        "receipt-check",
+        help="Read an already-posted item back from every platform again now and print its "
+        "receipt. Read-only: opens the queue read-only, stores nothing, raises no alert. "
+        "Exit 0 green, 1 red",
+    )
+    rc.add_argument("item", help="<project>#<short index> (or a project with one item)")
+    rc.add_argument("--json", action="store_true", help="The receipt as JSON.")
+    rc.add_argument(
+        "--photo-post",
+        action="store_true",
+        help="Read the item from the photo-post spool (GMS_PHOTO_POST_QUEUE_DB) instead.",
+    )
+
+
 def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser("queue", help="Audited operator actions on the delivery queue")
     actions = p.add_subparsers(dest="queue_action", required=True)
+    _add_queue_receipt_parsers(actions)
     r = actions.add_parser(
         "recover-terminal",
         help="Re-queue ONE failed_permanent Instagram row or missing_remote YouTube row as a "

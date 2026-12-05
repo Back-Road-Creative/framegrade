@@ -1,0 +1,3 @@
+### Added
+
+- `publishing/post_receipt_check.py`: the proof receipt's read-back. Each platform's post is read back through a reader and checked: live link, post time against the slot (late or early beyond `GMS_SLOT_MISSED_MIN`, default 30 minutes, is red), caption and YouTube title against what was approved, first comment where one was asked, and the Facebook and Instagram story where the brand's surfaces ask for one (Meta's own Facebook card counts). A failed read is retried once after 30 seconds, then red with its error; a refused token is red at once and said as such. `render_summary` gives one GREEN/RED line per platform.

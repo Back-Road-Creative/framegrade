@@ -393,6 +393,19 @@ _NO_TOKEN_CATCH = {
     "publishing/queue_time.py:dry_run": (
         "queue check --dry-run: the local queue database and plan sidecars, read-only"
     ),
+    "publishing/post_receipt.py:approved_text": (
+        "the local plan sidecar, for the caption the owner approved"
+    ),
+    "publishing/post_receipt.py:post_kind": "the local plan sidecar, for photo or video",
+    "publishing/post_receipt.py:_youtube_description_sent": (
+        "rebuilds the reviewed description from local files; no platform call"
+    ),
+    "publishing/post_receipt_spend.py:spend_for": (
+        "reads the local spend ledger; no platform token"
+    ),
+    "publishing/post_receipt_store.py:_push_due": (
+        "the local phone-push outbox; no platform token"
+    ),
     "publishing/anti_spam_gate.py:queued_youtube_records": "local plan sidecars",
     "publishing/anti_spam_gate.py:recent_text_entries": "local plan sidecars",
     "publishing/day_reel_cpu.py:main": (
