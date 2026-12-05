@@ -6,7 +6,9 @@
 ``<out>/review.html``        every photo, its scores, what was kept and why
 ``<out>/run.json``           the same as data, the checks, and the AI cost
 ``<out>/picks.json``         every photo by sha256: picked or not, and the rule why
-``<out>/gps.json``           every photo's GPS and its source (exif, map pin, none)
+``<out>/gps.json``           every photo's GPS and its source (GPX track, voice note,
+                             exif, map pin, none)
+``<out>/walks.json``         the walks in the day's GPX track, each in one sentence
 ``<out>/reel-plan.json``     only with reel stills: the photo reel, fixed before the
                              Approve, beside ``reel-stills/NN.png`` (what renders it)
 ``<out>/day-reel-request.json``  only with a reel video id (always FB + IG + YouTube;
@@ -40,7 +42,9 @@ from . import ai, checks, places
 from . import gps as gp
 from . import photos as ph
 from . import regions as rg
+from . import track as tk
 from . import used_media as um
+from . import walks as wk
 
 PUBLISH_DIM = 2048
 REEL_SCHEMA = "gms.day_reel_request/v1"
@@ -50,6 +54,8 @@ REEL_STILLS_DIR = "reel-stills"
 #: ``pipeline.photos.reel_plan.PLAN_NAME``, repeated so a day without a reel never
 #: imports the video pipeline.
 REEL_PLAN_NAME = "reel-plan.json"
+WALKS_NAME = "walks.json"
+WALKS_SCHEMA = "gms.day_walks/v1"
 SITE = "https://gomoveshift.com"
 
 
@@ -64,6 +70,11 @@ class Result:
     picked: list = field(default_factory=list)
     # Why the place line, region, country or area changed (also in run.json).
     place_notes: list[str] = field(default_factory=list)
+    # The walks in the day's GPX track (``walks.Walk``), with their sentences.
+    walks: list = field(default_factory=list)
+    # The day's merged GPX track (``track.Track``) and time zone, for the route reel.
+    track: object = None
+    zone: object = None
 
 
 def journal_url(trip: str, day: int) -> str:
@@ -253,12 +264,12 @@ def _check_alts(
         )
         photo = by_id.get(pid)
         if photo is not None and not photo.gps:
-            # No GPS: only its notes-and-time place (and the day's country and region).
+            # No GPS from any source: no place but the day's country and region.
             own = [*exempt, photo.place or ""]
             claimed = places.named_places(alt, gazetteer, own, skip_first_word=True)
             problems += [
-                f"{name!r} is a place claim the photo's notes-and-time place does not make, "
-                "and it has no GPS"
+                f"{name!r} is a place claim, and the photo has no GPS from the track, a "
+                "voice note or Google"
                 for name in claimed
             ]
         if problems:
@@ -380,7 +391,9 @@ REVIEW_FILE = "review.json"
 REVIEW_SCHEMA = "journal-review/1"
 
 
-def phone_review(notes: str, draft: ai.Draft, caps: dict, warnings, day: int, trip: str) -> dict:
+def phone_review(
+    notes: str, draft: ai.Draft, caps: dict, warnings, day: int, trip: str, walks=()
+) -> dict:
     return {
         "schema": REVIEW_SCHEMA,
         "trip": trip,
@@ -392,6 +405,7 @@ def phone_review(notes: str, draft: ai.Draft, caps: dict, warnings, day: int, tr
         "suggested_facts": [dict(f) for f in draft.suggested_facts],
         "alts": dict(caps.get("alts") or {}),
         "place": dict(caps.get("place") or {}),
+        "walks": [w.sentence() for w in walks],
     }
 
 
@@ -512,6 +526,10 @@ def run(
     reel_seconds: float | None = None,
     reel_keep_order: bool = False,
     keep_photos: bool = False,
+    gpx_dir: Path | None = None,
+    gpx_files=(),
+    voice_notes: Path | None = None,
+    time_zone: str = "",
 ) -> Result:
     out.mkdir(parents=True, exist_ok=True)
     result = Result(out=out)
@@ -532,9 +550,11 @@ def run(
     # Capture order first (EXIF time and offset, else file time, else input order):
     # the floor every placement stands on.
     result.warnings += ph.capture_order(measured)
-    # GPS before anything places a photo: EXIF from a Google Photos full original when
-    # present and non-zero, else the sidecar's map pin. A copy with neither GPS nor a camera make/model is a re-encoded
-    # or stripped download, not the original: said before the Approve.
+    # GPS before anything places a photo, in the owner's order (``track``): the GPX
+    # track at the photo's capture time; else a voice note's time (may lag); else
+    # Google (EXIF from a Google Photos full original, else the sidecar's map pin);
+    # else the day's county. A copy with neither GPS nor a camera make/model is a
+    # re-encoded or stripped download, not the original: said before the Approve.
     stripped = sorted(p.id for p in measured if ph.not_original(p))
     if stripped:
         result.warnings.append(
@@ -553,12 +573,17 @@ def run(
     for pid in stripped:
         gps_records[pid]["original"] = False
     result.warnings += sidecar_warnings + gps_warnings
-    (out / gp.RECORD_NAME).write_text(
-        json.dumps(
-            gp.record_doc(gps_records, sidecar, gps_originals), indent=2, ensure_ascii=False
-        ),
-        encoding="utf-8",
+    day_track, placement, zone = _track_sources(
+        result, measured, gps_records, gps_bounds, gpx_dir, gpx_files, voice_notes, time_zone
     )
+    gps_doc = gp.record_doc(gps_records, sidecar, gps_originals)
+    gps_doc.update(gpx=list(day_track.files), voice_notes=str(voice_notes or ""))
+    (out / gp.RECORD_NAME).write_text(
+        json.dumps(gps_doc, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    result.track, result.zone = day_track, zone
+    result.walks = wk.find_walks(day_track)
+    wk.attach_photos(result.walks, placement.utc)
 
     use = journal_use(trip, day)
     if used is not None and not keep_photos:  # --keep-photos: his choice stands.
@@ -567,9 +592,11 @@ def run(
             result.warnings.append(f"{n} photo(s) already used elsewhere were left out")
     if not keep_photos:
         ph.mark_duplicates(measured)
+    # The notes name the places a photo may be called, never where a photo is: only a
+    # photo's coordinates place it (the nearest place the notes name within 4 km), and
+    # a photo with none takes the day's county.
     note_places = places.places_in_notes(gazetteer, notes) if gazetteer else []
-    places.base_assign(measured, note_places)  # always works: notes + time order
-    places.assign(measured, note_places)  # refined where a photo has real GPS
+    places.assign(measured, note_places)
     for p in measured:
         if not p.place and not p.place_source:
             p.place_source = places.BY_COUNTY
@@ -644,6 +671,14 @@ def run(
                 + gp.missing_note([f"photo {numbering[pid]} ({pid})" for pid in no_gps])
                 + ")"
             )
+        voiced = [pid for pid in numbering if by_id_[pid].gps_source == tk.VOICE]
+        if voiced:
+            note = (
+                f"{tk.VOICE_FLAG}: placed by a voice note's time (no GPX track at that time) "
+                f"for {', '.join(f'photo {numbering[pid]}' for pid in voiced)}"
+            )
+            result.place_notes.append(note)
+            result.warnings.append(note)
         pinned = [pid for pid in numbering if by_id_[pid].gps_source == gp.PIN]
         if pinned:
             note = (
@@ -652,6 +687,23 @@ def run(
             )
             result.place_notes.append(note)
             result.warnings.append(note)
+
+    if result.walks:
+        _name_walks(result.walks, note_places, gazetteer, draft)
+        (out / WALKS_NAME).write_text(
+            json.dumps(
+                {
+                    "schema": WALKS_SCHEMA,
+                    "time_zone": time_zone,
+                    "walks": [w.as_dict(zone) for w in result.walks],
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    else:
+        (out / WALKS_NAME).unlink(missing_ok=True)
 
     places_flag = ""
     if draft and county_only:
@@ -694,7 +746,7 @@ def run(
         (picks / "post.txt").write_text(post_text(draft, numbering), encoding="utf-8")
         (picks / REVIEW_FILE).write_text(
             json.dumps(
-                phone_review(notes, draft, caps, result.warnings, day, trip),
+                phone_review(notes, draft, caps, result.warnings, day, trip, result.walks),
                 indent=2,
                 ensure_ascii=False,
             ),
@@ -775,6 +827,7 @@ def run(
         "warnings": result.warnings,
         "place_notes": result.place_notes,
         "places_flag": places_flag,
+        "walks": [w.as_dict(zone) for w in result.walks],
         "inserted_words": inserted,
         "draft": asdict(draft) if draft else None,
         "captions": caps,
@@ -810,6 +863,48 @@ def run(
         json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     return result
+
+
+def _track_sources(result, measured, records, bounds, gpx_dir, gpx_files, voice_notes, time_zone):
+    """Sources 1 and 2 (``track``) over the Google fixes ``gps.resolve`` settled:
+    returns ``(track, placement, zone)`` and adds what it did to ``result``."""
+    try:
+        zone = tk.zone_named(time_zone)
+    except ValueError as exc:
+        result.errors.append(f"--time-zone: {exc}")
+        zone = None
+    paths = [Path(p) for p in gpx_files or ()] + tk.gpx_files(gpx_dir)
+    day_track, track_warnings = tk.load_track(paths)
+    if gpx_dir is not None and not Path(gpx_dir).is_dir():
+        result.warnings.append(f"GPX folder {gpx_dir}: not found; no track used")
+    elif paths and not day_track:
+        result.warnings.append("GPX: no usable track point in " + ", ".join(p.name for p in paths))
+    try:
+        voice, voice_warnings = tk.load_voice_notes(voice_notes)
+    except ValueError as exc:
+        result.errors.append(f"voice notes: {exc}")
+        voice, voice_warnings = [], []
+    placement = tk.place_photos(measured, day_track, voice, zone, records, bounds)
+    result.warnings += track_warnings + voice_warnings + placement.warnings(day_track)
+    return day_track, placement, zone
+
+
+def _name_walks(walks, note_places, gazetteer, draft) -> None:
+    """Name each walk's start as a photo is named: the nearest place the notes name
+    within 4 km of it, else the county the start lies in, else the day's region."""
+    country = draft.country if draft else ""
+    for walk in walks:
+        probe = ph.Photo(path=Path("walk"), gps=(walk.start.lat, walk.start.lon))
+        places.assign([probe], note_places)
+        if probe.place:
+            walk.place, walk.place_is_county = probe.place, False
+            continue
+        found = (
+            places.regions_by_gps(gazetteer, [probe.gps], country) if gazetteer and country else []
+        )
+        region = found[0] if found else (draft.region if draft else "")
+        walk.place = rg.label(country, region) if region else country
+        walk.place_is_county = True
 
 
 def plan_reel_only(

@@ -1,4 +1,4 @@
-"""Offline place matching: photo GPS to the places named in the notes.
+"""Offline place matching: photo GPS to the names of places the notes mention.
 
 The gazetteer is a GeoNames country dump (tab-separated, e.g. ``IE.txt`` from the
 ``IE.zip`` file in the GeoNames export dump, CC BY 4.0), read from disk.
@@ -31,7 +31,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import regions as rg
-from .photos import in_capture_order
 
 NOTE_PLACE_KM = 4.0
 MIN_NAME_LEN = 4
@@ -89,40 +88,17 @@ def places_in_notes(gazetteer: Path, notes: str) -> list[Place]:
 
 
 #: ``photo.place_source`` values.
-BY_NOTES = "notes and time order"
 BY_GPS = "gps"
-BY_COUNTY = "county"  # no named place: the day's county (or the journey's base county)
+BY_COUNTY = "county"  # no fix near a named place: the day's county (or the journey's base county)
 GPS_FAR = "gps: no place the notes name within 4 km"
 
 
-def notes_order(note_places: list[Place]) -> list[str]:
-    """The places' names in the order the notes first name them (each once)."""
-    names: list[str] = []
-    for pl in sorted(note_places, key=lambda pl: (pl.at, pl.name)):
-        if pl.name not in names:
-            names.append(pl.name)
-    return names
-
-
-def base_assign(photos, note_places: list[Place]) -> None:
-    """The placement that always works, with no GPS at all: the photos in capture order
-    (``photos.capture_order``: EXIF time, else file time, else input order), split into
-    as many runs as the notes name places, each run under the next place in the order
-    the notes name them (one place: every photo under it). No named place: nothing is
-    placed and every photo takes the day's county."""
-    names = notes_order(note_places)
-    if not names:
-        return
-    ordered = in_capture_order(photos)
-    for i, p in enumerate(ordered):
-        p.place = names[i * len(names) // len(ordered)]
-        p.place_source = BY_NOTES
-
-
 def assign(photos, note_places: list[Place]) -> None:
-    """Refine with GPS: a photo with a real fix takes the nearest place the notes name
-    within ``NOTE_PLACE_KM``, or, when none is that near, no place (its county stands).
-    A photo without GPS keeps what :func:`base_assign` gave it."""
+    """Place by coordinates only: a photo with a fix (``track``: the GPX track, a voice
+    note, or Google) takes the nearest place the notes name within ``NOTE_PLACE_KM``,
+    or, when none is that near, no place (its county stands). The notes give the names
+    a place may be called, never where a photo is: a photo with no fix is not placed
+    (the day's county)."""
     for p in photos:
         if not p.gps or not note_places:
             continue

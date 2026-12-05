@@ -36,17 +36,41 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
 
 ## Placement and GPS, before the Approve
 
-- **The base always works.** Every photo is placed with no GPS at all. The
-  order is the capture time: EXIF `DateTimeOriginal` plus its
-  `OffsetTimeOriginal` (a photo without an offset takes the one most of the
-  day's photos carry); a photo with no capture time falls back to its file's
-  mtime, and one with neither keeps its place in the folder's file-name order,
-  after the timed ones. Each photo's source (`exif`, `file mtime`,
-  `input order`) and place in that order go in `run.json` (`time_source`,
-  `order`). The photos in that order are split into as many runs as the notes
-  name places (the gazetteer's names, in the order the notes first name them),
-  each run under the next place. A photo with no named place takes the day's
-  county (`place_source` `county`, `place_label` in `run.json`).
+- **Where a photo was: four sources, in this order.** The notes never place a
+  photo; times or places dictated in them are not a source.
+  1. **The GPX track** (GPSLogger). The photo's capture time (EXIF
+     `DateTimeOriginal` with its `OffsetTimeOriginal`, else `--time-zone`,
+     else the trip list's `timezone` for the journey; with none of them the
+     photo is not matched and the run says to pass `--time-zone`) is matched
+     to the nearest track point within `MATCH_MAX_GAP_S` (10 min), and
+     interpolated between the two bracketing points when they are at most
+     `INTERPOLATE_MAX_SPAN_S` (5 min) apart (`journal_day/track.py`). Further
+     than 10 min from every point, the photo has no track. The track comes
+     from `--gpx-dir DIR` (every `*.gpx` in it; `photos.gpx_dir` in the config
+     when not given) and from `--gpx-drive-folder ID`, the Drive folder
+     GPSLogger uploads to, read with the read-only `day-reels authorize`
+     sign-in (only the files named for the day or changed that day or the
+     next). Overlapping files are merged; a point repeated across files keeps
+     the first file's (by name), said as a warning. The track wins over a
+     voice-note time and over the photo's own EXIF fix.
+  2. **A voice note**, only for a photo the track does not cover, and only with
+     `--voice-notes FILE` (`{"schema": "gms.voice_notes/v1", "notes":
+     [{"recorded_at": "<ISO-8601 with an offset>", "lat", "lon"}]}`; an entry
+     without an offset or a fix is left out). The note recorded nearest the
+     photo, within `VOICE_MAX_GAP_S` (15 min), places it, flagged in `gps.json`
+     and on the review page as `voice-note time: the recording may lag the
+     photo`. Missing, the file counts as absent.
+  3. **Google Photos full originals** (below).
+  4. **The day's county**, the floor (`place_source` `county`, `place_label` in
+     `run.json`).
+
+  Each photo's `time_utc`, `time_from` (`OffsetTimeOriginal` or `the day's
+  time zone`), the track match (`how`: `track point`, `interpolated` or
+  `nearest point`, and `gap_s`) or voice note go in `gps.json`, with the GPX
+  files used. A placed photo takes the nearest place the notes name within
+  4 km, else its county: never more specific than the fix supports. The time
+  order (EXIF time, else file mtime, else file-name order; `time_source`,
+  `order` in `run.json`) still orders the photos.
 - **The county floor.** The day's county is `--region`, else the notes or the
   model, else the photos' GPS, else the journey's base county, read from the
   journey's own file (`<photos.site_root>/content/journeys/<slug>.md`), set per
@@ -81,8 +105,42 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
   with no EXIF GPS and no camera make or model gives `not the original: ...` (a
   re-encoded or stripped copy, so the wrong download is caught). Both are on the
   review page and in `review.json`, which the phone shows before the Approve. A
-  photo with no GPS may name no place in its description but its own
-  notes-and-time place. Nothing after the Approve reads GPS from anywhere.
+  photo with no GPS may name no place in its description but its county. Nothing after the Approve reads GPS from anywhere.
+
+## Walks, from the track (no model)
+
+`journal_day/walks.py` finds each walk in the GPX track: steps at
+`FOOT_MIN_KMH` to `FOOT_MAX_KMH` (0.5 to 7 km/h), pauses up to `PAUSE_MERGE_S`
+(5 min) merged in, a gap of `GAP_BREAK_S` (10 min) with no points ending it,
+and kept when it lasts `MIN_WALK_S` (10 min), covers `MIN_WALK_M` (300 m) and
+gets `MIN_WALK_REACH_M` (150 m) from its start, so GPS wander while parked is
+not a walk. Each walk gets its start place (a place the notes name within 4 km,
+else its county), start and end time, duration, haversine distance, the
+8-point compass direction from the start to its farthest point, whether it came
+back near the start (out and back) or went round (a loop), and the photos taken
+during it. One fixed sentence tells it, rounded by named constants (50 m under
+1 km, then 0.1 km; 5 minutes): `Walked about 3 km east along Narin, about 40
+minutes, out and back.` They go in `walks.json` (`gms.day_walks/v1`),
+`run.json` (`walks`) and `review.json` (`walks`); they are not put in the post
+text.
+
+## The route reel (`--route-reel`, opt-in)
+
+Renders the day's track as a 1080x1920 Route Story film
+(`pipeline/route_story/film.py`, preset `social`) into `route-reel/` beside the
+other outputs, with the day's photos taken while the track ran (each needs its
+own `OffsetTimeOriginal`) and any `--route-reel-clip` videos. The length is
+`--route-reel-seconds` (default 60), clamped to 15 to 90 s so Facebook,
+Instagram and YouTube Shorts all take it; the text keeps to the same reel safe
+zone as the other reels. The stay location is hidden with Route Story's privacy
+zones, from `photos.route_reel_privacy_zones` (`LAT,LON,RADIUS_M` each); with
+none the reel is refused. The rasters, credits and `local-bounds` come from a
+Route Story launch profile (`--route-reel-profile` or
+`photos.route_reel_profile`); with no profile, a raster file that is not on the
+machine, or local bounds that do not cover the track, the run stops before the
+build with `missing raster for <area>: ...`. A dry run renders it; `--apply`
+hands it to day-reels as its own reel (`<trip>-dayN-route`), so it goes through
+the same approval, queue, digest and receipts.
 
 ## What runs, and what it costs
 
