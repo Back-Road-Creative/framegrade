@@ -637,6 +637,10 @@ def _dispatch_queue(args, config) -> int:
         result = drain_queue(
             conn,
             handlers,
+            # The pass's own clock: before_drain just recorded this pass at pass_now, and a
+            # later "now" here would read that record as an earlier pass since the slot
+            # (queue_time.is_late), moving every day reel its first pass is taking.
+            now=pass_now,
             owner=worker_id,
             privacy_attestations=privacy,
             held_scopes=held_scopes,
