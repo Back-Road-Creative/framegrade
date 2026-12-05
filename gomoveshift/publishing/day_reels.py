@@ -3146,7 +3146,8 @@ def render_standalone_clip(
     """One phone clip made into a standalone reel (no journal day, no Day N card),
     the same way a day reel's clip is: place checked on the clip's own GPS
     (:func:`checked_place`, the county when none is named), stabilised and graded
-    (:func:`prepare_phone_clip`), privacy-blurred with the site and sound fix
+    (:func:`prepare_phone_clip`, failing open: a clip that can't be is used as
+    shot and the receipt's ``notes`` say why), privacy-blurred with the site and sound fix
     burned over it (``renderer``; on the CPU while a backlog render holds the GPU),
     location metadata checked gone, and vertical within a Short's length.
 
@@ -3161,8 +3162,6 @@ def render_standalone_clip(
     reel is queued through that reviewed door after the owner has watched it.
     Nothing is queued here. Raises :class:`StandaloneRenderError` saying why, with
     no render left behind."""
-    from ..pipeline.stabilize import StabilizeUnavailableError
-
     source, out_dir = Path(source), Path(out_dir)
     if not source.is_file():
         raise StandaloneRenderError(f"no clip at {source}")
@@ -3184,10 +3183,9 @@ def render_standalone_clip(
         source_sha = _file_sha256(source)
         try:
             prepared, picture = (picture_steps or prepare_phone_clip)(source, work / "picture")
-        except StabilizeUnavailableError as exc:
-            raise StandaloneRenderError(f"clip not stabilised: {exc} (needs libvidstab)") from exc
-        except Exception as exc:  # nothing goes out unstabilised or ungraded
-            raise StandaloneRenderError(f"stabilise/grade failed: {exc}") from exc
+        except Exception as exc:  # an enhancement: never holds or refuses the reel
+            logger.warning("standalone reel %s: phone clip used as shot: %s", source.name, exc)
+            prepared, picture = source, {"failed": str(exc)}
         shown = {"place": shown_place} if shown_place else {}
         if title:
             shown.update(title=title, country=country)
@@ -3214,7 +3212,17 @@ def render_standalone_clip(
             raise StandaloneRenderError(
                 f"{media.duration_seconds:.0f} s is over a Short's {MAX_SHORT_SECONDS:.0f} s"
             )
-        notes = [n for n in (place_note, evidence.get("place_note"), audio_note(evidence)) if n]
+        evidence = {**evidence, "picture": picture}
+        notes = [
+            n
+            for n in (
+                place_note,
+                evidence.get("place_note"),
+                audio_note(evidence),
+                picture_note(evidence),
+            )
+            if n
+        ]
         receipt = {
             "schema": STANDALONE_RECEIPT_SCHEMA,
             "source_name": source.name,
@@ -3227,7 +3235,7 @@ def render_standalone_clip(
             "country": country or "",
             "quote": quote,
             "notes": notes,
-            "evidence": {**evidence, "picture": picture},
+            "evidence": evidence,
             "privacy": {"classes": privacy},
         }
         _write_json(receipt_path, receipt)

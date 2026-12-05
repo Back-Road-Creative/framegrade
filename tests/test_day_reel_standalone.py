@@ -125,7 +125,7 @@ def test_unverified_privacy_models_refuse_before_anything_runs(tmp_path):
     assert not calls["picture"] and not calls["render"]
 
 
-def test_no_libvidstab_refuses_and_says_so(tmp_path):
+def test_no_libvidstab_renders_the_clip_as_shot_and_says_so(tmp_path):
     from gomoveshift.pipeline.stabilize import StabilizeUnavailableError
 
     source = _clip(tmp_path / "clip.mp4")
@@ -134,9 +134,10 @@ def test_no_libvidstab_refuses_and_says_so(tmp_path):
         raise StabilizeUnavailableError("ffmpeg has no vidstabdetect")
 
     kw, calls = _kwargs(tmp_path, picture_steps=no_vidstab)
-    with pytest.raises(StandaloneRenderError, match="needs libvidstab"):
-        render_standalone_clip(source, tmp_path / "out", **kw)
-    assert not calls["render"]
+    receipt = render_standalone_clip(source, tmp_path / "out", **kw)
+    assert calls["render"]  # an enhancement never holds the reel
+    assert receipt["evidence"]["picture"] == {"failed": "ffmpeg has no vidstabdetect"}
+    assert "phone clip used as shot: ffmpeg has no vidstabdetect" in receipt["notes"]
 
 
 def test_location_metadata_left_in_refuses_and_removes_the_render(tmp_path):
