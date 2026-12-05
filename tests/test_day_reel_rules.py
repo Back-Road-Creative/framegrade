@@ -164,7 +164,7 @@ def test_a_cadence_with_no_shorts_hours_names_no_slot():
         day_reel_schedule.next_slot(datetime.now(UTC), _cadence("UTC", ()))
 
 
-def _verified(blur):
+def _verified():
     return {name: {"state": "verified", "reason": "ran"} for name in PRIVACY_REQUIRED_CLASSES}
 
 

@@ -459,7 +459,7 @@ class Rehearsal:
 
         if doc.get("privacy_classes"):
             classes = doc["privacy_classes"]
-            return reuse, lambda blur: classes
+            return reuse, lambda: classes
         return reuse, day_reels._default_privacy_reporter
 
     def _queue(self, request) -> bool:

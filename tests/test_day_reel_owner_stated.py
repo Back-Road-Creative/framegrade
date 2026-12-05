@@ -107,7 +107,7 @@ def _process(tmp_path, drive, *, live, **over):
         storage_path=tmp_path / "queue",
         apply=True,
         now_utc=NOW,
-        privacy_reporter=lambda blur: {
+        privacy_reporter=lambda: {
             name: {"state": "verified", "reason": "ran"} for name in PRIVACY_REQUIRED_CLASSES
         },
         renderer=render,

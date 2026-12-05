@@ -105,7 +105,7 @@ def test_review_hash_is_pure_and_deterministic():
     assert h1 == h2
 
 
-def test_missing_attestation_holds_every_required_class(tmp_path, video):
+def test_missing_attestation_records_every_required_class_inconclusive(tmp_path, video):
     doc = _build(video)
     _, attestation_path = write_asset_bundle(tmp_path, doc, None)
 
@@ -114,7 +114,9 @@ def test_missing_attestation_holds_every_required_class(tmp_path, video):
         assert written["classes"][name]["state"] == dispatch.PRIVACY_INCONCLUSIVE
 
     merged = dispatch.merge_privacy_attestations([written])
-    assert dispatch.privacy_hold_reason(merged) is not None
+    assert (
+        dispatch.privacy_hold_reason(merged) is None
+    )  # blur off (owner, 2026-12-05): recorded, never a hold
 
 
 def test_receipt_attestation_with_all_verified_clears_the_hold(tmp_path, video):
@@ -141,7 +143,7 @@ def test_privacy_attestation_loader_reads_the_bundle_dir(tmp_path, video):
     row = {"sidecar_path": str(sidecar_path)}
     attestation = loader(row)
 
-    assert dispatch.privacy_hold_reason(attestation) is not None
+    assert dispatch.privacy_hold_reason(attestation) is None  # blur off (owner, 2026-12-05)
 
 
 def test_unknown_platform_raises(video):

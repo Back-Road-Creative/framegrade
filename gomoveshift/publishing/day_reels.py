@@ -1,7 +1,7 @@
-"""Day reels from Drive: an owner's phone reel, privacy-blurred, into the queue.
+"""Day reels from Drive: an owner's phone reel into the queue.
 
-Privacy is never self-attested: a reel is queued only when every required class's
-detector resolved, the blur render (cabin check included) finished, and the output
+Blur is disabled by owner 2026-12-05: the render does not detect, mask or blur, and
+no reel is held for an unverified privacy class. A reel is queued only when its output
 has no location tags. Nor is a reel queued before its journal day is live: the
 website day goes up first and the post links to it, so a reel with no link is held.
 Nor before its day's photo post went live: the reel is booked about three hours after
@@ -38,7 +38,6 @@ from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, rel
 from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
 from . import day_reel_gate, day_reel_schedule, queue_time
 from .asset_plan import build_asset_sidecar, write_asset_bundle
-from .dispatch import PRIVACY_REQUIRED_CLASSES, PRIVACY_VERIFIED
 from .enqueue_from_plan import (
     DeliveryPlanConflictError,
     PublishPlanSidecarError,
@@ -1009,10 +1008,10 @@ def shared_gpu_lock(wait_s: float = 0.0) -> Iterator[None]:
         release_gpu_lock(fd, path)
 
 
-def _default_privacy_reporter(*, blur: bool) -> dict:
+def _default_privacy_reporter() -> dict:
     from ..pipeline.photos.face_filter import attestable_privacy_classes
 
-    return attestable_privacy_classes(blur=blur)
+    return attestable_privacy_classes()
 
 
 #: The site, burned small at the bottom right of every day reel for its whole length.
@@ -3143,14 +3142,6 @@ def _write_json(path: Path, payload: dict) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def _unverified(privacy: dict) -> list:
-    return [
-        name
-        for name in PRIVACY_REQUIRED_CLASSES
-        if (privacy.get(name) or {}).get("state") != PRIVACY_VERIFIED
-    ]
-
-
 def _default_register_tracking(project: str, index: int, file: str, duration_sec: float) -> None:
     from ..tracking import TrackingStore
 
@@ -3392,14 +3383,8 @@ def process_requests(
             )
             continue
 
-        if privacy is None:
-            privacy = privacy_reporter(blur=True)
-        missing = _unverified(privacy)
-        if missing:
-            outcomes.append(
-                Outcome(name, "held", "privacy models not verified for: " + ", ".join(missing))
-            )
-            continue
+        if privacy is None:  # recorded only: blur is disabled by owner 2026-12-05, nothing holds
+            privacy = privacy_reporter()
         # Before the download and render, so a held reel costs one small GET an hour.
         try:
             link = request.journal_url or journal_link(request.recording_date)
