@@ -126,11 +126,6 @@ The reply also carries:
   ISO-8601 with a UTC offset, and `day-reels` uses the photo post time only
   while the media bridge has no published row for the day. All three also
   work with `--reel-video`.
-  `--reel-approved-in-chat 'chat message <id> by owner at <ISO time>: "<words>"'`
-  carries the owner's approval given in a chat into the request
-  (`approved_in_chat`): it is recorded verbatim with the reel's queued rows,
-  bound to the render queued, so the reel posts in its slot with no further
-  approval. A line in any other form is an error here and no request is written.
 
 A day with photos but no video gets its reel from the photos:
 `gomoveshift photos reel <stills...> --out reel.mp4` renders a vertical MP4 with a

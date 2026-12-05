@@ -1,6 +1,6 @@
 """``gomoveshift queue add``, ``queue alerts`` and ``queue check --dry-run``.
 
-``queue add <sidecar> [--approved-in-chat E | --await-approval] [--apply]``: the hand
+``queue add <sidecar> [--await-approval] [--apply]``: the hand
 route for an item whose publish plan is already written (a rendered day reel, an
 asset bundle): its rows and its queue-time check in one transaction. Without
 ``--apply`` the same thing runs on an in-memory copy of the queue and nothing is
@@ -10,7 +10,6 @@ written. A failed check exits 2 with the reason and the step that clears it.
 (``publishing/queue_time.py``): an item queued before its approval, one that failed
 a queue-time check, one that missed its slot; and every red proof receipt of an item
 that has posted (``receipt_red``, ``publishing/post_receipt_store.py``). Newest first.
-``push`` says whether any alert can reach the phone (no notify URL is never silent).
 
 ``queue check --dry-run [--json]``: every queue-time check against every open item in
 the real queue database, opened read-only, with one verdict per item. Proof on the box
@@ -64,15 +63,6 @@ def receipt_alerts(conn, *, since: datetime) -> list:
     return post_receipt_store.alerts(conn, since=since)
 
 
-def push_state() -> dict:
-    """``{"configured": bool, "problem": str|None}``: whether alerts reach the phone at all
-    (``notify.destination_problem``), in ``queue alerts`` and ``day-reels pending``."""
-    from ...console.notify import destination_problem
-
-    problem = destination_problem()
-    return {"configured": problem is None, "problem": problem}
-
-
 def cmd_queue_alerts(args, config) -> int:
     conn = open_queue_db(Path(config.seo.storage_path))
     try:
@@ -87,12 +77,9 @@ def cmd_queue_alerts(args, config) -> int:
         alerts = [{k: a.get(k) for k in ALERT_FIELDS} for a in found]
     finally:
         conn.close()
-    push = push_state()
     if getattr(args, "json", False):
-        print(json.dumps({"schema": ALERTS_SCHEMA, "alerts": alerts, "push": push}))
+        print(json.dumps({"schema": ALERTS_SCHEMA, "alerts": alerts}))
         return 0
-    if push["problem"]:
-        print(f"QUEUE_ALERTS_NOT_PUSHED {push['problem']}")
     if not alerts:
         print("QUEUE_ALERTS none")
     for a in alerts:
@@ -123,8 +110,6 @@ def cmd_queue_add(args, config) -> int:
             Path(args.sidecar),
             route=queue_time.HAND,
             await_approval=bool(args.await_approval),
-            approved_in_chat=args.approved_in_chat,
-            day_public=queue_time.site_day_public,
         )
     except (
         queue_time.QueueCheckRefusedError,

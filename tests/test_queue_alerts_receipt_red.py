@@ -40,8 +40,8 @@ def _seed_queue_alert(tmp_path, at, monkeypatch):
     try:
         queue_time.ensure_schema(conn)
         queue_time.record_alert(
-            conn, queue_time.PHOTO_POST_WAITING, "day-reel-other", "waiting",
-            cause="photo_post", now=at.isoformat(),
+            conn, queue_time.SLOT_MISSED, "day-reel-other", "missed its slot",
+            cause="drain", now=at.isoformat(),
         )  # fmt: skip
     finally:
         conn.close()
@@ -63,7 +63,7 @@ def test_one_feed_lists_receipt_alerts_with_the_others_newest_first(tmp_path, ca
     monkeypatch.setattr(handler, "_now", lambda: NOW.isoformat())
     _seed_queue_alert(tmp_path, NOW - timedelta(hours=1), monkeypatch)
     alerts = _feed(tmp_path, capsys)
-    assert [a["kind"] for a in alerts] == ["receipt_red", queue_time.PHOTO_POST_WAITING]
+    assert [a["kind"] for a in alerts] == ["receipt_red", queue_time.SLOT_MISSED]
     assert set(alerts[0]) == set(handler.ALERT_FIELDS)  # the same shape, nothing extra
     assert alerts[0]["cause"] == "story" and alerts[0]["platforms"] == ["instagram"]
     assert seen["since"] == NOW - queue_time.ALERT_TTL
@@ -77,8 +77,8 @@ def test_kind_receipt_red_lists_only_receipts_and_other_kinds_leave_them_out(
     )
     _seed_queue_alert(tmp_path, NOW - timedelta(hours=1), monkeypatch)
     assert [a["kind"] for a in _feed(tmp_path, capsys, ["receipt_red"])] == ["receipt_red"]
-    other = _feed(tmp_path, capsys, [queue_time.PHOTO_POST_WAITING])
-    assert [a["kind"] for a in other] == [queue_time.PHOTO_POST_WAITING]
+    other = _feed(tmp_path, capsys, [queue_time.SLOT_MISSED])
+    assert [a["kind"] for a in other] == [queue_time.SLOT_MISSED]
 
 
 def test_the_real_receipt_feed_lists_nothing_for_a_queue_with_no_red_receipt(tmp_path):

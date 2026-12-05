@@ -636,6 +636,8 @@ def enqueue(
     first_comment_text: Optional[str] = None,
     content_sha256: Optional[str] = None,
     content_title_key: Optional[str] = None,
+    *,
+    _commit: bool = True,
 ) -> int:
     """Insert a delivery, or return the existing id for the same 4-tuple
     (idempotent). Raises ``sqlite3.IntegrityError`` if a different
@@ -686,76 +688,51 @@ def enqueue(
 
     Every row ``enqueue_from_plan_sidecar`` writes goes through :func:`enqueue_row`
     instead, inside the transaction that runs the queue-time check
-    (``queue_time.check_item``); ``tests/test_queue_time_guard.py`` keeps it that way."""
-    with conn:
-        return enqueue_row(
-            conn,
-            project_name,
-            short_index,
-            platform,
-            plan_hash,
-            shadow=shadow,
-            sidecar_path=sidecar_path,
-            scheduled_at=scheduled_at,
-            first_comment_text=first_comment_text,
-            content_sha256=content_sha256,
-            content_title_key=content_title_key,
-        )
-
-
-def enqueue_row(
-    conn: sqlite3.Connection,
-    project_name: str,
-    short_index: int,
-    platform: str,
-    plan_hash: str,
-    *,
-    shadow: bool = False,
-    sidecar_path: Optional[str] = None,
-    scheduled_at: Optional[str] = None,
-    first_comment_text: Optional[str] = None,
-    content_sha256: Optional[str] = None,
-    content_title_key: Optional[str] = None,
-) -> int:
-    """:func:`enqueue`'s write, in the CALLER's transaction (no commit): the caller runs
-    the queue-time check (``queue_time.check_item``) before it commits."""
+    (``queue_time.check_item``)."""
     now = _now_iso()
-    existing = conn.execute(
-        "SELECT id FROM deliveries WHERE project_name=? AND short_index=? "
-        "AND platform=? AND plan_hash=?",
-        (project_name, short_index, platform, plan_hash),
-    ).fetchone()
-    if existing is not None:
-        return int(existing["id"])
-    published = conn.execute(
-        "SELECT id FROM deliveries WHERE project_name=? AND short_index=? "
-        "AND platform=? AND status IN ('published', ?)",
-        (project_name, short_index, platform, STATUS_MISSING_REMOTE),
-    ).fetchone()
-    if published is not None:
-        return int(published["id"])
-    cur = conn.execute(
-        "INSERT INTO deliveries "
-        "(project_name, short_index, platform, plan_hash, status, "
-        " attempt_count, shadow, sidecar_path, scheduled_at, first_comment_text, "
-        " content_sha256, content_title_key, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            project_name,
-            short_index,
-            platform,
-            plan_hash,
-            1 if shadow else 0,
-            sidecar_path,
-            scheduled_at,
-            first_comment_text,
-            content_sha256,
-            content_title_key,
-            now,
-            now,
-        ),
-    )
-    return int(cur.lastrowid)
+    with conn if _commit else contextlib.nullcontext():
+        existing = conn.execute(
+            "SELECT id FROM deliveries WHERE project_name=? AND short_index=? "
+            "AND platform=? AND plan_hash=?",
+            (project_name, short_index, platform, plan_hash),
+        ).fetchone()
+        if existing is not None:
+            return int(existing["id"])
+        published = conn.execute(
+            "SELECT id FROM deliveries WHERE project_name=? AND short_index=? "
+            "AND platform=? AND status IN ('published', ?)",
+            (project_name, short_index, platform, STATUS_MISSING_REMOTE),
+        ).fetchone()
+        if published is not None:
+            return int(published["id"])
+        cur = conn.execute(
+            "INSERT INTO deliveries "
+            "(project_name, short_index, platform, plan_hash, status, "
+            " attempt_count, shadow, sidecar_path, scheduled_at, first_comment_text, "
+            " content_sha256, content_title_key, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                project_name,
+                short_index,
+                platform,
+                plan_hash,
+                1 if shadow else 0,
+                sidecar_path,
+                scheduled_at,
+                first_comment_text,
+                content_sha256,
+                content_title_key,
+                now,
+                now,
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def enqueue_row(conn: sqlite3.Connection, *args: Any, **kwargs: Any) -> int:
+    """:func:`enqueue`'s write in the CALLER's transaction (no commit): the caller
+    runs the queue-time check (``queue_time.check_item``) before it commits."""
+    return enqueue(conn, *args, _commit=False, **kwargs)
 
 
 def content_twin(
