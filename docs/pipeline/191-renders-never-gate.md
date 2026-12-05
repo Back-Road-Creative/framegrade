@@ -56,7 +56,7 @@ waiting renders in order, read-only.
 `phase_bc_day_first` is complete; `state_invariants` skips its NVENC probe for the same reason),
 so uploads never hold the next render back. A `--phase D` run (the `gms-publish-<project>` job)
 never takes it, and the job runner no longer marks it `--heavy`: an upload is not a heavy job.
-Day reels try the lock once, never wait (`held` until the next hour), so `dispatch-queue` in the
+Day reels rank as posting now in the GPU queue (they post today), try the lock once, never wait (`held` until the next hour), so `dispatch-queue` in the
 same cron tick is never delayed. The host worker puts a request whose lock stays busy back in
 `pending` (status `queued`) instead of failing it.
 

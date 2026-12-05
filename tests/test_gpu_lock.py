@@ -445,3 +445,18 @@ def test_gpu_queue_status_lists_the_live_waiters_in_rank_order(tmp_path):
     assert [w["label"] for w in status["waiting"]] == ["soon", "undated"]
     assert status["holder"]["owner"] == GPU_LOCK_OWNER or status["holder"] is None
     assert status["shares"] == []
+
+
+def test_a_day_reel_goes_ahead_of_a_waiting_render_that_posts_later(tmp_path, vram, monkeypatch):
+    """A day reel posts today, so it never yields to a backlog render waiting for a later slot."""
+    from gomoveshift.publishing import day_reels
+
+    path = tmp_path / "gpu.lock"
+    monkeypatch.setenv("GMS_GPU_LOCK_PATH", str(path))
+    render = _held_by(path, GPU_LOCK_OWNER)
+    try:
+        _live_ticket(path, post_at="2026-12-13T14:00:00-05:00", queued_at=time.time() - 3600)
+        with day_reels.shared_gpu_lock():
+            assert (tmp_path / "gpu.lock.share-0").is_file()
+    finally:
+        _drop(render)
