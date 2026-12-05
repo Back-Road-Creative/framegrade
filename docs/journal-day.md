@@ -48,10 +48,13 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
   each run under the next place. A photo with no named place takes the day's
   county (`place_source` `county`, `place_label` in `run.json`).
 - **The county floor.** The day's county is `--region`, else the notes or the
-  model, else the photos' GPS, else the journey's base county:
-  `trip.base_region` in the journey's own file
-  (`<photos.site_root>/content/journeys/<slug>.md`), set per journey and never
-  built in. When the notes name no place and no photo has GPS, nothing is
+  model, else the photos' GPS, else the journey's base county, read from the
+  journey's own file (`<photos.site_root>/content/journeys/<slug>.md`), set per
+  journey and never built in. `trip.base_regions` gives it per day or day
+  range, a list of `{from_day, to_day, region}` (both days inclusive; `to_day`
+  defaults to `from_day`); a day no entry covers falls back to
+  `trip.base_region`. Two entries giving one day different regions give none,
+  and entries that are not well formed are skipped; both are said. When the notes name no place and no photo has GPS, nothing is
   guessed: the region is `--region` or that base county, the place line is its
   region line (unless `--place` gives one), every photo is labelled with it,
   and the review page and `review.json` open with
