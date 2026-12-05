@@ -133,6 +133,71 @@ def test_a_place_published_under_a_near_identical_title_is_not_reused(monkeypatc
     assert not near_identical(post.youtube_title, "County Kerry drive 🚗"), post.youtube_title
 
 
+def _same_day_short(project, title, parent, **evidence):
+    """Short 1 of one of two drives filmed on Sep 19 in County Cork (the shapes of
+    the Old Head and Clonakilty records, 2026-12-03). Each drive numbers its own
+    Shorts, so both titles open "Sep 19, 1st stretch"."""
+    from datetime import datetime, timezone
+
+    record = _titled(_base_record(routes=("youtube",)), title)
+    yt = dataclasses.replace(record.payloads.youtube, description="x", tags=())
+    return dataclasses.replace(
+        record,
+        project_name=project,
+        short_index=1,
+        recording_date="2025-09-19",
+        sampled_regions=("County Cork",),
+        parent_lf_video_id=parent,
+        parent_lf_publish_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+        payloads=dataclasses.replace(record.payloads, youtube=yt),
+        **evidence,
+    )
+
+
+def _cork_route_record():
+    from gomoveshift.pipeline.route_claims import RouteEvidence, _Bin
+
+    return RouteEvidence(
+        retained_seconds=60.0, gaps=[], places=[], unsettled_seconds=0.0,
+        bins=[_Bin(60.0, "County Cork", "Munster", None)], boundary_proofs={}, windows_key="k",
+    ).record()  # fmt: skip
+
+
+def test_two_same_day_drives_in_one_county_send_distinct_descriptions():
+    from seo_manager.analytics.final_text_surfaces import compose_description
+
+    from gomoveshift.publishing.youtube_adapter import short_review_refusal
+    from gomoveshift.publishing.youtube_distinct import sent_texts
+
+    old_head = _same_day_short(
+        "ireland-2025-09-19-old-head-courtmacsherry",
+        "Sep 19, 1st stretch: County Cork, on a Friday #CountyCork #OpenRoad #RoadTrip",
+        "aB3_dE-fG1h",
+        sampled_roads=("R604",),
+        route_record=_cork_route_record(),
+    )
+    clonakilty = _same_day_short(
+        "ireland-2025-09-19-early-clonakilty",
+        "Sep 19, 1st stretch: 38 seconds, County Cork #POVDriving #Shorts",
+        "zY9_xW-vU2t",
+        bracket_route={"label": "County Cork", "level": "county", "gap_h": 1.0},
+    )
+    descriptions = []
+    for record in (old_head, clonakilty):
+        review = build_short_final_text_review(record)
+        assert review["verdict"] == "agree", review["reasons"]
+        assert short_review_refusal(record) is None
+        assert sent_texts(record)[1] == compose_description(review["surfaces"])
+        descriptions.append(sent_texts(record)[1])
+    assert descriptions == [
+        "Drive through County Cork, Sep 19, 1st stretch, on a Friday\n"
+        "Full drive: https://youtu.be/aB3_dE-fG1h",
+        "Drive through County Cork, Sep 19, 1st stretch, 38 seconds\n"
+        "Full drive: https://youtu.be/zY9_xW-vU2t",
+    ]
+    assert not near_identical(*descriptions)
+
+
 # --- enqueue ----------------------------------------------------------------
 
 
