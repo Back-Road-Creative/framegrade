@@ -2998,7 +2998,7 @@ def _process_one(
         if request.approved_in_chat and sources == {"chat"}
         else f"; approved ({next(iter(sources))})"
         if sources and None not in sources
-        else "; waiting for your approval on the day page (alert recorded)"
+        else "; waiting for your approval on the Approve page (alert recorded)"
     )
     for check in result.checks:
         if check.day_not_public:  # recorded as an alert now, never found first at the slot

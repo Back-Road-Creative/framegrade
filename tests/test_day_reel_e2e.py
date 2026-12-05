@@ -111,7 +111,10 @@ def test_render_approve_post_to_all_three_once_then_nothing(world):
     result, handlers = world.drain()
     assert result.held_day_reel == 3 and result.attempted == 0
     assert all(h.calls == [] for h in handlers.values())
-    assert "waiting for your approval" in day_reel_gate.holds_to_push(world.conn)[0]["reason"]
+    assert (
+        "waiting for your approval on the Approve page"
+        in day_reel_gate.holds_to_push(world.conn)[0]["reason"]
+    )
 
     world.approve()
     uploads = {p: Strict(f"{p} upload", None) for p in day_reel_gate.PLATFORMS}

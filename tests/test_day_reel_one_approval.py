@@ -90,6 +90,7 @@ def test_the_days_approve_never_covers_a_render_the_page_did_not_show(tmp_path, 
         assert day_reel_gate.owner_problem(conn, PROJECT)[0] == "not_approved"
         [alert] = _alerts(conn, RENDERED_AT, kinds=[queue_time.RERENDERED])
         assert "not the one queued" in alert["reason"]
+        assert "the next Approve on the Approve page" in alert["reason"]
         assert [a["id"] for a in queue_time.to_push(conn)] == [alert["id"]]
     finally:
         conn.close()

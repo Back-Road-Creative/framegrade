@@ -675,7 +675,7 @@ def approve_from_day(
                 f"day reel {project}: the day's Approve ({found['day']}) covered the reel "
                 f"render{'s' if len(shown) > 1 else ''} the page showed "
                 f"({', '.join(shown) or 'none'}), not the one queued ({sha or 'unreadable'}); "
-                "it waits for the day page's next Approve"
+                "it waits for the next Approve on the Approve page"
             )
             queue_time.record_alert(
                 conn, queue_time.RERENDERED, project, detail, cause="approval", now=now,
@@ -788,7 +788,7 @@ def owner_problem(conn, project: str, row: Optional[Mapping[str, Any]] = None):
     decision = _decision(conn, project)
     if decision is None:
         return "not_approved", (
-            f"day reel {project} is waiting for your approval on the day page "
+            f"day reel {project} is waiting for your approval on the Approve page "
             "(Approve posts it to Facebook, Instagram and YouTube)"
         )
     if decision["state"] != APPROVED:
@@ -988,7 +988,7 @@ def nudges_to_push(conn, now: datetime) -> List[Dict[str, Any]]:
         if kind in done or (kind == "first" and done):
             continue
         link = entry.get("journal_link") or ""
-        text = f"day reel {project} needs your Approve on the day page" + (
+        text = f"day reel {project} needs your Approve on the Approve page" + (
             f": {link}" if link else ""
         )
         if close:
