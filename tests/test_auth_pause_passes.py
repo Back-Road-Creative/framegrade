@@ -328,9 +328,6 @@ _NO_PLATFORM_CALL = {
     "publishing/plan_bracket_sync.py:sync_bracket_short_text": "the local text generator",
     "publishing/queue_repair.py:repair_queued_shorts": "local plans and the geocoder",
     "publishing/queue_short_text.py:_generate": "the local text generator",
-    "publishing/queue_time.py:book_day_reels": (
-        "the media bridge spool and the owner-stated time: no platform is read"
-    ),
     "publishing/queue_time.py:dry_run": (
         "queue check --dry-run: the local queue database and plan sidecars, read-only"
     ),
@@ -392,9 +389,6 @@ _NO_TOKEN_CATCH = {
     "publishing/queue_time.py:_day_link": "the local plan sidecar, for an alert's day link",
     "publishing/queue_time.py:_classify": (
         "the local plan sidecar and queue, to say why a slot was missed"
-    ),
-    "publishing/queue_time.py:book_day_reels": (
-        "the media bridge spool and the owner-stated time: no platform is read"
     ),
     "publishing/queue_time.py:dry_run": (
         "queue check --dry-run: the local queue database and plan sidecars, read-only"
