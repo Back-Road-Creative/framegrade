@@ -354,6 +354,20 @@ def _run_queue_repair(conn, config, *, apply: bool) -> None:
     _run_slot_refill(conn, config, results, apply=apply)
 
 
+def _run_refusal_rerun(conn) -> None:
+    """Run every Short refused at enqueue or held as near-identical that this release has
+    not judged once more (``publishing/refusal_rerun.py``). One ``REFUSAL_RERUN`` line per
+    item it ran. Never fatal: a failure here must not stop the drain."""
+    from ...publishing import queue_time
+    from ...publishing.refusal_rerun import rerun_refusals
+
+    try:
+        for rerun in rerun_refusals(conn, day_public=queue_time.site_day_public):
+            print(rerun.line())
+    except Exception as exc:  # noqa: BLE001
+        print(f"REFUSAL_RERUN skipped ({exc.__class__.__name__}: {exc})")
+
+
 def _run_slot_refill(conn, config, repairs, *, apply: bool) -> None:
     """After the repair: a queued Short still refused inside the lead hands its slot to the
     next ready Short, and a failed review refusal that now passes is requeued
@@ -503,6 +517,11 @@ def _dispatch_queue(args, config) -> int:
             bf = backfill_first_comment_text(conn)
             if bf.filled or bf.skipped:
                 print(f"first_comment_backfill: filled={bf.filled} skipped={bf.skipped}")
+
+        # Before the repair and the loader below: a refused or held Short the running
+        # release has not judged yet runs once more through its normal path, so one this
+        # release queues (or heals) is drained, repaired and slotted like any other.
+        _run_refusal_rerun(conn)
 
         # Before the loader below caches any sidecar: a repaired sidecar must be the one
         # the drain reads.

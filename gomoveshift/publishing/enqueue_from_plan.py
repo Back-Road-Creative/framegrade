@@ -27,7 +27,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Optional, Tuple, Union
+from typing import Any, Callable, Collection, Optional, Tuple, Union
 
 from . import day_reel_gate, queue_time
 from .dynamic_schedule import staggered_by_platform
@@ -185,12 +185,16 @@ def _raise_refusal_incident(
     *,
     kind: str = "short_review_refused",
     why: str = "the final-text review refuses it",
+    approved_in_chat: Optional[str] = None,
 ) -> None:
     """One open ``kind`` health incident per Short (``short_review_refused`` unless
     named; ``why`` says what refused it), written through the health store
     (``new_incident``). Deduped on its key: a repeated enqueue run finds the
     open row and leaves it as it was; a refusal with a new reason replaces it. The row's
-    ``detail`` is the line ``health check`` pushes; a failed write never blocks the rest of the plan."""
+    ``detail`` is the line ``health check`` pushes; a failed write never blocks the rest of the plan.
+    It records the code that refused it (``refusal_rerun.code_version``) and, for a day reel,
+    the chat approval it was queued with, so ``refusal_rerun`` can run it once more, the same
+    way, when a new release runs."""
     from ..health.store import (
         default_data_root,
         default_incidents_dir,
@@ -200,6 +204,7 @@ def _raise_refusal_incident(
         utc_iso,
         write_row,
     )
+    from .refusal_rerun import code_version
 
     key = f"{kind}:{project_name}:{short_index}"
     try:
@@ -218,11 +223,44 @@ def _raise_refusal_incident(
             short_index=short_index,
             reason=reason,
             sidecar=str(path),
-            detail=f"Short {short_index} of {project_name} was not enqueued: {why} ({reason}).",
+            code_version=code_version(),
+            approved_in_chat=approved_in_chat,
+            detail=(
+                f"Short {short_index} of {project_name} was not enqueued: {why} ({reason}). "
+                "It runs again by itself once, when a new release is installed."
+            ),
         )
         write_row(incidents_dir, row)
     except OSError as exc:
         logger.warning("could not record the refusal incident %s: %s", key, exc)
+
+
+def _refuse(
+    conn,
+    path: Path,
+    project_name: str,
+    short_index: int,
+    reason: str,
+    refused: list,
+    *,
+    shadow: bool,
+    approved_in_chat: Optional[str],
+    kind: str = "short_review_refused",
+    why: str = "the final-text review refuses it",
+) -> None:
+    """One refused Short: its incident, its entry in ``refused``, and the code that
+    judged it (``refusal_rerun.record``), so the next release runs it once more."""
+    from .refusal_rerun import record, refusal_key
+
+    refused.append((project_name, short_index, reason))
+    _raise_refusal_incident(
+        project_name, short_index, reason, path, kind=kind, why=why,
+        approved_in_chat=approved_in_chat
+        if project_name.startswith(day_reel_gate.PROJECT_PREFIX)
+        else None,
+    )  # fmt: skip
+    if not shadow:  # a rehearsal's refusal is never run again
+        record(conn, refusal_key(project_name, short_index), reason)
 
 
 def content_title_key(title: object) -> Optional[str]:
@@ -300,6 +338,29 @@ class _ChannelTexts:
             description = str(youtube.get("description") or "")
         return youtube_distinct.PostText(*key, title, description)
 
+    def heal(self, raw: dict):
+        """A distinct text for the refused record from its own facts
+        (``youtube_text_heal.heal``), written to the sidecar and to ``raw``; its
+        ``PostText``, or ``None`` when none passes the same checks."""
+        from .youtube_text_heal import heal, plan_ordinal, write_healed_text
+
+        key = (raw["project_name"], raw["short_index"])
+        record = (self._records or {}).get(key)
+        if record is None or record.payloads.youtube is None or self._texts is None:
+            return None
+        healed = heal(record, plan_ordinal(self._path, *key), self._texts)
+        if healed is None:
+            return None
+        try:
+            write_healed_text(self._path, healed)
+        except (OSError, ValueError) as exc:
+            logger.warning("enqueue: healed text for %s #%s not written: %s", *key, exc)
+            return None
+        youtube = raw["payloads"]["youtube"]
+        youtube["title"], youtube["description"] = healed.title, healed.description
+        self._records[key] = healed.record
+        return healed.text
+
     def refusal(self, text) -> Optional[str]:
         if text is None:
             return None
@@ -341,6 +402,7 @@ def enqueue_from_plan_sidecar(
     await_approval: bool = False,
     approved_in_chat: Optional[str] = None,
     day_public: Optional[Callable[[str], bool]] = None,
+    only: Optional[Collection[Tuple[str, int]]] = None,
 ) -> EnqueueResult:
     """Enqueue every ``routes.selected`` platform of every short in the
     sidecar at ``sidecar_path``. Returns a summary of new vs. already-present
@@ -398,6 +460,12 @@ def enqueue_from_plan_sidecar(
     ``day_public(link)`` (``day_reels.journal_day_public``) is asked, BEFORE the write,
     whether each day reel's journal day is public; one that is not (or can't be read)
     is queued with a ``day_not_public`` alert recorded at once, never found at the slot.
+    ``only`` limits the call to those ``(project, short_index)`` records (``refusal_rerun``
+    runs one refused Short again through this same path).
+
+    A Short whose YouTube text is near-identical to a live row is first given a distinct
+    text from its own facts (``youtube_text_heal``); only when none passes is it refused.
+    Every refusal records the code that judged it (``refusal_rerun``).
     """
     path = Path(sidecar_path)
     payload = _load_sidecar(path)
@@ -413,6 +481,13 @@ def enqueue_from_plan_sidecar(
     capped = select_capped_shorts(payload["shorts"], max_shorts)
     if order is not None:
         capped = order(capped)
+    if only is not None:
+        wanted = set(only)
+        capped = [
+            r
+            for r in capped
+            if not isinstance(r, dict) or (r.get("project_name"), r.get("short_index")) in wanted
+        ]
 
     refused: list[tuple[str, int, str]] = []
     refusals = (
@@ -469,8 +544,10 @@ def _enqueue_records(
         short_index = _field(record, "short_index", int, path, "record identity")
         reason = refusals.get((project_name, short_index))
         if reason:
-            _raise_refusal_incident(project_name, short_index, reason, path)
-            refused.append((project_name, short_index, reason))
+            _refuse(
+                conn, path, project_name, short_index, reason, refused, shadow=shadow,
+                approved_in_chat=approved_in_chat,
+            )  # fmt: skip
             continue
         context = f"project={project_name!r} short_index={short_index}"
         plan_hash = _field(record, "reviewed_plan_hash", str, path, context)
@@ -529,30 +606,28 @@ def _enqueue_records(
         identities = {p: _content_identity(record, p) for p in routes["selected"]}
         reason = _twin_refusal(conn, project_name, short_index, identities)
         if reason:
-            _raise_refusal_incident(
-                project_name,
-                short_index,
-                reason,
-                path,
-                kind="duplicate_content_refused",
+            _refuse(
+                conn, path, project_name, short_index, reason, refused, shadow=shadow,
+                approved_in_chat=approved_in_chat, kind="duplicate_content_refused",
                 why="another queued or published delivery already carries the same content",
-            )
-            refused.append((project_name, short_index, reason))
+            )  # fmt: skip
             continue
-        # A YouTube text near-identical to a live row on the channel is refused the
-        # same way (``youtube_distinct``); a refused Short never takes a slot.
+        # A YouTube text near-identical to a live row on the channel is first given a
+        # distinct text from the Short's own facts (``youtube_text_heal``), checked by the
+        # same rule; only when none passes is it refused the same way (``youtube_distinct``).
+        # A refused Short never takes a slot.
         text = channel.text_of(record) if "youtube" in routes["selected"] else None
         reason = channel.refusal(text)
+        healed = channel.heal(record) if reason and not shadow else None
+        if healed is not None:
+            text, reason = healed, None
+            identities = {p: _content_identity(record, p) for p in routes["selected"]}
         if reason:
-            _raise_refusal_incident(
-                project_name,
-                short_index,
-                reason,
-                path,
-                kind="near_duplicate_text_refused",
+            _refuse(
+                conn, path, project_name, short_index, reason, refused, shadow=shadow,
+                approved_in_chat=approved_in_chat, kind="near_duplicate_text_refused",
                 why="its YouTube title or description is near-identical to a live post",
-            )
-            refused.append((project_name, short_index, reason))
+            )  # fmt: skip
             continue
         if text is not None and not shadow:
             channel.add(text)

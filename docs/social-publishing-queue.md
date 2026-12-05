@@ -265,6 +265,30 @@ exactly the file that produced the row, never a directory guess.
   colliding queued rows. A hold parks the row at `needs_operator` with
   `error_class=near_duplicate_text` and the reason; it is never uploaded or deleted, and
   raises a `delivery_needs_operator` incident.
+- **A near-identical Short heals itself before it is refused or held**
+  (`publishing/youtube_text_heal.py`): enqueue and the drain sweep first try the
+  generator's stamped title, `"{Mon} {D}, {N}th stretch: {body}"`, built from the Short's
+  own recording day, its position in that day (`plan_bracket_sync.ordinal_basis`), its
+  measured length and its title's place, with the generator's body templates, in a fixed
+  order. A candidate is taken only when the final-text review agrees, the payload fits,
+  no live title shares its first three words and the near-identical rule (unchanged)
+  finds nothing near it; the sidecar then takes it atomically (`reviewed_plan_hash`
+  kept). No model is called. When none passes, the Short is refused or held as before.
+- **Refused or held Shorts run again once per release** (`publishing/refusal_rerun.py`):
+  every enqueue refusal (`short_review_refused`, `duplicate_content_refused`,
+  `near_duplicate_text_refused`) and every near-identical hold records the code that
+  judged it (the installed `gomoveshift-video` version, `+<commit>` when readable) in the
+  queue's `refusal_reruns` table, and the incident carries it too. Each
+  `dispatch-queue --apply` pass runs every item not yet judged on the running code once
+  through its normal path (`enqueue_from_plan_sidecar` with `only=`, or the
+  near-identical check and heal for a hold), then records the running version: it never
+  runs twice on one release. One that passes is queued for its plan slot (a hold goes
+  back to `queued`) and its incident is resolved; one refused again keeps its incident,
+  re-written (and pushed) only when the reason changed. A refusal from before this
+  table counts as unjudged and runs once. Never run again: a Short with a `cancelled` row
+  (the owner's Reject, a discarded day reel), a refusal incident a person resolved, rows
+  parked at `needs_operator` for any other reason, and privacy holds (no refusal state).
+  The three refusal kinds push as `health_short_not_queued`, once each.
 - **Untrusted-input handling**: the sidecar is JSON on disk, so malformed
   JSON, a missing key, a wrong-typed field, or a platform outside
   `KNOWN_PLATFORMS` (`gomoveshift/publishing/models.py`) raises
