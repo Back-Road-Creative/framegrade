@@ -700,6 +700,25 @@ def _cmd_restore_cancelled(args, config) -> int:
     return 0
 
 
+def _cmd_heartbeat(args, config) -> int:
+    """The drain's last heartbeat, its age, and whether it is stale (read-only).
+    Exit 0 fresh, 1 stale or never written."""
+    from ...publishing.dispatch_heartbeat import status
+
+    beat = status(config.seo.storage_path)
+    if getattr(args, "json", False):
+        print(json.dumps(beat, indent=2, sort_keys=True))
+    else:
+        last = (beat["heartbeat"] or {}).get("finished_at") or "never"
+        age = beat["age_seconds"]
+        print(
+            f"dispatch heartbeat: last pass {last}"
+            + (f" ({age // 60} min ago)" if age is not None else "")
+            + ("; STALE" if beat["stale"] else "; fresh")
+        )
+    return 1 if beat["stale"] else 0
+
+
 def cmd_queue(args, config) -> int:
     from .queue_receipt import RECEIPT_ACTIONS, cmd_queue_receipt
 
@@ -724,6 +743,7 @@ def cmd_queue(args, config) -> int:
         "check-place-labels",
         "attest-bracket-place",
         "restore-cancelled",
+        "heartbeat",
         "alerts",
         "check",
         "add",
@@ -738,6 +758,8 @@ def cmd_queue(args, config) -> int:
             file=sys.stderr,
         )
         return 1
+    if args.queue_action == "heartbeat":
+        return _cmd_heartbeat(args, config)
     if args.queue_action in ("alerts", "check", "add"):
         from . import queue_time as handler
 

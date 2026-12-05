@@ -28,6 +28,7 @@ Every host `gomoveshift/**/*.py` names, and what it is for. See `docs/pipeline/8
 | `overpass.kumi.systems` | POI/chapter discovery bbox query (Overpass canonical host) | Chapter generation | GET-only | default |
 | `overpass.private.coffee` | POI/chapter discovery bbox query (Overpass mirror) | Chapter generation | GET-only | default |
 | `prd-tnm.s3.amazonaws.com` | USGS GNIS Domestic Names zip, per state | Route Story place-name labels | GET-only | default |
+| `push.rehearsal.invalid` | Never contacted: a reserved .invalid name (RFC 6761, it never resolves) that the rehearsal sandbox gives the phone-push URL, so a push during a rehearsal is recorded as an alert and any real send fails | `gomoveshift rehearse` / `gomoveshift drill` sandbox | GET-only | opt-in |
 | `registry.npmjs.org` | Pinned MapLibre tarball, SHA512 SRI-verified | Route Story scene rendering | GET-only | default |
 | `rupload.facebook.com` | Meta Reels video-bytes upload target | Meta (Facebook/Instagram) Reels publishing | media/data out | opt-in |
 | `services-eu1.arcgis.com` | First redirect of the pinned Tailte county download (ArcGIS replica cache) | Retained-route boundary proof (Ireland) | GET-only | default |

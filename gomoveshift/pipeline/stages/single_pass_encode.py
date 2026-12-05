@@ -162,7 +162,7 @@ class SinglePassEncodeStage(BaseStage):
                 # Stamp the durable blur marker so a later resume can prove this
                 # master was encoded with the privacy composite (see blur_gate).
                 if blur_gate.blur_required(ctx.config):
-                    blur_gate.mark_applied(final_output)
+                    blur_gate.mark_applied(final_output, ctx.config)
                 applied = "applied" if sp_result.ost_applied else "skipped"
                 normalized = "normalized" if sp_result.audio_normalized else "skipped"
                 nvenc = "yes" if sp_result.nvenc_used else "no (CPU)"

@@ -2141,6 +2141,12 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Insert the recovery row (default: dry run -- run every gate, write nothing).",
     )
+    hb = actions.add_parser(
+        "heartbeat",
+        help="The publishing drain's last pass (dispatch_heartbeat.json beside the queue): "
+        "when it ran and whether it is stale. Read-only; exit 1 when stale or never written",
+    )
+    hb.add_argument("--json", action="store_true", help="Print the heartbeat as JSON.")
     m = actions.add_parser(
         "mark-missing-remote",
         help="Mark every published YouTube row whose video a catalog-fetch checked by id "
@@ -4624,7 +4630,7 @@ command groups (run `gomoveshift <command> --help` for any of them):
   analyze a video    analyze, process, scan, review-set
   route story        route-story-prepare, route-story-proof, route-story-verify, route-story-film
   publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, journal-captions, journal-secret, used-media, reel-audio, dispatch-queue, queue, publishing-status,
-                     publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
+                     rehearse, drill, publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
   catalog            catalog-inventory, catalog-classify, catalog-fetch, catalog-retire-title
   metrics            metrics, platform-decline, post-anomaly, comments, spend
@@ -4654,6 +4660,35 @@ class _VersionAction(argparse.Action):
             text += f" ({sha[:7]})"
         print(text)
         parser.exit()
+
+
+def _add_rehearse_parsers(subparsers: argparse._SubParsersAction) -> None:
+    for name, help_text in (
+        ("rehearse", "Rehearse a day reel end to end on a COPY of the data, at a simulated "
+                     "clock; nothing is posted, uploaded or deleted (docs/rehearsal.md)"),
+        ("drill", "Inject one failure into a rehearsal and report what the system did"),
+    ):  # fmt: skip
+        p = subparsers.add_parser(name, help=help_text)
+        if name == "drill":
+            p.add_argument("fault", nargs="?", help="The drill to run (see --all)")
+            p.add_argument("--all", action="store_true", help="Run every drill")
+            p.add_argument("--keep", action="store_true", help="Keep each drill's copy")
+        p.add_argument(
+            "--day-link",
+            help="The journal day link of the reel (https://.../journeys/<trip>/#day-<n>)",
+        )
+        p.add_argument(
+            "--data-root",
+            help="A COPY of the posting machine's data (refused when it is the live queue); "
+            "a synthetic day when omitted",
+        )
+        p.add_argument("--render", help="Reuse this render (its day_reel_receipt.json beside it)")
+        p.add_argument("--start", help="Simulated start, ISO-8601 with offset; now when omitted")
+        p.add_argument(
+            "--drain-minute", type=int, default=None,
+            help="The minute past each hour the drain's cron runs at (5 when omitted)",
+        )  # fmt: skip
+        p.add_argument("--json", action="store_true", help="Print the report as JSON")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -4707,6 +4742,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_reel_audio_parser(subparsers)
     _add_dispatch_queue_parser(subparsers)
     _add_queue_parser(subparsers)
+    _add_rehearse_parsers(subparsers)
     _add_review_set_parser(subparsers)
     _add_publishing_status_parser(subparsers)
     _add_catalog_inventory_parser(subparsers)

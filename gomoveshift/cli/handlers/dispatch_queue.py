@@ -39,6 +39,7 @@ from ...publishing.dispatch import (
     reconcile_awaiting_ig,
     reconcile_awaiting_manual,
 )
+from ...publishing.dispatch_heartbeat import write_heartbeat
 from ...publishing.enqueue_from_plan import backfill_first_comment_text
 from ...publishing.handlers import build_handlers, resolve_tiktok_mode
 from ...publishing.media_fingerprint import MediaVerificationError, verify_media
@@ -385,6 +386,25 @@ def _hold_roots(config) -> List[Path]:
 
 
 def cmd_dispatch_queue(args, config) -> int:
+    """``dispatch-queue``; an ``--apply`` pass leaves its heartbeat
+    (``dispatch_heartbeat``), so a drain that stopped is seen before its next slot."""
+    started = datetime.now(timezone.utc)
+    rc = -1
+    try:
+        rc = _dispatch_queue(args, config)
+        return rc
+    finally:
+        if getattr(args, "apply", False) and Path(config.seo.storage_path).is_absolute():
+            try:
+                write_heartbeat(
+                    config.seo.storage_path, started_at=started,
+                    finished_at=datetime.now(timezone.utc), rc=rc,
+                )  # fmt: skip
+            except OSError as exc:
+                logger.error("dispatch-queue: heartbeat not written: %s", exc)
+
+
+def _dispatch_queue(args, config) -> int:
     # A relative storage_path resolves against the CALLER's cwd, and
     # open_queue_db creates what it does not find -- so a drain started from
     # the wrong directory silently opened an EMPTY queue, reported

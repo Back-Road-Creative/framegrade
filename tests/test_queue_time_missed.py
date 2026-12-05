@@ -23,6 +23,7 @@ from tests.test_day_reel_e2e import AT_SLOT, PROJECT, Strict, World, _all
 from tests.test_day_reels import NEXT_SLOT
 from tests.test_day_reels import _fake_ffprobe, flag_without_a_font  # noqa: F401 (autouse)
 from tests.test_queue_time import LATE, _alerts, _approve, rendered  # noqa: F401 (fixture)
+from tests.test_queue_time_chat import CHAT
 
 
 def _drain(conn, now, *, uploads=None, live=None, public=None):
@@ -277,3 +278,66 @@ def test_a_drain_that_stopped_for_a_day_is_not_read_as_its_cadence(tmp_path):
         assert queue_time.drain_period(conn).total_seconds() == 3600
     finally:
         conn.close()
+
+
+def _pass_after(conn, now, previous_pass_at, **drain):
+    """One pass at ``now`` after the drain's previous pass at ``previous_pass_at``: that
+    pass is on record (``queue_time.record_pass``, as its own ``before_drain`` leaves it)."""
+    queue_time.record_pass(conn, previous_pass_at)
+    late = queue_time.before_drain(conn, now)
+    result, _ = _drain(conn, now, **drain)
+    recorded = queue_time.after_drain(conn, now, before=late, errors=result.errors)
+    return result, recorded
+
+
+def test_the_first_hourly_pass_after_the_slot_posts_it_on_time(rendered):  # noqa: F811
+    """An hourly drain (cron at :05) posts an on-the-hour slot five or more minutes after
+    it: the first pass after the slot is on time, not a missed slot (found by the
+    rehearsal, 2026-12-04: every day reel raised one)."""
+    enqueue_from_plan_sidecar(
+        rendered.conn, rendered.sidecar, route=queue_time.HAND, approved_in_chat=CHAT
+    )
+    before_slot = "2026-11-26T07:05:30+00:00"  # the previous hourly pass, before the slot
+    result, recorded = _pass_after(rendered.conn, LATE, before_slot, **_posting())
+    assert result.succeeded == 3, result.errors
+    assert recorded == []
+
+
+def test_a_pass_after_a_pass_that_missed_the_slot_still_alerts(rendered):  # noqa: F811
+    """The rehearsal's case under the late-release rule (#817): a day reel a pass after
+    its slot did not take is never posted late; it moves to its next slot, and the move
+    is alerted (``reslotted_late``) saying no pass sent it in time."""
+    enqueue_from_plan_sidecar(
+        rendered.conn, rendered.sidecar, route=queue_time.HAND, approved_in_chat=CHAT
+    )
+    # A pass ran after the slot and did not take it: the slot was missed.
+    after_slot = "2026-11-26T08:06:00+00:00"
+    queue_time.record_pass(rendered.conn, after_slot)
+    late = queue_time.before_drain(rendered.conn, LATE)
+    assert [i.cause for i in late] == ["not_run"]
+    new_slot = ("2026-11-26T18:00:00+00:00", "Thu 26 Nov 2026 18:00 GMT")
+    result = drain_queue(
+        rendered.conn,
+        {p: Strict(f"{p} upload") for p in day_reel_gate.PLATFORMS},
+        now=LATE,
+        reel_live_lookup=Strict("live"),
+        reel_day_public=Strict("site", *_all(True)),
+        reel_slot_for=Strict("late slot finder", new_slot),
+    )
+    assert result.succeeded == 0 and result.reslotted_day_reel == 1, result.errors
+    [alert] = _alerts(rendered.conn, now=LATE, kinds=[queue_time.RESLOTTED_LATE])
+    assert alert["cause"] == "late_release"
+    assert "no drain pass sent it in time" in alert["reason"]
+
+
+def test_a_first_pass_hours_after_the_slot_still_alerts(rendered):  # noqa: F811
+    enqueue_from_plan_sidecar(
+        rendered.conn, rendered.sidecar, route=queue_time.HAND, approved_in_chat=CHAT
+    )
+    much_later = "2026-11-26T10:05:00+00:00"  # the drain stopped for two hours
+    result, recorded = _pass_after(
+        rendered.conn, much_later, "2026-11-26T07:05:30+00:00", **_posting()
+    )
+    assert result.succeeded == 3
+    [alert] = recorded
+    assert alert["cause"] == "not_run"
