@@ -5,6 +5,26 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.226] - 2026-12-05
+
+### Added
+
+- `journal-day` places photos from a GPSLogger GPX track first (`--gpx-dir`, or
+  the Drive folder with `--gpx-drive-folder`), then a flagged voice-note time
+  (`--voice-notes`), then Google Photos GPS, then the day's county. Time zones
+  come from `OffsetTimeOriginal`, else `--time-zone` or the trip's zone.
+  `--reel-only` places its stills the same way.
+- `journal-day` finds walks in the track and tells each in one fixed sentence
+  (`walks.json`), with the photos taken during it; the sentences are the post
+  text's last paragraph.
+- `journal-day --route-reel`: an opt-in 9:16 Route Story map reel of the day,
+  with the stay location hidden, handed to day-reels on `--apply`.
+
+### Changed
+
+- `journal-day` no longer places photos under the places the notes name in
+  time order; notes name places, never where a photo is.
+
 ## [0.3.225] - 2026-12-05
 
 ### Changed
@@ -2575,7 +2595,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.225...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.226...HEAD
+[0.3.226]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.225...v0.3.226
 [0.3.225]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.224...v0.3.225
 [0.3.224]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.223...v0.3.224
 [0.3.223]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.222...v0.3.223
