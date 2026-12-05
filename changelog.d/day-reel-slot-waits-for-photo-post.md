@@ -1,3 +1,0 @@
-### Changed
-
-- A day reel renders and queues as soon as its inputs exist, before its day's photo post is live; only its slot waits (slot basis `awaiting_photo_post`, a placeholder time the gate holds, no missed-slot alarm, no slot other reels must skip). Each `dispatch-queue` pass books it once the photo post's time is known: from the media bridge spool, then the owner-stated `photo_post_at`, never before the request's own `at`. A time that can't be read is never guessed: a `photo_post_unknown` alert, pushed at once; still not live a day on, a `photo_post_waiting` alert, pushed. `day-reels pending --json` adds `slot_waits_for_photo_post`.

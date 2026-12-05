@@ -1,5 +1,0 @@
-### Added
-
-- `day-reels record-approval --from-day-approval --sha256 <render> [--sha256 ...] --evidence "<the day's signed Approve>"`: the day's one Approve covers its reel. It approves every reel of that day whose queued render the day page showed; a render it did not show is not approved and raises a pushed `rerendered_after_approval` alert. `day_reel_gate.approve` accepts the day page's signed reel entry or the day's signed Approve, and nothing else.
-- With no media bridge spool row, a day reel's photo post time is read from Meta (the Page's own published post that links the day; read-only `published_posts`), when the reel is processed, booked or re-slotted late. A failed read is a `photo_post_unknown` alert, never "not live"; a refused token also pauses Facebook.
-- A re-render after the approval is said at render time. Each render records a digest of its plan inputs (the source video's sha256 among them). The same inputs (a re-encode) carry the approval over with both shas recorded; a content change asks for a new approval. Both record a `rerendered_after_approval` alert.
