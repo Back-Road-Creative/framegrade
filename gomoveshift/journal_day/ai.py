@@ -444,11 +444,23 @@ def _cli_once(notes, candidates, facts, hints, run, claude, retry: str) -> tuple
             timeout=600,
             cwd=tmp,
         )
-    if proc.returncode != 0:
-        raise RuntimeError(f"claude -p failed ({proc.returncode}): {proc.stderr.strip()[:300]}")
-    envelope = json.loads(proc.stdout)
-    usage = {"usd": envelope.get("total_cost_usd"), **(envelope.get("usage") or {})}
-    spend.record_usage("journal_draft", "haiku", usage)
+    try:
+        envelope = json.loads(proc.stdout)
+    except (TypeError, ValueError):
+        envelope = None
+    if not isinstance(envelope, dict):
+        envelope = None
+    if envelope is not None:
+        usage = {"usd": envelope.get("total_cost_usd"), **(envelope.get("usage") or {})}
+        spend.record_usage("journal_draft", "haiku", usage)
+    if proc.returncode != 0 or envelope is None or envelope.get("is_error"):
+        # --output-format json puts the reason in stdout's envelope, not stderr
+        why = (str(envelope.get("result") or "") if envelope else "") or proc.stderr.strip()
+        if envelope is None:
+            spend.not_counted(
+                "journal_draft", f"claude -p exit {proc.returncode} with no JSON reply"
+            )
+        raise RuntimeError(f"claude -p failed ({proc.returncode}): {why[:300]}")
     return str(envelope.get("result", "")).strip(), usage
 
 

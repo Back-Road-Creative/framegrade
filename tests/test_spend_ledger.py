@@ -306,3 +306,44 @@ def test_the_cleanup_gate_sees_each_claude_call_on_a_cleaned_day(ledger, tmp_pat
     assert result.errors  # a reply that never fits saves nothing
     t = spend.totals(run="journal:ireland-2026/day-20")
     assert (t["calls"], t["input_tokens"], t["output_tokens"]) == (2, 60, 6)
+
+
+def _failing_runner(stdout):
+    def runner(cmd, **kw):
+        return SimpleNamespace(returncode=1, stdout=stdout, stderr="")
+
+    return runner
+
+
+def test_a_failed_cleanup_call_says_why_and_records_what_it_used(ledger):
+    """Day 19 rehearsal: claude -p exited 1 with an empty stderr. With
+    --output-format json the reason is in stdout's envelope, and a failed call can
+    still have used tokens."""
+    from gomoveshift.journal_day import ai
+
+    envelope = {
+        "is_error": True,
+        "result": "Claude refused: usage limit reached",
+        "total_cost_usd": 0.0007,
+        "usage": {"input_tokens": 12, "output_tokens": 0},
+    }
+    with patch.object(ai, "contact_sheet", return_value=MagicMock()):
+        with pytest.raises(RuntimeError, match="usage limit reached"):
+            ai.via_cli("notes", [], run=_failing_runner(json.dumps(envelope)))
+    (line,) = _lines(ledger)
+    assert (line["step"], line["counted"], line["input_tokens"], line["usd"]) == (
+        "journal_draft",
+        True,
+        12,
+        0.0007,
+    )
+
+
+def test_a_failed_call_with_no_envelope_is_written_as_not_counted(ledger):
+    from gomoveshift.journal_day import ai
+
+    with patch.object(ai, "contact_sheet", return_value=MagicMock()):
+        with pytest.raises(RuntimeError, match="claude -p failed"):
+            ai.via_cli("notes", [], run=_failing_runner(""))
+    (line,) = _lines(ledger)
+    assert (line["step"], line["counted"]) == ("journal_draft", False)
