@@ -1,4 +1,0 @@
-### Fixed
-
-- Reels: one text rule for every burned element (opening card, flag, quote, place, site). The safe zone is one constant set in `gomoveshift/reel_safe_zone.py`, the stricter of YouTube's and Meta's published margins (x 65..888, y 288..1248 at 1080x1920) plus Meta's bottom-right icon column (21% wide, up to 40% from the bottom), so the place line and the website URL now end at x 853. Every line sits on a dark backing box and is at least 3.5% of the frame's short side; a long place name goes on two lines instead of shrinking, and one too long to read is refused when the request is read. Before any encode, the whole filter graph is checked: a drawtext or overlay outside the zone, without a backing box, too small, or with a moving position refuses the burn.
-- Route Story: the portrait HUD's bottom safe margin is the same zone's (672 px of 1920, was 220).

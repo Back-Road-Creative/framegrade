@@ -1,3 +1,0 @@
-### Added
-
-- Missed-slot alerts for every kind of queued item: each `dispatch-queue` pass records one `slot_missed` alert per item per slot that is not out 5 minutes after its slot (or that the drain held at it), with its cause, journals it as a `delivery_slot_missed` incident and pushes it to the phone at once as its own push. An approved item late for a cause a retry fixes (an ordinary failure in backoff) is retried in the same pass and alerted "posted, late"; a throttle, a parked row and a live lease are never cut short. When a slot counts as missed is read from the drain's own recorded passes, never an assumed hour. `day-reels pending --json` adds each reel's `slot_at`, `hold_reason`, `slot_missed` and `approval_source`, and the day reels' live alerts.
