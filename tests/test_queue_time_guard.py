@@ -23,22 +23,24 @@ _INSERT = re.compile(r"\bINSERT\s+(?:OR\s+\w+\s+)?INTO\s+deliveries\b", re.I)
 #: The only functions that write a new delivery row, each running ``check_item`` itself
 #: or only ever called from one that does (``ROW_WRITER_CALLERS``).
 ROW_WRITERS = {
-    "gomoveshift/publishing/queue.py:enqueue_row",
+    "gomoveshift/publishing/queue.py:enqueue",
     "gomoveshift/publishing/queue.py:recover_terminal_delivery",
 }
-#: Who may call each row writer: each of these runs ``queue_time.check_item`` in the
-#: same transaction (``queue.enqueue`` is the legacy wrapper; no product code calls it).
+#: Who may call each row writer: ``queue.enqueue_row`` is ``enqueue``'s write in the
+#: caller's transaction, and its one caller runs ``queue_time.check_item`` in that same
+#: transaction. ``queue.enqueue`` (it commits) has no other product caller.
 ROW_WRITER_CALLERS = {
     "enqueue_row": {
-        "gomoveshift/publishing/queue.py:enqueue",
-        "gomoveshift/publishing/enqueue_from_plan.py:enqueue_from_plan_sidecar",
+        "gomoveshift/publishing/enqueue_from_plan.py:_enqueue_records",
     },
-    "enqueue": set(),
+    "enqueue": {
+        "gomoveshift/publishing/queue.py:enqueue_row",
+    },
 }
 #: Functions that must call ``check_item`` themselves.
 CHECKED = {
     "gomoveshift/publishing/queue.py:recover_terminal_delivery",
-    "gomoveshift/publishing/enqueue_from_plan.py:enqueue_from_plan_sidecar",
+    "gomoveshift/publishing/enqueue_from_plan.py:_enqueue_records",
 }
 
 
