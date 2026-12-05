@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from gomoveshift.cli.handlers.rehearse import _in_copy, cmd_drill, cmd_rehearse
 from gomoveshift.config import Config
+from gomoveshift.publishing.rehearsal import drills
 
 
 def _config() -> Config:
@@ -37,14 +38,22 @@ def test_rehearse_cli_prints_a_passing_json_report(capsys, tmp_path, monkeypatch
     assert report["schema"] == "gms.rehearsal/v1" and report["ok"] is True
 
 
-def test_drill_cli_runs_unit_drills_and_lists_pending_ones(capsys):
+def test_drill_cli_runs_unit_drills_and_lists_pending_ones(capsys, monkeypatch):
     assert cmd_drill(_args(fault="cached_day_master_blur"), _config()) == 0
     shown = json.loads(capsys.readouterr().out)
     assert shown["ok"] is True and shown["drills"][0]["verdict"] == "PASS"
     assert cmd_drill(_args(fault="photo_foreign_gps_ignored"), _config()) == 0
     shown = json.loads(capsys.readouterr().out)
     assert shown["pending"] == ["photo_foreign_gps_ignored"]
-    assert cmd_drill(_args(fault="story_missing_on_photo_post"), _config()) == 1
+    # #807 closed this gap (photo-post stories), so it passes now ...
+    assert cmd_drill(_args(fault="story_missing_on_photo_post"), _config()) == 0
+    capsys.readouterr()
+    # ... and a drill that finds a gap still exits 1.
+    gap = drills.Drill("a_gap", "a fault", "caught", unit=lambda work: (False, "not caught", ""))
+    monkeypatch.setitem(drills.ALL, "a_gap", gap)
+    assert cmd_drill(_args(fault="a_gap"), _config()) == 1
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["ok"] is False and shown["drills"][0]["verdict"] == "FAIL"
 
 
 def test_drill_cli_refuses_an_unknown_drill_or_a_copy_without_its_day(capsys):

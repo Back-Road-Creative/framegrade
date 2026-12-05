@@ -46,13 +46,12 @@ EXPECTED = {
     "youtube_split_slot": True,
     "cached_day_master_blur": True,
     "text_too_small_or_unbacked": True,
-    # A long place line shrinks without a floor (#794 gives only the quote a minimum).
-    "place_label_minimum_size": False,
+    # #832 gives the place line a readable floor: too long is refused, never shrunk.
+    "place_label_minimum_size": True,
     # The email approval flow is in workspaces (feat/email-approval): needs an adapter.
     "hand_edit_then_reply_fix": None,
-    # No code in this package posts or checks a photo post's story (the media bridge
-    # posts the photo); an open gap until a story path for photo posts exists.
-    "story_missing_on_photo_post": False,
+    # #807 posts and checks a photo post's FB and IG stories (verify, retry once, alert).
+    "story_missing_on_photo_post": True,
     # The placement code is on fix/pre-approve-artifacts, not landed yet.
     "photo_notes_no_places_photos_down": None,
     "photo_foreign_gps_ignored": None,
