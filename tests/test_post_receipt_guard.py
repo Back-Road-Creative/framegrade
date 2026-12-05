@@ -138,7 +138,18 @@ def test_every_drain_pass_writes_receipts_after_it_drains():
                 f"{path.relative_to(PACKAGE)}:{fn.name} drains the queue without writing "
                 "the proof receipts after it"
             )
-    assert "cmd_dispatch_queue" in callers
+    # The CLI's pass: cmd_dispatch_queue writes the drain's heartbeat around
+    # _dispatch_queue (#818), which drains and then writes the receipts.
+    assert "_dispatch_queue" in callers
+    wrapper = next(
+        fn
+        for fn in _functions(ast.parse((PACKAGE / "cli/handlers/dispatch_queue.py").read_text()))
+        if fn.name == "cmd_dispatch_queue"
+    )
+    assert any(
+        isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_dispatch_queue"
+        for n in ast.walk(wrapper)
+    ), "cmd_dispatch_queue no longer runs the pass that writes the receipts"
 
 
 # --- a row published by each route gets its receipt -----------------------------------------
