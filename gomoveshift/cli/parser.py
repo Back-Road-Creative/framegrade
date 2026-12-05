@@ -1679,6 +1679,14 @@ def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
         "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"'.",
     )
     p.add_argument(
+        "--privacy-owner-reviewed",
+        action="store_true",
+        help="No detector record: the owner watched this exact render and approved it "
+        "(--approved-in-chat, required). Recorded per privacy class as 'owner_reviewed' "
+        "with those words and the file's sha256, which releases the privacy hold for "
+        "this render only. Not with --receipt.",
+    )
+    p.add_argument(
         "--await-approval",
         action="store_true",
         help="Queue a day reel that is still waiting for its approval anyway (it holds "

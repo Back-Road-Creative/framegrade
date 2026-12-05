@@ -11,7 +11,9 @@ file sha256) so a post-review change is detectable and refused.
 
 Privacy is fail-closed: this module never lets an operator self-attest
 ``verified``. A route-story receipt's ``privacy`` block is accepted as
-evidence; anything else marks every required class ``inconclusive``.
+evidence; the owner's chat approval of the exact render
+(:func:`owner_privacy_attestation`) is recorded as ``owner_reviewed``;
+anything else marks every required class ``inconclusive``.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import json
 from pathlib import Path
 from typing import Mapping, Optional, Sequence, Tuple
 
-from .dispatch import PRIVACY_INCONCLUSIVE, PRIVACY_REQUIRED_CLASSES
+from .dispatch import PRIVACY_INCONCLUSIVE, PRIVACY_OWNER_REVIEWED, PRIVACY_REQUIRED_CLASSES
 from .media_fingerprint import fingerprint_media
 from .models import KNOWN_PLATFORMS
 
@@ -69,6 +71,27 @@ def _inconclusive_attestation() -> dict:
             name: {"state": PRIVACY_INCONCLUSIVE, "reason": "no route-story receipt supplied"}
             for name in PRIVACY_REQUIRED_CLASSES
         },
+    }
+
+
+def owner_privacy_attestation(media_sha256: str, approved_in_chat: str) -> dict:
+    """The owner's review of one render as its privacy record: every required
+    class ``owner_reviewed``, carrying the owner's chat words verbatim and the
+    sha256 of the file they approved. Raises ``ValueError`` without either."""
+    if not str(approved_in_chat or "").strip():
+        raise ValueError("an owner privacy review needs the owner's words from the chat")
+    if not str(media_sha256 or "").strip():
+        raise ValueError("an owner privacy review needs the render's sha256")
+    entry = {
+        "state": PRIVACY_OWNER_REVIEWED,
+        "approved_in_chat": approved_in_chat,
+        "media_sha256": media_sha256,
+        "reason": "no detector record; the owner reviewed this render and approved it",
+    }
+    return {
+        "schema": PRIVACY_ATTESTATION_SCHEMA,
+        "required_classes": list(PRIVACY_REQUIRED_CLASSES),
+        "classes": {name: dict(entry) for name in PRIVACY_REQUIRED_CLASSES},
     }
 
 
