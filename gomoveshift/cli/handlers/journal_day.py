@@ -108,7 +108,8 @@ def _facts_path(args) -> Path | None:
 
 def _trip_and_day(site, args) -> tuple[str, int, str]:
     """``(slug, day, how)``: as given, else from the site's trip list and the
-    photos' capture dates. Raises ``site.JournalError`` saying what to pass."""
+    photos' capture dates. Raises ``site.JournalError`` saying what to pass. When
+    the list is read, the journey's own time zone is kept (``args.trip_zone``)."""
     if args.trip and args.day:
         return args.trip, args.day, ""
     from ...journal_day import photos as ph
@@ -118,7 +119,9 @@ def _trip_and_day(site, args) -> tuple[str, int, str]:
         taken = ph.read_capture_time(path)
         if taken:
             dates.add(taken)
-    trip, day = site.resolve_trip_day(site.fetch_trips(args.origin), args.trip, dates, args.day)
+    trips_text = site.fetch_trips(args.origin)
+    trip, day = site.resolve_trip_day(trips_text, args.trip, dates, args.day)
+    args.trip_zone = site.trip_zone_name(trips_text, trip)
     return trip, day, "from the site's trip list and the photos' dates"
 
 
@@ -154,15 +157,166 @@ def cmd_journal_day(args, config=None) -> int:
     except ValueError as exc:
         print(f"ERROR: {exc}")
         return 2
+    try:
+        _track_inputs(args, config, out)
+        if getattr(args, "route_reel", False) and not getattr(args, "reel_only", False):
+            _route_reel_inputs(args, config)
+    except (ValueError, OSError, RuntimeError) as exc:
+        print(f"ERROR: {exc}")
+        return 2
     if getattr(args, "reel_only", False):
         return _reel_only(build, args, out)
     ledger = None if args.no_used_ledger else um.UsedMedia(args.used_ledger)
     try:
         result = _build(build, args, notes, out, facts, hints, ledger, facts_path)
-        return _report(build, site, args, out, result, ledger)
+        for walk in result.walks:
+            print(f"walk: {walk.sentence()}")
+        route = None
+        if getattr(args, "route_reel", False) and not result.errors and result.draft:
+            route = _route_reel(args, out, result)
+            if route is None:
+                return 2
+        return _report(build, site, args, out, result, ledger, route)
     finally:
         if ledger is not None:
             ledger.close()
+
+
+def _track_inputs(args, config, out: Path) -> None:
+    """Settle the GPX folder, the Drive GPX files and the day's time zone on ``args``
+    (``gpx_dir``, ``gpx_files``, ``time_zone``) and say where each came from."""
+    from ...journal_day import track as tk
+
+    zone = getattr(args, "time_zone", None) or ""
+    how = "--time-zone"
+    if not zone and getattr(args, "trip_zone", ""):
+        zone, how = args.trip_zone, "the journey's timezone in the site's trip list"
+    tk.zone_named(zone)  # refuse an unknown name before any work
+    args.time_zone = zone
+    print(
+        f"time zone: {zone + ' (' + how + ')' if zone else 'none given (photos need OffsetTimeOriginal)'}"
+    )
+    gpx_dir = getattr(args, "gpx_dir", None)
+    configured = getattr(getattr(config, "photos", None), "gpx_dir", "") or ""
+    if gpx_dir is None and configured:
+        gpx_dir = Path(configured)
+        print(f"gpx: {gpx_dir} (photos.gpx_dir)")
+    elif gpx_dir is not None:
+        print(f"gpx: {gpx_dir}")
+    if gpx_dir is not None and not Path(gpx_dir).is_dir():
+        raise ValueError(f"GPX folder {gpx_dir}: not a folder")
+    args.gpx_dir = gpx_dir
+    args.gpx_files = []
+    folder_id = getattr(args, "gpx_drive_folder", None)
+    if folder_id:
+        args.gpx_files = _gpx_from_drive(args, folder_id, out)
+
+
+def _gpx_from_drive(args, folder_id: str, out: Path) -> list:
+    """The day's GPX files from the GPSLogger Drive folder, read with the read-only
+    day-reels sign-in, copied into ``<out>/gpx-drive/``."""
+    from datetime import timezone as _tz
+
+    from ...journal_day import gpx_drive
+    from ...journal_day import photos as ph
+    from ...journal_day import track as tk
+    from ...publishing.day_reels import DriveReadError, RcloneDrive
+    from ..handlers.day_reels import _FOLDER_ID, _decrypt, credentials_path
+
+    if not _FOLDER_ID.fullmatch(folder_id):
+        raise ValueError(f"--gpx-drive-folder {folder_id!r}: not a Drive folder id")
+    path = credentials_path()
+    if not path.exists():
+        raise ValueError(
+            f"--gpx-drive-folder: no read-only Drive sign-in at {path} (run: gomoveshift "
+            "day-reels authorize --folder-id <any folder id>, then Allow); or copy the GPX "
+            "files to a folder and pass --gpx-dir"
+        )
+    creds = _decrypt(path)
+    drive = RcloneDrive(
+        folder_id=folder_id,
+        token=creds["rclone_token"],
+        client_id=creds.get("client_id", ""),
+        client_secret=creds.get("client_secret", ""),
+    )
+    zone = tk.zone_named(args.time_zone)
+    days = set()
+    for photo in ph.list_photos(Path(args.photos)):
+        taken = ph.read_capture_time(photo)
+        if taken is None:
+            continue
+        days.add((taken.astimezone(zone or _tz.utc) if taken.tzinfo else taken).date())
+    try:
+        files, notes = gpx_drive.fetch(drive, sorted(days), out / "gpx-drive")
+    except DriveReadError as exc:
+        raise ValueError(f"GPX on Drive: {exc}") from None
+    for note in notes:
+        print(f"warning: {note}")
+    print(f"gpx: {len(files)} file(s) from Drive folder {folder_id}")
+    return files
+
+
+def _route_reel_inputs(args, config) -> None:
+    """Refuse a route reel before the build when its privacy zone or raster profile is
+    not configured (the rasters' coverage is checked once the track is read)."""
+    from ...journal_day import route_reel as rr
+
+    photos_cfg = getattr(config, "photos", None)
+    args.route_reel_zones = rr.privacy_zones(getattr(photos_cfg, "route_reel_privacy_zones", []))
+    profile = getattr(args, "route_reel_profile", None) or (
+        getattr(photos_cfg, "route_reel_profile", "") or None
+    )
+    rr.load_profile(Path(profile) if profile else None, "the day's area")
+    args.route_reel_profile = Path(profile)
+    if not (getattr(args, "gpx_dir", None) or getattr(args, "gpx_files", None)):
+        raise ValueError(
+            "--route-reel needs the day's GPX (--gpx-dir, photos.gpx_dir or --gpx-drive-folder)"
+        )
+
+
+def _route_reel(args, out: Path, result):
+    """Render the day's route reel (dry run or not); the plan, or None after an
+    ERROR line saying why."""
+    from datetime import date as _date
+
+    from ...journal_day import regions as rg
+    from ...journal_day import route_reel as rr
+
+    draft = result.draft
+    area = (
+        ", ".join(x for x in (rg.label(draft.country, draft.region), draft.country) if x)
+        or "the day's area"
+    )
+    if args.recording_date:
+        day = _date.fromisoformat(args.recording_date)
+    else:
+        dated = sorted(p.taken for p in result.picked if p.taken)
+        day = dated[0].date() if dated else rr.local_day(result.track.points, result.zone)
+    try:
+        plan = rr.plan(
+            out=out,
+            track=result.track,
+            zone=result.zone,
+            day=day,
+            photos=result.picked,
+            profile_path=args.route_reel_profile,
+            zones_config=args.route_reel_zones,
+            area=area,
+            seconds=getattr(args, "route_reel_seconds", None),
+            clip=getattr(args, "route_reel_clip", None),
+        )
+        for w in plan.warnings:
+            print(f"warning: {w}")
+        print(
+            f"route reel: rendering {plan.seconds:g} s at {rr.WIDTH}x{rr.HEIGHT} to {plan.output}"
+        )
+        rr.render(plan)
+    except rr.RouteReelError as exc:
+        print(f"ERROR: {exc}")
+        print("blocked: nothing was written for publishing")
+        return None
+    print(f"route reel: {plan.output} (receipt {plan.receipt.name})")
+    return plan
 
 
 def _build_options(args) -> dict:
@@ -198,6 +352,10 @@ def _build_options(args) -> dict:
         "gps_sidecar": getattr(args, "gps_sidecar", None),
         "gps_bounds": gps.parse_bounds(bounds) if bounds else None,
         "gps_originals": originals,
+        "gpx_dir": getattr(args, "gpx_dir", None),
+        "gpx_files": list(getattr(args, "gpx_files", None) or []),
+        "voice_notes": getattr(args, "voice_notes", None),
+        "time_zone": getattr(args, "time_zone", None) or "",
     }
 
 
@@ -226,7 +384,7 @@ def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
     )
 
 
-def _report(build, site, args, out, result, ledger=None) -> int:
+def _report(build, site, args, out, result, ledger=None, route=None) -> int:
     for w in result.warnings:
         print(f"warning: {w}")
     for e in result.errors:
@@ -311,10 +469,49 @@ def _report(build, site, args, out, result, ledger=None) -> int:
             "photo post: the media bridge drafts it for Facebook and Instagram from the "
             "saved day; approve both on the phone"
         )
+    if route is not None:
+        handed = _hand_over_route_reel(build, args, out, route, not done.get("draft")) or handed
     if args.reel_video or getattr(args, "reel_stills", None):
         reel = _hand_over_reel(build, args, out, day_public=not done.get("draft"))
         return reel or handed
     return handed
+
+
+def _hand_over_route_reel(build, args, out, route, day_public: bool) -> int:
+    """Leave the route reel in the local day-reels inbox as its own reel: the same
+    digest, Approve and receipts as every other reel."""
+    import json
+
+    from ...journal_day import regions as rg
+    from ...journal_day import route_reel as rr
+    from ...publishing import day_reels
+    from ..handlers.day_reels import local_inbox_dir
+
+    caps = json.loads((out / "captions.json").read_text(encoding="utf-8"))
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    draft = run.get("draft") or {}
+    country, region = str(draft.get("country") or ""), str(draft.get("region") or "")
+    try:
+        request = day_reels.drop_local_request(
+            local_inbox_dir(),
+            route.output,
+            reel_id=rr.reel_id(args.trip, args.day),
+            caption=day_reels.reel_caption(caps["instagram"]["caption"]),
+            recording_date=args.recording_date or route.argv[route.argv.index("--recorded-on") + 1],
+            journal_url=build.journal_url(args.trip, args.day),
+            title_card=args.reel_title,
+            country=country,
+            place=rg.label(country, region) if region else "",
+            approved_in_chat=getattr(args, "reel_approved_in_chat", None),
+        )
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: route reel not handed over: {exc}")
+        return 4
+    when = "now" if day_public else f"once day {args.day} is public (the day's Approve)"
+    print(
+        f"route reel: handed to day-reels ({request.name}); it goes out {when}, like the other reels"
+    )
+    return 0
 
 
 def _hand_over_captions(caps: dict, args, url: str) -> int:
@@ -385,7 +582,8 @@ def _reel_only(build, args, out) -> int:
     result = build.plan_reel_only(
         Path(args.photos), out, opts["reel_stills"], keep_order=opts["reel_keep_order"],
         focus=opts["reel_focus"], seconds=opts["reel_seconds"],
-        quote=getattr(args, "reel_quote", None) or "",
+        quote=getattr(args, "reel_quote", None) or "", gpx_dir=opts["gpx_dir"],
+        gpx_files=opts["gpx_files"], voice_notes=opts["voice_notes"], time_zone=opts["time_zone"],
     )  # fmt: skip
     for w in result.warnings:
         print(f"warning: {w}")

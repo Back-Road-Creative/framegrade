@@ -606,3 +606,13 @@ def test_a_matching_plan_still_checks_the_weekday(
     rc, ran, _ = _launch(tmp_path, monkeypatch, lf_day="tue", lf_publish_date="2026-09-25")
     assert rc == 2 and not ran
     assert "weekday" in capsys.readouterr().err
+
+
+def test_drive_parser_takes_post_at_for_gpu_queue_order_only():
+    from gomoveshift.cli.parser import _build_parser
+
+    parser = _build_parser()
+    args = parser.parse_args(["drive", "/src", "--post-at", "2026-12-13T14:00:00-05:00"])
+    assert args.post_at == "2026-12-13T14:00:00-05:00"
+    assert parser.parse_args(["drive", "/src"]).post_at is None
+    assert parser.parse_args(["health", "gpu-queue"]).health_command == "gpu-queue"

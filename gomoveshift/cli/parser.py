@@ -896,6 +896,14 @@ def _add_drive_parser(subparsers: argparse._SubParsersAction) -> None:
         "another project; the message names the next free date.",
     )
     p.add_argument(
+        "--post-at",
+        default=None,
+        metavar="ISO_DATETIME",
+        help="When this drive's video is scheduled to post. Orders the shared-GPU queue only "
+        "(the render whose video posts soonest gets the card first); never changes publishing. "
+        "Falls back to --lf-publish-date.",
+    )
+    p.add_argument(
         "--day-gpx",
         default=None,
         metavar="PATH",
@@ -1933,6 +1941,64 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         help="The day's route bounds in degrees: a GPS fix outside them is not used.",
     )
     p.add_argument(
+        "--gpx-dir",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Folder of the day's GPSLogger GPX files (flat): the first source of each "
+        "photo's place, matched at its capture time. Default: photos.gpx_dir in the config.",
+    )
+    p.add_argument(
+        "--gpx-drive-folder",
+        default=None,
+        metavar="FOLDER_ID",
+        help="Drive folder id GPSLogger uploads to: the day's GPX files are read from it "
+        "(read-only, with the day-reels Drive sign-in) and used as --gpx-dir is.",
+    )
+    p.add_argument(
+        "--voice-notes",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="gms.voice_notes/v1: each recording's own timestamp and coordinates; used "
+        "for a photo only when no GPX track covers it, flagged as possibly lagging.",
+    )
+    p.add_argument(
+        "--time-zone",
+        default=None,
+        metavar="IANA",
+        help="The day's time zone (e.g. Europe/Dublin) for photos without "
+        "OffsetTimeOriginal. Default: the journey's timezone in the site's trip list "
+        "when it was read; with neither, such photos are not matched to the track.",
+    )
+    p.add_argument(
+        "--route-reel",
+        action="store_true",
+        help="Also render a 9:16 Route Story map reel of the day's GPX track and picked "
+        "photos (opt-in); with --apply it goes to day-reels like the other reels.",
+    )
+    p.add_argument(
+        "--route-reel-profile",
+        type=Path,
+        default=None,
+        metavar="YAML",
+        help="Route Story launch profile naming the credited map rasters for the day's "
+        "area. Default: photos.route_reel_profile in the config.",
+    )
+    p.add_argument(
+        "--route-reel-seconds",
+        type=float,
+        default=None,
+        help="Route reel length (default 60; clamped to 15..90 s).",
+    )
+    p.add_argument(
+        "--route-reel-clip",
+        type=Path,
+        default=None,
+        metavar="VIDEO",
+        help="A clip of the day placed on the route in the route reel (optional).",
+    )
+    p.add_argument(
         "--recording-date",
         default=None,
         help="Reel recording date YYYY-MM-DD (default: first photo's date).",
@@ -2696,6 +2762,11 @@ def _add_health_parser(subparsers: argparse._SubParsersAction) -> None:
         "--dry-run", action="store_true", help="Report what would launch; change nothing."
     )
     h.add_argument("--json", action="store_true", help="Print the result as JSON.")
+    sub.add_parser(
+        "gpu-queue",
+        help="Read-only: who holds the shared GPU, who shares it, and the waiting renders in "
+        "the order they will get it (soonest post date first)",
+    )
     b = sub.add_parser(
         "backlog",
         help="Launch the next drive_backlog.yaml row for the region's first uncovered LF slot "
@@ -2732,6 +2803,15 @@ def _add_health_parser(subparsers: argparse._SubParsersAction) -> None:
         ("--reason", None, "Why --supersede replaces the earlier run (written to the record)."),
     ):
         b.add_argument(flag, type=kind, default=None, help=text)
+    b.add_argument(
+        "--stages-fallback-root",
+        type=Path,
+        action="append",
+        default=None,
+        help="Another stage parent for a fresh run when --stages-root lacks room; repeatable, "
+        "tried in order (env GMS_STAGES_FALLBACK_ROOTS, os.pathsep-separated; default the "
+        "pipeline's own cache home). The run is linked from <stages root>/<project>.",
+    )
     b.add_argument(
         "--replace-scheduled",
         action="store_true",

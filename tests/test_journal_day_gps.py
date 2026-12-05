@@ -1,6 +1,7 @@
-"""journal-day before the Approve: placement that always works (notes + time order +
-county), GPS that only refines it (EXIF from the originals, else a map-pin sidecar),
-the not-the-original check, and the picks recorded with their rule."""
+"""journal-day before the Approve: placement by coordinates only (the notes name places,
+never where a photo is; no coordinates means the day's county), Google GPS (EXIF from
+the originals, else a map-pin sidecar), the not-the-original check, and the picks
+recorded with their rule. The GPX track and voice notes: test_journal_day_track.py."""
 
 from __future__ import annotations
 
@@ -66,41 +67,26 @@ def gaz(tmp_path):
     return path
 
 
-# --- the base: notes + time order, always ----------------------------------------
+# --- placement: coordinates only; the notes only name places ------------------
 
 
-def test_base_places_photos_in_time_order_under_the_notes_places(tmp_path, gaz):
+def test_the_notes_place_no_photo_without_coordinates(tmp_path, gaz):
+    # Owner, 2026-12-05: places in the notes are story, never where a photo is.
     shots = [_photo(tmp_path, f"IMG_{m}.jpg", m) for m in (40, 0, 30, 10)]
     note_places = places.places_in_notes(gaz, NOTES)
-    assert places.notes_order(note_places) == ["Kilcrohane", "Bantry"]
-    places.base_assign(shots, note_places)
-    got = {p.id: p.place for p in shots}
-    # Earliest half under the first place the notes name, the rest under the next.
-    assert got == {
-        "IMG_0.jpg": "Kilcrohane",
-        "IMG_10.jpg": "Kilcrohane",
-        "IMG_30.jpg": "Bantry",
-        "IMG_40.jpg": "Bantry",
-    }
-    assert {p.place_source for p in shots} == {places.BY_NOTES}
+    assert {p.name for p in note_places} == {"Kilcrohane", "Bantry"}
+    places.assign(shots, note_places)
+    assert all(p.place is None and p.place_source == "" for p in shots)
 
 
-def test_base_places_nothing_when_the_notes_name_no_place(tmp_path, gaz):
-    shots = [_photo(tmp_path, "IMG_0.jpg", 0)]
-    places.base_assign(shots, places.places_in_notes(gaz, "# Day 3\n\nA wet day indoors."))
-    assert shots[0].place is None and shots[0].place_source == ""
-
-
-def test_gps_refines_the_base_and_a_far_fix_drops_the_named_place(tmp_path, gaz):
-    near = _photo(tmp_path, "IMG_0.jpg", 0, gps=BANTRY)  # base says Kilcrohane
+def test_coordinates_place_a_photo_and_a_far_fix_takes_the_county(tmp_path, gaz):
+    near = _photo(tmp_path, "IMG_0.jpg", 0, gps=BANTRY)
     far = _photo(tmp_path, "IMG_10.jpg", 10, gps=(53.27, -9.05))  # Galway: neither place
     plain = _photo(tmp_path, "IMG_30.jpg", 30)
-    note_places = places.places_in_notes(gaz, NOTES)
-    places.base_assign([near, far, plain], note_places)
-    places.assign([near, far, plain], note_places)
+    places.assign([near, far, plain], places.places_in_notes(gaz, NOTES))
     assert (near.place, near.place_source) == ("Bantry", places.BY_GPS)
     assert (far.place, far.place_source) == (None, places.GPS_FAR)
-    assert (plain.place, plain.place_source) == ("Bantry", places.BY_NOTES)
+    assert (plain.place, plain.place_source) == (None, "")
 
 
 # --- GPS from either source -----------------------------------------------------
@@ -222,8 +208,9 @@ def test_the_build_records_each_photos_gps_source_and_says_what_has_none(tmp_pat
     assert next(r for r in doc["photos"] if r["file"] == "IMG_2.jpg")["original"] is False
     run = {p["id"]: p for p in json.loads((out / "run.json").read_text())["photos"]}
     assert run["IMG_1.jpg"]["place"] == "Bantry" and run["IMG_1.jpg"]["place_source"] == "gps"
-    assert run["IMG_3.jpg"]["place"] == "Bantry"
-    assert run["IMG_3.jpg"]["place_source"] == places.BY_NOTES
+    # No GPS from any source: the day's county, never a place from the notes.
+    assert run["IMG_3.jpg"]["place"] is None
+    assert run["IMG_3.jpg"]["place_source"] == places.BY_COUNTY
 
     # The preview (review.json, which the phone shows before the Approve) says it plainly.
     review = json.loads((out / "Day 12 post picks" / build.REVIEW_FILE).read_text())

@@ -755,6 +755,25 @@ class RcloneDrive:
             raise DriveReadError(f"request name {name!r} is not a top-level file")
         return self._run("cat", f"{REMOTE}:{name}", *READ_FLAGS)
 
+    def list_entries(self, suffix: str) -> list:
+        """``[{"name", "mod_time"}]`` of the folder's top-level files ending in
+        ``suffix`` (any case), by name. Read-only, like everything here."""
+        try:
+            entries = json.loads(
+                self._run("lsjson", f"{REMOTE}:", "--files-only", "--max-depth", "1", *READ_FLAGS)
+            )
+        except ValueError:
+            raise DriveReadError("rclone lsjson returned no JSON") from None
+        return sorted(
+            (
+                {"name": str(entry["Name"]), "mod_time": str(entry.get("ModTime") or "")}
+                for entry in entries
+                if not entry.get("IsDir")
+                and str(entry.get("Name", "")).lower().endswith(suffix.lower())
+            ),
+            key=lambda e: e["name"],
+        )
+
     def download(self, file_id: str, dest_dir: Path) -> Path:
         dest_dir = Path(dest_dir)
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -979,8 +998,11 @@ def shared_gpu_lock(wait_s: float = 0.0) -> Iterator[None]:
     """The host's shared GPU lock, tried once by default; raises ``GpuLockBusyError`` while it
     is held (the request stays pending, ``held``, for the next run). Never waits: a render holds
     the lock for hours, and day-reels runs ahead of dispatch-queue in the same cron tick, so a
-    wait here only delayed social posting."""
-    fd, path = acquire_gpu_lock(wait_s=wait_s)
+    wait here only delayed social posting. A day reel posts today, so it ranks as posting now:
+    it never yields to a waiting render whose video posts later."""
+    fd, path = acquire_gpu_lock(
+        wait_s=wait_s, post_at=datetime.now(timezone.utc).isoformat(), label="day reel"
+    )
     try:
         yield
     finally:

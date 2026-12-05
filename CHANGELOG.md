@@ -5,6 +5,28 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.225] - 2026-12-05
+
+### Changed
+
+- Renders waiting for the shared GPU now go in order of when their video is scheduled to post: the soonest post gets the card (or the share slot) next, a render with no known post date goes last, a day reel ranks as posting now (it posts today), and a render already running is never stopped. `drive --post-at` carries the time (backlog and heal launches pass the slot; it falls back to `--lf-publish-date`), and `health gpu-queue` prints who holds, shares and waits.
+
+## [0.3.224] - 2026-12-05
+
+### Fixed
+
+- `health backlog` no longer refuses a fresh run whose stage disk is short while another disk has room: it stages on the first stage fallback parent with room (`--stages-fallback-root`, `GMS_STAGES_FALLBACK_ROOTS`, default the pipeline's cache home), linked from `<stages root>/<project>`. A prior run's stage root is never moved; a dry run creates nothing.
+- A render queued behind another one never shared the GPU when started by cron, the health
+  tick or a service: their PATH lacks WSL's `/usr/lib/wsl/lib`, so the free-VRAM check could
+  not run `nvidia-smi` and read "unknown". The check, and the host worker's GPU check, now
+  fall back to WSL's `nvidia-smi` when it is not on PATH.
+
+## [0.3.223] - 2026-12-05
+
+### Fixed
+
+- The rehearsal's `worker_down` drill no longer depends on the hour it runs at. The rehearsal copy now starts with the drain's recent hourly passes on record, as the live queue has, so a reel released after the outage is judged against a known drain rhythm instead of the default hour.
+
 ## [0.3.222] - 2026-12-05
 
 ### Added
@@ -2553,7 +2575,10 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.222...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.225...HEAD
+[0.3.225]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.224...v0.3.225
+[0.3.224]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.223...v0.3.224
+[0.3.223]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.222...v0.3.223
 [0.3.222]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.221...v0.3.222
 [0.3.221]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.220...v0.3.221
 [0.3.220]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.219...v0.3.220

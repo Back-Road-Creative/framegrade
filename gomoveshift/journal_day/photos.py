@@ -49,11 +49,11 @@ class Photo:
     place: Optional[str] = None
     duplicate_of: Optional[str] = None
     used_in: Optional[str] = None  # where it already went (used_media ledger)
-    gps_source: str = ""  # exif | google-photos-pin | none (``gps.resolve``)
+    gps_source: str = ""  # gpx-track | voice-note (``track``) | exif | google-photos-pin | none
     sha256: str = ""
     pick_rule: str = ""  # why it is, or is not, a candidate (``choose_candidates``)
     camera: str = ""  # EXIF Make and Model; "" when the file carries neither
-    place_source: str = ""  # places.BY_NOTES | places.BY_GPS | places.GPS_FAR
+    place_source: str = ""  # places.BY_GPS | places.GPS_FAR | places.BY_COUNTY
     offset: Optional[timedelta] = None  # EXIF OffsetTimeOriginal, when the camera wrote it
     time_source: str = ""  # TIME_EXIF | TIME_MTIME | TIME_INPUT (``capture_order``)
     order: int = -1  # 0-based place in capture order (``capture_order``); -1 unset
