@@ -664,6 +664,10 @@ def cmd_enqueue_plan(args, config) -> int:
             except PublishPlanSidecarError as exc:
                 print(f"Error: {exc}")
                 return 1
+            except ValueError as exc:
+                # An --approved-in-chat line not in its exact form: this plan wrote nothing.
+                print(f"Error: {exc}")
+                return 1
             if not shadow:  # a shadow delivery can never publish; nothing to track
                 _register_enqueued_shorts_in_tracking(
                     select_capped_shorts(list(plan.shorts), max_shorts)
