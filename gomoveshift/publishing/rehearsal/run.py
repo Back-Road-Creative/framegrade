@@ -218,7 +218,26 @@ class Rehearsal:
             self._incidents = self.incidents()
         return self.report(alerts)
 
+    def _seed_drain_history(self) -> None:
+        """The posting machine's drain has been running hourly for days: its recorded
+        passes are what ``queue_time.drain_period`` reads, so a copy with none would
+        look like a drain of unknown rhythm (an hour), and a reel released after an
+        outage of a few hours would count as late or not by where the simulated day
+        happens to start. The last ``DRAIN_PERIOD_PASSES`` hourly passes before the
+        start are written, as the live queue holds them."""
+        from .. import queue_time
+
+        now = self.box.now()
+        last = self._hour(now) - timedelta(hours=1)
+        conn = self.conn()
+        try:
+            for back in range(queue_time.DRAIN_PERIOD_PASSES):
+                queue_time.record_pass(conn, (last - timedelta(hours=back)).isoformat())
+        finally:
+            conn.close()
+
     def _run(self) -> None:
+        self._seed_drain_history()
         request = self._find_request()
         if request is None and not self.project:
             self.step("request", False, f"no day reel request or queued reel links {self.day_link}")
