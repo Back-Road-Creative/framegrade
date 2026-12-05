@@ -50,6 +50,7 @@ to read them.
 - [social-publishing-payload-mapping.md](social-publishing-payload-mapping.md): CSV row to platform payload.
 - [social-publishing-queue.md](social-publishing-queue.md): the durable delivery queue.
 - [social-publishing-dispatch.md](social-publishing-dispatch.md): the drain loop.
+- [rehearsal.md](rehearsal.md): `gomoveshift rehearse` and `gomoveshift drill`, the dry-run rehearsal of a day reel on a copy of the posting machine's data, and the runbook.
 - [social-publishing-youtube.md](social-publishing-youtube.md): YouTube Shorts adapter.
 - [social-publishing-meta.md](social-publishing-meta.md): Meta credentials and publishing.
 - [social-publishing-facebook.md](social-publishing-facebook.md): Facebook Reels adapter.
