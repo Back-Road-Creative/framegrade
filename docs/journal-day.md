@@ -54,12 +54,21 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
      the first file's (by name), said as a warning. The track wins over a
      voice-note time and over the photo's own EXIF fix.
   2. **A voice note**, only for a photo the track does not cover, and only with
-     `--voice-notes FILE` (`{"schema": "gms.voice_notes/v1", "notes":
-     [{"recorded_at": "<ISO-8601 with an offset>", "lat", "lon"}]}`; an entry
-     without an offset or a fix is left out). The note recorded nearest the
-     photo, within `VOICE_MAX_GAP_S` (15 min), places it, flagged in `gps.json`
-     and on the review page as `voice-note time: the recording may lag the
-     photo`. Missing, the file counts as absent.
+     `--voice-notes PATH`. PATH is either a `gms.voice_notes/v1` file
+     (`{"schema": "gms.voice_notes/v1", "notes": [{"recorded_at": "<ISO-8601
+     with an offset>", "lat", "lon"}]}`; an entry without an offset or a fix is
+     left out), or the phone's own recordings: a folder of audio files
+     (`.m4a`, `.mp3`, `.wav`, `.ogg`, `.3gp`, `.aac`, directly in it) or one
+     such file. A recording carries no GPS: its start time is the container's
+     `creation_time` (read with ffprobe), else, only when the file has none, a
+     `YYYYMMDD_HHMMSS` stamp in its name read in the day's time zone (the
+     Samsung Voice Recorder name format is not verified); its coordinates are
+     the GPX track's at that time, by the same 10-minute rule as a photo. A
+     recording with no time, or no track at its time, places nothing and is
+     named in a warning; without ffprobe the day is blocked. The note recorded
+     nearest the photo, within `VOICE_MAX_GAP_S` (15 min), places it, flagged
+     in `gps.json` and on the review page as `voice-note time: the recording
+     may lag the photo`. Missing, the path counts as absent.
   3. **Google Photos full originals** (below).
   4. **The day's county**, the floor (`place_source` `county`, `place_label` in
      `run.json`).
@@ -239,6 +248,9 @@ The reply also carries:
   marked, dropped words struck; a word whose spelling, capital or punctuation
   changed shows as both), the words that are in neither the notes nor
   the facts, the suggested facts, and the post text. Read it before publishing.
+  A run that stops (no readable photos, a failed check) still writes it, headed
+  `Blocked` with the reason; the command prints its path only when the page
+  exists, and a page from an earlier run is removed first.
 - `run.json`: the same as data, plus the model's draft and usage, `facts_file`,
   `place_notes` and `inserted_words`; each photo row also has its `sha256`,
   `gps_source`, `camera`, `place_source` and `pick_rule`.

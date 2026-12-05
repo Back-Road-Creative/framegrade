@@ -1951,9 +1951,12 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--voice-notes",
         type=Path,
         default=None,
-        metavar="FILE",
-        help="gms.voice_notes/v1: each recording's own timestamp and coordinates; used "
-        "for a photo only when no GPX track covers it, flagged as possibly lagging.",
+        metavar="PATH",
+        help="gms.voice_notes/v1 (each recording's timestamp and coordinates), or the "
+        "phone's voice memos: a folder of audio files (.m4a .mp3 .wav .ogg .3gp .aac) or "
+        "one, timed by their creation_time (else a YYYYMMDD_HHMMSS name in --time-zone) "
+        "and placed by the GPX track at that time. Used for a photo only when no GPX "
+        "track covers it, flagged as possibly lagging.",
     )
     p.add_argument(
         "--time-zone",

@@ -10,6 +10,8 @@ The notes' text is never a source of time or place.
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -470,3 +472,201 @@ def test_the_cli_reel_only_passes_the_track_inputs(tmp_path, monkeypatch):
     args = _reel_only_args(folder, gpx_dir=gpx, time_zone="Europe/Dublin")
     assert jd.cmd_journal_day(args) == 2
     assert seen["gpx_dir"] == gpx and seen["time_zone"] == "Europe/Dublin"
+
+
+# --- the phone's own voice memos (audio files, no GPS) --------------------------
+
+FFMPEG = shutil.which("ffmpeg") and shutil.which("ffprobe")
+needs_ffmpeg = pytest.mark.skipif(not FFMPEG, reason="ffmpeg/ffprobe not installed")
+
+
+def silent_audio(path: Path, creation_time: str | None = None) -> Path:
+    """A 0.2 s silent recording (under 1 KB); ``creation_time`` in its container."""
+    argv = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono",
+            "-t", "0.2"]  # fmt: skip
+    if path.suffix == ".m4a":
+        argv += ["-c:a", "aac"]
+    if creation_time:
+        argv += ["-metadata", f"creation_time={creation_time}"]
+    subprocess.run([*argv, str(path)], check=True, capture_output=True)
+    return path
+
+
+def _memos(tmp_path, *names) -> Path:
+    folder = tmp_path / "memos"
+    folder.mkdir()
+    for name in names:
+        (folder / name).write_bytes(b"")
+    return folder
+
+
+def test_a_memos_time_is_its_creation_time_and_its_place_the_track_at_that_time(
+    tmp_path, day_track
+):
+    # The owner's memo: Voice.m4a, recorded 11:13:27Z. The metadata wins over a
+    # different time in the file name.
+    folder = _memos(tmp_path, "Voice.m4a", "20261205_090000.m4a", "notes.txt")
+    times = {"Voice.m4a": "2026-12-05T11:13:27.000000Z",
+             "20261205_090000.m4a": "2026-12-05T11:13:27.000000Z"}  # fmt: skip
+    notes, warnings = tk.load_voice_notes(
+        folder, day_track, tk.zone_named("Europe/Dublin"), probe=lambda p: times[p.name]
+    )
+    assert warnings == []
+    assert [n.file for n in notes] == ["20261205_090000.m4a", "Voice.m4a"]
+    at = datetime(2026, 12, 5, 11, 13, 27, tzinfo=timezone.utc)
+    hit = day_track.match(at)
+    assert hit.how == "interpolated"
+    assert all((n.at, n.lat, n.lon) == (at, hit.lat, hit.lon) for n in notes)
+    assert tk.audio_time(folder / "Voice.m4a", None, lambda p: times[p.name]) == (
+        at,
+        tk.AUDIO_TIME_META,
+    )
+
+
+def test_with_no_creation_time_the_file_names_stamp_is_read_in_the_days_zone(tmp_path):
+    path = tmp_path / "20261205_121327.m4a"
+    none = lambda p: ""  # noqa: E731
+    assert tk.audio_time(path, tk.zone_named("Europe/Paris"), none) == (
+        datetime(2026, 12, 5, 11, 13, 27, tzinfo=timezone.utc),
+        tk.AUDIO_TIME_NAME,
+    )
+    # An unset container clock counts as no time, and the name is read instead.
+    epoch = lambda p: "1970-01-01T00:00:00.000000Z"  # noqa: E731
+    assert tk.audio_time(path, tk.zone_named("Europe/Dublin"), epoch)[1] == tk.AUDIO_TIME_NAME
+    # Without a zone the name's wall time is never guessed onto the UTC line.
+    when, why = tk.audio_time(path, None, none)
+    assert when is None and "--time-zone" in why
+
+
+def test_a_memo_with_no_time_or_no_track_at_its_time_places_nothing(tmp_path, day_track):
+    folder = _memos(tmp_path, "Voice 002.m4a", "20261205_160000.wav", "odd.ogg")
+    probe = {"Voice 002.m4a": "", "20261205_160000.wav": "", "odd.ogg": "yesterday"}
+    notes, warnings = tk.load_voice_notes(
+        folder, day_track, tk.zone_named("Europe/Dublin"), probe=lambda p: probe[p.name]
+    )
+    assert notes == []
+    assert any(
+        w.startswith("voice note Voice 002.m4a left out: no recording time") for w in warnings
+    )
+    assert any("odd.ogg left out: no recording time" in w for w in warnings)
+    # 16:00 local is hours after the track: no coordinates, so it places no photo.
+    assert any(
+        "20261205_160000.wav (2026-12-05T16:00:00Z, from its file name) left out: no GPX "
+        "track point within 10 min" in w
+        for w in warnings
+    )
+    p = photo(tmp_path, "late.jpg", datetime(2026, 12, 5, 16, 0))
+    done = tk.place_photos([p], day_track, notes, None, {})
+    assert done.by_voice == [] and p.gps is None
+
+
+def test_a_memo_off_the_track_cannot_place_a_photo_without_a_track_either(tmp_path):
+    notes, warnings = tk.load_voice_notes(
+        _memos(tmp_path, "Voice.m4a"), tk.Track(), None,
+        probe=lambda p: "2026-12-05T11:13:27.000000Z",
+    )  # fmt: skip
+    assert notes == [] and "no coordinates" in warnings[0]
+
+
+def test_one_audio_file_is_read_and_a_folder_without_any_is_said(tmp_path, day_track):
+    folder = _memos(tmp_path, "Voice.m4a")
+    notes, _ = tk.load_voice_notes(
+        folder / "Voice.m4a", day_track, None, probe=lambda p: "2026-12-05T11:13:27Z"
+    )
+    assert [n.file for n in notes] == ["Voice.m4a"]
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert tk.load_voice_notes(empty, day_track, None, probe=lambda p: "") == (
+        [],
+        [f"voice notes: no audio files ({', '.join(tk.AUDIO_SUFFIXES)}) in empty"],
+    )
+
+
+def test_without_ffprobe_the_audio_notes_are_refused_not_guessed(tmp_path, monkeypatch):
+    def missing(*a, **kw):
+        raise FileNotFoundError("ffprobe")
+
+    monkeypatch.setattr(tk.subprocess, "run", missing)
+    with pytest.raises(ValueError, match="ffprobe is not installed"):
+        tk.load_voice_notes(_memos(tmp_path, "20261205_111327.m4a"), tk.Track(), None)
+
+
+@needs_ffmpeg
+def test_ffprobe_reads_a_real_recordings_creation_time(tmp_path):
+    memo = silent_audio(tmp_path / "Voice.m4a", "2026-12-05T11:13:27Z")
+    assert memo.stat().st_size < 4096
+    assert tk.probe_creation_time(memo) == "2026-12-05T11:13:27.000000Z"
+    assert tk.probe_creation_time(silent_audio(tmp_path / "plain.wav")) == ""
+
+
+@needs_ffmpeg
+def test_the_build_places_an_off_track_photo_from_an_audio_memo_flagged(tmp_path):
+    folder, gpx, gaz = _day(tmp_path)
+    save_photo(folder / "E_after.jpg", 5, datetime(2026, 12, 5, 11, 30), "+00:00")
+    memos = tmp_path / "memos"
+    memos.mkdir()
+    # 6 min after the track's last point (11:19): the track gives the memo its place.
+    silent_audio(memos / "Voice.m4a", "2026-12-05T11:25:00Z")
+    silent_audio(memos / "20261205_160000.wav")  # no metadata; 16:00 is off the track
+    silent_audio(memos / "Voice 003.wav")  # neither a time nor a stamp: left out
+    out = tmp_path / "out"
+    result = build.run(
+        folder, NOTES, 20, out, "ireland-2026-11", gazetteer=gaz,
+        hints={"country": "Ireland", "region": "Donegal"}, gpx_dir=gpx, voice_notes=memos,
+        time_zone="Europe/Dublin",
+    )  # fmt: skip
+    assert result.errors == [], result.errors
+    run = {p["id"]: p for p in json.loads((out / "run.json").read_text())["photos"]}
+    # The track still comes first; only the photo it misses takes the memo's place.
+    assert run["A_walk.jpg"]["gps_source"] == tk.GPX
+    assert run["E_after.jpg"]["gps_source"] == tk.VOICE
+    assert run["E_after.jpg"]["gps"] == [54.79, -8.43]  # the track at 11:25
+    # The 16:00 memo has no coordinates, so D_late keeps the county floor.
+    assert run["D_late.jpg"]["gps_source"] == gp.NONE
+    record = {r["file"]: r for r in json.loads((out / gp.RECORD_NAME).read_text())["photos"]}
+    assert record["E_after.jpg"]["voice_note"] == {"file": "Voice.m4a", "gap_s": 300.0}
+    assert record["E_after.jpg"]["flag"] == tk.VOICE_FLAG
+    assert any("Voice 003.wav left out: no recording time" in w for w in result.warnings)
+    assert any("20261205_160000.wav" in w and "no coordinates" in w for w in result.warnings)
+
+
+# --- the review page is written whenever its path is printed --------------------
+
+
+def test_a_day_with_no_photos_still_writes_a_review_page_saying_why(tmp_path):
+    empty = tmp_path / "photos"
+    empty.mkdir()
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "review.html").write_text("an earlier day's page")
+    result = build.run(empty, NOTES, 20, out, "ireland-2026-11", time_zone="Europe/Dublin")
+    assert result.errors == [f"no readable photos in {empty}"]
+    page = (out / "review.html").read_text()
+    assert "<h1>Blocked</h1>" in page and "no readable photos in" in page
+
+
+def test_the_cli_prints_the_review_path_only_for_a_page_that_exists(tmp_path, capsys):
+    # The PC run of 2026-12-05: --ai none, today's GPX, Europe/Dublin, no photos yet.
+    from gomoveshift.cli.handlers import journal_day as jd
+    from gomoveshift.cli.parser import _build_parser
+
+    photos, out = tmp_path / "photos", tmp_path / "journal-day-20"
+    photos.mkdir()
+    notes = tmp_path / "notes.txt"
+    notes.write_text(NOTES)
+    args = _build_parser().parse_args(
+        ["journal-day", str(photos), "--notes", str(notes), "--trip", "ireland-2026-11",
+         "--day", "20", "--ai", "none", "--gpx-dir", str(FIXTURE.parent), "--time-zone",
+         "Europe/Dublin", "--out", str(out), "--no-used-ledger"]
+    )  # fmt: skip
+    assert jd.cmd_journal_day(args) == 2
+    printed = capsys.readouterr().out
+    assert f"ERROR: no readable photos in {photos}" in printed
+    assert f"review: {out / 'review.html'}" in printed
+    assert "no readable photos" in (out / "review.html").read_text()
+    # A run that stops before any page is written never names one.
+    gone = tmp_path / "gone"
+    stopped = build.Result(out=gone, errors=["stopped early"])
+    assert jd._report(build, None, args, gone, stopped) == 2
+    printed = capsys.readouterr().out
+    assert "review.html" not in printed and "no review page was written" in printed

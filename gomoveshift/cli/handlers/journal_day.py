@@ -389,7 +389,11 @@ def _report(build, site, args, out, result, ledger=None, route=None) -> int:
         print(f"warning: {w}")
     for e in result.errors:
         print(f"ERROR: {e}")
-    print(f"review: {out / 'review.html'}")
+    page = out / build.REVIEW_PAGE
+    if page.is_file():
+        print(f"review: {page}")
+    else:
+        print("review: no review page was written for this run")
     if result.errors:
         print("blocked: nothing was written for publishing")
         return 2
