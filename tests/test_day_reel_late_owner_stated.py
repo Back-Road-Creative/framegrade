@@ -18,6 +18,7 @@ import pytest
 
 from gomoveshift.publishing import day_reel_gate, day_reel_schedule
 from gomoveshift.publishing.queue import open_queue_db
+from tests.test_day_reel_e2e import RECEIPT
 from tests.test_day_reels import DAY_10, NEXT_SLOT, PHOTO_LIVE, FakeDrive, _request, _run
 from tests.test_day_reels import _fake_ffprobe, flag_without_a_font  # noqa: F401 (autouse)
 
@@ -53,7 +54,7 @@ def _finder(spool):
 
 def _approve_late(conn, sha, finder):
     return day_reel_gate.approve(
-        conn, PROJECT, media_sha256=sha, evidence="day page receipt (test)",
+        conn, PROJECT, media_sha256=sha, evidence=RECEIPT,
         now=AFTER_SLOT, slot_for=finder,
     )  # fmt: skip
 
