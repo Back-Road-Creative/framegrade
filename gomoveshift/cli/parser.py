@@ -896,6 +896,14 @@ def _add_drive_parser(subparsers: argparse._SubParsersAction) -> None:
         "another project; the message names the next free date.",
     )
     p.add_argument(
+        "--post-at",
+        default=None,
+        metavar="ISO_DATETIME",
+        help="When this drive's video is scheduled to post. Orders the shared-GPU queue only "
+        "(the render whose video posts soonest gets the card first); never changes publishing. "
+        "Falls back to --lf-publish-date.",
+    )
+    p.add_argument(
         "--day-gpx",
         default=None,
         metavar="PATH",
@@ -2757,6 +2765,11 @@ def _add_health_parser(subparsers: argparse._SubParsersAction) -> None:
         "--dry-run", action="store_true", help="Report what would launch; change nothing."
     )
     h.add_argument("--json", action="store_true", help="Print the result as JSON.")
+    sub.add_parser(
+        "gpu-queue",
+        help="Read-only: who holds the shared GPU, who shares it, and the waiting renders in "
+        "the order they will get it (soonest post date first)",
+    )
     b = sub.add_parser(
         "backlog",
         help="Launch the next drive_backlog.yaml row for the region's first uncovered LF slot "
@@ -2793,6 +2806,15 @@ def _add_health_parser(subparsers: argparse._SubParsersAction) -> None:
         ("--reason", None, "Why --supersede replaces the earlier run (written to the record)."),
     ):
         b.add_argument(flag, type=kind, default=None, help=text)
+    b.add_argument(
+        "--stages-fallback-root",
+        type=Path,
+        action="append",
+        default=None,
+        help="Another stage parent for a fresh run when --stages-root lacks room; repeatable, "
+        "tried in order (env GMS_STAGES_FALLBACK_ROOTS, os.pathsep-separated; default the "
+        "pipeline's own cache home). The run is linked from <stages root>/<project>.",
+    )
     b.add_argument(
         "--replace-scheduled",
         action="store_true",

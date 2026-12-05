@@ -30,7 +30,9 @@ else starts on its dirs, and its pre-flight and disk checks run once it has the 
 **A job shares the card rather than wait for all of it.** While another render holds the lock, a
 job (a drive, a day reel, a host-worker request) takes a share slot beside it
 (`gpu.lock.share-N`, `GMS_GPU_SHARE_SLOTS`, default 1) when nvidia-smi reports at least
-`GMS_GPU_SHARE_MIN_FREE_MIB` (default 3072) MiB free, and runs at once. The render's own lock is
+`GMS_GPU_SHARE_MIN_FREE_MIB` (default 3072) MiB free, and runs at once. nvidia-smi is the one on
+PATH, else WSL's `/usr/lib/wsl/lib/nvidia-smi` (`orchestrator_lock.nvidia_smi`), since a job started by
+cron or a service has no WSL dir on PATH. The render's own lock is
 never touched: it keeps going and has the whole card again when the sharer releases its slot (a
 slot frees itself if its holder dies). No free slot, too little VRAM, or no nvidia-smi reading:
 the job queues as above and re-tries a slot every 30 s (`GPU_SHARE_RECHECK_S`). A foreign holder
@@ -38,11 +40,23 @@ is never shared. Measured 2026-11-30 on the RTX 4070 Laptop (driver 596.36, comp
 Default): four hevc_nvenc encodes ran at once beside a live drive render, and a share-slot job ran
 a 1080p hevc_nvenc encode beside the Clonakilty render without disturbing it.
 
+**The soonest post goes first.** Waiting renders do not race for the card: each leaves a ticket
+(`gpu.lock.queue/<pid>.json`: pid, process start ticks, `post_at`, queue time, label) and, before it
+takes the lock or a share slot, yields to any live ticket that outranks it. Rank is `post_at`
+ascending (no date last), then queue time, then pid. The date comes from `drive --post-at <ISO
+datetime>` (ordering only, never publishing), else `--lf-publish-date`; `health backlog` passes
+the slot it claimed and `health heal` the slot it knows. A dead ticket (pid gone, or reused by
+another process) is ignored; a ticket is removed when its owner gets the card or fails. A render
+that is already running is never stopped or pre-empted. With nobody else waiting nothing changes.
+The wait logs `Queued behind <label> (posts <date>) for the GPU.` once per leader, and
+`gomoveshift health gpu-queue` (`orchestrator_lock.gpu_queue_status`) lists holder, sharers and the
+waiting renders in order, read-only.
+
 **The lock covers GPU work only.** A full run drops it as Phase D starts (no encode is left once
 `phase_bc_day_first` is complete; `state_invariants` skips its NVENC probe for the same reason),
 so uploads never hold the next render back. A `--phase D` run (the `gms-publish-<project>` job)
 never takes it, and the job runner no longer marks it `--heavy`: an upload is not a heavy job.
-Day reels try the lock once, never wait (`held` until the next hour), so `dispatch-queue` in the
+Day reels rank as posting now in the GPU queue (they post today), try the lock once, never wait (`held` until the next hour), so `dispatch-queue` in the
 same cron tick is never delayed. The host worker puts a request whose lock stays busy back in
 `pending` (status `queued`) instead of failing it.
 

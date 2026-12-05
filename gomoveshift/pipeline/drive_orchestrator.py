@@ -1291,6 +1291,7 @@ class DrivePipelineOrchestrator:
         start_date: Optional[str] = None,
         lf_publish_date: Optional[str] = None,
         force_no_rebase: Optional[bool] = None,
+        post_at: Optional[str] = None,
         shorts_per_day: Optional[int] = None,
         shorts_target: Optional[int] = None,
         shorts_gap: Optional[float] = None,
@@ -1523,7 +1524,11 @@ class DrivePipelineOrchestrator:
             elif self._labels_only:
                 gpu_lock_fd, gpu_lock_path = acquire_gpu_lock(wait_s=0)
             else:
-                gpu_lock_fd, gpu_lock_path = acquire_gpu_lock(queue_behind_renders=True)
+                gpu_lock_fd, gpu_lock_path = acquire_gpu_lock(
+                    queue_behind_renders=True,
+                    post_at=post_at or lf_publish_date,  # the soonest post goes first
+                    label=Path(output_base).name,
+                )
         except BaseException:
             _release_run_lock(run_lock_fd, run_lock_path)
             _release_run_lock(proj_lock_fd, proj_lock_path)

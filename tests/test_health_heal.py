@@ -1436,3 +1436,28 @@ def test_the_row_a_stale_publish_refusal_files_is_re_audited_by_the_hourly_heal(
     assert row["error"] == why
     out = rig.run()
     assert key in out["launched"], out
+
+
+def test_the_resume_carries_its_known_slot_as_post_at_for_the_gpu_queue(tmp_path):
+    rig = Rig(tmp_path)
+    rig.run()
+    argv, _cwd = rig.launches[0]
+    tail = argv[argv.index("--") + 1 :]
+    assert tail[tail.index("--post-at") + 1] == FUTURE.isoformat()
+    assert tail[-2:] == ["--skip-upload", "--no-youtube-upload"]
+
+
+def test_a_resume_without_a_known_slot_adds_no_post_at(tmp_path):
+    rig = Rig(tmp_path)
+    rig.slot = None
+    rig.run()
+    argv, _cwd = rig.launches[0]
+    assert "--post-at" not in argv
+
+
+def test_a_recipe_that_already_carries_post_at_keeps_its_own(tmp_path):
+    rig = Rig(tmp_path, drive_args=["drive", "in/demo-drive-a", "--post-at", "2026-02-02T09:00:00+00:00"])  # fmt: skip
+    rig.run()
+    argv, _cwd = rig.launches[0]
+    assert argv.count("--post-at") == 1
+    assert argv[argv.index("--post-at") + 1] == "2026-02-02T09:00:00+00:00"

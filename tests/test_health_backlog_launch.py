@@ -168,6 +168,8 @@ def test_launches_first_eligible_row_for_the_first_uncovered_slot(tmp_path):
     assert drive_args[drive_args.index("--lf-day") + 1] == "fri"
     assert drive_args[drive_args.index("--publish") + 1] == "fri"
     assert drive_args[drive_args.index("--ingest-mode") + 1] == "gopro"
+    # the GPU queue ranks renders by when their video posts; the slot is that moment
+    assert drive_args[drive_args.index("--post-at") + 1] == res["slot"]
     assert drive_args[drive_args.index("--lf-mode") + 1] == "full_drive"
     assert "--youtube-upload" not in drive_args
     assert env["GMS_INTERMEDIATE_DIR"] == str(rig.stages / "day-a")
@@ -2696,3 +2698,60 @@ def test_a_confirmed_resume_waits_while_the_pinned_version_is_not_installed(tmp_
     assert res["reason"] == "day-a: install pending: checkout pins 0.3.167, venv has 0.3.163"
     _pin(rig, "0.3.163")
     assert rig.run()["action"] == "launched"
+
+
+# -- staging fallback roots: a short stage disk stages elsewhere instead of refusing ------------
+
+
+def _fallback_rig(tmp_path, primary_gb, fallback_gb):
+    rig = Rig(tmp_path)
+    rig.rows = [rig.row("day-a", 40)]  # staging need 120 GB
+    fb = tmp_path / "fallback"
+    rig.devices = {rig.stages: (1, primary_gb), rig.out: (2, 500.0), fb: (3, fallback_gb)}
+    return rig, fb
+
+
+def _fb_run(rig, fb, **kw):
+    return launch.run_backlog(**{**rig.kwargs(**kw), "stages_fallback_roots": [fb]})
+
+
+def test_a_short_stage_disk_stages_on_a_fallback_root_with_room(tmp_path):
+    rig, fb = _fallback_rig(tmp_path, primary_gb=100.0, fallback_gb=130.0)
+    res = _fb_run(rig, fb)
+    assert res["action"] == "launched", res
+    root = rig.stages / "day-a"
+    assert root.is_symlink() and root.resolve() == (fb / "day-a").resolve()
+    # the run keeps the primary path, so holds, recipes and heals find it where they look
+    assert rig.launches[0][2]["GMS_INTERMEDIATE_DIR"] == str(root)
+    assert res["staging_fallback"] == str(fb / "day-a")
+    assert all(s["ok"] for s in res["storage"]) and any(s["device"] == 3 for s in res["storage"])
+
+
+def test_a_dry_run_names_the_fallback_and_creates_nothing(tmp_path):
+    rig, fb = _fallback_rig(tmp_path, primary_gb=100.0, fallback_gb=130.0)
+    res = _fb_run(rig, fb, dry_run=True)
+    assert res["action"] == "would_launch" and res["staging_fallback"] == str(fb / "day-a"), res
+    assert not (rig.stages / "day-a").exists() and not (fb / "day-a").exists()
+
+
+def test_no_root_with_room_still_refuses_and_names_every_root_tried(tmp_path):
+    rig, fb = _fallback_rig(tmp_path, primary_gb=100.0, fallback_gb=110.0)
+    res = _fb_run(rig, fb)
+    assert res["action"] == "refused" and res["reason"].startswith("storage:"), res
+    assert str(fb) in res["reason"] and not rig.launches
+    assert not (rig.stages / "day-a").exists() and not (fb / "day-a").exists()
+
+
+def test_a_prior_runs_real_stage_root_is_never_moved_to_a_fallback(tmp_path):
+    rig, fb = _fallback_rig(tmp_path, primary_gb=100.0, fallback_gb=500.0)
+    (rig.stages / "day-a").mkdir(parents=True)
+    res = _fb_run(rig, fb)
+    assert res["action"] == "refused" and not rig.launches, res
+    assert not (rig.stages / "day-a").is_symlink() and not (fb / "day-a").exists()
+
+
+def test_a_primary_with_room_ignores_the_fallback(tmp_path):
+    rig, fb = _fallback_rig(tmp_path, primary_gb=200.0, fallback_gb=500.0)
+    res = _fb_run(rig, fb)
+    assert res["action"] == "launched" and "staging_fallback" not in res, res
+    assert not (rig.stages / "day-a").is_symlink()

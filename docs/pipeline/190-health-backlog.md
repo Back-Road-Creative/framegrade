@@ -103,6 +103,15 @@ the row's own sources before the job starts, under the code root's drive interpr
 `python -c`, cwd the service dir) so tool checks such as gopro-overlay test the venv that will
 render; its blockers are `refused`, and a crashed child is an error, never a pass.
 
+**Stage fallback roots.** Before refusing for space, `health backlog` tries each stage fallback
+parent in order (`--stages-fallback-root`, repeatable; else `GMS_STAGES_FALLBACK_ROOTS`,
+`os.pathsep`-separated; else the pipeline's own cache home; never `--stages-root` itself). The
+first whose device has room for the staging plus output need gets `<fallback>/<project>`, linked
+from `<stages root>/<project>`, so holds, recipes, heals and cleanup still find the run where they
+look; `res["staging_fallback"]` names it and `res["storage"]` is its plan. Only a fresh run moves:
+a prior run's stage root (a real dir or link) is never relocated. A dry run creates nothing. When
+no parent has room the refusal lists every short device tried.
+
 **Render gate.** Before anything is moved, launched or registered, and in a dry run too, the row
 is checked against the drive's own pre-ingest refusal (`day_under_part_min_message`) under the
 row's `ingest_mode` and `lf_mode`: a `full_drive` day whose raw footage (with its neighbouring
