@@ -466,6 +466,21 @@ def _reel_stills(folder: Path, names, by_name: dict, keep_order: bool) -> tuple[
     return chosen, errors
 
 
+def keep_given_order(draft: ai.Draft, photos) -> None:
+    """``--keep-photos``: every photo placed once, in the given order. Each stays in
+    the paragraph the draft put it in where that keeps the order, else it moves up to
+    the paragraph of the photo after it (the last paragraph for the last photo)."""
+    where = {pid: k for k, para in enumerate(draft.paragraphs) for pid in para["photos"]}
+    if not draft.paragraphs:
+        draft.paragraphs = [{"text": "", "photos": []}]
+    for para in draft.paragraphs:
+        para["photos"] = []
+    ceiling = len(draft.paragraphs) - 1
+    for p in reversed(list(photos)):
+        ceiling = min(ceiling, where.get(p.id, ceiling))
+        draft.paragraphs[ceiling]["photos"].insert(0, p.id)
+
+
 def run(
     folder: Path,
     notes: str,
@@ -495,6 +510,7 @@ def run(
     reel_focus: dict | None = None,
     reel_seconds: float | None = None,
     reel_keep_order: bool = False,
+    keep_photos: bool = False,
 ) -> Result:
     out.mkdir(parents=True, exist_ok=True)
     result = Result(out=out)
@@ -544,35 +560,46 @@ def run(
     )
 
     use = journal_use(trip, day)
-    if used is not None:
+    if used is not None and not keep_photos:  # --keep-photos: his choice stands.
         n = um.mark_used(measured, used, current_use=use)
         if n:
             result.warnings.append(f"{n} photo(s) already used elsewhere were left out")
-    ph.mark_duplicates(measured)
+    if not keep_photos:
+        ph.mark_duplicates(measured)
     note_places = places.places_in_notes(gazetteer, notes) if gazetteer else []
     places.base_assign(measured, note_places)  # always works: notes + time order
     places.assign(measured, note_places)  # refined where a photo has real GPS
     for p in measured:
         if not p.place and not p.place_source:
             p.place_source = places.BY_COUNTY
-    candidates = ph.choose_candidates(measured, limit)
+    if keep_photos:  # Every photo, in file-name order: no re-pick, re-sort or drop.
+        candidates = list(measured)
+        for p in candidates:
+            p.pick_rule = "kept as given (--keep-photos)"
+    else:
+        candidates = ph.choose_candidates(measured, limit)
+    ai_hints = hints
+    if keep_photos:
+        ai_hints = dict(hints or {}, photos="place every photo, in label order, P1 first")
     # The floor: no place in the notes and no GPS. Every photo takes the county of the
     # journey's base (or --region), in capture order, and the preview says so plainly.
     county_only = not note_places and not any(p.gps for p in measured)
 
     try:
         if backend == "api":
-            draft = ai.via_api(notes, candidates, facts, hints, client=client)
+            draft = ai.via_api(notes, candidates, facts, ai_hints, client=client)
         elif backend == "claude-cli":
             draft = ai.via_cli(
-                notes, candidates, facts, hints, **({"run": runner} if runner else {})
+                notes, candidates, facts, ai_hints, **({"run": runner} if runner else {})
             )
         else:
-            draft = ai.without_ai(notes, candidates, hints)
+            draft = ai.without_ai(notes, candidates, ai_hints)
     except RuntimeError as exc:
         result.errors.append(str(exc))
         draft = None
     result.draft = draft
+    if draft and keep_photos:
+        keep_given_order(draft, candidates)
 
     hints = hints or {}
     numbering: dict[str, int] = {}

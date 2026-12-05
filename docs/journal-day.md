@@ -96,6 +96,7 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
 | Place-name rule | A place line or area must be named in the notes, the facts file or the places the gazetteer found in the notes, and, where the gazetteer knows the name and the photos have GPS, lie within 4 km of a placed photo. A failing area is dropped; a failing place line is replaced by the region line (`North Carolina`), with the reason in `place_notes` | free |
 | Faces | OpenCV frontal-face cascade: a warning on the review page | free |
 | Tidy notes, place photos | One model call (below), at most 16 candidate photos | one call or none |
+| `--keep-photos` | For photos the owner already chose (the worker's GMS cleanup passes his journal-page day): every photo in file-name order, with no ledger skip, look-alike drop, re-pick or re-sort. Each keeps the paragraph the model gave it where that holds the order, else moves up to the next photo's. Places and time order still come from each photo's own time; the checks (faces, at most 10) still apply | free |
 | Checks | Refuse added numbers, names or brochure words; both units; photo labels; faces the model saw; caption layout. Warn on every content word the notes and facts don't have | free |
 
 `--ai` picks the one call (default `claude-cli`):

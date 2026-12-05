@@ -192,6 +192,7 @@ def _build_options(args) -> dict:
         "reel_focus": focus,
         "reel_seconds": seconds,
         "reel_keep_order": bool(getattr(args, "reel_keep_order", False)),
+        "keep_photos": bool(getattr(args, "keep_photos", False)),
         "gps_sidecar": getattr(args, "gps_sidecar", None),
         "gps_bounds": gps.parse_bounds(bounds) if bounds else None,
         "gps_originals": originals,

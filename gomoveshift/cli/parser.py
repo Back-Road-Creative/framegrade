@@ -1810,6 +1810,13 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--candidates", type=int, default=16, help="How many photos the AI step sees (default 16)."
     )
     p.add_argument(
+        "--keep-photos",
+        action="store_true",
+        help="Use every photo in the folder, in file-name order: no re-pick, re-sort or "
+        "look-alike drop (the owner already chose them). Each still gets its place from "
+        "its own time.",
+    )
+    p.add_argument(
         "--reel-video-id",
         default=None,
         help="Drive file id of the day's reel: also write a day-reel request.",
