@@ -1015,17 +1015,55 @@ owner-stated time that is not a time) still holds the reel before any download (
 for the photo post" below).
 
 **Its slot waits for the photo post.** While the day's photo post is not live (or its time can't
-be read: the variable is unset, the spool can't be read), the reel is queued at
+be read: the variable is unset, the spool can't be read, Meta can't be read), the reel is queued at
 a placeholder slot (the earliest it could take) with slot basis `awaiting_photo_post`, recorded
 before its rows. The gate holds it there with a plain reason, it is no missed slot and it holds no
 slot other reels must skip. Each `dispatch-queue` pass books it first (`queue_time.book_day_reels`,
-`day_reel_gate.book_awaiting`): the photo post's live time from the spool, then the request's
-owner-stated `photo_post_at`; every queued row then moves to the usual slot (photo post +
+`day_reel_gate.book_awaiting`): the photo post's live time from the spool, then from Meta, then the
+request's owner-stated `photo_post_at`; every queued row then moves to the usual slot (photo post +
 3 h, a calendar slot, never before the request's own `at`). A time that can't be read records a
 `photo_post_unknown` alert (pushed at once; the reel keeps waiting, the owner-stated time is not
 used in its place); still not live 24 h after it was queued, one `photo_post_waiting` alert (pushed).
 Both go once it is booked. `day-reels pending --json` says `slot_waits_for_photo_post` (and
 `slot_at` is null) while it waits.
+
+**The photo post's time from Meta.** With no spool row, `day_reel_live.build_photo_post_lookup`
+reads the Page's latest published posts (`FacebookReelsAdapter.list_recent_posts`, read-only, `GET
+/{page}/published_posts`) and takes the earliest whose words or own first comment carry the day's
+journal link (`#day-1` never matches `#day-12`); `day-reels process` (`meta_photo_post`), the
+booking step and a late re-slot (`late_slot_finder(meta_live=...)`) all read it. A failed read is
+never "not live": the reel keeps waiting with a `photo_post_unknown` alert, and the owner-stated
+time is not used in its place. A read refused for its access token also pauses Facebook
+(`queue.pause_for_auth`, as every pass does) and the alert says so (cause `auth_blocked`).
+
+**One Approve covers the day's reel.** The day's own Approve on the day page (or the email's
+Approve button, which opens the same signed page) counts for the day's reel too:
+
+```
+gomoveshift day-reels record-approval --from-day-approval \
+    --sha256 <reel render the page showed> [--sha256 ...] \
+    --evidence "day page <slug>-<n>: signed day approve at <time> by <owner> (receipts sha256 <hex>[, <hex>])" [--json]
+```
+
+It approves every reel of that journal day still waiting for the owner whose queued render is one
+the page showed at the tap, with the day's evidence (`approval_source` `day_page`). A reel whose
+render is not one the page showed (re-rendered since, or rendered after the tap) is not approved:
+exit 2, and a `rerendered_after_approval` alert (pushed) says it waits for the day page's next
+Approve. Asked again, an approved reel reads `already_approved`. `--json` prints `{"schema":
+"gms.day_reels_day_approval/v1", "reels": [{project, outcome, detail}]}`, `outcome` one of
+`approved`, `already_approved`, `discarded`, `not_shown`, `refused`. The day page must show the
+reel (its review copy and words) beside the day's posts before the day's Approve and sign the reel
+render shas it showed into the Approve; it then needs no "Approve reel" button.
+`day_reel_gate.approve` checks every caller's evidence (`approval_evidence`: the day page's signed
+reel entry, or the day's signed Approve); free text is never an approval.
+
+**A re-render after the approval** is said when it renders, not at the slot. Each render records a
+digest of its plan inputs (`render_inputs_sha256`: the source video's sha256, the shown
+title/place/quote/country, the caption, the recording date, the journal link and the platforms).
+Same inputs, new bytes (a re-encode): the approval carries over to the new render
+(`day_reel_approval_carries`, both shas), a `rerendered_after_approval` alert (cause
+`approval_carried`) says so, and the reel posts at its slot. Any content change: the alert (cause
+`approval`, pushed) asks for a new approval; until then the gate holds it as re-rendered.
 
 **A photo post published from a browser (#790).** One posted outside the media bridge (Meta
 Business Suite) never reaches the spool, so its reel would wait for ever. The request's
@@ -1044,7 +1082,13 @@ only when the reel is queued on Facebook, Instagram and YouTube (none cancelled 
 went out), the owner approved this render (its media sha256), and its journal day is public at that
 moment. The approval is the owner's tap on the day page: the media bridge verifies the page's signed
 entry and records it with `day-reels record-approval` (evidence names the signed entry; there is no
-plain approve command). `day-reels discard --project day-reel-<id>` (or Discard on the day page)
+plain approve command). Or it is the owner's own words in a chat, recorded verbatim as
+`chat message <message id> by owner at <ISO time with offset>: "<quoted words>"` and bound to the
+exact render like a day-page approval, decided at the message's own time: passed at queue time
+(`--approved-in-chat`, `journal-day --reel-approved-in-chat`, the request's `approved_in_chat`) it
+is written in the same transaction as the rows, so a reel approved once needs nothing more to post
+in its slot (see "Queue-time checks" below). A line in any other form is refused and nothing is
+queued. `record-approval` takes either kind. `day-reels discard --project day-reel-<id>` (or Discard on the day page)
 cancels all three, refused once any has started. `day-reels pending [--json]` lists what waits.
 Right before each upload the reel is looked for on that platform: a mark from `day-reels
 already-posted --project --platform --url`, else the account's latest 50 posts (Instagram media, the
@@ -1243,7 +1287,8 @@ or not at all; `queue.recover_terminal_delivery` checks the row it inserts the s
   problem refuses (`queue_time.QueueCheckRefusedError`, or `RecoveryRefusedError` for a recovery;
   exit 2, or 1 for `enqueue-plan`), the transaction rolls back
   and nothing is queued; the message names the reason and the step that clears it. A day reel with
-  no approval is refused unless it is queued with `--await-approval` (queued, held until approved,
+  no approval is refused unless it is queued with `--approved-in-chat "<evidence>"` (the owner's
+  chat approval, recorded with the rows) or `--await-approval` (queued, held until approved,
   one `queued_unapproved` alert). Any other problem (a discarded reel, one approved for another
   render, an unreadable slot, a bare-country place label) refuses even with `--await-approval`.
 - **Pipeline routes** (`day-reels process`, the drive pipeline's auto-enqueue, the dispatch pass's
@@ -1254,7 +1299,13 @@ or not at all; `queue.recover_terminal_delivery` checks the row it inserts the s
   (the day's re-run can still write it before the slot). They record a `queue_check_failed` alert
   (cause `pending`) so the slot is not the first anyone hears of it.
 - **Notes**, printed with the queue lines, for what only the slot can tell: the operator's hold, a
-  paused platform, and for a day reel its journal day being public and it not being already live.
+  paused platform, and for a day reel it not being already live.
+- **A day not public.** Every route that queues a day reel (`day-reels process`, `enqueue-plan`,
+  `enqueue-asset`, `queue add`) asks whether its journal day is public before the write
+  (`enqueue_from_plan_sidecar(day_public=...)`, `queue_time.site_day_public`). A day that is not,
+  or a read that fails, records a `day_not_public` alert at once (never a refusal: the day can still
+  go public before the slot); it is pushed once the reel is approved. A refused platform token on
+  that read is re-raised for the pass to pause, never read as "not public".
 - A shadow row is a rehearsal and is not checked.
 
 For a day reel the check is `day_reel_gate.queue_time_problem`: the part of the drain's
@@ -1270,7 +1321,7 @@ discarded or cancelled, or `ALERT_TTL` (7 days) old.
 **Missed slots, every kind.** Each `dispatch-queue` pass: before the drain,
 `queue_time.before_drain` finds every item not out `SLOT_MISSED_GRACE` (5 minutes) after its slot
 (slots older than `ALERT_TTL`, 7 days, are left alone; a paused platform's item is alerted too, its
-cause the pause) and, for one whose approval is on record (a day reel's `day_page` approval, or
+cause the pause) and, for one whose approval is on record (a day reel's `day_page`/`chat` approval, or
 `plan_review` for every other item) and whose cause a retry can fix (an ordinary failure waiting out
 its `retry_backoff`), clears that backoff once per slot so this very pass sends it through the
 ordinary drain, its gates and the already-live look included: nothing unapproved posts and nothing
@@ -1312,11 +1363,19 @@ stopped (no recorded pass within its period plus the grace, or none since the sl
 slot. While the drain runs, its own pass alone pushes it. A paused platform's row is no longer
 skipped there: it is notified with the pause as its cause.
 
+**No push destination is never silent.** With no notify URL (or an ntfy URL with no valid topic),
+`gomoveshift doctor` fails `notify_destination`; `queue alerts --json` and `day-reels pending
+--json` add `"push": {"configured": false, "problem": "..."}` (in text, a `QUEUE_ALERTS_NOT_PUSHED`
+/ `DAY_REEL_ALERTS_NOT_PUSHED` line); every `dispatch-queue` pass with alerts it could not push
+says so on its error lines. A late re-slot whose Meta read is refused for its token also pauses
+Facebook.
+
 **Feeds.** `gomoveshift queue alerts [--json] [--kind K]` prints `{"schema": "gms.queue_alerts/v1",
 "alerts": [{kind, project, short_index, day_link, slot_at, reason, cause, at, platforms,
 approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
-`queue_check_failed` / `photo_post_unknown` / `photo_post_waiting` / `reslotted_late`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
-`plan_review` / null. `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each
+`queue_check_failed` / `day_not_public` / `photo_post_unknown` / `photo_post_waiting` / `reslotted_late` /
+`rerendered_after_approval`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
+`chat` / `plan_review` / null. `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each
 reel adds `slot_at` (ISO-8601 UTC or null), `hold_reason` (the gate's owner reason now, else the
 drain's last hold, or null), `slot_missed` (bool) and `approval_source`, and the document adds
 `alerts`: the day reels' live alerts as `{kind, project, day_link, slot_at, reason, at}`.
@@ -1324,7 +1383,7 @@ drain's last hold, or null), `slot_missed` (bool) and `approval_source`, and the
 **Proof on the box.** `gomoveshift queue check --dry-run [--json]` opens the real queue database
 read-only and runs every queue-time check against every open item, one verdict each: `ok`,
 `ok_pending`, `await_approval_only` or `refuse_on_hand_route` (exit 1 when any). It writes nothing
-and records no alert. `gomoveshift queue add <sidecar> [--await-approval] [--apply]` is the hand
+and records no alert. `gomoveshift queue add <sidecar> [--approved-in-chat E | --await-approval] [--apply]` is the hand
 route for an already-written plan; without `--apply` it runs on an in-memory copy of the queue and
 writes nothing.
 

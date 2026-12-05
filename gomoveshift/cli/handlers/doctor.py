@@ -199,6 +199,18 @@ def check_drive_credentials(check: Callable[[], None] = None) -> CheckResult:
     return CheckResult("drive_credentials", OK, "credential path(s) present on disk")
 
 
+def check_notify_destination(problem: Callable[[], str | None] = None) -> CheckResult:
+    """FAIL when no alert can reach the owner's phone (``notify.destination_problem``):
+    every queue alert, missed slot and day-reel hold would be recorded and never seen.
+    Never prints the URL or its topic (a password)."""
+    if problem is None:
+        from ...console.notify import destination_problem as problem
+    found = problem()
+    if found:
+        return CheckResult("notify_destination", FAIL, found)
+    return CheckResult("notify_destination", OK, "a phone push destination is set")
+
+
 def check_storage_writable(paths: Mapping[str, Path]) -> list[CheckResult]:
     """One result per named storage root: attempt to create it and write+remove
     a throwaway probe file. Never touches an existing file's contents."""
@@ -355,6 +367,7 @@ def run_all_checks(config) -> list[CheckResult]:
     results.append(check_encoders())
     results.append(check_calibration())
     results.append(check_drive_credentials())
+    results.append(check_notify_destination())
     results.extend(check_youtube_identity())
 
     intermediate_override = os.environ.get("GMS_INTERMEDIATE_DIR", "")

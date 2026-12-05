@@ -45,7 +45,7 @@ from .enqueue_from_plan import (
 )
 from .media_fingerprint import fingerprint_media, verify_media
 from .plan_io import load_publish_plan
-from .queue import open_queue_db
+from .queue import open_queue_db, pause_for_auth
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +93,7 @@ _FIELDS = {
     "photo_post_at",
     # A photo reel: the sha256 of its reel-plan.json (journal-day, before the Approve).
     "reel_plan_sha256",
+    "approved_in_chat",
 }
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _JOURNAL_URL = re.compile(r"https://(?:www\.)?gomoveshift\.com/[^\s<>\"]{0,300}")
@@ -153,6 +154,10 @@ class DayReelRequest:
     #: A photo reel: the sha256 of the reel-plan.json it must be rendered from
     #: (:func:`drop_local_photo_reel`); "" for a reel video.
     reel_plan_sha256: str = ""
+    #: The owner's approval of this reel given in a chat
+    #: (``day_reel_gate.CHAT_EVIDENCE``), recorded verbatim with the queued rows and
+    #: bound to the render queued; None when the approval is still to come.
+    approved_in_chat: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -275,6 +280,12 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         not isinstance(reel_plan_sha256, str) or not _SHA256.fullmatch(reel_plan_sha256)
     ):
         raise ValueError(f"{name}: reel_plan_sha256 must be 64 lower-case hex digits")
+    approved_in_chat = doc.get("approved_in_chat")
+    if approved_in_chat is not None:
+        try:
+            day_reel_gate.chat_evidence(approved_in_chat)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name}: approved_in_chat {exc}") from None
 
     return DayReelRequest(
         name=name,
@@ -289,6 +300,7 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         quote=" ".join(quote.split()) if quote else "",
         photo_post_at=photo_post_at,
         reel_plan_sha256=reel_plan_sha256 or "",
+        approved_in_chat=approved_in_chat,
     )
 
 
@@ -519,19 +531,6 @@ def journal_day_public(link: str, timeout_s: float = 20.0) -> bool:
     if not isinstance(days, dict):
         raise JournalDayUnknownError(f"{url} answered no days")
     return bool(days.get(n))
-
-
-def _day_public_or_why(day_public: Callable[[str], bool], link: str) -> str:
-    """Empty when the reel's day is public; otherwise why the reel holds."""
-    try:
-        if day_public(link):
-            return ""
-    except JournalDayUnknownError as exc:
-        return f"can't tell whether its day is public on the site: {exc}"
-    return (
-        f"its day ({link}) is not public on the site yet: a draft day goes public on "
-        "the day's Approve"
-    )
 
 
 def lookup_journal_link(recording_date: str) -> str:
@@ -836,6 +835,7 @@ def _local_request_doc(
     place: str = "",
     at: Optional[str] = None,
     photo_post_at: Optional[str] = None,
+    approved_in_chat: Optional[str] = None,
 ) -> dict:
     doc = {
         "schema": REQUEST_SCHEMA,
@@ -860,6 +860,8 @@ def _local_request_doc(
         except ValueError as exc:
             raise ValueError(f"{reel_id}.json: photo_post_at {exc}") from None
         doc["photo_post_at"] = photo_post_at
+    if approved_in_chat is not None:
+        doc["approved_in_chat"] = approved_in_chat
     return doc
 
 
@@ -872,7 +874,9 @@ def drop_local_request(inbox: Path, video: Path, *, reel_id: str, **fields) -> P
     video is copied first and the request written last, atomically, so a run
     never sees a request without its whole reel. Returns the request's path.
     Raises ``ValueError`` for a request ``parse_request`` would refuse, or a
-    ``photo_post_at`` that is not a time with a UTC offset."""
+    ``photo_post_at`` that is not a time with a UTC offset. ``approved_in_chat`` (the
+    owner's chat approval, ``day_reel_gate.CHAT_EVIDENCE``) rides in the request and is
+    recorded with the reel's rows when it is queued; a line in any other form refuses."""
     video = Path(video)
     if video.suffix.lower() not in _LOCAL_VIDEO_SUFFIXES or not video.is_file():
         raise ValueError(f"{video}: not a reel video file (.mp4, .mov or .m4v)")
@@ -2125,6 +2129,7 @@ def process_requests(
     day_public: Callable[[str], bool] = None,
     photo_reel_renderer: Callable[[Path, Path, Path], Path] = None,
     stills_place_check: Callable[[list, str], Tuple[str, str]] = None,
+    meta_photo_post: Optional[Callable[[str], Optional[datetime]]] = None,
 ) -> list:
     """Handle every request in the folder once. Returns one :class:`Outcome`
     per request. A dry run (``apply=False``) reads and validates requests
@@ -2138,12 +2143,15 @@ def process_requests(
     reel renders through ``cpu_renderer`` instead of waiting. ``place_check(source,
     place)`` gives the place to burn and a note (:func:`checked_place`).
     ``day_public(link)`` says whether the reel's journal day is public on the site
-    (:func:`journal_day_public`); a draft day, or one that can't be read, holds the
-    reel, so its link never goes out before the page it points at.
+    (:func:`journal_day_public`). A draft day, or one that can't be read, does not stop
+    the render: the reel is queued with a ``day_not_public`` alert recorded at once, and
+    the drain's gate holds it until the day is public, so its link never goes out before
+    the page it points at -- and the day's approval can cover the reel too.
 
     The reel renders and queues as soon as its inputs exist (the request, its journal
     day link, the source video); only its SLOT waits for the day's photo post. The
-    photo post's time comes from the spool, then (when the spool has no row) the
+    photo post's time comes from the spool, then Meta (``meta_photo_post(link)``,
+    ``day_reel_live.build_photo_post_lookup``) when the spool has no row, then the
     request's owner-stated ``photo_post_at``. While none says it is live the reel is
     queued with its slot waiting (``day_reel_gate.AWAITING_PHOTO_POST``; the drain holds
     it, ``dispatch-queue`` books the slot once the photo post is live); a time that
@@ -2203,18 +2211,15 @@ def process_requests(
         if not link:
             outcomes.append(_hold_for_link(state_dir, request, now_utc, why))
             continue
-        why = _day_public_or_why(day_public, link)
-        if why:
-            outcomes.append(_hold_for_link(state_dir, request, now_utc, why))
-            continue
         try:
             title_card_text(request, link)
         except ValueError as exc:
             outcomes.append(_refuse(ledger, request, f"not queued: {exc}"))
             continue
         booking = _reel_slot(
-            request, link, now_utc, photo_post_live, cadence, _taken_slots(storage_path)
-        )
+            request, link, now_utc, photo_post_live, cadence, _taken_slots(storage_path),
+            meta_photo_post,
+        )  # fmt: skip
         slot, why, photo_live_at = booking.slot, booking.note, booking.live
         if slot is None:
             outcomes.append(_hold_for_photo_post(state_dir, request, now_utc, why))
@@ -2245,7 +2250,9 @@ def process_requests(
                 "photo_post_at": request.photo_post_at,
                 "floor_at": request.at,
                 "unknown": booking.unknown,
+                "error": booking.error,
             },
+            day_public=day_public,
         )
         try:
             with gpu_lock():
@@ -2287,6 +2294,8 @@ class ReelBooking:
     live: Optional[datetime] = None
     basis: str = "spool"
     unknown: Optional[str] = None
+    #: the failed read itself, so a refused Meta token pauses Facebook (queue_time)
+    error: Optional[BaseException] = None
 
 
 def _reel_slot(
@@ -2296,12 +2305,14 @@ def _reel_slot(
     photo_post_live: Callable,
     cadence: Callable,
     taken: Iterable[datetime] = (),
+    meta_photo_post: Optional[Callable[[str], Optional[datetime]]] = None,
 ) -> ReelBooking:
     """The reel's slot: about three hours after its photo post went live, at a free
     brand slot, never "now" (R11, R2).
 
-    The live time is the spool's (``photo_post_live``); only when the spool was read and
-    has no published row, the request's ``photo_post_at`` (the owner's word, for a photo post published from a browser), and
+    The live time is the spool's (``photo_post_live``); when the spool was read and has
+    no published row, Meta's (``meta_photo_post``); only then the request's
+    ``photo_post_at`` (the owner's word, for a photo post published from a browser), and
     ``note`` says which. While none says the photo post is live -- or its time can't be
     read (``unknown``), never guessed -- the reel still renders and queues, its slot
     waiting (:data:`day_reel_gate.AWAITING_PHOTO_POST`) at the earliest slot it could
@@ -2310,11 +2321,16 @@ def _reel_slot(
     now = datetime.fromisoformat(now_utc)
     now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
     requested = datetime.fromisoformat(request.at) if request.at else None
-    note, basis, unknown = "", "spool", None
+    note, basis, unknown, error = "", "spool", None, None
     try:
         live = photo_post_live(link)
+        if live is None and meta_photo_post is not None:
+            live = day_reel_schedule.meta_photo_post_time(meta_photo_post, link)
+            if live is not None:
+                basis = "meta"
+                note = f"photo post live time {live.isoformat()} read from Meta"
     except day_reel_schedule.PhotoPostUnknownError as exc:
-        live, unknown = None, str(exc)
+        live, unknown, error = None, str(exc), exc
     if live is None and unknown is None and request.photo_post_at is not None:
         try:
             stated = day_reel_schedule.owner_stated_time(request.photo_post_at)
@@ -2342,6 +2358,7 @@ def _reel_slot(
         None,
         day_reel_gate.AWAITING_PHOTO_POST,
         unknown,
+        error,
     )
 
 
@@ -2367,6 +2384,63 @@ def _record_slot_basis_safely(
     except Exception as exc:  # noqa: BLE001 -- the reel is queued; a late approval holds instead
         return f"booking basis not recorded: {exc}"
     return None
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def render_inputs_sha256(
+    *, source_sha: str, shown: Mapping, request: "DayReelRequest", link: str, platforms
+) -> str:
+    """One digest of everything a day reel's render is made from: the source video's
+    bytes, what is burned on it (title card, place, quote, flag), its words on every
+    platform, its journal link and where it goes. Two renders with the same digest
+    differ only in their encode (``day_reel_gate.rerendered`` carries the approval)."""
+    inputs = {
+        "source_sha256": source_sha,
+        "shown": dict(sorted(shown.items())),
+        "caption": request.caption,
+        "recording_date": request.recording_date,
+        "link": link,
+        "platforms": sorted(platforms),
+    }
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _note_rerender(conn, project: str, media_sha: str, inputs_sha: str, now_utc: str) -> str:
+    """Record this render's inputs, and when the reel was approved as another render,
+    carry the approval (a re-encode) or ask for it again, with an alert at once
+    (``queue_time.RERENDERED``). Returns what to say on the outcome line, or ""."""
+    found = day_reel_gate.rerendered(
+        conn, project, media_sha256=media_sha, inputs_sha256=inputs_sha, now=now_utc
+    )
+    day_reel_gate.record_render(
+        conn, project, media_sha256=media_sha, inputs_sha256=inputs_sha, now=now_utc
+    )
+    if found is None:
+        return ""
+    outcome, old = found
+    if outcome == "carried":
+        said = (
+            f"day reel {project} was re-rendered after your approval with the same plan "
+            f"inputs (a re-encode): your approval carries over from {old} to {media_sha}"
+        )
+    else:
+        said = (
+            f"day reel {project} was re-rendered after your approval and its content "
+            f"changed ({old} -> {media_sha}): approve the new render"
+        )
+    queue_time.record_alert(
+        conn, queue_time.RERENDERED, project, said,
+        cause="approval_carried" if outcome == "carried" else "approval", now=now_utc,
+        replace=True,
+    )  # fmt: skip
+    return said
 
 
 def _trip_country_or_none(lookup: Callable, request: DayReelRequest, link: str) -> Optional[str]:
@@ -2487,6 +2561,7 @@ def _process_one(
     slot_basis: Optional[dict] = None,
     photo_reel_renderer: Optional[Callable[[Path, Path, Path], Path]] = None,
     stills_place_check: Optional[Callable[[list, str], Tuple[str, str]]] = None,
+    day_public: Optional[Callable[[str], bool]] = None,
 ) -> Outcome:
     """One reel: download, place check, privacy render, queue at ``scheduled_at_utc``
     (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
@@ -2494,7 +2569,11 @@ def _process_one(
     ``slot_basis`` is recorded with the queued reel (``day_reel_gate.record_slot_basis``)
     so a late approval can move it when the spool shows no photo post (and, for a reel
     whose slot waits for its photo post, BEFORE the rows: a reel never sits queued at
-    its placeholder time unmarked)."""
+    its placeholder time unmarked). ``day_public`` is asked at queue time
+    (``enqueue_from_plan_sidecar``): a day not public records an alert at once.
+    A render of a reel approved as another render is said at once
+    (``day_reel_gate.rerendered``): the approval carries over when only the encode
+    changed (same plan inputs, :func:`render_inputs_sha256`), else it is asked again."""
     notes = [n for n in (route, slot_note) if n]
     if work.exists():
         shutil.rmtree(work)
@@ -2526,6 +2605,7 @@ def _process_one(
             except DriveReadError as exc:
                 return Outcome(request.name, "held", str(exc))
             place, place_note = (place_check or checked_place)(source, request.place)
+        source_sha = _file_sha256(source)
         if place_note:
             notes.append(place_note)
         try:
@@ -2579,20 +2659,44 @@ def _process_one(
     _write_json(work / "day_reel_receipt.json", {**receipt, "privacy_classes": privacy})
     verify_media(load_publish_plan(sidecar_path).shorts[0])
     project = doc["shorts"][0]["project_name"]
+    media_sha = doc["shorts"][0]["media"]["sha256"]
+    inputs_sha = render_inputs_sha256(
+        source_sha=source_sha, shown=shown, request=request, link=link, platforms=platforms
+    )
     conn = open_queue_db(storage_path)
     try:
+        # Said at render time, never first at the slot: a render of a reel approved as
+        # another one carries the approval (a re-encode) or asks for it again.
+        rerender = _note_rerender(conn, project, media_sha, inputs_sha, now_utc)
+        if rerender:
+            note = f"{note}; {rerender}" if note else rerender
         if slot_basis and slot_basis.get("basis") == day_reel_gate.AWAITING_PHOTO_POST:
             # Before the rows: its placeholder slot is never taken as its slot.
             _record_basis(conn, project, slot_basis, now_utc)
         # The pipeline route: a reel queued ahead of its approval records a
-        # queued_unapproved alert.
-        result = enqueue_from_plan_sidecar(conn, sidecar_path, route=queue_time.PIPELINE)
+        # queued_unapproved alert; a chat approval in the request is recorded with the rows.
+        result = enqueue_from_plan_sidecar(
+            conn,
+            sidecar_path,
+            route=queue_time.PIPELINE,
+            approved_in_chat=request.approved_in_chat,
+            day_public=day_public,
+        )
         if slot_basis and slot_basis.get("unknown"):
+            refused, paused = queue_time.refused_token(slot_basis.get("error")), None
+            if refused is not None:  # Meta refused its token: pause Facebook, as every pass
+                paused = pause_for_auth(conn, "facebook", refused)
+                conn.commit()
             queue_time.photo_post_unknown(
                 conn, project, slot_basis["unknown"], now=now_utc,
-                short_index=doc["shorts"][0]["short_index"],
+                short_index=doc["shorts"][0]["short_index"], paused=paused,
             )  # fmt: skip
-    except (DeliveryPlanConflictError, PublishPlanSidecarError, sqlite3.Error) as exc:
+    except DeliveryPlanConflictError as exc:
+        if rerender:  # the queued rows read this very sidecar: said, not refused
+            _write_json(ledger, {"name": request.name, "state": "rerendered", "note": rerender})
+            return Outcome(request.name, "rerendered", rerender)
+        return _refuse(ledger, request, f"queue refused the reel: {exc}")
+    except (PublishPlanSidecarError, ValueError, sqlite3.Error) as exc:
         # Recorded so this one request is not retried every hour, and never
         # stops the requests after it in the folder.
         return _refuse(ledger, request, f"queue refused the reel: {exc}")
@@ -2619,10 +2723,15 @@ def _process_one(
     _write_json(ledger, record)
     sources = {c.approval_source for c in result.checks}
     approval = (
-        f"; approved ({next(iter(sources))})"
+        f"; approved ({next(iter(sources))}: {request.approved_in_chat})"
+        if request.approved_in_chat and sources == {"chat"}
+        else f"; approved ({next(iter(sources))})"
         if sources and None not in sources
         else "; waiting for your approval on the day page (alert recorded)"
     )
+    for check in result.checks:
+        if check.day_not_public:  # recorded as an alert now, never found first at the slot
+            note = f"{note}; {check.day_not_public}" if note else check.day_not_public
     waits = bool(slot_basis) and slot_basis.get("basis") == day_reel_gate.AWAITING_PHOTO_POST
     when = "a slot booked once the day's photo post is live" if waits else scheduled_at_utc
     reason = (

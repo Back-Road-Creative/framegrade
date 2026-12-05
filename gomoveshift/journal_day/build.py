@@ -483,6 +483,7 @@ def run(
     reel_place: str = "",
     reel_at: str | None = None,
     reel_photo_post_at: str | None = None,
+    reel_approved_in_chat: str | None = None,
     used: um.UsedMedia | None = None,
     client=None,
     runner=None,
@@ -698,6 +699,8 @@ def run(
                 reel["at"] = reel_at
             if reel_photo_post_at is not None:
                 reel["photo_post_at"] = reel_photo_post_at
+            if reel_approved_in_chat is not None:
+                reel["approved_in_chat"] = reel_approved_in_chat
             from ..publishing.day_reel_schedule import owner_stated_time
             from ..publishing.day_reels import parse_request
 
