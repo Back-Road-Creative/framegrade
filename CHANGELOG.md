@@ -5,6 +5,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.229] - 2026-12-05
+
+### Fixed
+
+- A YouTube Short refused at enqueue as near-identical to a live post (`near_duplicate_text_refused`) sat unqueued with nothing running it again. Enqueue and the drain sweep now first give it the generator's stamped title, built from its own day, its place in that day and its measured length, and queue it when the final-text review and the unchanged near-identical rule both pass it; no model is called.
+- A Short refused at enqueue (final-text review, duplicate content, near-identical text) or held as near-identical now records the release that judged it, and the next `dispatch-queue --apply` pass on a new release runs it once more through its normal path: queued if it passes, kept with its one alert if refused again. The owner's Reject, a closed incident and other operator holds are never re-run. The three refusal incidents push as `health_short_not_queued`.
+
 ## [0.3.228] - 2026-12-05
 
 ### Added
@@ -2632,7 +2639,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.228...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.229...HEAD
+[0.3.229]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.228...v0.3.229
 [0.3.228]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.227...v0.3.228
 [0.3.227]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.226...v0.3.227
 [0.3.226]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.225...v0.3.226
