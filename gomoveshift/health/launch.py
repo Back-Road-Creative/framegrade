@@ -322,6 +322,31 @@ def storage_plan(
     return list(by_dev.values())
 
 
+def _fallback_stage(res, row, root, output_root, fallbacks, disk, dry_run) -> List[Dict[str, Any]]:
+    """Stage a fresh run on the first fallback parent with room: ``<fallback>/<project>``, linked
+    from ``root`` so every reader of ``<stages root>/<project>`` (holds, recipes, heals, cleanup)
+    still finds it. Returns ``[]`` once staged (``res["storage"]`` is the fallback's plan), else
+    every short row tried, the primary's included. A prior run's real stage root is never moved;
+    a dry run creates nothing."""
+    if os.path.lexists(root):
+        return [s for s in res["storage"] if not s["ok"]]
+    tried: List[Dict[str, Any]] = []
+    for parent in fallbacks:
+        target = Path(parent) / row.project
+        plan = storage_plan(row.sources, target, output_root, disk)
+        bad = [s for s in plan if not s["ok"]]
+        if bad:
+            tried += [s for s in bad if s not in tried]
+            continue
+        if not dry_run:
+            target.mkdir(parents=True, exist_ok=True)
+            root.parent.mkdir(parents=True, exist_ok=True)
+            root.symlink_to(target, target_is_directory=True)
+        res["storage"], res["staging_fallback"] = plan, str(target)
+        return []
+    return [*(s for s in res["storage"] if not s["ok"]), *tried]
+
+
 def _recipe_sources(recipe: Path) -> Set[str]:
     """Real paths of the video files a prior run's recipe read (its drive source dir)."""
     try:
@@ -1128,8 +1153,12 @@ def run_backlog(
     live_status: Optional[replace_scheduled_mod.LiveStatus] = None,
     replace_store: Optional[Callable[[], Any]] = None,
     ledger_live_projects: Optional[Set[str]] = None,
+    stages_fallback_roots: Sequence[Path] = (),
 ) -> Dict[str, Any]:
-    """``ledger_live_projects``: the ``known_projects`` whose content-ledger entries hold a video
+    """``stages_fallback_roots``: other stage parents, tried in order when ``stages_root`` lacks the
+    room a fresh run needs (see ``_fallback_stage``).
+
+    ``ledger_live_projects``: the ``known_projects`` whose content-ledger entries hold a video
     id. An operator's ``--supersede`` relaunch of a row (``res["relaunch"]``) is not refused by its
     own ledger entries when none of them is live (the automatic failed-row relaunch still is); ``None`` (not said) keeps every ledger project refusing."""
     res: Dict[str, Any] = {"region": region, "action": "noop", "skipped": []}
@@ -1144,7 +1173,8 @@ def run_backlog(
                         installed_version, latest_version, sup, publish, horizon_h,
                         failed_relaunch,
                         {"live": live_status, "now": now, "plan": None} if replace_scheduled else None,
-                        replace_store, pinned_version, ledger_live_projects, auto_supersede=auto)  # fmt: skip
+                        replace_store, pinned_version, ledger_live_projects, auto_supersede=auto,
+                        stages_fallback_roots=stages_fallback_roots)  # fmt: skip
 
         mask = None
         if supersede is None and incidents_dir is not None and publish is not None:
@@ -1246,7 +1276,8 @@ def _run(res, region, rows, drives, free_slots, known, stages_root, output_root,
          code_root, jobs_dir, mirror_sha, now, dry_run, preflight, render_gate,
          launcher, register, retire, disk, installed_version, latest_version, supersede, publish,
          horizon_h, failed_relaunch=None, replace=None, replace_store=None,
-         pinned_version=default_pinned_version, ledger_live=None, auto_supersede=False):  # fmt: skip
+         pinned_version=default_pinned_version, ledger_live=None, auto_supersede=False,
+         stages_fallback_roots=()):  # fmt: skip
     published = [d.project for d in drives if d.region == region and _uploaded(d.output_dir)]
     if published:
         res["published"] = published
@@ -1480,6 +1511,8 @@ def _run(res, region, rows, drives, free_slots, known, stages_root, output_root,
     res["storage"] = storage_plan(row.sources, root, Path(output_root), disk)
     res["storage_bound"] = STORAGE_BOUND
     short = [s for s in res["storage"] if not s["ok"]]
+    if short and stages_fallback_roots:
+        short = _fallback_stage(res, row, root, Path(output_root), stages_fallback_roots, disk, dry_run)  # fmt: skip
     if short:
         text = "; ".join(f"{s['free_gb']:.1f} GB free < {s['need_gb']:.1f} GB ({', '.join(s['uses'])})" for s in short)  # fmt: skip
         return {**res, "action": "refused", "reason": f"storage: {text}"}

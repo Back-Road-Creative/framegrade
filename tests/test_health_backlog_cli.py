@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -232,3 +234,30 @@ def test_replace_scheduled_reaches_run_backlog(tmp_path, wired):
 def test_replace_scheduled_needs_supersede(tmp_path):
     with pytest.raises(SystemExit):
         health.cmd_health(_args(tmp_path, "--replace-scheduled"), SimpleNamespace())
+
+
+def test_stage_fallback_defaults_to_the_pipelines_own_cache_home(tmp_path, monkeypatch, wired):
+    from gomoveshift import paths
+
+    monkeypatch.delenv("GMS_STAGES_FALLBACK_ROOTS", raising=False)
+    wired["_result"] = {"action": "would_launch", "reason": "r", "skipped": []}
+    health.cmd_health(_args(tmp_path, "--dry-run", "--json"), SimpleNamespace())
+    assert list(wired["stages_fallback_roots"]) == [paths.gms_cache_home()]
+
+
+def test_stage_fallback_env_list_then_flags_override(tmp_path, monkeypatch, wired):
+    monkeypatch.setenv("GMS_STAGES_FALLBACK_ROOTS", f"/a{os.pathsep}/b")
+    wired["_result"] = {"action": "would_launch", "reason": "r", "skipped": []}
+    health.cmd_health(_args(tmp_path, "--dry-run", "--json"), SimpleNamespace())
+    assert list(wired["stages_fallback_roots"]) == [Path("/a"), Path("/b")]
+    wired["_result"] = {"action": "would_launch", "reason": "r", "skipped": []}
+    args = _args(tmp_path, "--dry-run", "--json", "--stages-fallback-root", "/c")
+    health.cmd_health(args, SimpleNamespace())
+    assert list(wired["stages_fallback_roots"]) == [Path("/c")]
+
+
+def test_the_stage_root_itself_is_never_its_own_fallback(tmp_path, monkeypatch, wired):
+    monkeypatch.setenv("GMS_STAGES_FALLBACK_ROOTS", str(tmp_path / "st"))
+    wired["_result"] = {"action": "would_launch", "reason": "r", "skipped": []}
+    health.cmd_health(_args(tmp_path, "--dry-run", "--json"), SimpleNamespace())
+    assert list(wired["stages_fallback_roots"]) == []
