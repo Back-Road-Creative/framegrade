@@ -753,3 +753,65 @@ def apply_picture_steps(
             trf.unlink(missing_ok=True)
 
     return PictureStepsResult(current, record)
+
+
+# --- One phone clip (a day reel): stabilise, judged, or refuse loudly ---------
+#: ``stabilise_clip``'s method tag in the record it returns.
+CLIP_STABILISE_METHOD = "vidstab"
+
+
+def stabilise_clip(
+    src: StrPath,
+    out_dir: StrPath,
+    *,
+    capabilities: FfmpegFilterCapabilities | None = None,
+    run: Callable[..., subprocess.CompletedProcess] | None = None,
+    judge: Callable[..., MotionGateResult] | None = None,
+) -> tuple[Path, dict]:
+    """Stabilise one clip with the vidstab two-pass and keep it only when
+    :func:`judge_stabilisation` says the shake dropped and the borders stayed small.
+
+    Returns ``(path, record)``: the stabilised file in ``out_dir`` when kept, else
+    ``src`` itself, and the record of what was measured and why (``applied``,
+    ``reason``). Unlike :func:`apply_picture_steps` nothing is swallowed: an ffmpeg
+    without libvidstab raises :class:`StabilizeUnavailableError` before any encode,
+    and a failed encode raises ``RuntimeError`` -- a request to stabilise is never
+    answered with a quiet pass-through.
+    """
+    run = run or subprocess.run
+    judge = judge or judge_stabilisation
+    src, out_dir = Path(src), Path(out_dir)
+    caps = capabilities if capabilities is not None else probe_ffmpeg_filters(run)
+    require_vidstab(caps)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"{src.stem}.stabilised.mp4"
+    trf = out_dir / f"{src.stem}.stabilise.trf"
+    try:
+        for argv in (
+            build_vidstabdetect_argv(src, trf, caps),
+            build_vidstabtransform_argv(
+                src, trf, out, caps, stream=probe_stream_spec(src, run=run)
+            ),
+        ):
+            res = run(argv, capture_output=True, text=True, timeout=_ENCODE_TIMEOUT_S)
+            if res.returncode != 0:
+                raise RuntimeError(f"vidstab rc={res.returncode}: {res.stderr[-800:]}")
+        gate = judge(src, out, run=run)
+    except Exception:
+        out.unlink(missing_ok=True)
+        raise
+    finally:
+        trf.unlink(missing_ok=True)
+    record = {
+        "method": CLIP_STABILISE_METHOD,
+        "applied": gate.passed,
+        "input_residual": round(gate.input_residual, 4),
+        "output_residual": round(gate.output_residual, 4),
+        "border_coverage": round(gate.border_coverage, 4),
+        "reason": gate.reason,
+    }
+    if gate.passed:
+        return out, record
+    out.unlink(missing_ok=True)
+    logger.info("stabilised clip not kept for %s: %s", src.name, gate.reason)
+    return src, record

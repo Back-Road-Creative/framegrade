@@ -1642,6 +1642,19 @@ def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("--description", default=None, help="Post description/caption body.")
     p.add_argument("--tag", action="append", default=None, help="A tag/keyword (repeatable).")
     p.add_argument(
+        "--caption",
+        default=None,
+        help="The whole post text for Instagram and Facebook, byte for byte, instead of "
+        "title + description (a phone reel's one owner-written caption). Covered by the "
+        "review hash.",
+    )
+    p.add_argument(
+        "--facebook-caption",
+        default=None,
+        help="Facebook's text instead of --caption (an Instagram caption's bio line stays "
+        "off Facebook). Covered by the review hash.",
+    )
+    p.add_argument(
         "--receipt",
         type=Path,
         default=None,
@@ -1696,7 +1709,15 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "action",
         nargs="?",
-        choices=("run", "authorize", "pending", "discard", "already-posted", "record-approval"),
+        choices=(
+            "run",
+            "authorize",
+            "pending",
+            "discard",
+            "already-posted",
+            "record-approval",
+            "render-clip",
+        ),
         default="run",
         help="run (default): handle new requests. authorize: one-time Google sign-in. "
         "pending: the reels waiting for the owner (--json for the day page). discard: "
@@ -1705,7 +1726,11 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         "never posted there again. record-approval: after the media bridge verified the "
         "owner's signed Approve on the day page, or for an approval the owner gave in a chat "
         "(--project --sha256 --evidence); or the day's own Approve for every reel of that day "
-        "(--from-day-approval).",
+        "(--from-day-approval). render-clip: one phone clip made into a standalone reel "
+        "(no journal day, no Day N card) for the owner to watch: stabilised, graded, "
+        "privacy-blurred, with a receipt for enqueue-asset (--source --out [--place] "
+        "[--title --country --quote]); "
+        "nothing is queued.",
     )
     p.add_argument(
         "--apply",
@@ -1718,6 +1743,29 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         help="With authorize: the Drive folder id that holds the request files.",
     )
     p.add_argument("--json", action="store_true", help="With pending: print JSON.")
+    p.add_argument("--source", type=Path, default=None, help="With render-clip: the phone clip.")
+    p.add_argument(
+        "--out", type=Path, default=None,
+        help="With render-clip: the folder for short_01.mp4 and short_01.receipt.json.",
+    )  # fmt: skip
+    p.add_argument(
+        "--place", default="",
+        help="With render-clip: the place line; checked on the clip's GPS, the county when "
+        "omitted or when it is not where the clip was shot.",
+    )  # fmt: skip
+    p.add_argument(
+        "--title", default="",
+        help="With render-clip: the opening title card (one line, at most 40 characters).",
+    )  # fmt: skip
+    p.add_argument(
+        "--country", default=None,
+        help="With render-clip: the country whose flag goes over the title card (needs --title).",
+    )  # fmt: skip
+    p.add_argument(
+        "--quote", default="",
+        help="With render-clip: a quote faded in after the title card, with its speaker "
+        "written into it (\"... - Name\"); at most 90 characters.",
+    )  # fmt: skip
     p.add_argument("--project", default=None, help="The reel's queue project (day-reel-<id>).")
     p.add_argument(
         "--platform", choices=("facebook", "instagram", "youtube"), default=None,

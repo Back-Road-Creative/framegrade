@@ -209,7 +209,7 @@ def labels(candidates) -> dict[str, str]:
 def _thumb(photo, dim=THUMB_DIM) -> Image.Image:
     from .photos import open_upright
 
-    im = open_upright(photo.path)
+    im = open_upright(getattr(photo, "enhanced", None) or photo.path)  # what is published
     im.thumbnail((dim, dim), Image.LANCZOS)
     return im
 

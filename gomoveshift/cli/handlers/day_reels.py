@@ -257,9 +257,41 @@ def _push_request_alerts(state_dir: Path, outcomes, now: str) -> None:
         print(f"DAY_REELS alert push failed: {type(exc).__name__}: {exc}")
 
 
+def _render_clip(args) -> int:
+    """``day-reels render-clip``: a standalone phone reel for the owner to watch."""
+    from ...publishing.day_reels import StandaloneRenderError, render_standalone_clip
+
+    if args.source is None or args.out is None:
+        print("Error: render-clip needs --source <clip> and --out <folder>")
+        return 2
+    try:
+        receipt = render_standalone_clip(
+            args.source,
+            args.out,
+            place=args.place or "",
+            title=getattr(args, "title", None) or "",
+            country=getattr(args, "country", None) or None,
+            quote=getattr(args, "quote", None) or "",
+        )
+    except StandaloneRenderError as exc:
+        print(f"RENDER_CLIP refused: {exc}")
+        return 1
+    out = Path(args.out)
+    print(f"RENDER_CLIP ok: {out / 'short_01.mp4'} sha256={receipt['output_sha256']}")
+    print(f"RENDER_CLIP receipt: {out / 'short_01.receipt.json'}")
+    print(f"RENDER_CLIP place shown: {receipt['place_shown'] or '(none)'}")
+    print(f"RENDER_CLIP title card: {receipt['title_card'] or '(none)'}")
+    print(f"RENDER_CLIP quote: {receipt['quote'] or '(none)'}")
+    for note in receipt["notes"]:
+        print(f"RENDER_CLIP note: {note}")
+    return 0
+
+
 def cmd_day_reels(args, config) -> int:
     if args.action == "authorize":
         return _authorize(args)
+    if args.action == "render-clip":
+        return _render_clip(args)
     if args.action in ("pending", "discard", "already-posted", "record-approval"):
         now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         return _queue_action(args, config, now)
