@@ -10,15 +10,14 @@ from pathlib import Path
 
 
 def _content(conn, project: str, platform: str, image_url: str | None):
-    """The story's content: a reel (day reel or enqueue-asset) from its publish plan, else the published
-    photo delivery (its first photo from the Instagram request or ``image_url``)."""
+    """The story's content: a published video post (any project) from its publish
+    plan, else the published photo delivery (its first photo from the Instagram request or ``image_url``)."""
     from ...publishing import meta_surfaces as ms
+    from .dispatch_queue import _reel_story_contents, load_publish_plan
 
-    if project.startswith(("day-reel-", "asset:")):
-        from .dispatch_queue import _reel_story_contents, load_publish_plan
-
-        found = [c for c in _reel_story_contents(conn, load_publish_plan) if c.key == project]
-        return found[0] if found and platform in found[0].feed else None
+    found = [c for c in _reel_story_contents(conn, load_publish_plan) if c.key == project]
+    if found:
+        return found[0] if platform in found[0].feed else None
     row = conn.execute(
         "SELECT * FROM deliveries WHERE project_name=? AND platform=? AND status='published' "
         "AND platform_post_id IS NOT NULL AND published_at IS NOT NULL ORDER BY id DESC",

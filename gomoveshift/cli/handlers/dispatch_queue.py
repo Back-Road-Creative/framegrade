@@ -1269,31 +1269,35 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
 
 
 def _reel_story_contents(conn, load_plan):
-    """Each reel whose Facebook or Instagram feed delivery is confirmed published,
-    with what its stories need: a day reel (``day-reel-*``) or a reel queued by
-    ``queue enqueue-asset`` (``asset:<sha8>``). Long-form Shorts projects are not
-    reels and are never listed. A reel is published only after the owner's approval
-    (that gate sits before dispatch), so its story inherits it. A reel whose publish
-    plan cannot be read is reported and left out; the others are still listed."""
+    """Each video post whose Facebook or Instagram feed delivery is confirmed
+    published, with what its stories need. Owner, 2026-12-04, widened 2026-12-05:
+    every Facebook and Instagram post and reel gets its stories, every time, so no
+    project name selects here: day reels, ``queue enqueue-asset`` reels and
+    long-form Shorts alike. Photo deliveries are left out by their upload kind (the
+    photo ledger, ``meta_surfaces.photo_contents``, owns them), never by name. A
+    post is published only after the owner's approval (that gate sits before
+    dispatch), so its story inherits it. A post whose publish plan cannot be read is
+    reported and left out; the others are still listed."""
     from ...publishing import meta_surfaces
+    from ...publishing.post_receipt import PHOTO_UPLOAD_KINDS
 
     rows = conn.execute(
-        "SELECT project_name, platform, platform_post_id, published_at, sidecar_path, "
-        "first_comment_text, permalink FROM deliveries WHERE (project_name LIKE ? OR project_name LIKE ?) AND shadow=0 "
+        "SELECT project_name, short_index, platform, platform_post_id, published_at, "
+        "sidecar_path, first_comment_text, permalink, upload_kind FROM deliveries WHERE shadow=0 "
         "AND status='published' AND platform IN ('facebook','instagram') "
         "AND (platform_post_id IS NOT NULL OR permalink IS NOT NULL) "
-        "AND published_at IS NOT NULL ORDER BY id",
-        ("day-reel-%", "asset:%"),
+        "AND published_at IS NOT NULL ORDER BY id"
     ).fetchall()
     grouped = {}
-    for project, platform, post_id, published_at, sidecar, comment, link in (
+    for project, index, platform, post_id, published_at, sidecar, comment, link, kind in (
         tuple(r) for r in rows
     ):
         live = meta_surfaces._when(published_at)
-        if live is None:
+        if live is None or kind in PHOTO_UPLOAD_KINDS:
             continue
         entry = grouped.setdefault(
-            project, dict(feed={}, sidecar=sidecar, texts=[], hand_closed=[])
+            (project, int(index or 0)),
+            dict(feed={}, sidecar=sidecar, texts=[], hand_closed=[]),
         )
         if post_id is None:
             # Closed as already-posted / live elsewhere: only the link is known, so the
@@ -1305,12 +1309,18 @@ def _reel_story_contents(conn, load_plan):
         if comment:
             entry["texts"].append(comment)
     contents = []
-    for project, entry in grouped.items():
+    for (project, index), entry in grouped.items():
+        key = project
         try:
-            record = load_plan(entry["sidecar"]).shorts[0]
+            shorts = load_plan(entry["sidecar"]).shorts
+            record = next(s for s in shorts if getattr(s, "short_index", index) == index)
+            if record is not shorts[0]:  # the plan's first short keeps the bare project key
+                key = f"{project}#{index}"
         except Exception as exc:  # noqa: BLE001 -- one bad plan never stops the others' stories
-            print(f"  error: stories: {project} skipped ({exc.__class__.__name__}: {exc})")
+            print(f"  error: stories: {project}#{index} skipped ({exc.__class__.__name__}: {exc})")
             continue
+        if str(getattr(record, "format", "") or "") in ("photo", "carousel"):
+            continue  # a photo post: the photo ledger posts its story
         payloads = record.payloads
         texts = list(entry["texts"])
         for payload, attr in ((payloads.facebook, "description"), (payloads.instagram, "caption")):
@@ -1318,7 +1328,7 @@ def _reel_story_contents(conn, load_plan):
                 texts.append(getattr(payload, attr))
         contents.append(
             meta_surfaces.Content(
-                key=project,
+                key=key,
                 kind="video",
                 feed=entry["feed"],
                 hand_closed=tuple(entry["hand_closed"]),

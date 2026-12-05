@@ -221,13 +221,60 @@ def test_a_reel_that_went_live_before_the_fix_still_gets_its_story_inside_the_wi
     assert ig.sent == [ASSET]
 
 
-@pytest.mark.parametrize("project", ["nctopa-long-road-north", "media-bridge-r6"])
-def test_a_long_form_or_photo_project_is_not_a_reel_story(tmp_path, monkeypatch, project):
-    conn = _closed_queue(tmp_path, datetime.now(timezone.utc), project=project)
+SHAPES = [
+    "day-reel-abc",
+    ASSET,
+    "ireland-2025-09-15-ballyvourney-kenmare",
+    "nctopa-2026-03-04-rec0060-0061",
+]
+
+
+@pytest.mark.parametrize("project", SHAPES)
+def test_every_project_shape_gets_both_stories_once_published_on_facebook_and_instagram(
+    tmp_path, monkeypatch, project
+):
+    """Owner, 2026-12-05: every Facebook and Instagram post and reel gets its stories,
+    whatever the project is called."""
+    posted_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    conn = _closed_queue(tmp_path, posted_at + timedelta(minutes=1), project=project)
+    fb = FakeClient([_post(posted_at)], [_published_card(posted_at)])
+    ig = FakeClient([dict(id="800", created=posted_at, text=CAPTION + ". Full story")], [])
+    _run(conn, tmp_path, monkeypatch, {"facebook": fb, "instagram": ig})
+    assert ig.sent == [project]
+    marks = conn.execute(
+        "SELECT surface FROM meta_surface_posts WHERE content_key=? ORDER BY surface", (project,)
+    )
+    assert [m[0] for m in marks] == ["facebook_story", "instagram_story"]
+
+
+def test_a_photo_delivery_is_left_to_the_photo_ledger(tmp_path):
+    conn = _closed_queue(tmp_path, datetime.now(timezone.utc), project="media-bridge-r6")
+    conn.execute("UPDATE deliveries SET upload_kind='facebook_page_photo'")
+    conn.commit()
     assert dispatch_queue._reel_story_contents(conn, _plan(tmp_path)) == []
-    fb, ig = FakeClient([], []), FakeClient([], [])
-    assert _run(conn, tmp_path, monkeypatch, {"facebook": fb, "instagram": ig}) is None
-    assert fb.sent == [] and ig.sent == []
+
+
+def test_a_later_short_of_a_plan_is_keyed_and_read_by_its_own_index(tmp_path):
+    conn = _closed_queue(tmp_path, datetime.now(timezone.utc), project="nctopa-x")
+    conn.execute("UPDATE deliveries SET short_index=2")
+    conn.commit()
+    plan = _plan(tmp_path)
+    first, second = (SimpleNamespace(short_index=i) for i in (1, 2))
+    second.media, second.payloads = plan(None).shorts[0].media, plan(None).shorts[0].payloads
+    seen = SimpleNamespace(shorts=[first, second])
+    keys = [c.key for c in dispatch_queue._reel_story_contents(conn, lambda _: seen)]
+    assert keys == ["nctopa-x#2"]
+
+
+def test_no_project_name_filter_in_the_story_selection():
+    import inspect
+
+    from gomoveshift.cli.handlers import meta_stories
+
+    for fn in (dispatch_queue._reel_story_contents, meta_stories._content):
+        src = inspect.getsource(fn)
+        assert "project_name LIKE" not in src and "project_name GLOB" not in src, fn.__name__
+        assert "startswith(" not in src and "day-reel" not in src, fn.__name__
 
 
 def test_both_reel_name_shapes_are_listed_by_one_query(tmp_path):
@@ -275,15 +322,11 @@ def test_an_unreadable_sidecar_skips_that_reel_and_the_others_still_get_stories(
     assert ig.sent == [ASSET]
 
 
-def test_share_story_finds_an_enqueued_asset_reel_and_not_a_long_form_project(
-    tmp_path, monkeypatch
-):
+@pytest.mark.parametrize("project", SHAPES)
+def test_share_story_finds_every_project_shape(tmp_path, monkeypatch, project):
     from gomoveshift.cli.handlers.meta_stories import _content
 
     monkeypatch.setattr(dispatch_queue, "load_publish_plan", _plan(tmp_path))
-    conn = _closed_queue(tmp_path, datetime.now(timezone.utc), project=ASSET)
-    found = _content(conn, ASSET, "instagram", None)
-    assert found is not None and found.key == ASSET and found.kind == "video"
-    (tmp_path / "other").mkdir()
-    conn = _closed_queue(tmp_path / "other", datetime.now(timezone.utc), project="nctopa-x")
-    assert _content(conn, "nctopa-x", "instagram", None) is None
+    conn = _closed_queue(tmp_path, datetime.now(timezone.utc), project=project)
+    found = _content(conn, project, "instagram", None)
+    assert found is not None and found.key == project and found.kind == "video"
