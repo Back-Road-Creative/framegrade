@@ -107,8 +107,13 @@ from .privacy import apply_privacy_gate
 from .public_receipt import public_receipt
 from .review_pack import (
     MARKER_SHEET_NAME,
+    PLAN_JSON,
     Runner,
+    echo_film_plan,
     gather_review_inputs,
+    photos_left_out,
+    resolved_film_plan,
+    write_film_plan,
     write_motion_clips,
     write_review_pack,
 )
@@ -2297,11 +2302,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     # the same duration probe the --target-seconds path above already uses
     # for a placed video's own contribution.
     ceiling_video_seconds = 0.0
+    plan_clips: list[dict[str, object]] = []
     for clip, clip_anchor in video_clips:
         if _video_is_placed(clip, clip_anchor):
             ceiling_clip_seconds = FFprobeClient(subprocess).probe_duration(clip)
+            plan_clips.append({"name": clip.name, "seconds": ceiling_clip_seconds})
             if ceiling_clip_seconds > 0:
                 ceiling_video_seconds += ceiling_clip_seconds + VIDEO_ARRIVAL_HOLD_SECONDS
+        else:
+            plan_clips.append({"name": clip.name, "seconds": None, "left_out": "unplaced"})
     planned_seconds = (
         intro_seconds
         + recap_seconds
@@ -2313,6 +2322,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_ceiling(preset, planned_seconds=planned_seconds)
     except FilmTooLongError as error:
         parser.error(str(error))
+
+    # Always shown, never opt-in: what this run will render, before it starts.
+    film_plan = resolved_film_plan(
+        preset=preset,
+        planned_seconds=planned_seconds,
+        target_seconds=args.target_seconds,
+        map_seconds=used_map_seconds,
+        photo_seconds=photo_seconds,
+        kept_mapped=[p.source.name for p in kept_mapped],
+        kept_before=[p.source.name for p in kept_before_bookends],
+        kept_after=[p.source.name for p in kept_after_bookends],
+        left_out=photos_left_out(
+            unplaced_media=unplaced_media,
+            excluded_pretrip=excluded_pretrip_photos,
+            selection_groups=selection_result.groups,
+            dropped_for_cap=dropped_for_cap,
+        ),
+        clips=plan_clips,
+        terrain_source=(
+            f"bundle {args.bundle}"
+            if args.bundle is not None
+            else f"dem {args.dem_json}"
+            if args.dem_json is not None
+            else "none (flat rasters)"
+        ),
+    )
+    echo_film_plan(film_plan, args.output.with_name(args.output.stem + "-plan.json"))
 
     map_renderer = None
     scene_capture = None
@@ -2429,6 +2465,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         **pack_inputs,
                     }
                     write_review_pack(pack_dir, **review_pack_kwargs)
+                    write_film_plan(film_plan, pack_dir / PLAN_JSON)
                     review_pack_dir = pack_dir
                     print(pack_dir)
                 # After the review pack is written, never before: this gate

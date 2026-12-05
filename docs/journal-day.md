@@ -156,6 +156,8 @@ words in the Approve preview's diff.
 
 ## The route reel (`--route-reel`, opt-in)
 
+A picked photo the map cannot place (no `OffsetTimeOriginal`, or taken outside the track) refuses the reel and is named; `--allow-photo-skip NAME` (once per photo) leaves it out on purpose.
+
 Renders the day's track as a 1080x1920 Route Story film
 (`pipeline/route_story/film.py`, preset `social`) into `route-reel/` beside the
 other outputs, with the day's photos taken while the track ran (each needs its
