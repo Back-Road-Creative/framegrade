@@ -357,12 +357,33 @@ def check_tenant_stamp(storage_path: Path) -> CheckResult:
     return CheckResult("tenant_stamp", OK, f"{stamp_path} claimed by brand {content!r}")
 
 
+def check_day_reel_picture(check: Callable[[], None] = None) -> CheckResult:
+    """A day reel's phone clip is stabilised (OpenCV) and graded (a LUT) before
+    its privacy render; ``pipeline.preflight.check_day_reel_filters`` says whether this
+    ffmpeg can grade (the stabiliser needs no ffmpeg filter). Both are enhancements
+    that fail open (the clip is posted as it was, the
+    outcome line says why), so a host that can't is a WARN, never a FAIL."""
+    if check is None:
+        from ...pipeline.preflight import check_day_reel_filters as check
+    as_shot = "day reel phone clips will be posted ungraded"
+    try:
+        check()
+    except (OSError, subprocess.SubprocessError) as exc:
+        return CheckResult(
+            "day_reel_picture", WARN, f"could not run `ffmpeg -filters` ({exc}); {as_shot}"
+        )
+    except RuntimeError as exc:
+        return CheckResult("day_reel_picture", WARN, f"{exc}; {as_shot}")
+    return CheckResult("day_reel_picture", OK, "ffmpeg can grade phone clips (lut3d)")
+
+
 def run_all_checks(config) -> list[CheckResult]:
     """Assemble every check into one ordered report."""
     results: list[CheckResult] = []
     results.extend(check_python_extras())
     results.append(check_ffmpeg_tools())
     results.append(check_ffmpeg_filters())
+    results.append(check_day_reel_picture())
     results.append(check_gpu_nvenc())
     results.append(check_encoders())
     results.append(check_calibration())

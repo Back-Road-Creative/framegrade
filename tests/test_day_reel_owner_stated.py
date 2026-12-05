@@ -35,6 +35,16 @@ def flag_without_a_font(monkeypatch):
     monkeypatch.setattr(day_reels, "check_flag", day_reels.flag_code)
 
 
+@pytest.fixture(autouse=True)
+def phone_clip_as_shot(monkeypatch):
+    """The plumbing tests' phone clips are a few stand-in bytes, so the stabilise and
+    grade step (tested on real clips in test_day_reel_picture.py) hands the clip on as
+    shot, with a record saying so."""
+    monkeypatch.setattr(
+        day_reels, "prepare_phone_clip", lambda source, work: (source, {"stand_in": True})
+    )
+
+
 @pytest.fixture
 def probe(monkeypatch):
     def run(cmd, **kw):

@@ -121,6 +121,16 @@ def _fake_ffprobe(monkeypatch):
     return probe
 
 
+@pytest.fixture(autouse=True)
+def phone_clip_as_shot(monkeypatch):
+    """The plumbing tests' phone clips are a few stand-in bytes, so the stabilise and
+    grade step (tested on real clips in test_day_reel_picture.py) hands the clip on as
+    shot, with a record saying so."""
+    monkeypatch.setattr(
+        day_reels, "prepare_phone_clip", lambda source, work: (source, {"stand_in": True})
+    )
+
+
 def _run(
     tmp_path,
     drive,

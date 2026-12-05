@@ -426,6 +426,9 @@ _NO_TOKEN_CATCH = {
     "publishing/day_reel_gate.py:pending": "local plan sidecars, for the day page's reel list",
     "publishing/dispatch.py:_hold_day_reel": "writes the hold's local note; no platform call",
     "publishing/day_reels.py:_fetch_trips": "the site's own public trip list; no platform token",
+    "publishing/day_reels.py:_fail_open": (
+        "a local ffmpeg stabilise or grade of the phone clip; no platform call"
+    ),
     "publishing/day_reels.py:_process_one": "the local privacy render",
     "publishing/day_reels.py:flag_render_problem": "draws a flag locally (Pillow and a stored picture)",
     "publishing/meta_status.py:read_status": (

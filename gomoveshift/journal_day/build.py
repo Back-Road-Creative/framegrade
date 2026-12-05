@@ -9,6 +9,8 @@
 ``<out>/gps.json``           every photo's GPS and its source (GPX track, voice note,
                              exif, map pin, none)
 ``<out>/walks.json``         the walks in the day's GPX track, each in one sentence
+``<out>/enhanced/``          every photo developed (``enhance``) before it was scored:
+                             what was measured, picked, published and put in the reel
 ``<out>/reel-plan.json``     only with reel stills: the photo reel, fixed before the
                              Approve, beside ``reel-stills/NN.png`` (what renders it)
 ``<out>/day-reel-request.json``  only with a reel video id (always FB + IG + YouTube;
@@ -39,6 +41,7 @@ from PIL import Image
 
 from .. import spend
 from . import ai, checks, places
+from . import enhance as en
 from . import gps as gp
 from . import photos as ph
 from . import regions as rg
@@ -363,7 +366,8 @@ def _review(path: Path, all_photos, numbering, result: Result, cost: dict, notes
             state = "not used"
         when = p.taken.strftime("%H:%M") if p.taken else ""
         rows.append(
-            f"<tr><td><img src='{html.escape(p.path.resolve().as_uri())}' loading=lazy></td>"
+            f"<tr><td><img src='{html.escape((p.enhanced or p.path).resolve().as_uri())}' "
+            "loading=lazy></td>"
             f"<td>{html.escape(p.id)}<br>{when} {html.escape(p.place or '')}</td><td>{state}</td>"
             f"<td>{p.score:.2f}</td><td>{p.sharpness:.2f}</td><td>{p.exposure:.2f}</td>"
             f"<td>{p.colour:.2f}</td><td>{p.faces or ''}</td></tr>"
@@ -494,6 +498,34 @@ def _reel_stills(folder: Path, names, by_name: dict, keep_order: bool) -> tuple[
     return chosen, errors
 
 
+def _measure_day(folder: Path, out: Path, result: Result) -> tuple[list, list[str]]:
+    """Enhance every photo in ``folder`` (``enhance``), then measure it on the enhanced
+    pixels and the original's EXIF. Returns (measured, skipped). A photo nothing can
+    open is skipped, as before; one that opens but can't be enhanced is an error that
+    names it (``result.errors``), never measured, picked or published raw. Enhanced
+    files this run did not use are removed from ``<out>/enhanced/``."""
+    cache = out / en.ENHANCED_DIR
+    measured, skipped, kept = [], [], []
+    for path in ph.list_photos(folder):
+        try:
+            enhanced = en.enhance(path, cache)
+        except en.EnhanceError as exc:
+            try:
+                ph.open_upright(path)
+            except Exception as unreadable:  # one unreadable photo must not stop the day
+                skipped.append(f"{path.name}: {unreadable}")
+            else:
+                result.errors.append(str(exc))
+            continue
+        kept.append(enhanced)
+        try:
+            measured.append(ph.measure(path, enhanced))
+        except Exception as exc:
+            skipped.append(f"{path.name}: {exc}")
+    en.prune(cache, kept)
+    return measured, skipped
+
+
 def keep_given_order(draft: ai.Draft, photos) -> None:
     """``--keep-photos``: every photo placed once, in the given order. Each stays in
     the paragraph the draft put it in where that keeps the order, else it moves up to
@@ -549,13 +581,12 @@ def run(
     # A plan or review page from an earlier run never stands for this one.
     (out / REEL_PLAN_NAME).unlink(missing_ok=True)
     (out / REVIEW_PAGE).unlink(missing_ok=True)
-    measured, skipped = [], []
-    for path in ph.list_photos(folder):
-        try:
-            measured.append(ph.measure(path))
-        except Exception as exc:  # one unreadable photo must not stop the day
-            skipped.append(f"{path.name}: {exc}")
+    measured, skipped = _measure_day(folder, out, result)
     result.warnings += [f"skipped {s}" for s in skipped]
+    if result.errors:  # a photo that could not be enhanced: never picked or published raw
+        _review(out / REVIEW_PAGE, [], {}, result, {"backend": backend}, notes)
+        (out / "run.json").write_text(json.dumps({"errors": result.errors}, indent=2))
+        return result
     if not measured:
         # A stop like any other check: the review page says why the day is blocked.
         result.errors.append(f"no readable photos in {folder}")
@@ -756,7 +787,7 @@ def run(
                 old.unlink()
         for pid, n in numbering.items():
             target = picks / f"{n:02d}.jpg"
-            ph.export_jpeg(by_id[pid].path, target, PUBLISH_DIM)
+            ph.export_jpeg(ph.pixels(by_id[pid]), target, PUBLISH_DIM)
             _crop_4_3(target, insta / target.name)
             result.picked.append(by_id[pid])
         (picks / "post.txt").write_text(post_text(draft, numbering, result.walks), encoding="utf-8")
@@ -936,12 +967,10 @@ def plan_reel_only(
     out.mkdir(parents=True, exist_ok=True)
     result = Result(out=out)
     (out / REEL_PLAN_NAME).unlink(missing_ok=True)
-    measured = []
-    for path in ph.list_photos(folder):
-        try:
-            measured.append(ph.measure(path))
-        except Exception as exc:  # as in run(): one unreadable photo is only skipped
-            result.warnings.append(f"skipped {path.name}: {exc}")
+    measured, skipped = _measure_day(folder, out, result)  # as in run()
+    result.warnings += [f"skipped {s}" for s in skipped]
+    if result.errors:
+        return result
     result.warnings += ph.capture_order(measured)
     try:
         entries, sidecar_warnings = gp.load_sidecar(Path(folder) / gp.SIDECAR_NAME)
@@ -1000,6 +1029,7 @@ def _plan_reel(
         return make_plan(
             [p.path for p in stills],
             out / REEL_STILLS_DIR,
+            pixels=[ph.pixels(p) for p in stills],
             seconds=seconds or REEL_SECONDS_PER_STILL,
             focus=focus,
             quote=quote,

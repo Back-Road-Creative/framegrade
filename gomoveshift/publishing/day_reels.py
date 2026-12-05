@@ -1093,6 +1093,19 @@ _QUOTE_SCAN_ROWS = 192
 #: 118, the mountain ridge 204 and the breaking surf 184. 140 sits between the
 #: sky/sand and the ridge/surf.
 _QUOTE_MAX_DETAIL = 140
+#: What a reel is of: the COCO classes the subject detector looks for (person, and
+#: the animals 14-23, bird to giraffe), read from the privacy blur's own COCO model
+#: (``drive.person_model_*``). No burned text ever covers one: the place and site
+#: stack, the title card and the quote each move off every box it finds while they
+#: are shown, onto the quietest band left (:func:`plan_text_layout`).
+_SUBJECT_CLASSES = frozenset({0, *range(14, 24)})
+_SUBJECT_CONF = 0.25
+_SUBJECT_IOU = 0.45
+_SUBJECT_INFER = 640
+_SUBJECT_FPS = 2
+_SUBJECT_SCAN_W = 540  # frames are read this wide for the detector
+#: Clearance kept round each subject box, as a share of the frame's side.
+_SUBJECT_MARGIN = 0.01
 _DAY_ANCHOR = re.compile(r"#day-([1-9][0-9]{0,2})$")
 
 
@@ -1298,14 +1311,20 @@ def _title_x(title: str, frame: Tuple[int, int]) -> int:
 
 
 def title_card_filter(
-    title: str, flag: Optional[Path] = None, frame: Tuple[int, int] = (1080, 1920)
+    title: str,
+    flag: Optional[Path] = None,
+    frame: Tuple[int, int] = (1080, 1920),
+    top: Optional[int] = None,
 ) -> str:
     """The filters that show ``flag`` (a :func:`draw_flag` image; none when ``None``) and
-    ``title`` for :data:`TITLE_CARD_SECONDS`, centred in the upper third, clear of both
-    platforms' top bars. With a flag the chain starts from the video's ``[in]`` pad."""
+    ``title`` for :data:`TITLE_CARD_SECONDS`, centred, the card's top edge ``top``
+    pixels down (default :data:`_FLAG_TOP` of the height; :func:`plan_text_layout`
+    moves it off the reel's subject), clear of both platforms' top bars. With a flag
+    the chain starts from the video's ``[in]`` pad."""
     on = f"enable='lt(t,{TITLE_CARD_SECONDS:g})'"
     parts = []
-    title_y = f"h*{_FLAG_TOP:g}"  # no flag: the title takes its place
+    card_y = f"h*{_FLAG_TOP:g}" if top is None else str(int(top))
+    title_y = card_y  # no flag: the title takes its place
     if flag is not None:
         if not _SAFE_FILTER_PATH.fullmatch(str(flag)):
             raise ValueError(f"flag image path {flag} is not safe in a filter")
@@ -1317,9 +1336,9 @@ def title_card_filter(
         flag_h = max(2, round(flag_w * aspect))
         parts.append(
             f"movie='{flag}',scale={flag_w}:{flag_h}[gmsflag];"
-            f"[in][gmsflag]overlay=x='(W-w)/2':y='H*{_FLAG_TOP:g}':{on}"
+            f"[in][gmsflag]overlay=x='(W-w)/2':y='{card_y.replace('h*', 'H*')}':{on}"
         )
-        title_y = f"h*{_FLAG_TOP:g}+{flag_h}+h*0.025"
+        title_y = f"{card_y}+{flag_h}+h*0.025"
     size = title_font_size(title, frame)
     parts.append(
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(title)}'"
@@ -1428,49 +1447,52 @@ def check_text_boxes(
             )
 
 
-def _site_xy(frame: Tuple[int, int]) -> Tuple[int, int]:
-    """Where the site's text box ends (right, bottom): its ink on the zone's edges."""
+def _site_xy(frame: Tuple[int, int], lift: int = 0) -> Tuple[int, int]:
+    """Where the site's text box ends (right, bottom): its ink on the zone's edges,
+    raised ``lift`` pixels with the place line when the subject is under them."""
     ink = _margin(_SITE_FONT_SIZE, frame, _SITE_OUTLINE)[1]
-    return _low_right(frame) - ink, reel_safe_zone.zone(*frame).bottom - ink
+    return _low_right(frame) - ink, reel_safe_zone.zone(*frame).bottom - ink - int(lift)
 
 
-def site_box(frame: Tuple[int, int] = (1080, 1920)) -> Tuple[int, int, int, int]:
+def site_box(frame: Tuple[int, int] = (1080, 1920), lift: int = 0) -> Tuple[int, int, int, int]:
     """``(x, y, w, h)`` the site line covers (box, outline, shadow): on the zone's
-    bottom edge, left of the icon column."""
-    right, bottom = _site_xy(frame)
+    bottom edge (``lift`` pixels above it), left of the icon column."""
+    right, bottom = _site_xy(frame, lift)
     px = min(frame) * _SITE_FONT_SIZE
     width = _text_width(SITE_TEXT, px)
     return _ink_box(right - width, bottom - _text_height(px), width, _SITE_FONT_SIZE, frame,
                     _SITE_OUTLINE)  # fmt: skip
 
 
-def _place_rows(place: str, frame: Tuple[int, int]) -> list:
+def _place_rows(place: str, frame: Tuple[int, int], lift: int = 0) -> list:
     """``[(line, right, bottom)]`` of each place line's text box, top line first."""
     size, lines = place_lines(place, frame)
     px = min(frame) * size
     pad, ink = _margin(size, frame, _PLACE_OUTLINE)
     pitch = math.ceil(_text_height(px) + 2 * (pad + _PLACE_OUTLINE[0]) + _PLACE_OUTLINE[1])
-    bottom = site_box(frame)[1] - round(frame[1] * _STACK_GAP_PX) - ink
+    bottom = site_box(frame, lift)[1] - round(frame[1] * _STACK_GAP_PX) - ink
     right = _low_right(frame) - ink
     rows = [(line, right, bottom - row * pitch) for row, line in enumerate(reversed(lines))]
     return list(reversed(rows))
 
 
-def place_box(place: str, frame: Tuple[int, int] = (1080, 1920)) -> Tuple[int, int, int, int]:
+def place_box(
+    place: str, frame: Tuple[int, int] = (1080, 1920), lift: int = 0
+) -> Tuple[int, int, int, int]:
     """``(x, y, w, h)`` the place lines cover together: just above the site's box."""
     size = place_font_size(place, frame)
     px = min(frame) * size
     boxes = [
         _ink_box(right - _text_width(line, px), bottom - _text_height(px),
                  _text_width(line, px), size, frame, _PLACE_OUTLINE)
-        for line, right, bottom in _place_rows(place, frame)
+        for line, right, bottom in _place_rows(place, frame, lift)
     ]  # fmt: skip
     x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
     x1, y1 = max(b[0] + b[2] for b in boxes), max(b[1] + b[3] for b in boxes)
     return x0, y0, x1 - x0, y1 - y0
 
 
-def place_filter(place: str, frame: Tuple[int, int] = (1080, 1920)) -> str:
+def place_filter(place: str, frame: Tuple[int, int] = (1080, 1920), lift: int = 0) -> str:
     """The drawtext filter(s) that burn the request's ``place`` for the whole reel:
     one line (two for a long name, :func:`place_lines`) stacked above the site, on
     the quote's black backing box, right edge shared with the site's."""
@@ -1480,7 +1502,7 @@ def place_filter(place: str, frame: Tuple[int, int] = (1080, 1920)) -> str:
         f":fontsize='min(w,h)*{size}':fontcolor=white"
         + _backing(size, frame, _PLACE_OUTLINE)
         + f":x='{right}-text_w':y='{bottom}-text_h'"
-        for line, right, bottom in _place_rows(place, frame)
+        for line, right, bottom in _place_rows(place, frame, lift)
     )
 
 
@@ -1491,17 +1513,20 @@ def text_boxes(
     quote: str = "",
     quote_top: Optional[int] = None,
     flag: Optional[Tuple[int, int]] = None,
+    lift: int = 0,
+    title_top: Optional[int] = None,
 ) -> dict:
     """Every burned element's ``(x, y, w, h)`` box on a ``frame`` (``flag`` is the
-    flag's drawn ``(w, h)``): the one place the layout is computed and checked."""
+    flag's drawn ``(w, h)``; ``lift`` raises the place and site stack, ``title_top``
+    moves the title card): the one place the layout is computed and checked."""
     width, height = frame
-    boxes = {"site": site_box(frame)}
+    boxes = {"site": site_box(frame, lift)}
     if place:
-        boxes["place"] = place_box(place, frame)
+        boxes["place"] = place_box(place, frame, lift)
     if title:
         size = title_font_size(title, frame)
         px = min(frame) * size
-        top = round(height * _FLAG_TOP)
+        top = round(height * _FLAG_TOP) if title_top is None else int(title_top)
         if flag is not None:
             boxes["flag"] = ((width - flag[0]) // 2, top, flag[0], flag[1])
             top += flag[1] + round(height * 0.025)
@@ -1610,21 +1635,23 @@ def quote_region(
     return region_w, min(region_h, height - top), (width - region_w) // 2, top
 
 
-def _quote_safe_zone(width: int, height: int, place: str = "x") -> Tuple[int, int]:
+def _quote_safe_zone(width: int, height: int, place: str = "x", lift: int = 0) -> Tuple[int, int]:
     """``(top, bottom)`` in pixels the quote's box must stay inside: below the
     platforms' top bars, above the place line and the site (which sit above the
-    caption band and the progress bar)."""
+    caption band and the progress bar, raised ``lift`` pixels off the subject)."""
     px = quote_style_px(width, height)
-    lowest = place_box(place or "x", (width, height))[1] - round(height * _STACK_GAP_PX)
+    lowest = place_box(place or "x", (width, height), lift)[1] - round(height * _STACK_GAP_PX)
     lowest = min(lowest, reel_safe_zone.zone(width, height).corner_top)
     # The outline and shadow drawn round the box stay inside the zone too.
     top = reel_safe_zone.zone(width, height).top + px["border"]
     return top, int(lowest) - px["border"] - px["shadow"]
 
 
-def quote_candidate_tops(width: int, height: int, lines: int, place: str = "x") -> Tuple[int, ...]:
+def quote_candidate_tops(
+    width: int, height: int, lines: int, place: str = "x", lift: int = 0
+) -> Tuple[int, ...]:
     """Every box top (pixels) a quote of ``lines`` lines may take inside the safe zone."""
-    low, high = _quote_safe_zone(width, height, place)
+    low, high = _quote_safe_zone(width, height, place, lift)
     block = quote_region(width, height, lines, 0)[1]
     step = max(1, round(height * _QUOTE_TOP_STEP))
     return tuple(range(low, high - block + 1, step))
@@ -1636,17 +1663,25 @@ def choose_quote_top(
     frame: Tuple[int, int],
     limit: float = _QUOTE_MAX_DETAIL,
     place: str = "x",
+    lift: int = 0,
+    avoid: Iterable[Tuple[int, int, int, int]] = (),
 ) -> int:
     """The box top (pixels) with the least scene detail. ``scores`` maps a
     candidate top to its detail score; a candidate outside the platform safe
     zone for a ``block_height`` box in ``frame`` is ignored. Scores are compared
     to whole numbers and a tie goes to the higher band (sky first). Raises
     ``ValueError`` when no candidate is at or under ``limit``: the quote would
-    cover the scene, so it is never placed."""
-    low, high = _quote_safe_zone(*frame, place)
+    cover the scene, so it is never placed. A band whose box meets a subject box in
+    ``avoid`` (``(x0, y0, x1, y1)`` pixels, :func:`find_subjects`) is never taken."""
+    low, high = _quote_safe_zone(*frame, place, lift)
     usable = {t: round(v) for t, v in scores.items() if low <= t and t + block_height <= high}
     if not usable:
         raise ValueError("quote would cover the scene: no band inside the safe zone was scored")
+    w, _, x, _ = quote_region(*frame, 1, 0)
+    avoid = tuple(avoid)
+    usable = {t: v for t, v in usable.items() if _clear((x, t, w, block_height), avoid)}
+    if not usable:
+        raise ValueError("quote would cover the subject: every band meets a person or animal")
     top = min(usable, key=lambda t: (usable[t], t))
     if usable[top] > limit:
         raise ValueError(
@@ -1674,6 +1709,7 @@ def measure_quote_detail(
     start: float,
     duration: float,
     place: str = "x",
+    lift: int = 0,
 ) -> dict:
     """Scene detail under each candidate box top (see :func:`quote_candidate_tops`)
     over the quote's time window: frames sampled at :data:`_QUOTE_LUMA_FPS`, edges
@@ -1693,7 +1729,7 @@ def measure_quote_detail(
     for offset in range(0, len(raw) - frame_bytes + 1, frame_bytes):
         frame = raw[offset : offset + frame_bytes]
         row = [sum(frame[r * cols : (r + 1) * cols]) / cols for r in range(rows)]
-        for top in quote_candidate_tops(width, height, lines, place):
+        for top in quote_candidate_tops(width, height, lines, place, lift):
             first = top * rows // height
             last = min(rows, -(-(top + block) * rows // height))
             worst[top] = max(worst.get(top, 0.0), max(row[first:last]))
@@ -1793,35 +1829,160 @@ def site_text_filter(
     quote_opacity: float = _QUOTE_SCRIM_FLOOR,
     frame: Tuple[int, int] = (1080, 1920),
     quote_top: Optional[int] = None,
+    lift: int = 0,
+    title_top: Optional[int] = None,
 ) -> str:
     """The drawtext filter that burns :data:`SITE_TEXT` for the whole reel:
     semi-transparent white with a dark edge, so it reads on sky and on grass.
     With a ``title``, the opening title card (:func:`title_card_filter`, with
     ``flag`` over it when given) first;
     with a ``quote``, its lines (:func:`quote_filter`) after the card; with a
-    ``place``, its line (:func:`place_filter`) before the site."""
-    right, bottom = _site_xy(frame)
+    ``place``, its line (:func:`place_filter`) before the site. ``lift`` and
+    ``title_top`` are :func:`plan_text_layout`'s moves off the reel's subject."""
+    right, bottom = _site_xy(frame, lift)
     site = (
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(SITE_TEXT)}'"
         f":fontsize='min(w,h)*{_SITE_FONT_SIZE}':fontcolor=white"
         + _backing(_SITE_FONT_SIZE, frame, _SITE_OUTLINE)
         + f":x='{right}-text_w':y='{bottom}-text_h'"
     )
-    flag_size = None
-    if flag is not None:
-        from PIL import Image
-
-        with Image.open(flag) as image:
-            flag_w = max(2, round(frame[0] * _FLAG_W / 2) * 2)
-            flag_size = (flag_w, max(2, round(flag_w * image.height / image.width)))
-    check_text_boxes(text_boxes(frame, title, place, quote, quote_top, flag_size), frame)
-    parts = [title_card_filter(title, flag, frame)] if title else []
+    flag_size = _flag_size(flag, frame)
+    boxes = text_boxes(frame, title, place, quote, quote_top, flag_size, lift, title_top)
+    check_text_boxes(boxes, frame)
+    parts = [title_card_filter(title, flag, frame, title_top)] if title else []
     if quote:
         after = TITLE_CARD_SECONDS if title else 0
         parts.append(quote_filter(quote, after, frame[0], frame[1], quote_opacity, quote_top))
     if place:
-        parts.append(place_filter(place, frame))
+        parts.append(place_filter(place, frame, lift))
     return ",".join([*parts, site])
+
+
+def _flag_size(flag: Optional[Path], frame: Tuple[int, int]) -> Optional[Tuple[int, int]]:
+    """The ``(w, h)`` a :func:`draw_flag` image is drawn at on ``frame``."""
+    if flag is None:
+        return None
+    from PIL import Image
+
+    with Image.open(flag) as image:
+        flag_w = max(2, round(frame[0] * _FLAG_W / 2) * 2)
+        return flag_w, max(2, round(flag_w * image.height / image.width))
+
+
+Subject = Tuple[float, Tuple[int, int, int, int]]
+
+
+def _subject_model() -> Optional[Path]:
+    """The COCO model the privacy blur reads people with (``drive.person_model_*``)."""
+    from ..analysis import resolve_person_model
+    from ..config import get_config
+
+    return resolve_person_model(get_config().drive)
+
+
+def find_subjects(source: Path, frame: Tuple[int, int], detector=None) -> Tuple[Subject, ...]:
+    """Every person or animal (:data:`_SUBJECT_CLASSES`) in ``source``: ``(t, (x0, y0,
+    x1, y1))`` with ``t`` the sample's second and the box in ``frame`` pixels, grown by
+    :data:`_SUBJECT_MARGIN`. Frames are read :data:`_SUBJECT_SCAN_W` wide at
+    :data:`_SUBJECT_FPS`. Raises ``RuntimeError`` when the model does not resolve or
+    the clip cannot be read: text is never placed on a guess."""
+    if detector is None:
+        model = _subject_model()
+        if model is None:
+            raise RuntimeError(
+                "the reel's subject cannot be found: the COCO model did not resolve "
+                "(drive.person_model_*), so no text can be placed clear of it"
+            )
+        from redactcam.detect import YoloDetector
+
+        detector = YoloDetector(
+            model, _SUBJECT_INFER, _SUBJECT_IOU, 0.0, class_filter=_SUBJECT_CLASSES
+        )
+    import numpy as np
+
+    width, height = frame
+    scan_w = _SUBJECT_SCAN_W
+    scan_h = round(scan_w * height / width / 2) * 2
+    vf = f"fps={_SUBJECT_FPS},scale={scan_w}:{scan_h},format=bgr24"
+    raw = _run_ffmpeg_raw(source, 0, 1e5, vf, "reel's subject")
+    size = scan_w * scan_h * 3
+    kx, ky = width / scan_w, height / scan_h
+    pad = round(min(frame) * _SUBJECT_MARGIN)
+    found = []
+    for i in range(len(raw) // size):
+        image = np.frombuffer(raw[i * size : (i + 1) * size], np.uint8).reshape(scan_h, scan_w, 3)
+        for x, y, w, h in detector.detect(image, _SUBJECT_CONF):
+            box = (
+                max(0, round(x * kx) - pad),
+                max(0, round(y * ky) - pad),
+                min(width, round((x + w) * kx) + pad),
+                min(height, round((y + h) * ky) + pad),
+            )
+            found.append((i / _SUBJECT_FPS, box))
+    return tuple(found)
+
+
+def _clear(box: Tuple[int, int, int, int], others: Iterable[Tuple[int, int, int, int]]) -> bool:
+    """Whether an ``(x, y, w, h)`` box meets none of ``others`` (``(x0, y0, x1, y1)``)."""
+    x, y, w, h = box
+    return all(not (x < x1 and x0 < x + w and y < y1 and y0 < y + h) for x0, y0, x1, y1 in others)
+
+
+def subjects_between(subjects: Iterable[Subject], start: float, end: float) -> tuple:
+    """The boxes of ``subjects`` on screen at any moment of ``[start, end)``."""
+    span = 1 / _SUBJECT_FPS
+    return tuple(box for t, box in subjects if t < end and t + span > start)
+
+
+def choose_stack_lift(frame: Tuple[int, int], place: str, subjects: Iterable[Subject]) -> int:
+    """How many pixels the place and site stack rises from the zone's bottom so it
+    meets no subject box at any moment: the least that clears them all (0 when the
+    clip has none in the way). Raises ``ValueError`` when no height inside the safe
+    zone is clear."""
+    boxes = subjects_between(subjects, 0, math.inf)
+    area = reel_safe_zone.zone(*frame)
+    step = max(1, round(frame[1] * _QUOTE_TOP_STEP))
+    for lift in range(0, area.bottom - area.top, step):
+        stack = [site_box(frame, lift)] + ([place_box(place, frame, lift)] if place else [])
+        if not all(area.contains((x, y, x + w, y + h)) for x, y, w, h in stack):
+            break
+        if all(_clear(b, boxes) for b in stack):
+            return lift
+    raise ValueError("place and site would cover the subject: no clear height in the safe zone")
+
+
+def choose_title_top(
+    frame: Tuple[int, int],
+    title: str,
+    flag: Optional[Tuple[int, int]],
+    subjects: Iterable[Subject],
+    lift: int = 0,
+    place: str = "",
+) -> Optional[int]:
+    """The title card's top (pixels): ``None`` (its usual place) when that meets no
+    subject box while the card shows and no part of the place and site stack;
+    otherwise the clear top nearest it, the higher on a tie. Raises ``ValueError``
+    when no top inside the safe zone is clear."""
+    avoid = list(subjects_between(subjects, 0, TITLE_CARD_SECONDS))
+    for x, y, w, h in [site_box(frame, lift)] + ([place_box(place, frame, lift)] if place else []):
+        gap = round(frame[1] * _STACK_GAP_PX)
+        avoid.append((x, y - gap, x + w, y + h))
+    area = reel_safe_zone.zone(*frame)
+
+    def fits(top: int) -> bool:
+        boxes = text_boxes(frame, title, flag=flag, title_top=top)
+        card = [boxes[k] for k in ("flag", "title") if k in boxes]
+        return all(area.contains((x, y, x + w, y + h)) and _clear((x, y, w, h), avoid)
+                   for x, y, w, h in card)  # fmt: skip
+
+    usual = round(frame[1] * _FLAG_TOP)
+    if fits(usual):
+        return None
+    step = max(1, round(frame[1] * _QUOTE_TOP_STEP))
+    tops = [t for t in range(area.top, area.bottom, step) if fits(t)]
+    if not tops:
+        raise ValueError("title card would cover the subject: no clear top in the safe zone")
+    return min(tops, key=lambda t: (abs(t - usual), t))
 
 
 def burn_site_text(
@@ -1859,6 +2020,7 @@ def _burn_site_text(
 ) -> Path:
     opacity, top = _QUOTE_SCRIM_FLOOR, None
     frame = _frame_size(source)  # every box is placed in pixels on the real frame
+    subjects = find_subjects(source, frame)  # people and animals: no text goes over one
     if place:
         # The place was fitted on a 9:16 frame when it was checked; on the real
         # frame it is read again, and never burned under the readable floor.
@@ -1867,6 +2029,15 @@ def _burn_site_text(
             logger.warning("day reel place: %s", note)
             if report is not None:
                 report["place_note"] = note
+    try:
+        # The place and site rise, and the title card moves, off every subject box.
+        lift = choose_stack_lift(frame, place, subjects)
+        flag_size = _flag_size(flag, frame)
+        title_top = (
+            choose_title_top(frame, title, flag_size, subjects, lift, place) if title else None
+        )
+    except ValueError as exc:
+        raise RuntimeError(f"site text burn refused: {exc}") from None
     if quote:
         # All checked against the real footage before anything is encoded: the
         # quote goes where the scene has the least detail (never over the
@@ -1875,9 +2046,10 @@ def _burn_site_text(
         lines = len(quote_lines(quote))
         try:
             # Above the place line(s) actually burned (two for a long name).
-            scores = measure_quote_detail(source, *frame, lines, start, end - start, place)
+            scores = measure_quote_detail(source, *frame, lines, start, end - start, place, lift)
             block = quote_region(*frame, lines, 0)[1]
-            top = choose_quote_top(scores, block, frame, place=place)
+            avoid = subjects_between(subjects, start, end)
+            top = choose_quote_top(scores, block, frame, place=place, lift=lift, avoid=avoid)
             luma = measure_quote_luma(source, *frame, lines, start, end - start, top)
             opacity = scrim_opacity(luma)
         except ValueError as exc:
@@ -1885,8 +2057,9 @@ def _burn_site_text(
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(source)]
     try:
         vf = site_text_filter(
-            title, place, flag, quote, quote_opacity=opacity, frame=frame, quote_top=top
-        )
+            title, place, flag, quote, quote_opacity=opacity, frame=frame, quote_top=top,
+            lift=lift, title_top=title_top,
+        )  # fmt: skip
         # The guard: every drawtext and overlay in the graph, whoever added it, sits
         # inside the safe zone on a dark backing box at a readable size.
         reel_safe_zone.check_filter_graph(vf, *frame)
@@ -1948,6 +2121,72 @@ def _default_renderer(
         **shown,
         "audio": audio.evidence(),
     }
+
+
+def stabilise_phone_clip(source: Path, work: Path) -> Tuple[Path, dict]:
+    """The one function that stabilises a phone clip: OpenCV feature tracking and a
+    smoothed camera path (no libvidstab), kept only when it measurably steadied the
+    clip (``stabilize.stabilise_clip``). Raises ``RuntimeError`` on a clip it cannot
+    read or encode, which :func:`prepare_phone_clip` turns into the clip as shot."""
+    from ..pipeline.stabilize import stabilise_clip
+
+    return stabilise_clip(source, work)
+
+
+def grade_phone_clip(source: Path, work: Path) -> Tuple[Path, dict]:
+    """The one function that grades a phone clip: the measured grade in its video
+    mode (``clip_grade.grade_clip``)."""
+    from ..pipeline.clip_grade import grade_clip
+
+    return grade_clip(source, work)
+
+
+def prepare_phone_clip(source: Path, work: Path) -> Tuple[Path, dict]:
+    """A phone clip made ready for the privacy render: stabilised
+    (:func:`stabilise_phone_clip`), then graded (:func:`grade_phone_clip`). The
+    site text, title card and quote are burned after both (``_default_renderer``),
+    so no overlay ever shakes or is cropped. Returns the file to render and the
+    record of both steps, which goes into the reel's evidence as ``picture``. A
+    photo reel never comes here: its stills were graded when the day was built.
+
+    Both steps are enhancements, so both fail open: a step that cannot run here (an
+    ffmpeg without lut3d) or that fails passes the clip on as it got it, with
+    ``applied: False`` and the reason in its record (:func:`picture_note` puts it on
+    the outcome line). A reel is never held or refused for its picture."""
+    work = Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    source = Path(source)
+    steady, stabilise = _fail_open("stabilise", stabilise_phone_clip, source, work)
+    graded, grade = _fail_open("grade", grade_phone_clip, steady, work)
+    if steady != source and graded != steady:
+        steady.unlink(missing_ok=True)
+    return graded, {"stabilise": stabilise, "grade": grade}
+
+
+def _fail_open(step: str, run: Callable[[Path, Path], Tuple[Path, dict]], source, work):
+    """``run(source, work)``, or ``source`` as it is and why when it can't."""
+    try:
+        return run(source, work)
+    except Exception as exc:
+        logger.warning("phone clip %s: not %sd, used as it is: %s", source.name, step, exc)
+        return source, {"applied": False, "reason": f"not {step}d: {exc}"}
+
+
+def picture_note(evidence: dict) -> str:
+    """The outcome line's word on a phone clip's picture: each step that did not run
+    because it could not (not a stabilise the gate turned down, which is a measured
+    choice). Empty for a photo reel, or when both steps ran or chose not to."""
+    picture = evidence.get("picture") if isinstance(evidence, dict) else None
+    if not isinstance(picture, dict):
+        return ""
+    if picture.get("failed"):
+        return f"phone clip used as shot: {picture['failed']}"
+    said = []
+    for step in ("stabilise", "grade"):
+        record = picture.get(step)
+        if isinstance(record, dict) and str(record.get("reason", "")).startswith(f"not {step}d:"):
+            said.append(record["reason"])
+    return "; ".join(said)
 
 
 def audio_note(evidence: dict) -> str:
@@ -2393,6 +2632,7 @@ def process_requests(
     photo_reel_renderer: Callable[[Path, Path, Path], Path] = None,
     stills_place_check: Callable[[list, str], Tuple[str, str]] = None,
     meta_photo_post: Optional[Callable[[str], Optional[datetime]]] = None,
+    picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
 ) -> list:
     """Handle every request in the folder once. Returns one :class:`Outcome`
     per request. A dry run (``apply=False``) reads and validates requests
@@ -2423,7 +2663,9 @@ def process_requests(
     A photo reel (``reel_plan_sha256``) is rendered by ``photo_reel_renderer(plan,
     stills_dir, output)`` (``reel_plan.render_from_plan``) from the plan journal-day wrote
     before the Approve, and nothing else; its place line is checked against its stills'
-    GPS by ``stills_place_check(gps records, place)`` (:func:`checked_place_from_stills`)."""
+    GPS by ``stills_place_check(gps records, place)`` (:func:`checked_place_from_stills`).
+    A phone clip is stabilised and graded by ``picture_steps(source, work)``
+    (:func:`prepare_phone_clip`) before its privacy render."""
     cpu_renderer = cpu_renderer or render_on_cpu
     day_public = day_public or journal_day_public
     place_check = place_check or checked_place
@@ -2516,6 +2758,7 @@ def process_requests(
                 "error": booking.error,
             },
             day_public=day_public,
+            picture_steps=picture_steps,
         )
         try:
             with gpu_lock():
@@ -2850,6 +3093,7 @@ def _process_one(
     photo_reel_renderer: Optional[Callable[[Path, Path, Path], Path]] = None,
     stills_place_check: Optional[Callable[[list, str], Tuple[str, str]]] = None,
     day_public: Optional[Callable[[str], bool]] = None,
+    picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
 ) -> Outcome:
     """One reel: download, place check, privacy render, queue at ``scheduled_at_utc``
     (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
@@ -2861,8 +3105,13 @@ def _process_one(
     (``enqueue_from_plan_sidecar``): a day not public records an alert at once.
     A render of a reel approved as another render is said at once
     (``day_reel_gate.rerendered``): the approval carries over when only the encode
-    changed (same plan inputs, :func:`render_inputs_sha256`), else it is asked again."""
+    changed (same plan inputs, :func:`render_inputs_sha256`), else it is asked again.
+    A phone clip is stabilised and graded (``picture_steps``, :func:`prepare_phone_clip`)
+    between its place check and its privacy render; what they did is the evidence's
+    ``picture``. Both fail open: a clip that can't be stabilised or graded here (an
+    ffmpeg without lut3d) is rendered as it is, and the outcome line says why."""
     notes = [n for n in (route, slot_note) if n]
+    picture = None
     if work.exists():
         shutil.rmtree(work)
     incoming = work / "incoming"
@@ -2896,6 +3145,12 @@ def _process_one(
         source_sha = _file_sha256(source)
         if place_note:
             notes.append(place_note)
+        if not request.reel_plan_sha256:
+            try:
+                source, picture = (picture_steps or prepare_phone_clip)(source, work / "picture")
+            except Exception as exc:  # an enhancement: never holds or refuses the reel
+                logger.warning("day reel %s: phone clip used as shot: %s", request.name, exc)
+                picture = {"failed": str(exc)}
         try:
             shown = {"title": title_card_text(request, link)}
             if place:
@@ -2911,7 +3166,10 @@ def _process_one(
             return _refuse(ledger, request, f"privacy render failed: {exc}")
     finally:
         shutil.rmtree(incoming, ignore_errors=True)
+        shutil.rmtree(work / "picture", ignore_errors=True)
         mask.unlink(missing_ok=True)
+    if picture is not None:
+        evidence = {**evidence, "picture": picture}
 
     if not output.is_file() or output.stat().st_size == 0:
         return _refuse(ledger, request, "privacy render produced no video")
@@ -2925,6 +3183,8 @@ def _process_one(
         notes.append(evidence["place_note"])
     if audio_note(evidence):
         notes.append(audio_note(evidence))
+    if picture_note(evidence):
+        notes.append(picture_note(evidence))
     note = "; ".join(notes)
     if note:
         logger.warning("day reel %s: %s", request.name, note)
