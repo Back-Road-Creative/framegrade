@@ -213,6 +213,18 @@ def journal_days_are_public(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def day_reel_clips_have_no_subject(monkeypatch):
+    """A day reel's burn reads the clip's subject (people, animals) with the COCO model
+    before placing text; no test loads that model: every clip shows no subject unless a
+    test says otherwise (``test_day_reel_text_avoids_subject.py`` drives the real read)."""
+    if not HAS_GOMOVESHIFT:
+        return
+    from gomoveshift.publishing import day_reels as _day_reels
+
+    monkeypatch.setattr(_day_reels, "find_subjects", lambda source, frame, detector=None: ())
+
+
+@pytest.fixture(autouse=True)
 def reset_retired_key_warning_memo():
     """``RETIRED_CONFIG_KEY`` logs once per process; each test starts with nothing warned."""
     from gomoveshift import config as _config
