@@ -336,3 +336,54 @@ def test_a_content_change_after_the_approval_is_said_at_render_time_and_asks_aga
         assert code == "rerendered"
     finally:
         conn.close()
+
+
+def _burning(place):
+    """A renderer that reports the place label it actually burned (or none)."""
+
+    def render(source, out, mask, title="", **asked):
+        out.write_bytes(f"blurred reel burned with {place!r}".encode())
+        return {"masked_frames": 12, "title_card": title, **({"place": place} if place else {})}
+
+    return render
+
+
+@pytest.mark.parametrize("refit", ["County Cork", ""])
+def test_a_re_render_whose_fitted_place_changed_asks_for_approval_again(tmp_path, refit):
+    """Same request, same place asked for; the render fits it differently (the place,
+    then the county, then none): different text on screen, so the approval never carries."""
+    drive = FakeDrive({"day10.json": _request(place="Dooneen, Sheep's Head")})
+    [first], _ = _run(tmp_path, drive, renderer=_burning("Dooneen, Sheep's Head"))
+    assert first.state == "enqueued", first
+    conn = _conn(tmp_path)
+    try:
+        day_reel_gate.approve(
+            conn, PROJECT, media_sha256=day_reel_gate.render_sha256(_rows(conn)[0]),
+            evidence=RECEIPT, now="2026-11-26T07:00:00+00:00",
+        )  # fmt: skip
+    finally:
+        conn.close()
+    for ledger in (tmp_path / "state" / "requests").glob("*.json"):
+        ledger.unlink()
+    [outcome], _ = _run(tmp_path, drive, renderer=_burning(refit))
+    conn = _conn(tmp_path)
+    try:
+        assert outcome.state == "rerendered" and "approve the new render" in outcome.reason
+        assert conn.execute("SELECT * FROM day_reel_approval_carries").fetchone() is None
+        code, _ = day_reel_gate.owner_problem(conn, PROJECT)
+        assert code == "rerendered"
+    finally:
+        conn.close()
+
+
+def test_the_digest_covers_the_burned_text_and_the_render_version(monkeypatch):
+    from gomoveshift.publishing import day_reels
+
+    req = type("R", (), {"caption": "c", "recording_date": "2026-11-25"})()
+    base = dict(source_sha="s", shown={"place": "P"}, request=req, link="l", platforms=["x"])
+    same = day_reels.render_inputs_sha256(**base, burned={"place": "P"})
+    assert same == day_reels.render_inputs_sha256(**base, burned={"place": "P"})
+    assert same != day_reels.render_inputs_sha256(**base, burned={"place": "County Cork"})
+    assert same != day_reels.render_inputs_sha256(**base, burned={"place": None})
+    monkeypatch.setattr(day_reels, "RENDER_VERSION", "day-reel-burn/next")
+    assert same != day_reels.render_inputs_sha256(**base, burned={"place": "P"})
