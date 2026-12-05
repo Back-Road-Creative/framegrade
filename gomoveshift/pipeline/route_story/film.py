@@ -302,11 +302,30 @@ def classify_bookend(photo: PhotoMoment, track_start_s: float, track_end_s: floa
 
 @dataclass(frozen=True)
 class _MediaBeat:
-    """One placed, on-route media event -- a photo hold or the located video."""
+    """One placed, on-route media event -- a photo hold or a located video."""
 
     kind: str  # "photo" | "video"
     time_s: float
     photo: PhotoMoment | None = None
+    clip: Path | None = None
+    anchor: MediaAnchor | None = None
+
+
+#: A source video and the anchor that (maybe) placed it on the route.
+SourceClip = tuple[Path, MediaAnchor | None]
+
+
+def _source_clips(
+    source_video: Path | None,
+    source_video_anchor: MediaAnchor | None,
+    source_videos: Sequence[SourceClip] = (),
+) -> list[SourceClip]:
+    """The single legacy ``source_video`` pair, then any ``source_videos``."""
+    clips: list[SourceClip] = []
+    if source_video is not None:
+        clips.append((Path(source_video), source_video_anchor))
+    clips.extend((Path(path), anchor) for path, anchor in source_videos)
+    return clips
 
 
 def _video_is_placed(source_video: Path | None, source_video_anchor: MediaAnchor | None) -> bool:
@@ -324,40 +343,39 @@ def _video_is_placed(source_video: Path | None, source_video_anchor: MediaAnchor
 
 
 def _ordered_media_beats(
-    mapped: Sequence[PhotoMoment],
-    source_video: Path | None,
-    source_video_anchor: MediaAnchor | None,
+    mapped: Sequence[PhotoMoment], clips: Sequence[SourceClip] = ()
 ) -> list[_MediaBeat]:
-    """Every placed photo and, when placed, the video -- in true route-clock order.
+    """Every placed photo and every placed video -- in true route-clock order.
 
     ``mapped`` already carries only route-anchored photos; a placed video is
     inserted at its own moment rather than always trailing every photo, so a
-    video shot between two photos plays between them, not after both.
+    video shot between two photos plays between them, not after both. Each
+    placed clip is its own beat, so a day of several clips plays each one
+    where it was shot.
     """
     beats = [_MediaBeat("photo", photo.anchor.track_time_s or 0.0, photo=photo) for photo in mapped]
-    if _video_is_placed(source_video, source_video_anchor) and source_video_anchor is not None:
-        track_time_s = source_video_anchor.track_time_s
-        if track_time_s is not None:
-            beats.append(_MediaBeat("video", track_time_s))
+    for path, anchor in clips:
+        if _video_is_placed(path, anchor) and anchor is not None:
+            track_time_s = anchor.track_time_s
+            if track_time_s is not None:
+                beats.append(_MediaBeat("video", track_time_s, clip=path, anchor=anchor))
     return sorted(beats, key=lambda beat: beat.time_s)
 
 
-def _beat_pins(
-    beats: Sequence[_MediaBeat], source_video_anchor: MediaAnchor | None
-) -> list[PhotoPinBeat]:
+def _beat_pins(beats: Sequence[_MediaBeat]) -> list[PhotoPinBeat]:
     """One ``(time_s, longitude, latitude)`` row per beat with resolved coordinates.
 
     ``layers.visible_pins`` is what turns this into a per-frame pin list
     (time filter + near-duplicate collapse) -- this just resolves each
-    beat's own anchor coordinates, a photo's or the placed video's, without
+    beat's own anchor coordinates, a photo's or a placed video's, without
     inventing one for an anchor that never got coordinates.
     """
     pins: list[PhotoPinBeat] = []
     for beat in beats:
         if beat.kind == "photo" and beat.photo is not None:
             longitude, latitude = beat.photo.anchor.longitude, beat.photo.anchor.latitude
-        elif beat.kind == "video" and source_video_anchor is not None:
-            longitude, latitude = source_video_anchor.longitude, source_video_anchor.latitude
+        elif beat.kind == "video" and beat.anchor is not None:
+            longitude, latitude = beat.anchor.longitude, beat.anchor.latitude
         else:
             continue
         if longitude is None or latitude is None:
@@ -370,8 +388,7 @@ def _map_leg_bounds(
     start_time: float,
     end_time: float,
     mapped: Sequence[PhotoMoment],
-    source_video: Path | None,
-    source_video_anchor: MediaAnchor | None,
+    clips: Sequence[SourceClip] = (),
 ) -> list[tuple[float, float]]:
     """The (start, end) route-clock span of every map leg this film will render.
 
@@ -380,7 +397,7 @@ def _map_leg_bounds(
     """
     bounds: list[tuple[float, float]] = []
     cursor = start_time
-    for beat in _ordered_media_beats(mapped, source_video, source_video_anchor):
+    for beat in _ordered_media_beats(mapped, clips):
         target = min(end_time, max(start_time, beat.time_s))
         bounds.append((cursor, target))
         cursor = target
@@ -464,6 +481,24 @@ def _display_filter_receipt(
     return block
 
 
+def _video_receipt(path: Path, anchor: MediaAnchor | None) -> dict[str, object]:
+    """One clip's receipt entry: how (and whether) it was placed on the route."""
+    return {
+        "media_id": Path(path).name,
+        "anchor_status": anchor.status if anchor else None,
+        "placement": (
+            "review_required"
+            if anchor and anchor.status == "coordinate_time_conflict"
+            else "route_moment"
+            if anchor and anchor.track_time_s is not None
+            else "unlocated_memory"
+        ),
+        "interpolation_method": anchor.interpolation_method if anchor else None,
+        "rejected_gps": _rejected_gps(anchor) if anchor else None,
+        "required_speed_mps": anchor.required_speed_mps if anchor else None,
+    }
+
+
 def film_receipt(
     *,
     segments: Sequence[Sequence[RoutePoint]],
@@ -474,6 +509,7 @@ def film_receipt(
     output: Path | None = None,
     source_video: Path | None = None,
     source_video_anchor: MediaAnchor | None = None,
+    source_videos: Sequence[SourceClip] = (),
     labels: Sequence[MapLabel] = (),
     terrain: TerrainGrid | None = None,
     map_renderer: MapRenderer | None = None,
@@ -528,6 +564,8 @@ def film_receipt(
     unrelated activity/region/units tables.
     """
     bookend_info = bookend_info or {}
+    video_clips = _source_clips(source_video, source_video_anchor, source_videos)
+    video_receipts = [_video_receipt(path, anchor) for path, anchor in video_clips]
     qualified_segments = clean_display_segments(
         segments, max_speed_mps=max_speed_mps, max_gap_s=90.0
     )
@@ -541,16 +579,10 @@ def film_receipt(
             min(point.time_s for point in points),
             qualified_segments[-1][-1].time_s,
             mapped_photos,
-            source_video,
-            source_video_anchor,
+            video_clips,
         )
         time_compression, _ = plan_map_legs(leg_bounds, fps=1, map_seconds=map_seconds)
-        photo_pins = len(
-            _beat_pins(
-                _ordered_media_beats(mapped_photos, source_video, source_video_anchor),
-                source_video_anchor,
-            )
-        )
+        photo_pins = len(_beat_pins(_ordered_media_beats(mapped_photos, video_clips)))
     else:
         time_compression = 1.0
         photo_pins = 0
@@ -558,14 +590,13 @@ def film_receipt(
         _AnchoredMediaView(photo.anchor.track_time_s, photo.anchor.latitude, photo.anchor.longitude)
         for photo in photos
     ]
-    if source_video_anchor is not None:
-        media_views.append(
-            _AnchoredMediaView(
-                source_video_anchor.track_time_s,
-                source_video_anchor.latitude,
-                source_video_anchor.longitude,
+    for _, clip_anchor in video_clips:
+        if clip_anchor is not None:
+            media_views.append(
+                _AnchoredMediaView(
+                    clip_anchor.track_time_s, clip_anchor.latitude, clip_anchor.longitude
+                )
             )
-        )
     beats = extract_beats(qualified_segments, media=media_views) if qualified_segments else []
     receipt: dict[str, object] = {
         "outputs": (
@@ -625,31 +656,8 @@ def film_receipt(
             for photo in photos
         ],
         "bookend_photos": list(bookend_play_order),
-        "source_video": (
-            {
-                "media_id": Path(source_video).name,
-                "anchor_status": source_video_anchor.status if source_video_anchor else None,
-                "placement": (
-                    "review_required"
-                    if source_video_anchor
-                    and source_video_anchor.status == "coordinate_time_conflict"
-                    else "route_moment"
-                    if source_video_anchor and source_video_anchor.track_time_s is not None
-                    else "unlocated_memory"
-                ),
-                "interpolation_method": (
-                    source_video_anchor.interpolation_method if source_video_anchor else None
-                ),
-                "rejected_gps": (
-                    _rejected_gps(source_video_anchor) if source_video_anchor else None
-                ),
-                "required_speed_mps": (
-                    source_video_anchor.required_speed_mps if source_video_anchor else None
-                ),
-            }
-            if source_video is not None
-            else None
-        ),
+        "source_video": video_receipts[0] if len(video_receipts) == 1 else None,
+        "source_videos": video_receipts,
     }
     if motion is None and map_renderer is not None:
         rendered_poses = getattr(map_renderer, "rendered_poses", None)
@@ -810,6 +818,7 @@ def render_route_story_film(
     output: Path,
     source_video: Path | None = None,
     source_video_anchor: MediaAnchor | None = None,
+    source_videos: Sequence[SourceClip] = (),
     labels: Sequence[MapLabel] = (),
     terrain: TerrainGrid | None = None,
     map_renderer: MapRenderer | None = None,
@@ -877,9 +886,9 @@ def render_route_story_film(
     points = [point for segment in segments for point in segment]
     if not points:
         raise ValueError("Route Story film needs at least one route point")
-    if source_video is not None:
-        source_video = Path(source_video)
-        if source_video.is_symlink() or not source_video.is_file():
+    video_clips = _source_clips(source_video, source_video_anchor, source_videos)
+    for clip_path, _ in video_clips:
+        if clip_path.is_symlink() or not clip_path.is_file():
             raise ValueError("Route Story video must be a regular source file")
 
     mapped = sorted(
@@ -917,8 +926,8 @@ def render_route_story_film(
             )
         active_renderer = measuring(display_segments)
 
-    ordered_beats = _ordered_media_beats(mapped, source_video, source_video_anchor)
-    pin_beats = _beat_pins(ordered_beats, source_video_anchor)
+    ordered_beats = _ordered_media_beats(mapped, video_clips)
+    pin_beats = _beat_pins(ordered_beats)
     # Only a renderer that declares its own ``pins`` field (both renderers
     # this module ships) is asked to carry them; a caller-supplied
     # ``MapRenderer`` with no such field renders exactly as it did before.
@@ -935,7 +944,7 @@ def render_route_story_film(
     timeline = FilmTimeline()
     if hasattr(active_renderer, "qa_ledger"):
         active_renderer = replace(active_renderer, qa_ledger=qa_ledger)
-    leg_bounds = _map_leg_bounds(start_time, end_time, mapped, source_video, source_video_anchor)
+    leg_bounds = _map_leg_bounds(start_time, end_time, mapped, video_clips)
     time_compression, leg_frame_counts = plan_map_legs(leg_bounds, fps, map_seconds=map_seconds)
 
     # The dashboard's TIME cell reads route-second 0 as this clock; its motion
@@ -969,16 +978,16 @@ def render_route_story_film(
         recap_frames = root / "recap-frames"
         recap_frames.mkdir()
 
-        # One frame sequence per part -- a placed video splits the sequence
-        # in two (frames up to its arrival badge, then frames from its
-        # departure onward), each numbered from 0. No video, or an unplaced
-        # one, means exactly one part: today's whole-film sequence.
+        # One frame sequence per part -- each placed video splits the sequence
+        # (frames up to its arrival badge, then frames from its departure
+        # onward), each numbered from 0. No video, or only unplaced ones,
+        # means exactly one part: today's whole-film sequence.
         parts: list[Path] = [root / "main-1-frames"]
         parts[0].mkdir()
         frames = parts[0]
         frame = 0
         main_segment = timeline.new_segment()
-        video_segment: int | None = None
+        video_segments: list[int] = []
 
         opening_count = max(1, round(intro_seconds * fps))
         for opening_frame in range(opening_count):
@@ -1099,7 +1108,7 @@ def render_route_story_film(
                 # before opening the (as yet unencoded, unmeasured) placed
                 # video's own segment and the part that resumes after it.
                 timeline.close_segment(main_segment, frame)
-                video_segment = timeline.new_segment()
+                video_segments.append(timeline.new_segment())
                 frames = root / f"main-{len(parts) + 1}-frames"
                 frames.mkdir()
                 frame = 0
@@ -1171,17 +1180,19 @@ def render_route_story_film(
         recap = root / "recap.mp4"
         _encode_frames(recap_frames, recap, fps)
 
+        # Main parts and placed videos alternate in route-clock order: part
+        # k+1 resumes right after the k-th placed clip.
         clips = [part_clips[0]]
-        if len(part_clips) > 1 and source_video is not None:
-            video_clip = root / "video.mp4"
-            _encode_source_video(source_video, video_clip, fps, width, height, watermark=watermark)
+        placed_clips = [beat.clip for beat in ordered_beats if beat.kind == "video"]
+        for index, (clip_path, video_segment) in enumerate(zip(placed_clips, video_segments)):
+            video_clip = root / ("video.mp4" if index == 0 else f"video-{index + 1}.mp4")
+            _encode_source_video(clip_path, video_clip, fps, width, height, watermark=watermark)
             clips.append(video_clip)
-            clips.extend(part_clips[1:])
-            # The placed clip's own length was never known while frames
-            # were being planned -- only once it is actually encoded.
-            if video_segment is not None:
-                video_seconds = FFprobeClient(subprocess).probe_duration(video_clip)
-                timeline.close_segment(video_segment, max(1, round(video_seconds * fps)))
+            clips.append(part_clips[index + 1])
+            # A placed clip's own length was never known while frames were
+            # being planned -- only once it is actually encoded.
+            video_seconds = FFprobeClient(subprocess).probe_duration(video_clip)
+            timeline.close_segment(video_segment, max(1, round(video_seconds * fps)))
         clips.append(recap)
 
         output = Path(output)
@@ -1565,7 +1576,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--trim-end-m: a route with no explicit privacy trim has nothing safe "
         "to publish",
     )
-    parser.add_argument("--source-video", type=Path)
+    parser.add_argument(
+        "--source-video",
+        type=Path,
+        action="append",
+        default=[],
+        help="A phone clip to play on the route where it was shot. Repeat the flag "
+        "for every clip of the day; each plays at its own route moment, in route-clock order",
+    )
     parser.add_argument(
         "--still-source",
         choices=STILL_SOURCES,
@@ -1996,13 +2014,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     labels = load_map_labels(args.labels_json) if args.labels_json is not None else ()
     terrain = TerrainGrid.from_json(args.dem_json) if args.dem_json is not None else None
-    video_anchor = None
-    if args.source_video is not None:
-        video_anchor = anchor_media_to_segments(
-            _video_evidence(args.source_video, selection.source_started_at),
-            selection.segments,
-            max_interpolation_gap_s=args.max_interpolation_gap,
+    video_clips: list[SourceClip] = [
+        (
+            clip,
+            anchor_media_to_segments(
+                _video_evidence(clip, selection.source_started_at),
+                selection.segments,
+                max_interpolation_gap_s=args.max_interpolation_gap,
+            ),
         )
+        for clip in args.source_video
+    ]
 
     # Same-day photos shot just outside the recording are bookends, not
     # unplaced media -- classify_bookend is the single rule; --no-bookends
@@ -2052,14 +2074,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         and photo.source.name not in bookend_names
         and photo.source.name not in excluded_pretrip_photos
     ]
-    if args.source_video is not None and not _video_is_placed(args.source_video, video_anchor):
-        unplaced_media.append(
-            {
-                "media_id": args.source_video.name,
-                "anchor_status": video_anchor.status if video_anchor else None,
-                "reason": "no defensible route position",
-            }
-        )
+    for clip, clip_anchor in video_clips:
+        if not _video_is_placed(clip, clip_anchor):
+            unplaced_media.append(
+                {
+                    "media_id": clip.name,
+                    "anchor_status": clip_anchor.status if clip_anchor else None,
+                    "reason": "no defensible route position",
+                }
+            )
     if unplaced_media:
         names = ", ".join(
             f"{item['media_id']} ({item['anchor_status']})" for item in unplaced_media
@@ -2110,13 +2133,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         # args.map_seconds (preflight, pacing, the film, the receipt) then sees
         # one number, exactly as if the operator had passed --map-seconds.
         video_seconds = 0.0
-        if _video_is_placed(args.source_video, video_anchor):
-            # The clip plays whole, plus its arrival hold; both count toward
+        for clip, clip_anchor in video_clips:
+            if not _video_is_placed(clip, clip_anchor):
+                continue
+            # Each clip plays whole, plus its arrival hold; both count toward
             # the delivered length the operator asked for.
-            clip_seconds = FFprobeClient(subprocess).probe_duration(args.source_video)
+            clip_seconds = FFprobeClient(subprocess).probe_duration(clip)
             if clip_seconds <= 0:
-                parser.error(f"--target-seconds cannot read {args.source_video}'s duration")
-            video_seconds = clip_seconds + VIDEO_ARRIVAL_HOLD_SECONDS
+                parser.error(f"--target-seconds cannot read {clip}'s duration")
+            video_seconds += clip_seconds + VIDEO_ARRIVAL_HOLD_SECONDS
         try:
             args.map_seconds, _ = solve_map_seconds(
                 target_seconds=args.target_seconds,
@@ -2193,9 +2218,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if pacing_points and pacing_display_segments:
         pacing_start = min(point.time_s for point in pacing_points)
         pacing_end = pacing_display_segments[-1][-1].time_s
-        pacing_leg_bounds = _map_leg_bounds(
-            pacing_start, pacing_end, kept_mapped, args.source_video, video_anchor
-        )
+        pacing_leg_bounds = _map_leg_bounds(pacing_start, pacing_end, kept_mapped, video_clips)
         _, pacing_frame_counts = plan_map_legs(
             pacing_leg_bounds, args.fps, map_seconds=args.map_seconds
         )
@@ -2274,10 +2297,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     # the same duration probe the --target-seconds path above already uses
     # for a placed video's own contribution.
     ceiling_video_seconds = 0.0
-    if _video_is_placed(args.source_video, video_anchor):
-        ceiling_clip_seconds = FFprobeClient(subprocess).probe_duration(args.source_video)
-        if ceiling_clip_seconds > 0:
-            ceiling_video_seconds = ceiling_clip_seconds + VIDEO_ARRIVAL_HOLD_SECONDS
+    for clip, clip_anchor in video_clips:
+        if _video_is_placed(clip, clip_anchor):
+            ceiling_clip_seconds = FFprobeClient(subprocess).probe_duration(clip)
+            if ceiling_clip_seconds > 0:
+                ceiling_video_seconds += ceiling_clip_seconds + VIDEO_ARRIVAL_HOLD_SECONDS
     planned_seconds = (
         intro_seconds
         + recap_seconds
@@ -2382,9 +2406,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                         points=points,
                         photos=photos,
                         kept_mapped=kept_mapped,
-                        source_video=args.source_video,
-                        video_placed=_video_is_placed(args.source_video, video_anchor),
-                        video_clock_s=video_anchor.track_time_s if video_anchor else None,
+                        videos=[
+                            (
+                                clip,
+                                _video_is_placed(clip, clip_anchor),
+                                clip_anchor.track_time_s if clip_anchor else None,
+                            )
+                            for clip, clip_anchor in video_clips
+                        ],
                         width=args.width,
                         height=args.height,
                         still_source=args.still_source,
@@ -2482,8 +2511,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             regional=regional,
             photos=render_photos,
             output=assembled,
-            source_video=args.source_video,
-            source_video_anchor=video_anchor,
+            source_videos=video_clips,
             labels=labels,
             terrain=terrain,
             map_renderer=map_renderer,
@@ -2586,8 +2614,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             regional=regional,
             photos=render_photos,
             output=args.output,
-            source_video=args.source_video,
-            source_video_anchor=video_anchor,
+            source_videos=video_clips,
             labels=labels,
             terrain=terrain,
             map_renderer=map_renderer,
