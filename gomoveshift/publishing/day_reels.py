@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, Iterable, Iterator, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, Tuple
 
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
@@ -2266,16 +2266,41 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+#: The burn's version: bump it when the same inputs would burn differently (layout,
+#: font, how a label is fitted), so an approval never carries across that change.
+RENDER_VERSION = "day-reel-burn/1"
+#: The render's own record (its evidence) of the text it actually burned.
+BURNED_KEYS = ("title_card", "place", "quote", "site_text")
+
+
+def burned_labels(evidence: Any) -> Dict[str, Any]:
+    """The on-screen text the render reports it burned (``None`` for what it does
+    not report): the fitted label, which can differ from the one asked for."""
+    evidence = evidence if isinstance(evidence, dict) else {}
+    return {key: evidence.get(key) for key in BURNED_KEYS}
+
+
 def render_inputs_sha256(
-    *, source_sha: str, shown: Mapping, request: "DayReelRequest", link: str, platforms
+    *,
+    source_sha: str,
+    shown: Mapping,
+    request: "DayReelRequest",
+    link: str,
+    platforms,
+    burned: Optional[Mapping] = None,
 ) -> str:
     """One digest of everything a day reel's render is made from: the source video's
-    bytes, what is burned on it (title card, place, quote, flag), its words on every
-    platform, its journal link and where it goes. Two renders with the same digest
-    differ only in their encode (``day_reel_gate.rerendered`` carries the approval)."""
+    bytes, what is asked to be burned on it (title card, place, quote, flag), what the
+    render reports it actually burned (``burned``, :func:`burned_labels`: a place that
+    no longer fits shows the county or nothing), the burn's :data:`RENDER_VERSION`,
+    its words on every platform, its journal link and where it goes. Two renders with
+    the same digest differ only in their encode (``day_reel_gate.rerendered`` carries
+    the approval)."""
     inputs = {
         "source_sha256": source_sha,
         "shown": dict(sorted(shown.items())),
+        "burned": dict(sorted((burned or {}).items())),
+        "render_version": RENDER_VERSION,
         "caption": request.caption,
         "recording_date": request.recording_date,
         "link": link,
@@ -2435,8 +2460,9 @@ def _process_one(
     project = doc["shorts"][0]["project_name"]
     media_sha = doc["shorts"][0]["media"]["sha256"]
     inputs_sha = render_inputs_sha256(
-        source_sha=source_sha, shown=shown, request=request, link=link, platforms=platforms
-    )
+        source_sha=source_sha, shown=shown, request=request, link=link, platforms=platforms,
+        burned=burned_labels(evidence),
+    )  # fmt: skip
     conn = open_queue_db(storage_path)
     try:
         # Said at render time, never first at the slot: a render of a reel approved as
