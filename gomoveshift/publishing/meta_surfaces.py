@@ -28,7 +28,7 @@ takes any client with ``read_stories``, ``read_feed`` and ``publish_story`` (or
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
@@ -246,6 +246,10 @@ class Content:
     image_url: Optional[str] = None
     video_path: Optional[Path] = None
     video_seconds: Optional[float] = None
+    #: Platforms whose feed row was closed by hand (``day-reels already-posted``) or as
+    #: live elsewhere: no post id or real post time is recorded, so the story pass
+    #: reads the live post from the account's feed before its story.
+    hand_closed: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -419,6 +423,17 @@ def post_stories(
                 continue
             step = _verify_auto if mode == AUTO else _one
             try:
+                if platform in content.hand_closed:
+                    if now() - content.feed[platform].live_at > STORY_POST_WINDOW:
+                        continue  # closed long ago: past the story window, never read or noted
+                    resolved = _resolve_hand_closed(conn, content, platform, clients[platform])
+                    if resolved is None:
+                        result.held.append(
+                            f"{content.key} {surface}: live {platform} post not found in the "
+                            "account's recent feed; story not posted yet"
+                        )
+                        continue
+                    content = resolved
                 step(conn, content, platform, clients[platform], alert, now, result)
             except Exception as exc:  # noqa: BLE001 -- one story never stops the others
                 if is_auth_blocked(exc):
@@ -432,6 +447,27 @@ def post_stories(
                     continue
                 result.held.append(f"{content.key} {surface}: held ({type(exc).__name__}: {exc})")
     return result
+
+
+def _resolve_hand_closed(conn, content, platform, client) -> Optional[Content]:
+    """``content`` with ``platform``'s feed post replaced by the live post read from
+    the account (its real id and time), or None when the feed shows none. A story
+    already settled needs no read."""
+    mark = recorded(conn, content.key, STORY[platform])
+    rest = tuple(p for p in content.hand_closed if p != platform)
+    if mark and mark["state"] in AUTO_FINAL + FINAL:
+        return replace(content, hand_closed=rest)
+    posts = client.read_feed(content.kind)
+    ids = set(feed_matches(content, platform, posts))
+    live = [
+        p for p in posts
+        if str(p.get("id") or "") in ids and isinstance(p.get("created"), datetime)
+    ]  # fmt: skip
+    if not live:
+        return None
+    post = min(live, key=lambda p: p["created"])
+    feed = {**content.feed, platform: FeedPost(str(post["id"]), post["created"])}
+    return replace(content, feed=feed, hand_closed=rest)
 
 
 def _auto_stories(conn, content, platform, stories) -> List[str]:
@@ -497,6 +533,11 @@ def _verify_auto(conn, content, platform, client, alert, now, result) -> None:
     if len(ours) < 2 and elapsed < AUTO_SHARE_WINDOW:
         result.waiting += 1  # Meta may still be making it
         return
+    if not ours:
+        # Owner, 2026-12-04: every reel gets its Facebook story. Meta's own card did not
+        # come within the grace period, so the pipeline posts it once (``_one`` re-reads
+        # the stories before the request, so an auto story that is there is never doubled).
+        return _one(conn, content, platform, client, alert, now, result)
     try:  # the feed is still checked for a crossposted copy; a failed read skips only this
         _crosspost_check(
             conn, content, platform, client.read_feed(content.kind), alert, now, result

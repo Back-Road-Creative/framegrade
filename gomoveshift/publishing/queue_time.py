@@ -45,6 +45,8 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from . import day_reel_gate
 
 #: How long past its slot an item may still be on its way before it counts as missed.
+#: THE grace: the missed-slot alarm and the late-release re-slot
+#: (``day_reel_gate.reslot_late``) both read this one constant.
 SLOT_MISSED_GRACE = timedelta(minutes=5)
 #: How often the drain runs is read from its own recorded passes (:func:`drain_period`:
 #: the longest of the recent gaps between passes), never assumed. This is the period
@@ -63,11 +65,24 @@ ALERT_TTL = timedelta(days=7)
 QUEUED_UNAPPROVED = "queued_unapproved"
 SLOT_MISSED = "slot_missed"
 QUEUE_CHECK_FAILED = "queue_check_failed"
-ALERT_KINDS = (QUEUED_UNAPPROVED, SLOT_MISSED, QUEUE_CHECK_FAILED)
+#: The day's photo post time could not be read: the reel's slot waits.
+PHOTO_POST_UNKNOWN = "photo_post_unknown"
+#: A queued reel's photo post still is not live a day after it was queued.
+PHOTO_POST_WAITING = "photo_post_waiting"
+#: An approved item released after its slot plus the grace, moved to its next valid slot.
+RESLOTTED_LATE = "reslotted_late"
+ALERT_KINDS = (
+    QUEUED_UNAPPROVED,
+    SLOT_MISSED,
+    QUEUE_CHECK_FAILED,
+    PHOTO_POST_UNKNOWN,
+    PHOTO_POST_WAITING,
+    RESLOTTED_LATE,
+)
 #: Kinds pushed to the phone the pass they are recorded. A reel waiting only for its
 #: approval is the day page's to show (:data:`QUEUED_UNAPPROVED`), and a re-slot already
 #: goes out as the reel's hold push (``day_reel_gate.note_hold``).
-PUSH_KINDS = (SLOT_MISSED,)
+PUSH_KINDS = (SLOT_MISSED, PHOTO_POST_UNKNOWN, PHOTO_POST_WAITING)
 
 HAND = "hand"
 PIPELINE = "pipeline"
@@ -521,6 +536,45 @@ def is_late(conn, slot_at: Any, now: str, *, this_pass: bool = False) -> bool:
     return moment - slot >= drain_period(conn, now) + SLOT_MISSED_GRACE
 
 
+def console_missed_slot(conn, project: str, short_index: int, now: str) -> Optional[str]:
+    """For the console's own missed-slot check (``console/notify.check_missed_slots``):
+    the item's slot when the console is to push its missed slot, None when not. Exactly
+    one push per missed slot: an item whose missed slot is already alerted
+    (:data:`SLOT_MISSED`, by either) is never pushed again, and while the drain runs
+    (a pass within :func:`drain_period` plus the grace) and has run since the slot, the
+    dispatch pass alerts it (:func:`after_drain`). The console speaks for a drain that
+    stopped or never ran since the slot."""
+    ensure_schema(conn)
+    slot = _slot_of(_open(_item_rows(conn, project, short_index)))
+    if slot is None:
+        return None
+    if conn.execute(
+        "SELECT 1 FROM queue_alerts WHERE kind=? AND project_name=? AND short_index=? "
+        "AND slot_at=?",
+        (SLOT_MISSED, project, short_index, slot),
+    ).fetchone():
+        return None
+    moment, at = _when(now), _when(slot)
+    passes = _passes(conn)
+    running = any(moment - p <= drain_period(conn, now) + SLOT_MISSED_GRACE for p in passes)
+    if running and any(p >= at for p in passes):
+        return None
+    return slot
+
+
+def record_console_missed(
+    conn, project: str, short_index: int, slot: str, reason: str, *, cause: str, now: str
+) -> None:
+    """The console pushed this item's missed slot: recorded as its :data:`SLOT_MISSED`
+    alert, already pushed, so no dispatch pass pushes the same slot again."""
+    alert = record_alert(
+        conn, SLOT_MISSED, project, reason, cause=cause, now=now, short_index=short_index,
+        slot_at=slot,
+    )  # fmt: skip
+    if alert is not None:
+        mark_pushed(conn, alert["id"], now)
+
+
 def _paused(conn) -> Dict[str, str]:
     """platform -> why it is paused (``platform_pauses``)."""
     try:
@@ -535,7 +589,8 @@ def overdue(
 ) -> List[Overdue]:
     """Every item with an open row that missed its slot (:func:`is_late`; slots older
     than :data:`ALERT_TTL` are left alone), on every platform, a paused one included
-    (its cause says the pause)."""
+    (its cause says the pause). A day reel still waiting for its photo post to set its
+    slot has no slot to miss yet (:data:`PHOTO_POST_WAITING` covers it)."""
     from .queue import TERMINAL_STATUSES
 
     moment = _when(now)
@@ -561,6 +616,10 @@ def overdue(
         if slot is None or moment - _when(slot) > ALERT_TTL:
             continue
         if not is_late(conn, slot, now, this_pass=this_pass):
+            continue
+        if project.startswith(day_reel_gate.PROJECT_PREFIX) and day_reel_gate.awaiting_photo_post(
+            conn, project
+        ):
             continue
         cause, reason = _classify(conn, project, open_rows, moment, seen or {})
         out.append(
@@ -646,6 +705,10 @@ def after_drain(
         if slot is None or _when(slot) > moment:
             continue
         key = (row["project_name"], row["short_index"])
+        if key[0].startswith(day_reel_gate.PROJECT_PREFIX) and day_reel_gate.awaiting_photo_post(
+            conn, key[0]
+        ):
+            continue  # its slot is not set yet: there is no slot to miss
         if key not in candidates:
             rows = _open(_item_rows(conn, *key))
             cause, reason = _classify(conn, key[0], rows, moment, said)
@@ -682,6 +745,90 @@ def after_drain(
                 )
                 journal(rows[0], text)
     return recorded
+
+
+# --- day reels waiting for their photo post -------------------------------------------
+
+#: How long a reel may wait for its day's photo post before :data:`PHOTO_POST_WAITING`.
+PHOTO_POST_WAIT = timedelta(hours=24)
+
+
+def book_day_reels(conn, now: str, find: day_reel_gate.BookingFinder) -> List[str]:
+    """Book the slot of every day reel queued ahead of its day's photo post
+    (``day_reel_gate.book_awaiting``). A photo post time that can't be read records a
+    :data:`PHOTO_POST_UNKNOWN` alert (pushed at once; the reel keeps waiting, nothing is
+    guessed); one still not live :data:`PHOTO_POST_WAIT` after the reel was queued
+    records :data:`PHOTO_POST_WAITING`. Once booked, both go. Returns a line per reel
+    that was booked or alerted."""
+    ensure_schema(conn)
+    lines: List[str] = []
+    waiting = [
+        r[0]
+        for r in conn.execute(
+            "SELECT project_name FROM day_reel_slot_basis WHERE basis=? ORDER BY project_name",
+            (day_reel_gate.AWAITING_PHOTO_POST,),
+        )
+    ]
+    for project in waiting:
+        rows = _item_rows_of(conn, project)
+        if not rows:
+            continue
+        index = rows[0]["short_index"]
+        try:
+            booked = day_reel_gate.book_awaiting(conn, project, now=now, find=find)
+        except Exception as exc:  # noqa: BLE001 -- unknown is loud, never a guess
+            reason = photo_post_unknown(conn, project, f"{exc}", now=now, short_index=index)
+            if reason:
+                lines.append(reason)
+            continue
+        if booked is not None:
+            slot, label, note = booked
+            with conn:
+                conn.execute(
+                    "DELETE FROM queue_alerts WHERE project_name=? AND kind IN (?, ?)",
+                    (project, PHOTO_POST_UNKNOWN, PHOTO_POST_WAITING),
+                )
+            lines.append(f"{project} booked for {label} ({slot})" + (f"; {note}" if note else ""))
+            continue
+        since = day_reel_gate.awaiting_since(conn, project)
+        if since and _when(now) - _when(since) >= PHOTO_POST_WAIT:
+            reason = (
+                f"day reel {project} was queued at {since} and its day's photo post is still "
+                "not live, so its slot is not set (it posts about 3 h after the photo post)"
+            )
+            if record_alert(
+                conn, PHOTO_POST_WAITING, project, reason, cause="photo_post", now=now,
+                short_index=index,
+            ):  # fmt: skip
+                lines.append(reason)
+    return lines
+
+
+def photo_post_unknown(
+    conn, project: str, why: str, *, now: str, short_index: int
+) -> Optional[str]:
+    """Record that a day reel's photo post time can't be read (:data:`PHOTO_POST_UNKNOWN`,
+    pushed at once; the reel's slot waits, nothing is guessed). Returns the reason when
+    newly recorded."""
+    reason = (
+        f"day reel {project}: the day's photo post time can't be read ({why}); "
+        "its slot waits, nothing is guessed"
+    )
+    if record_alert(
+        conn, PHOTO_POST_UNKNOWN, project, reason, cause="photo_post", now=now,
+        short_index=short_index,
+    ):  # fmt: skip
+        return reason
+    return None
+
+
+def _item_rows_of(conn, project: str) -> List[Dict[str, Any]]:
+    return [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM deliveries WHERE project_name=? AND shadow=0 ORDER BY id", (project,)
+        )
+    ]
 
 
 # --- the feed ----------------------------------------------------------------------

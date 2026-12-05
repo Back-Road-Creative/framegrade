@@ -146,12 +146,24 @@ def reel_slot(
 
 
 def taken_slots(conn, besides: str = "") -> Set[datetime]:
-    """Every slot another day reel (not ``besides``) holds in the queue, in UTC."""
-    rows = conn.execute(
-        "SELECT DISTINCT scheduled_at FROM deliveries WHERE project_name LIKE 'day-reel-%' "
-        "AND project_name != ? AND shadow=0 AND status NOT IN ('cancelled', 'failed_permanent')",
-        (besides,),
-    ).fetchall()
+    """Every slot another day reel (not ``besides``) holds in the queue, in UTC. A reel
+    still waiting for its photo post holds no slot yet (its time is a placeholder)."""
+    waiting = "awaiting_photo_post"
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT scheduled_at FROM deliveries WHERE project_name LIKE 'day-reel-%' "
+            "AND project_name != ? AND shadow=0 AND status NOT IN ('cancelled', "
+            "'failed_permanent') AND project_name NOT IN (SELECT project_name FROM "
+            "day_reel_slot_basis WHERE basis=?)",
+            (besides, waiting),
+        ).fetchall()
+    except sqlite3.OperationalError:  # no booking recorded yet: none waits
+        rows = conn.execute(
+            "SELECT DISTINCT scheduled_at FROM deliveries WHERE project_name LIKE 'day-reel-%' "
+            "AND project_name != ? AND shadow=0 AND status NOT IN ('cancelled', "
+            "'failed_permanent')",
+            (besides,),
+        ).fetchall()
     out = set()
     for (at,) in rows:
         try:
@@ -164,6 +176,57 @@ def taken_slots(conn, besides: str = "") -> Set[datetime]:
 def local_label(when: datetime, cadence) -> str:
     """``when`` in the brand cadence's own zone, for the journal and the owner."""
     return _aware(when).astimezone(cadence.tz).strftime("%a %d %b %Y %H:%M %Z")
+
+
+def booking_slot_finder(
+    photo_live: Callable[[str], Optional[datetime]] = photo_post_live_at,
+    cadence: Optional[Callable] = None,
+) -> Callable[..., Optional[Tuple[str, str, str, str, str]]]:
+    """``find(link, now, taken, basis)`` for a reel queued ahead of its photo post
+    (``day_reel_gate.book_awaiting``): None while the photo post is not live, else
+    ``(slot UTC ISO, slot in the brand zone, basis, photo live UTC ISO, note)``.
+
+    The photo post's time comes, in order, from the media bridge spool, then (when the
+    spool was read and has no row) from the request's owner-stated ``photo_post_at`` (in
+    the booking ``basis``), never guessed: a spool read that fails, or a stated time that
+    can't be used, raises
+    :class:`PhotoPostUnknownError`; a stated time still in the future is "not live yet".
+    The slot is the first free brand slot at least :data:`PHOTO_POST_GAP` after it, not
+    before ``now`` nor the request's own ``at`` (``basis['floor_at']``)."""
+    read_cadence = cadence or default_cadence
+
+    def find(link: str, now: datetime, taken: Iterable[datetime], basis: Optional[dict] = None):
+        basis = basis or {}
+        how, note = "spool", ""
+        live = photo_live(link)
+        if live is None and basis.get("photo_post_at") is not None:
+            try:
+                live = owner_stated_time(basis["photo_post_at"])
+            except ValueError as exc:
+                raise PhotoPostUnknownError(f"photo_post_at can't be used: {exc}") from None
+            if live > _aware(now):
+                return None
+            how = "owner_stated"
+            note = "photo post live time {} is owner-stated (photo_post_at)"
+        if live is None:
+            return None
+        floor = None
+        if basis.get("floor_at"):
+            try:
+                floor = _aware(datetime.fromisoformat(str(basis["floor_at"])))
+            except ValueError:
+                raise PhotoPostUnknownError(
+                    f"the reel's own time {basis['floor_at']!r} is unreadable"
+                ) from None
+        brand = read_cadence()
+        slot = reel_slot(live, now, brand, requested=floor, taken=taken)
+        live_iso = _aware(live).astimezone(timezone.utc).isoformat()
+        return (
+            slot.isoformat(), local_label(slot, brand), how, live_iso,
+            note.format(live_iso) if note else "",
+        )  # fmt: skip
+
+    return find
 
 
 def late_slot_finder(

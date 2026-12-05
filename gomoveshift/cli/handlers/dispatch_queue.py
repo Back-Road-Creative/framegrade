@@ -606,6 +606,10 @@ def cmd_dispatch_queue(args, config) -> int:
         # through this very drain; the rest are alerted after it (queue_time).
         pass_now = datetime.now(timezone.utc).isoformat()
         try:
+            book_day_reel_slots(conn, config, pass_now)
+        except Exception:  # noqa: BLE001 -- an observer must never fail the drain
+            logger.exception("dispatch-queue: day-reel slot booking failed; continuing")
+        try:
             late = queue_time.before_drain(conn, pass_now)
         except Exception:  # noqa: BLE001 -- an observer must never fail the drain
             logger.exception("dispatch-queue: missed-slot retry pass failed; continuing")
@@ -632,6 +636,7 @@ def cmd_dispatch_queue(args, config) -> int:
         # Every other day-reel hold reaches the owner's phone once per reason.
         try:
             push_day_reel_holds(conn)
+            push_day_reel_nudges(conn)
         except Exception:  # noqa: BLE001 -- an observer must never fail the drain
             logger.exception("dispatch-queue: day-reel hold push failed; continuing")
 
@@ -951,8 +956,8 @@ def _reel_day_public(link: str) -> bool:
 
 
 def _reel_slot_for():
-    """Where a day reel approved after its slot moves: the next free brand slot after
-    its photo post's gap (``day_reel_schedule.late_slot_finder``)."""
+    """Where a day reel released late moves: the next free brand slot after its photo
+    post's gap (``day_reel_schedule.late_slot_finder``)."""
     from ...publishing.day_reel_schedule import late_slot_finder
 
     return late_slot_finder()
@@ -963,6 +968,17 @@ def build_reel_live_lookup(config):
     from ...publishing.day_reel_live import build_live_lookup
 
     return build_live_lookup(lambda: Path(config.seo.credentials_dir))
+
+
+def book_day_reel_slots(conn, config, now: str) -> None:
+    """Before the drain: book the slot of each day reel queued ahead of its day's photo
+    post (``queue_time.book_day_reels``), reading the photo post's time from the spool,
+    then the owner's stated time. Never fails the pass."""
+    from ...publishing.day_reel_schedule import booking_slot_finder
+
+    find = booking_slot_finder()
+    for line in queue_time.book_day_reels(conn, now, find):
+        print(f"day reel: {line}")
 
 
 def record_and_push_missed_slots(conn, late, errors, data_dir=None, now=None) -> int:
@@ -989,9 +1005,9 @@ SLOT_MISSED_INCIDENT_KIND = "delivery_slot_missed"
 
 
 def push_queue_alerts(conn, data_dir=None) -> int:
-    """Push each alert the phone has not had (``queue_time.to_push``: a missed slot), one
-    push per alert (its own outbox key), so a second one is never swallowed by an
-    earlier push of the same hold."""
+    """Push each alert the phone has not had (``queue_time.to_push``: a missed slot, a
+    photo post time that can't be read or is a day late), one push per alert (its own
+    outbox key), so a second one is never swallowed by an earlier push of the same hold."""
 
     def send(alert) -> bool:
         event = "queue_slot_missed" if alert["kind"] == queue_time.SLOT_MISSED else "queue_alert"
@@ -1035,6 +1051,31 @@ def push_day_reel_holds(conn, data_dir=None) -> int:
         )
         if delivered:
             day_reel_gate.mark_pushed(conn, hold["project"], hold["reason"])
+            sent += 1
+    return sent
+
+
+def push_day_reel_nudges(conn, data_dir=None, now=None) -> int:
+    """Warn the phone that a queued day reel still needs its Approve: on the first pass
+    that sees it, and once more when its slot is two hours off. Marked only when
+    delivered, so an unsent warning stays due; returns how many went out."""
+    from ...publishing import day_reel_gate
+
+    now = now or datetime.now(timezone.utc)
+    if isinstance(now, str):
+        now = datetime.fromisoformat(now.replace("Z", "+00:00"))
+    sent = 0
+    for nudge in day_reel_gate.nudges_to_push(conn, now):
+        delivered = notify._deliver(  # noqa: SLF001 -- the outbox's own retry/backoff
+            data_dir,
+            "day_reel",
+            f"{nudge['project']}#approve-{nudge['kind']}",
+            lambda nudge=nudge: notify.notify(
+                "day_reel_held", {"project": nudge["project"]}, nudge["text"]
+            ),
+        )
+        if delivered:
+            day_reel_gate.mark_nudged(conn, nudge["project"], nudge["kind"], now.isoformat())
             sent += 1
     return sent
 
@@ -1141,17 +1182,27 @@ def _day_reel_contents(conn, load_plan):
 
     rows = conn.execute(
         "SELECT project_name, platform, platform_post_id, published_at, sidecar_path, "
-        "first_comment_text FROM deliveries WHERE project_name LIKE ? AND shadow=0 "
+        "first_comment_text, permalink FROM deliveries WHERE project_name LIKE ? AND shadow=0 "
         "AND status='published' AND platform IN ('facebook','instagram') "
-        "AND platform_post_id IS NOT NULL AND published_at IS NOT NULL ORDER BY id",
+        "AND (platform_post_id IS NOT NULL OR permalink IS NOT NULL) "
+        "AND published_at IS NOT NULL ORDER BY id",
         ("day-reel-%",),
     ).fetchall()
     grouped = {}
-    for project, platform, post_id, published_at, sidecar, comment in (tuple(r) for r in rows):
+    for project, platform, post_id, published_at, sidecar, comment, link in (
+        tuple(r) for r in rows
+    ):
         live = meta_surfaces._when(published_at)
         if live is None:
             continue
-        entry = grouped.setdefault(project, dict(feed={}, sidecar=sidecar, texts=[]))
+        entry = grouped.setdefault(
+            project, dict(feed={}, sidecar=sidecar, texts=[], hand_closed=[])
+        )
+        if post_id is None:
+            # Closed as already-posted / live elsewhere: only the link is known, so the
+            # story pass reads the live post (id, time) from the account's feed.
+            entry["hand_closed"].append(platform)
+            post_id = link
         entry["feed"][platform] = meta_surfaces.FeedPost(str(post_id), live)
         entry["sidecar"] = entry["sidecar"] or sidecar
         if comment:
@@ -1169,6 +1220,7 @@ def _day_reel_contents(conn, load_plan):
                 key=project,
                 kind="video",
                 feed=entry["feed"],
+                hand_closed=tuple(entry["hand_closed"]),
                 match_texts=tuple(texts),
                 video_path=Path(record.media.path),
                 video_seconds=float(record.media.duration_seconds),

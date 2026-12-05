@@ -19,6 +19,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -34,7 +35,7 @@ from typing import Callable, Iterable, Iterator, Mapping, Optional, Tuple
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
 from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
-from . import day_reel_schedule, queue_time
+from . import day_reel_gate, day_reel_schedule, queue_time
 from .asset_plan import build_asset_sidecar, write_asset_bundle
 from .dispatch import PRIVACY_REQUIRED_CLASSES, PRIVACY_VERIFIED
 from .enqueue_from_plan import (
@@ -887,14 +888,22 @@ def _default_privacy_reporter(*, blur: bool) -> dict:
 
 #: The site, burned small at the bottom right of every day reel for its whole length.
 SITE_TEXT = WEBSITE_TEXT
-# Right edge: clear of the like/comment/share column Instagram Reels and YouTube
-# Shorts draw down the right ~12-15% of a 9:16 frame.
-_SITE_RIGHT_MARGIN = 0.18
-# Bottom: above the band both platforms keep for the caption, channel name and
-# progress bar -- route_story's SHORT_BOTTOM_SAFE_PX (220 px of 1920).
-_SITE_BOTTOM_MARGIN = 220 / 1920
-# Text height, as a fraction of the frame's short side: one small line.
-_SITE_FONT_SIZE = 0.032
+#: Platform safe zone for burned text: the stricter of YouTube's published sheet
+#: (1080x1920: top 288, bottom 672, left 48, right 192 px) and Meta's Reels guide
+#: (top 14%, bottom 35%, sides 6%), as shares of the frame. At 1080x1920 that is
+#: x 65..888, y 288..1248. Every burned element (title card, flag, place, site,
+#: quote) is placed from these and checked by :func:`check_text_boxes`.
+_SAFE_LEFT = 0.06
+_SAFE_RIGHT = 1 - 0.178
+_SAFE_TOP = 0.15
+_SAFE_BOTTOM = 1 - 0.35
+#: Place and site lines: same size (the site is never smaller than the place line),
+#: each on the quote's black backing box, the site on the zone's bottom edge with
+#: the place line stacked just above it, both right-aligned to the zone.
+_SITE_FONT_SIZE = 0.045
+_LINE_HEIGHT_EM = 1.3  # conservative height of one drawtext line, in font sizes
+_BOX_PAD_EM = 0.2  # backing-box padding, in font sizes (the quote's)
+_STACK_GAP_PX = 8 / 1920  # gap between the stacked boxes, share of the height
 
 
 #: The opening title card: the journey's flag over the day's title, for the
@@ -911,12 +920,15 @@ _FLAG_W = 0.24  # the flag's width, as a fraction of the frame width
 _FLAG_TOP = 0.26  # flag's top edge, as a fraction of the frame height
 _SAFE_FILTER_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 _TITLE_FONT_SIZE = 0.085
+#: Widest the title may get, as a share of the frame width (centred, inside the safe
+#: zone's narrower right side); a long title is drawn smaller, never off the zone.
+_TITLE_MAX_WIDTH = 0.62
 #: The place line (a request's ``"place"``): one line above the site, sharing its
 #: right edge, so it grows leftward and never runs into it.
 _PLACE_FONT_SIZE = 0.045
 #: Widest the place line may get, as a share of the frame width; a long name
 #: is drawn smaller rather than off the frame (about 0.6 em per character).
-_PLACE_MAX_WIDTH = 0.76
+_PLACE_MAX_WIDTH = 0.7
 _PLACE_EM_WIDTH = 0.6
 #: The quote (a request's ``"quote"``): faded in where the title card was, once
 #: it has gone, so the two never stack and the scenery is clear again after.
@@ -929,7 +941,7 @@ _QUOTE_FADE_SECONDS = 0.8
 _QUOTE_MIN_FONT_SIZE = 0.05
 #: Widest a quote line may get, centred: inside both side margins the site keeps
 #: clear of the like/comment/share column.
-_QUOTE_MAX_WIDTH = 0.68
+_QUOTE_MAX_WIDTH = 0.62
 _QUOTE_MAX_LINES = 5
 #: Line pitch (in font sizes): taller than a padded box, so the boxes never overlap.
 _QUOTE_LINE_PITCH = 1.75
@@ -944,7 +956,7 @@ _QUOTE_LUMA_PERCENTILE = 95
 _QUOTE_LUMA_FPS = 2
 #: Where the quote may sit: its box starts no higher than this share of the frame
 #: (below both platforms' top bars) and ends above the place line and the site.
-_QUOTE_SAFE_TOP = 0.14
+_QUOTE_SAFE_TOP = _SAFE_TOP
 #: Candidate boxes slide down the safe zone in steps of this share of the height.
 _QUOTE_TOP_STEP = 0.005
 #: Scene detail is read on a frame scaled to this many columns by rows.
@@ -1074,6 +1086,13 @@ def draw_flag(country: Optional[str], directory: Path) -> Optional[Path]:
     return path
 
 
+def title_font_size(title: str) -> float:
+    """The title's font size as a share of ``min(w, h)``: :data:`_TITLE_FONT_SIZE`,
+    shrunk for a long title so it stays within :data:`_TITLE_MAX_WIDTH`."""
+    fit = _TITLE_MAX_WIDTH / (max(len(title), 1) * _PLACE_EM_WIDTH)
+    return math.floor(min(_TITLE_FONT_SIZE, fit) * 10000) / 10000
+
+
 def title_card_filter(
     title: str, flag: Optional[Path] = None, frame: Tuple[int, int] = (1080, 1920)
 ) -> str:
@@ -1099,7 +1118,7 @@ def title_card_filter(
         title_y = f"h*{_FLAG_TOP:g}+{flag_h}+h*0.025"
     parts.append(
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(title)}'"
-        f":fontsize='min(w,h)*{_TITLE_FONT_SIZE}':fontcolor=white"
+        f":fontsize='min(w,h)*{title_font_size(title)}':fontcolor=white"
         ":borderw=4:bordercolor=black@0.7:shadowcolor=black@0.5:shadowx=3:shadowy=3"
         f":x='(w-text_w)/2':y='{title_y}':{on}"
     )
@@ -1113,17 +1132,101 @@ def place_font_size(place: str) -> float:
     return math.floor(min(_PLACE_FONT_SIZE, fit) * 10000) / 10000
 
 
-def place_filter(place: str) -> str:
+def safe_zone(width: int, height: int) -> Tuple[int, int, int, int]:
+    """``(left, top, right, bottom)`` pixels burned text must stay inside."""
+    return (
+        round(width * _SAFE_LEFT),
+        round(height * _SAFE_TOP),
+        round(width * _SAFE_RIGHT),
+        round(height * _SAFE_BOTTOM),
+    )
+
+
+def check_text_boxes(
+    boxes: Mapping[str, Tuple[int, int, int, int]], frame: Tuple[int, int]
+) -> None:
+    """Raise ``ValueError`` (naming the element) when any ``(x, y, w, h)`` box
+    crosses :func:`safe_zone`. Run before anything is encoded."""
+    left, top, right, bottom = safe_zone(*frame)
+    for name, (x, y, w, h) in boxes.items():
+        if x < left or y < top or x + w > right or y + h > bottom:
+            raise ValueError(
+                f"{name} box x {x}..{x + w}, y {y}..{y + h} crosses the safe zone "
+                f"x {left}..{right}, y {top}..{bottom}"
+            )
+
+
+def _line_px(frame: Tuple[int, int], size: float) -> Tuple[float, int, float]:
+    """``(font px, box padding px, box height px)`` of one line at ``size`` (share of min side)."""
+    px = min(frame) * size
+    pad = round(px * _BOX_PAD_EM)
+    return px, pad, px * _LINE_HEIGHT_EM + 2 * pad
+
+
+def site_box(frame: Tuple[int, int] = (1080, 1920)) -> Tuple[int, int, int, int]:
+    """``(x, y, w, h)`` of the site line's backing box: on the zone's bottom edge."""
+    right, bottom = safe_zone(*frame)[2:]
+    px, pad, height = _line_px(frame, _SITE_FONT_SIZE)
+    width = round(len(SITE_TEXT) * _PLACE_EM_WIDTH * px + 2 * pad)
+    return right - width, bottom - round(height), width, round(height)
+
+
+def place_box(place: str, frame: Tuple[int, int] = (1080, 1920)) -> Tuple[int, int, int, int]:
+    """``(x, y, w, h)`` of the place line's backing box: just above the site's."""
+    right = safe_zone(*frame)[2]
+    px, pad, height = _line_px(frame, place_font_size(place))
+    width = round(len(place) * _PLACE_EM_WIDTH * px + 2 * pad)
+    site_top = site_box(frame)[1]
+    return (
+        right - width,
+        site_top - round(frame[1] * _STACK_GAP_PX) - round(height),
+        width,
+        round(height),
+    )
+
+
+def place_filter(place: str, frame: Tuple[int, int] = (1080, 1920)) -> str:
     """The drawtext filter that burns the request's ``place`` for the whole reel:
-    one line above the site (clear of the caption and progress bar), right edge
-    shared with it, fully opaque."""
-    above_site = f"h*{_SITE_BOTTOM_MARGIN:.4f}+min(w,h)*{_SITE_FONT_SIZE * 1.8:.4f}"
+    one line stacked above the site, on the quote's black backing box, right edge
+    on the safe zone's."""
+    size = place_font_size(place)
+    _, pad, _ = _line_px(frame, size)
+    _, y, _, height = place_box(place, frame)
     return (
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(place)}'"
-        f":fontsize='min(w,h)*{place_font_size(place)}':fontcolor=white"
+        f":fontsize='min(w,h)*{size}':fontcolor=white"
         ":borderw=3:bordercolor=black@0.7:shadowcolor=black@0.5:shadowx=2:shadowy=2"
-        f":x='w-text_w-w*{_SITE_RIGHT_MARGIN}':y='h-text_h-({above_site})'"
+        f":box=1:boxcolor=black@{_QUOTE_SCRIM_FLOOR:g}:boxborderw={pad}"
+        f":x='{safe_zone(*frame)[2] - pad}-text_w':y='{y + height - pad}-text_h'"
     )
+
+
+def text_boxes(
+    frame: Tuple[int, int],
+    title: str = "",
+    place: str = "",
+    quote: str = "",
+    quote_top: Optional[int] = None,
+    flag: Optional[Tuple[int, int]] = None,
+) -> dict:
+    """Every burned element's ``(x, y, w, h)`` box on a ``frame`` (``flag`` is the
+    flag's drawn ``(w, h)``): the one place the layout is computed and checked."""
+    width, height = frame
+    boxes = {"site": site_box(frame)}
+    if place:
+        boxes["place"] = place_box(place, frame)
+    if title:
+        px = min(frame) * title_font_size(title)
+        tw, th = round(len(title) * _PLACE_EM_WIDTH * px), round(px * _LINE_HEIGHT_EM)
+        top = round(height * _FLAG_TOP)
+        if flag is not None:
+            boxes["flag"] = ((width - flag[0]) // 2, top, flag[0], flag[1])
+            top += flag[1] + round(height * 0.025)
+        boxes["title"] = ((width - tw) // 2, top, tw, th)
+    if quote:
+        w, h, x, y = quote_region(width, height, len(quote_lines(quote)), quote_top)
+        boxes["quote"] = (x, y, w, h)
+    return boxes
 
 
 def _quote_line_chars() -> int:
@@ -1226,8 +1329,7 @@ def _quote_safe_zone(width: int, height: int) -> Tuple[int, int]:
     """``(top, bottom)`` in pixels the quote's box must stay inside: below the
     platforms' top bars, above the place line and the site (which sit above the
     caption band and the progress bar)."""
-    short = min(width, height)
-    lowest = height * (1 - _SITE_BOTTOM_MARGIN) - short * (_SITE_FONT_SIZE + _PLACE_FONT_SIZE) * 2
+    lowest = place_box("x", (width, height))[1] - round(height * _STACK_GAP_PX)
     return round(height * _QUOTE_SAFE_TOP), int(lowest)
 
 
@@ -1402,18 +1504,29 @@ def site_text_filter(
     ``flag`` over it when given) first;
     with a ``quote``, its lines (:func:`quote_filter`) after the card; with a
     ``place``, its line (:func:`place_filter`) before the site."""
+    _, pad, _ = _line_px(frame, _SITE_FONT_SIZE)
+    _, y, _, height = site_box(frame)
     site = (
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(SITE_TEXT)}'"
-        f":fontsize='min(w,h)*{_SITE_FONT_SIZE}':fontcolor=white@0.85"
+        f":fontsize='min(w,h)*{_SITE_FONT_SIZE}':fontcolor=white"
         ":borderw=2:bordercolor=black@0.6:shadowcolor=black@0.5:shadowx=2:shadowy=2"
-        f":x='w-text_w-w*{_SITE_RIGHT_MARGIN}':y='h-text_h-h*{_SITE_BOTTOM_MARGIN:.4f}'"
+        f":box=1:boxcolor=black@{_QUOTE_SCRIM_FLOOR:g}:boxborderw={pad}"
+        f":x='{safe_zone(*frame)[2] - pad}-text_w':y='{y + height - pad}-text_h'"
     )
+    flag_size = None
+    if flag is not None:
+        from PIL import Image
+
+        with Image.open(flag) as image:
+            flag_w = max(2, round(frame[0] * _FLAG_W / 2) * 2)
+            flag_size = (flag_w, max(2, round(flag_w * image.height / image.width)))
+    check_text_boxes(text_boxes(frame, title, place, quote, quote_top, flag_size), frame)
     parts = [title_card_filter(title, flag, frame)] if title else []
     if quote:
         after = TITLE_CARD_SECONDS if title else 0
         parts.append(quote_filter(quote, after, frame[0], frame[1], quote_opacity, quote_top))
     if place:
-        parts.append(place_filter(place))
+        parts.append(place_filter(place, frame))
     return ",".join([*parts, site])
 
 
@@ -1446,9 +1559,8 @@ def _burn_site_text(
     flag: Optional[Path],
     quote: str,
 ) -> Path:
-    frame, opacity, top = (1080, 1920), _QUOTE_SCRIM_FLOOR, None
-    if quote or flag is not None:
-        frame = _frame_size(source)  # the flag is sized, and the quote placed, on the real frame
+    opacity, top = _QUOTE_SCRIM_FLOOR, None
+    frame = _frame_size(source)  # every box is placed in pixels on the real frame
     if quote:
         # All checked against the real footage before anything is encoded: the
         # quote goes where the scene has the least detail (never over the
@@ -1463,9 +1575,12 @@ def _burn_site_text(
         except ValueError as exc:
             raise RuntimeError(f"site text burn refused: {exc}") from None
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(source)]
-    vf = site_text_filter(
-        title, place, flag, quote, quote_opacity=opacity, frame=frame, quote_top=top
-    )
+    try:
+        vf = site_text_filter(
+            title, place, flag, quote, quote_opacity=opacity, frame=frame, quote_top=top
+        )
+    except ValueError as exc:  # a box crosses the safe zone: refused before any encode
+        raise RuntimeError(f"site text burn refused: {exc}") from None
     cmd += ["-vf", vf, "-map", "0:v:0", "-map", "0:a?"]
     if audio_filter:
         cmd += ["-af", audio_filter, "-c:a", "aac", "-b:a", REEL_AUDIO_BITRATE, "-ar", "48000"]
@@ -1920,7 +2035,15 @@ def process_requests(
     place)`` gives the place to burn and a note (:func:`checked_place`).
     ``day_public(link)`` says whether the reel's journal day is public on the site
     (:func:`journal_day_public`); a draft day, or one that can't be read, holds the
-    reel, so its link never goes out before the page it points at."""
+    reel, so its link never goes out before the page it points at.
+
+    The reel renders and queues as soon as its inputs exist (the request, its journal
+    day link, the source video); only its SLOT waits for the day's photo post. The
+    photo post's time comes from the spool, then (when the spool has no row) the
+    request's owner-stated ``photo_post_at``. While none says it is live the reel is
+    queued with its slot waiting (``day_reel_gate.AWAITING_PHOTO_POST``; the drain holds
+    it, ``dispatch-queue`` books the slot once the photo post is live); a time that
+    can't be read records a ``photo_post_unknown`` alert, never a guess."""
     cpu_renderer = cpu_renderer or render_on_cpu
     day_public = day_public or journal_day_public
     place_check = place_check or checked_place
@@ -1980,13 +2103,14 @@ def process_requests(
         except ValueError as exc:
             outcomes.append(_refuse(ledger, request, f"not queued: {exc}"))
             continue
-        slot, why, photo_live_at = _reel_slot(
+        booking = _reel_slot(
             request, link, now_utc, photo_post_live, cadence, _taken_slots(storage_path)
         )
+        slot, why, photo_live_at = booking.slot, booking.note, booking.live
         if slot is None:
             outcomes.append(_hold_for_photo_post(state_dir, request, now_utc, why))
             continue
-        if why:  # booked on the owner's stated photo post time: said on the outcome line
+        if why:  # how the slot was found, or why it waits: said on the outcome line
             logger.info("day reel %s: %s", name, why)
         country = request.country
         if country is None:
@@ -2005,9 +2129,11 @@ def process_requests(
             place_check=place_check,
             slot_note=why,
             slot_basis={
-                "basis": "owner_stated" if why else "spool",
+                "basis": booking.basis,
                 "photo_live_at": photo_live_at.isoformat() if photo_live_at else "",
                 "photo_post_at": request.photo_post_at,
+                "floor_at": request.at,
+                "unknown": booking.unknown,
             },
         )
         try:
@@ -2038,6 +2164,20 @@ def _taken_slots(storage_path) -> set:
         conn.close()
 
 
+@dataclass(frozen=True)
+class ReelBooking:
+    """What :func:`_reel_slot` found. ``slot`` None holds the reel (``note`` says why);
+    with ``basis`` :data:`day_reel_gate.AWAITING_PHOTO_POST` the reel is queued now at a
+    placeholder ``slot`` (the earliest it could ever take) and its slot is booked once
+    the photo post is live; ``unknown`` is why the photo post's time can't be read."""
+
+    slot: Optional[str]
+    note: str
+    live: Optional[datetime] = None
+    basis: str = "spool"
+    unknown: Optional[str] = None
+
+
 def _reel_slot(
     request: DayReelRequest,
     link: str,
@@ -2045,47 +2185,60 @@ def _reel_slot(
     photo_post_live: Callable,
     cadence: Callable,
     taken: Iterable[datetime] = (),
-) -> Tuple[Optional[str], str, Optional[datetime]]:
-    """``(slot UTC ISO, note, photo post time)`` for the reel, or ``(None, why, None)`` to
-    hold it: about three
-    hours after its photo post went live, at a free brand slot, never "now" (R11, R2).
+) -> ReelBooking:
+    """The reel's slot: about three hours after its photo post went live, at a free
+    brand slot, never "now" (R11, R2).
 
-    The live time is the spool's (``photo_post_live``). Only when the spool was read and
-    has no published row does the request's ``photo_post_at`` (the owner's word, for a
-    photo post published from a browser) stand in, and ``note`` then says so; it never
-    overrides a spool row, and a bad or future one holds the reel saying why."""
+    The live time is the spool's (``photo_post_live``); only when the spool was read and
+    has no published row, the request's ``photo_post_at`` (the owner's word, for a photo post published from a browser), and
+    ``note`` says which. While none says the photo post is live -- or its time can't be
+    read (``unknown``), never guessed -- the reel still renders and queues, its slot
+    waiting (:data:`day_reel_gate.AWAITING_PHOTO_POST`) at the earliest slot it could
+    take. An owner-stated time that is not a time, or a cadence that can't be read,
+    holds the reel (``slot`` None)."""
+    now = datetime.fromisoformat(now_utc)
+    now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    requested = datetime.fromisoformat(request.at) if request.at else None
+    note, basis, unknown = "", "spool", None
     try:
         live = photo_post_live(link)
     except day_reel_schedule.PhotoPostUnknownError as exc:
-        return None, str(exc), None
-    note = ""
-    if live is None and request.photo_post_at is not None:
-        stated = request.photo_post_at
+        live, unknown = None, str(exc)
+    if live is None and unknown is None and request.photo_post_at is not None:
         try:
-            live = day_reel_schedule.owner_stated_time(stated)
+            stated = day_reel_schedule.owner_stated_time(request.photo_post_at)
         except ValueError as exc:
-            return None, f"photo_post_at can't be used: {exc}", None
-        now = datetime.fromisoformat(now_utc)
-        if live > (now if now.tzinfo else now.replace(tzinfo=timezone.utc)):
-            return (
-                None,
-                f"photo_post_at {live.isoformat()} is in the future: the photo post is not live yet",
-                None,
+            return ReelBooking(None, f"photo_post_at can't be used: {exc}")
+        if stated <= now:
+            live, basis = stated, "owner_stated"
+            note = (
+                f"photo post live time {stated.isoformat()} is owner-stated (photo_post_at): "
+                "no published row for the day in the media bridge spool"
             )
-        note = (
-            f"photo post live time {live.isoformat()} is owner-stated (photo_post_at): "
-            "no published row for the day in the media bridge spool"
-        )
-    if live is None:
-        return None, f"no published photo post links {link} yet", None
-    requested = datetime.fromisoformat(request.at) if request.at else None
     try:
-        slot = day_reel_schedule.reel_slot(
-            live, datetime.fromisoformat(now_utc), cadence(), requested, taken
-        )
+        if live is not None:
+            slot = day_reel_schedule.reel_slot(live, now, cadence(), requested, taken)
+            return ReelBooking(slot.isoformat(), note, live, basis)
+        # Its slot waits: queued now at the earliest slot it could ever take.
+        placeholder = day_reel_schedule.reel_slot(now, now, cadence(), requested, taken)
     except Exception as exc:  # noqa: BLE001 -- an unreadable cadence holds, never posts "now"
-        return None, f"no calendar slot for the reel: {exc}", None
-    return slot.isoformat(), note, live
+        return ReelBooking(None, f"no calendar slot for the reel: {exc}")
+    why = unknown or f"no published photo post links {link} yet"
+    return ReelBooking(
+        placeholder.isoformat(),
+        f"queued; its slot waits for the day's photo post ({why}): it posts about "
+        f"{_gap_hours()} h after it, at a calendar slot",
+        None,
+        day_reel_gate.AWAITING_PHOTO_POST,
+        unknown,
+    )
+
+
+def _record_basis(conn, project: str, basis: dict, now_utc: str) -> None:
+    day_reel_gate.record_slot_basis(
+        conn, project, basis=basis["basis"], photo_live_at=basis["photo_live_at"],
+        photo_post_at=basis.get("photo_post_at"), now=now_utc, floor_at=basis.get("floor_at"),
+    )  # fmt: skip
 
 
 def _record_slot_basis_safely(
@@ -2094,15 +2247,10 @@ def _record_slot_basis_safely(
     """Record what the queued reel's slot was booked on. Never fails the reel (it is
     queued); without the record a late approval holds as before. Returns a note on
     failure."""
-    from . import day_reel_gate
-
     try:
         conn = open_queue_db(storage_path)
         try:
-            day_reel_gate.record_slot_basis(
-                conn, project, basis=basis["basis"], photo_live_at=basis["photo_live_at"],
-                photo_post_at=basis.get("photo_post_at"), now=now_utc,
-            )  # fmt: skip
+            _record_basis(conn, project, basis, now_utc)
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 -- the reel is queued; a late approval holds instead
@@ -2150,7 +2298,9 @@ def _process_one(
     (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
     found, e.g. on an owner-stated photo post time) goes on the outcome line;
     ``slot_basis`` is recorded with the queued reel (``day_reel_gate.record_slot_basis``)
-    so a late approval can move it when the spool shows no photo post."""
+    so a late approval can move it when the spool shows no photo post (and, for a reel
+    whose slot waits for its photo post, BEFORE the rows: a reel never sits queued at
+    its placeholder time unmarked)."""
     notes = [n for n in (route, slot_note) if n]
     if work.exists():
         shutil.rmtree(work)
@@ -2219,12 +2369,21 @@ def _process_one(
     receipt.update(output_sha256=doc["shorts"][0]["media"]["sha256"], evidence=evidence)
     _write_json(work / "day_reel_receipt.json", {**receipt, "privacy_classes": privacy})
     verify_media(load_publish_plan(sidecar_path).shorts[0])
+    project = doc["shorts"][0]["project_name"]
     conn = open_queue_db(storage_path)
     try:
+        if slot_basis and slot_basis.get("basis") == day_reel_gate.AWAITING_PHOTO_POST:
+            # Before the rows: its placeholder slot is never taken as its slot.
+            _record_basis(conn, project, slot_basis, now_utc)
         # The pipeline route: a reel queued ahead of its approval records a
         # queued_unapproved alert.
         result = enqueue_from_plan_sidecar(conn, sidecar_path, route=queue_time.PIPELINE)
-    except (DeliveryPlanConflictError, PublishPlanSidecarError) as exc:
+        if slot_basis and slot_basis.get("unknown"):
+            queue_time.photo_post_unknown(
+                conn, project, slot_basis["unknown"], now=now_utc,
+                short_index=doc["shorts"][0]["short_index"],
+            )  # fmt: skip
+    except (DeliveryPlanConflictError, PublishPlanSidecarError, sqlite3.Error) as exc:
         # Recorded so this one request is not retried every hour, and never
         # stops the requests after it in the folder.
         return _refuse(ledger, request, f"queue refused the reel: {exc}")
@@ -2237,9 +2396,7 @@ def _process_one(
     delivery_ids = tuple(int(entry[3]) for entry in result.enqueued)
     present = result.already_present_count
     if slot_basis and slot_basis.get("photo_live_at"):
-        basis_note = _record_slot_basis_safely(
-            storage_path, doc["shorts"][0]["project_name"], slot_basis, now_utc
-        )
+        basis_note = _record_slot_basis_safely(storage_path, project, slot_basis, now_utc)
         if basis_note:
             note = f"{note}; {basis_note}" if note else basis_note
     tracking_note = _register_tracking_safely(
@@ -2257,8 +2414,10 @@ def _process_one(
         if sources and None not in sources
         else "; waiting for your approval on the day page (alert recorded)"
     )
+    waits = bool(slot_basis) and slot_basis.get("basis") == day_reel_gate.AWAITING_PHOTO_POST
+    when = "a slot booked once the day's photo post is live" if waits else scheduled_at_utc
     reason = (
         f"{len(delivery_ids)} new, {present} already queued ({', '.join(platforms)}) "
-        f"for {scheduled_at_utc}{approval}"
+        f"for {when}{approval}"
     )
     return Outcome(request.name, "enqueued", reason + (f"; {note}" if note else ""), delivery_ids)
