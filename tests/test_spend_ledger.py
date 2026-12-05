@@ -258,3 +258,51 @@ def test_a_day_built_without_ai_records_a_measured_zero(ledger, tmp_path):
         0,
         0,
     )
+
+
+def _one_photo(tmp_path):
+    from PIL import Image
+
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    Image.new("RGB", (64, 48), (90, 120, 150)).save(photos / "a.jpg")
+    return photos
+
+
+def test_the_cleanup_gate_sees_no_model_call_on_a_day_built_without_ai(ledger, tmp_path):
+    """JP's rule: every journal day gets the AI language cleanup. The kick-off's
+    gate reads ``calls`` for the day's run; a day built with --ai none must read
+    0, so the gate refuses its preview."""
+    from gomoveshift.journal_day import build
+
+    build.run(
+        _one_photo(tmp_path), "We walked.", 20, tmp_path / "out", "ireland-2026", backend="none"
+    )
+    t = spend.totals(run="journal:ireland-2026/day-20")
+    assert (t["calls"], t["input_tokens"] + t["output_tokens"], t["not_counted"]) == (0, 0, 0)
+
+
+def test_the_cleanup_gate_sees_each_claude_call_on_a_cleaned_day(ledger, tmp_path):
+    from gomoveshift.journal_day import ai, build
+
+    def runner(cmd, **kw):
+        out = {
+            "result": "not json",
+            "total_cost_usd": 0.002,
+            "usage": {"input_tokens": 30, "output_tokens": 3},
+        }
+        return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr="")
+
+    with patch.object(ai, "contact_sheet", return_value=MagicMock()):
+        result = build.run(
+            _one_photo(tmp_path),
+            "We walked.",
+            20,
+            tmp_path / "out",
+            "ireland-2026",
+            backend="claude-cli",
+            runner=runner,
+        )
+    assert result.errors  # a reply that never fits saves nothing
+    t = spend.totals(run="journal:ireland-2026/day-20")
+    assert (t["calls"], t["input_tokens"], t["output_tokens"]) == (2, 60, 6)

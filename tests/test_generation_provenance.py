@@ -28,7 +28,9 @@ def _mock_subprocess_result(stdout_text, returncode=0):
     proc = MagicMock()
     proc.returncode = returncode
     proc.stderr = ""
-    proc.communicate.side_effect = lambda *a, **k: (stdout_text, proc.stderr)
+    # `claude -p --output-format json` wraps the model's text in an envelope.
+    envelope = json.dumps({"result": stdout_text, "total_cost_usd": 0.001, "usage": {}})
+    proc.communicate.side_effect = lambda *a, **k: (envelope, proc.stderr)
     return proc
 
 

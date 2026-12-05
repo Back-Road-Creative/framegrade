@@ -408,7 +408,9 @@ def run(
                 draft = ai.without_ai(notes, candidates, hints)
                 # No model ran: a measured zero, so the receipt says 0, not "not counted".
                 spend.record_usage(
-                    "journal_draft", "none", {"input_tokens": 0, "output_tokens": 0, "usd": 0}
+                    "journal_draft",
+                    spend.NO_MODEL,
+                    {"input_tokens": 0, "output_tokens": 0, "usd": 0},
                 )
     except RuntimeError as exc:
         result.errors.append(str(exc))
