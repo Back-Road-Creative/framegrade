@@ -781,6 +781,8 @@ def run_heal(
             # Always this launcher's own value: the recipe records only RECIPE_ENV_KEYS, never an
             # origin, and a recipe file must not be able to name its own launcher.
             env = {**resume.recipe_env(recipe), run_origin.LAUNCHED_BY_ENV: "health-heal"}
+            if att.get("slot") and "--post-at" not in bound:  # soonest post gets the GPU first
+                bound = [*bound, "--post-at", att["slot"]]
             argv = launch_argv(code_root, jobs_dir, name, bound, env=env)
             att["interpreter"] = bound[0]
             prior = len(launched_at)

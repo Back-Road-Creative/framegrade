@@ -40,6 +40,18 @@ is never shared. Measured 2026-11-30 on the RTX 4070 Laptop (driver 596.36, comp
 Default): four hevc_nvenc encodes ran at once beside a live drive render, and a share-slot job ran
 a 1080p hevc_nvenc encode beside the Clonakilty render without disturbing it.
 
+**The soonest post goes first.** Waiting renders do not race for the card: each leaves a ticket
+(`gpu.lock.queue/<pid>.json`: pid, process start ticks, `post_at`, queue time, label) and, before it
+takes the lock or a share slot, yields to any live ticket that outranks it. Rank is `post_at`
+ascending (no date last), then queue time, then pid. The date comes from `drive --post-at <ISO
+datetime>` (ordering only, never publishing), else `--lf-publish-date`; `health backlog` passes
+the slot it claimed and `health heal` the slot it knows. A dead ticket (pid gone, or reused by
+another process) is ignored; a ticket is removed when its owner gets the card or fails. A render
+that is already running is never stopped or pre-empted. With nobody else waiting nothing changes.
+The wait logs `Queued behind <label> (posts <date>) for the GPU.` once per leader, and
+`gomoveshift health gpu-queue` (`orchestrator_lock.gpu_queue_status`) lists holder, sharers and the
+waiting renders in order, read-only.
+
 **The lock covers GPU work only.** A full run drops it as Phase D starts (no encode is left once
 `phase_bc_day_first` is complete; `state_invariants` skips its NVENC probe for the same reason),
 so uploads never hold the next render back. A `--phase D` run (the `gms-publish-<project>` job)

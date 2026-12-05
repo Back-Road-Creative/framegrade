@@ -28,6 +28,8 @@ def cmd_health(args, config) -> int:
     )
     jobs_dir_arg = getattr(args, "jobs_dir", None)  # `sync-short-text` has no such option
     jobs_dir = Path(jobs_dir_arg) if jobs_dir_arg else root / "logs" / "jobs"
+    if args.health_command == "gpu-queue":
+        return _cmd_gpu_queue()
     if args.health_command == "heal":
         return _cmd_heal(args, config, root, jobs_dir, incidents_dir)
     if args.health_command == "backlog":
@@ -58,6 +60,21 @@ def cmd_health(args, config) -> int:
         for note in result["notes"]:
             print(f"note: {note}")
     return 1 if result["incidents"] else 0
+
+
+def _cmd_gpu_queue() -> int:
+    from ...pipeline.orchestrator_lock import gpu_queue_status
+
+    status = gpu_queue_status()
+    for state, held in [("running", [status["holder"]]), ("sharing", status["shares"])]:
+        for h in filter(None, held):
+            print(f"{state:8} pid {h.get('pid')}")
+    for rank, w in enumerate(status["waiting"], 1):
+        print(f"{rank:<8} {w.get('label') or 'pid ' + str(w.get('pid'))}  "
+              f"posts {w.get('post_at') or 'unknown'}  waiting")  # fmt: skip
+    if not any((status["holder"], status["shares"], status["waiting"])):
+        print("The GPU is idle and nothing is waiting.")
+    return 0
 
 
 def _cmd_sync_short_text(config, incidents_dir) -> int:

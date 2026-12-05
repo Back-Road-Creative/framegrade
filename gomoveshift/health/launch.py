@@ -1496,6 +1496,7 @@ def _run(res, region, rows, drives, free_slots, known, stages_root, output_root,
         "--lf-mode", row.lf_mode, "--output-dir", str(out_dir), "--skip-upload",
         "--no-youtube-upload", "--ost-system-review", "--no-review", "--force", "--no-tmux",
     ]  # fmt: skip
+    drive_argv += ["--post-at", res["slot"]]  # orders the shared-GPU queue: soonest post first
     if row.day_gpx:
         drive_argv += ["--day-gpx", row.day_gpx]
         if row.camera_utc_offset_hours is not None:  # unset: the slicer measures it
