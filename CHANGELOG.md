@@ -5,6 +5,22 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.228] - 2026-12-05
+
+### Added
+
+- A journal day's photos are developed (measured denoise, exposure, contrast, white balance, colour, sharpening) before they are scored and picked; the website and Instagram picks, the drafting model and the photo reel all use that one developed file, cached under `<out>/enhanced/`. A photo that cannot be developed blocks the day, naming it.
+- Phone clips in day reels are stabilised (OpenCV feature tracking and a smoothed camera path inside a 4% zoom, no libvidstab needed; kept only when it measurably steadied the clip) and given the measured grade in its video mode before the privacy render; the text is burned after. What both did is in the reel evidence's `picture`. Both fail open: when a step cannot run or fails, the reel is still rendered and queued with the clip as it was, the reason on its outcome line and in its receipt, and `gomoveshift doctor` warns `day_reel_picture`.
+
+### Fixed
+
+- Renders (`drive`, `pipeline`, `process`, `batch`, `day-reels`, `journal-day`,
+  `route-story-film`) and posts (`dispatch-queue`, `publish-journal`, `upload`)
+  refuse with exit 75 when the installed release is older than the newest
+  release tag and a newer release has been out for over 2 hours. An unknown
+  newest release refuses a render and lets a post go ahead. `health check`
+  raises a `release_behind` incident for the same gap.
+
 ## [0.3.227] - 2026-12-05
 
 ### Added
@@ -2616,7 +2632,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.227...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.228...HEAD
+[0.3.228]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.227...v0.3.228
 [0.3.227]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.226...v0.3.227
 [0.3.226]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.225...v0.3.226
 [0.3.225]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.224...v0.3.225
