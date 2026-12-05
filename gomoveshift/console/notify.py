@@ -373,6 +373,7 @@ def _readable(event: str, identity: Dict[str, Any], status: str) -> Tuple[str, s
         heads = {
             "photo_post_unknown": "photo post time can't be read",
             "photo_post_waiting": "still waiting for its photo post",
+            "rerendered_after_approval": "re-rendered after approval",
             "reslotted_late": "moved to its next slot",
         }
         head = heads.get(str(identity.get("kind")), "needs a look")

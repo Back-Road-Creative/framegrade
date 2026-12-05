@@ -624,7 +624,7 @@ def cmd_dispatch_queue(args, config) -> int:
             hold_roots=_hold_roots(config),
             reel_live_lookup=build_reel_live_lookup(config),
             reel_day_public=_reel_day_public,
-            reel_slot_for=_reel_slot_for(),
+            reel_slot_for=_reel_slot_for(config),
         )
         # Each missed slot is alerted once per item per slot and pushed at once, every
         # kind, with its cause; never folded into an earlier push of the same hold. First,
@@ -955,12 +955,18 @@ def _reel_day_public(link: str) -> bool:
     return journal_day_public(link)
 
 
-def _reel_slot_for():
+def _reel_slot_for(config=None):
     """Where a day reel released late moves: the next free brand slot after its photo
-    post's gap (``day_reel_schedule.late_slot_finder``)."""
+    post's gap (``day_reel_schedule.late_slot_finder``), the photo post's time read from
+    Meta when the spool has no row (this config's credentials, read only when asked)."""
+    from ...publishing.day_reel_live import build_photo_post_lookup
     from ...publishing.day_reel_schedule import late_slot_finder
 
-    return late_slot_finder()
+    if config is None:
+        return late_slot_finder()
+    return late_slot_finder(
+        meta_live=build_photo_post_lookup(lambda: Path(config.seo.credentials_dir))
+    )
 
 
 def build_reel_live_lookup(config):
@@ -973,10 +979,13 @@ def build_reel_live_lookup(config):
 def book_day_reel_slots(conn, config, now: str) -> None:
     """Before the drain: book the slot of each day reel queued ahead of its day's photo
     post (``queue_time.book_day_reels``), reading the photo post's time from the spool,
-    then the owner's stated time. Never fails the pass."""
+    then Meta, then the owner's stated time. Never fails the pass."""
+    from ...publishing.day_reel_live import build_photo_post_lookup
     from ...publishing.day_reel_schedule import booking_slot_finder
 
-    find = booking_slot_finder()
+    find = booking_slot_finder(
+        meta_live=build_photo_post_lookup(lambda: Path(config.seo.credentials_dir))
+    )
     for line in queue_time.book_day_reels(conn, now, find):
         print(f"day reel: {line}")
 
@@ -1006,8 +1015,8 @@ SLOT_MISSED_INCIDENT_KIND = "delivery_slot_missed"
 
 def push_queue_alerts(conn, data_dir=None) -> int:
     """Push each alert the phone has not had (``queue_time.to_push``: a missed slot, a
-    photo post time that can't be read or is a day late), one push per alert (its own
-    outbox key), so a second one is never swallowed by an earlier push of the same hold."""
+    photo post time that can't be read or is a day late, a reel re-rendered after its
+    approval), one push per alert (its own outbox key), so a second one is never swallowed by an earlier push of the same hold."""
 
     def send(alert) -> bool:
         event = "queue_slot_missed" if alert["kind"] == queue_time.SLOT_MISSED else "queue_alert"

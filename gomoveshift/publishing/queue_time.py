@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from . import day_reel_gate
+from .queue import is_auth_blocked, pause_for_auth
 
 #: How long past its slot an item may still be on its way before it counts as missed.
 #: THE grace: the missed-slot alarm and the late-release re-slot
@@ -65,12 +66,14 @@ ALERT_TTL = timedelta(days=7)
 QUEUED_UNAPPROVED = "queued_unapproved"
 SLOT_MISSED = "slot_missed"
 QUEUE_CHECK_FAILED = "queue_check_failed"
-#: The day's photo post time could not be read: the reel's slot waits.
+#: The day's photo post time could not be read (spool or Meta): the reel's slot waits.
 PHOTO_POST_UNKNOWN = "photo_post_unknown"
 #: A queued reel's photo post still is not live a day after it was queued.
 PHOTO_POST_WAITING = "photo_post_waiting"
 #: An approved item released after its slot plus the grace, moved to its next valid slot.
 RESLOTTED_LATE = "reslotted_late"
+#: A reel re-rendered after its approval: carried over (a re-encode) or to approve again.
+RERENDERED = "rerendered_after_approval"
 ALERT_KINDS = (
     QUEUED_UNAPPROVED,
     SLOT_MISSED,
@@ -78,11 +81,12 @@ ALERT_KINDS = (
     PHOTO_POST_UNKNOWN,
     PHOTO_POST_WAITING,
     RESLOTTED_LATE,
+    RERENDERED,
 )
 #: Kinds pushed to the phone the pass they are recorded. A reel waiting only for its
 #: approval is the day page's to show (:data:`QUEUED_UNAPPROVED`), and a re-slot already
 #: goes out as the reel's hold push (``day_reel_gate.note_hold``).
-PUSH_KINDS = (SLOT_MISSED, PHOTO_POST_UNKNOWN, PHOTO_POST_WAITING)
+PUSH_KINDS = (SLOT_MISSED, PHOTO_POST_UNKNOWN, PHOTO_POST_WAITING, RERENDERED)
 
 HAND = "hand"
 PIPELINE = "pipeline"
@@ -777,7 +781,13 @@ def book_day_reels(conn, now: str, find: day_reel_gate.BookingFinder) -> List[st
         try:
             booked = day_reel_gate.book_awaiting(conn, project, now=now, find=find)
         except Exception as exc:  # noqa: BLE001 -- unknown is loud, never a guess
-            reason = photo_post_unknown(conn, project, f"{exc}", now=now, short_index=index)
+            refused, paused = refused_token(exc), None
+            if refused is not None:  # Meta refused its token: pause Facebook, as every pass
+                paused = pause_for_auth(conn, "facebook", refused)
+                conn.commit()
+            reason = photo_post_unknown(
+                conn, project, f"{exc}", now=now, short_index=index, paused=paused
+            )
             if reason:
                 lines.append(reason)
             continue
@@ -804,20 +814,41 @@ def book_day_reels(conn, now: str, find: day_reel_gate.BookingFinder) -> List[st
     return lines
 
 
+def refused_token(exc: Optional[BaseException]) -> Optional[BaseException]:
+    """The platform's refused-access-token error in ``exc``'s chain
+    (``queue.is_auth_blocked``), or None. A Meta read that the day reel's photo post
+    time is wrapped in ``PhotoPostUnknownError``; the refusal is its cause."""
+    for _ in range(6):
+        if exc is None:
+            return None
+        if is_auth_blocked(exc):
+            return exc
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
 def photo_post_unknown(
-    conn, project: str, why: str, *, now: str, short_index: int
-) -> Optional[str]:
+    conn, project: str, why: str, *, now: str, short_index: int,
+    paused: Optional[str] = None,
+) -> Optional[str]:  # fmt: skip
     """Record that a day reel's photo post time can't be read (:data:`PHOTO_POST_UNKNOWN`,
-    pushed at once; the reel's slot waits, nothing is guessed). Returns the reason when
-    newly recorded."""
+    pushed at once; the reel's slot waits, nothing is guessed). ``paused`` is the
+    refusal when the read failed because Meta refused its access token and the caller
+    paused Facebook for it (``queue.pause_for_auth``, as every pass does); the alert
+    then says so. Returns the reason when newly recorded."""
+    if paused is not None:
+        why = (
+            "Meta refused its access token, so Facebook is paused until it is "
+            f"re-authorized ({paused})"
+        )
     reason = (
         f"day reel {project}: the day's photo post time can't be read ({why}); "
         "its slot waits, nothing is guessed"
     )
+    cause = "auth_blocked" if paused is not None else "photo_post"
     if record_alert(
-        conn, PHOTO_POST_UNKNOWN, project, reason, cause="photo_post", now=now,
-        short_index=short_index,
-    ):  # fmt: skip
+        conn, PHOTO_POST_UNKNOWN, project, reason, cause=cause, now=now, short_index=short_index
+    ):
         return reason
     return None
 

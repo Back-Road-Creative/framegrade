@@ -1015,17 +1015,55 @@ owner-stated time that is not a time) still holds the reel before any download (
 for the photo post" below).
 
 **Its slot waits for the photo post.** While the day's photo post is not live (or its time can't
-be read: the variable is unset, the spool can't be read), the reel is queued at
+be read: the variable is unset, the spool can't be read, Meta can't be read), the reel is queued at
 a placeholder slot (the earliest it could take) with slot basis `awaiting_photo_post`, recorded
 before its rows. The gate holds it there with a plain reason, it is no missed slot and it holds no
 slot other reels must skip. Each `dispatch-queue` pass books it first (`queue_time.book_day_reels`,
-`day_reel_gate.book_awaiting`): the photo post's live time from the spool, then the request's
-owner-stated `photo_post_at`; every queued row then moves to the usual slot (photo post +
+`day_reel_gate.book_awaiting`): the photo post's live time from the spool, then from Meta, then the
+request's owner-stated `photo_post_at`; every queued row then moves to the usual slot (photo post +
 3 h, a calendar slot, never before the request's own `at`). A time that can't be read records a
 `photo_post_unknown` alert (pushed at once; the reel keeps waiting, the owner-stated time is not
 used in its place); still not live 24 h after it was queued, one `photo_post_waiting` alert (pushed).
 Both go once it is booked. `day-reels pending --json` says `slot_waits_for_photo_post` (and
 `slot_at` is null) while it waits.
+
+**The photo post's time from Meta.** With no spool row, `day_reel_live.build_photo_post_lookup`
+reads the Page's latest published posts (`FacebookReelsAdapter.list_recent_posts`, read-only, `GET
+/{page}/published_posts`) and takes the earliest whose words or own first comment carry the day's
+journal link (`#day-1` never matches `#day-12`); `day-reels process` (`meta_photo_post`), the
+booking step and a late re-slot (`late_slot_finder(meta_live=...)`) all read it. A failed read is
+never "not live": the reel keeps waiting with a `photo_post_unknown` alert, and the owner-stated
+time is not used in its place. A read refused for its access token also pauses Facebook
+(`queue.pause_for_auth`, as every pass does) and the alert says so (cause `auth_blocked`).
+
+**One Approve covers the day's reel.** The day's own Approve on the day page (or the email's
+Approve button, which opens the same signed page) counts for the day's reel too:
+
+```
+gomoveshift day-reels record-approval --from-day-approval \
+    --sha256 <reel render the page showed> [--sha256 ...] \
+    --evidence "day page <slug>-<n>: signed day approve at <time> by <owner> (receipts sha256 <hex>[, <hex>])" [--json]
+```
+
+It approves every reel of that journal day still waiting for the owner whose queued render is one
+the page showed at the tap, with the day's evidence (`approval_source` `day_page`). A reel whose
+render is not one the page showed (re-rendered since, or rendered after the tap) is not approved:
+exit 2, and a `rerendered_after_approval` alert (pushed) says it waits for the day page's next
+Approve. Asked again, an approved reel reads `already_approved`. `--json` prints `{"schema":
+"gms.day_reels_day_approval/v1", "reels": [{project, outcome, detail}]}`, `outcome` one of
+`approved`, `already_approved`, `discarded`, `not_shown`, `refused`. The day page must show the
+reel (its review copy and words) beside the day's posts before the day's Approve and sign the reel
+render shas it showed into the Approve; it then needs no "Approve reel" button.
+`day_reel_gate.approve` checks every caller's evidence (`approval_evidence`: the day page's signed
+reel entry, or the day's signed Approve); free text is never an approval.
+
+**A re-render after the approval** is said when it renders, not at the slot. Each render records a
+digest of its plan inputs (`render_inputs_sha256`: the source video's sha256, the shown
+title/place/quote/country, the caption, the recording date, the journal link and the platforms).
+Same inputs, new bytes (a re-encode): the approval carries over to the new render
+(`day_reel_approval_carries`, both shas), a `rerendered_after_approval` alert (cause
+`approval_carried`) says so, and the reel posts at its slot. Any content change: the alert (cause
+`approval`, pushed) asks for a new approval; until then the gate holds it as re-rendered.
 
 **A photo post published from a browser (#790).** One posted outside the media bridge (Meta
 Business Suite) never reaches the spool, so its reel would wait for ever. The request's
@@ -1304,7 +1342,8 @@ skipped there: it is notified with the pause as its cause.
 **Feeds.** `gomoveshift queue alerts [--json] [--kind K]` prints `{"schema": "gms.queue_alerts/v1",
 "alerts": [{kind, project, short_index, day_link, slot_at, reason, cause, at, platforms,
 approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
-`queue_check_failed` / `photo_post_unknown` / `photo_post_waiting` / `reslotted_late`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
+`queue_check_failed` / `photo_post_unknown` / `photo_post_waiting` / `reslotted_late` /
+`rerendered_after_approval`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
 `plan_review` / null. `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each
 reel adds `slot_at` (ISO-8601 UTC or null), `hold_reason` (the gate's owner reason now, else the
 drain's last hold, or null), `slot_missed` (bool) and `approval_source`, and the document adds

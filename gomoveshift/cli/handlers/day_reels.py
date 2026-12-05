@@ -184,13 +184,29 @@ def _queue_action(args, config, now: str) -> int:
                 evidence = getattr(args, "evidence", None) or "day-reels discard on the box"
                 gone = day_reel_gate.discard(conn, project, evidence=evidence, now=now)
                 print(f"DAY_REEL discarded {project}: cancelled {gone}")
+            elif args.action == "record-approval" and getattr(args, "from_day_approval", False):
+                results = day_reel_gate.approve_from_day(
+                    conn, evidence=getattr(args, "evidence", None) or "",
+                    shown=list(getattr(args, "sha256", None) or []), now=now,
+                )  # fmt: skip
+                if getattr(args, "json", False):
+                    print(json.dumps({"schema": "gms.day_reels_day_approval/v1", "reels": results}))
+                for r in results if not getattr(args, "json", False) else []:
+                    print(f"DAY_REEL {r['outcome']} {r['project']}: {r['detail']}")
+                if not results and not getattr(args, "json", False):
+                    print("DAY_REELS no reel of that day is waiting")
+                return 2 if any(r["outcome"] in ("not_shown", "refused") for r in results) else 0
             elif args.action == "record-approval":
                 from ...publishing.day_reel_schedule import late_slot_finder
 
-                evidence = day_reel_gate.page_evidence(getattr(args, "evidence", None) or "")
+                shas = getattr(args, "sha256", None) or []
+                if len(shas) > 1:
+                    raise ValueError("record-approval approves one render: give one --sha256")
+
+                evidence = day_reel_gate.approval_evidence(getattr(args, "evidence", None) or "")
                 try:
                     moved = day_reel_gate.approve(
-                        conn, project, media_sha256=getattr(args, "sha256", None) or "",
+                        conn, project, media_sha256=shas[0] if shas else "",
                         evidence=evidence, now=now, slot_for=late_slot_finder(),
                     )  # fmt: skip
                 except ValueError:
@@ -231,6 +247,11 @@ def cmd_day_reels(args, config) -> int:
     state_dir = gms_data_home() / "day_reels"
     storage = Path(config.seo.storage_path)
     outcomes, rc = [], 0
+    # The photo post's time from Meta when the spool has no row (a browser-posted photo
+    # post); the credentials are read only when a reel asks.
+    from ...publishing.day_reel_live import build_photo_post_lookup
+
+    meta_photo_post = build_photo_post_lookup(lambda: Path(config.seo.credentials_dir))
 
     def run(source) -> None:
         outcomes.extend(
@@ -240,6 +261,7 @@ def cmd_day_reels(args, config) -> int:
                 storage_path=storage,
                 apply=bool(args.apply),
                 now_utc=now,
+                meta_photo_post=meta_photo_post,
             )
         )
 

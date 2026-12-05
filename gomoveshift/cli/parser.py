@@ -1679,7 +1679,8 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         "cancel one reel on all three platforms (--project). already-posted: record that "
         "a reel is live on one platform already (--project --platform --url), so it is "
         "never posted there again. record-approval: for the media bridge only, after it "
-        "verified the owner's signed Approve on the day page (--project --sha256 --evidence).",
+        "verified the owner's signed Approve on the day page (--project --sha256 --evidence), "
+        "or the day's own Approve for every reel of that day (--from-day-approval).",
     )
     p.add_argument(
         "--apply",
@@ -1698,10 +1699,21 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         help="With already-posted: where it is live.",
     )  # fmt: skip
     p.add_argument("--url", default=None, help="With already-posted: the live post's link.")
-    p.add_argument("--sha256", default=None, help="With record-approval: the approved render.")
+    p.add_argument(
+        "--sha256", default=None, action="append",
+        help="With record-approval: the approved render. With --from-day-approval: each "
+        "reel render the day page showed at the Approve (repeat for more than one).",
+    )  # fmt: skip
+    p.add_argument(
+        "--from-day-approval", action="store_true",
+        help="With record-approval: the evidence is the day's own Approve (day page or the "
+        "email's Approve button); it approves every reel of that day waiting for the owner "
+        "whose render is one the page showed (--sha256), with no second reel approval.",
+    )  # fmt: skip
     p.add_argument(
         "--evidence", default=None,
-        help="With record-approval: the day page's signed entry, as the bridge verified it.",
+        help="With record-approval: the day page's signed entry, as the bridge verified it "
+        "(with --from-day-approval, the day's signed Approve).",
     )  # fmt: skip
 
 
@@ -2087,7 +2099,8 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         "approval (queued_unapproved), failed a queue-time check (queue_check_failed), "
         "missed its slot (slot_missed), a day reel's photo post time unreadable "
         "(photo_post_unknown) or still not live a day on (photo_post_waiting), released late "
-        "and moved to its next slot (reslotted_late). Read-only",
+        "and moved to its next slot (reslotted_late), re-rendered after its approval "
+        "(rerendered_after_approval). Read-only",
     )
     qa.add_argument("--json", action="store_true", help="One gms.queue_alerts/v1 document.")
     qa.add_argument(
@@ -2100,6 +2113,7 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
             "photo_post_unknown",
             "photo_post_waiting",
             "reslotted_late",
+            "rerendered_after_approval",
         ),
         default=None,
         help="Only this kind; repeatable.",

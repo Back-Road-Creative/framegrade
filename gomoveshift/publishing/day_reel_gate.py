@@ -29,7 +29,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 PROJECT_PREFIX = "day-reel-"
 #: Every day reel goes to all three, or nowhere (owner, R10/R16).
@@ -69,6 +69,22 @@ CREATE TABLE IF NOT EXISTS day_reel_holds (
     reason TEXT NOT NULL,
     since TEXT NOT NULL,
     pushed_reason TEXT
+);
+CREATE TABLE IF NOT EXISTS day_reel_renders (
+    project_name TEXT NOT NULL,
+    media_sha256 TEXT NOT NULL,
+    inputs_sha256 TEXT NOT NULL,
+    rendered_at TEXT NOT NULL,
+    PRIMARY KEY (project_name, media_sha256)
+);
+CREATE TABLE IF NOT EXISTS day_reel_approval_carries (
+    project_name TEXT NOT NULL,
+    from_sha256 TEXT NOT NULL,
+    to_sha256 TEXT NOT NULL,
+    inputs_sha256 TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    carried_at TEXT NOT NULL,
+    PRIMARY KEY (project_name, to_sha256)
 );
 CREATE TABLE IF NOT EXISTS day_reel_nudges (
     project_name TEXT NOT NULL,
@@ -213,8 +229,10 @@ def approve(
     slot_for: Optional[SlotFinder] = None,
 ) -> Optional[Tuple[str, str]]:
     """The owner's one tap: this render, to all three. ``evidence`` says where the
-    approval came from: the day page's signed receipt, in the :data:`PAGE_EVIDENCE`
-    format (:func:`page_evidence`, ValueError otherwise), for every caller.
+    approval came from, for every caller, and is checked here (:func:`approval_evidence`,
+    ValueError otherwise): the day page's signed reel entry (:data:`PAGE_EVIDENCE`) or
+    the day's own signed Approve (:data:`DAY_APPROVAL_EVIDENCE`). Free text is never an
+    approval.
 
     Refused (ValueError, nothing written) for a discarded reel, a render other than
     the one queued, or a reel that is not queued on all three. Approved after its
@@ -224,7 +242,7 @@ def approve(
     ensure_schema(conn)
     if not project.startswith(PROJECT_PREFIX):
         raise ValueError(f"{project!r} is not a day reel")
-    evidence = page_evidence(evidence)
+    evidence = approval_evidence((evidence or "").strip())
     prior = _decision(conn, project)
     if prior and prior["state"] == DISCARDED:
         raise ValueError(f"{project} was discarded; it cannot be approved")
@@ -261,8 +279,8 @@ def record_slot_basis(
     floor_at: Optional[str] = None,
 ) -> None:
     """Record what the reel's slot was booked on: the spool's photo post time
-    (``basis='spool'``) or the owner's stated one (``'owner_stated'``; the table also
-    admits ``'meta'``, for a time read from Meta), with the request's own ``photo_post_at`` as given (None without
+    (``basis='spool'``), the time read from Meta (``'meta'``) or the owner's stated one
+    (``'owner_stated'``), with the request's own ``photo_post_at`` as given (None without
     one); or that its slot waits for the photo post (:data:`AWAITING_PHOTO_POST`, with an
     empty ``photo_live_at``). A reel approved after its slot is moved by it when the
     spool no longer shows the photo post (:func:`reslot_late`). ``floor_at`` is the
@@ -323,7 +341,7 @@ def book_awaiting(
     after it, at a free brand slot, never before ``now``) and the basis is recorded.
     Returns ``(slot UTC ISO, slot in the brand zone, note)`` when booked, None while the
     photo post is not live (or the reel is not waiting). Raises when the time can't be
-    read: the reel keeps waiting, nothing is guessed."""
+    read (spool or Meta): the reel keeps waiting, nothing is guessed."""
     from .day_reel_schedule import taken_slots
 
     if not awaiting_photo_post(conn, project):
@@ -351,6 +369,51 @@ def book_awaiting(
             (how, live_at, now, project),
         )
     return slot, label, note
+
+
+def record_render(conn, project: str, *, media_sha256: str, inputs_sha256: str, now: str) -> None:
+    """Note which plan inputs (``day_reels.render_inputs_sha256``) made this render."""
+    ensure_schema(conn)
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO day_reel_renders VALUES (?,?,?,?)",
+            (project, media_sha256, inputs_sha256, now),
+        )
+
+
+def rerendered(
+    conn, project: str, *, media_sha256: str, inputs_sha256: str, now: str
+) -> Optional[Tuple[str, str]]:
+    """At render time: was this reel approved as another render? Returns None when not
+    (no approval, or this very render), else ``(outcome, approved sha)``:
+
+    * ``"carried"`` -- the approved render was made from the same plan inputs (the
+      same source video, words, title card, place, flag and links: a re-encode). The
+      approval moves to this render with its evidence verbatim and its time unchanged,
+      and the carry is recorded with both shas (``day_reel_approval_carries``);
+    * ``"approval"`` -- the inputs changed (or the approved render's are not on
+      record): a real content change, so it needs a new approval; nothing is moved."""
+    ensure_schema(conn)
+    decision = _decision(conn, project)
+    if not decision or decision["state"] != APPROVED or decision["media_sha256"] == media_sha256:
+        return None
+    old = decision["media_sha256"]
+    made = conn.execute(
+        "SELECT inputs_sha256 FROM day_reel_renders WHERE project_name=? AND media_sha256=?",
+        (project, old),
+    ).fetchone()
+    if not made or made[0] != inputs_sha256:
+        return "approval", old
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO day_reel_approval_carries VALUES (?,?,?,?,?,?)",
+            (project, old, media_sha256, inputs_sha256, decision["evidence"], now),
+        )
+        conn.execute(
+            "UPDATE day_reel_approvals SET media_sha256=? WHERE project_name=? AND media_sha256=?",
+            (media_sha256, project, old),
+        )
+    return "carried", old
 
 
 def _late_cause(conn, project: str, rows) -> str:
@@ -450,6 +513,15 @@ PAGE_EVIDENCE = re.compile(
 )
 
 
+def approval_evidence(text: str) -> str:
+    """``text`` verbatim when it is approval evidence: the day page's signed reel entry
+    (:data:`PAGE_EVIDENCE`) or the day's own signed Approve (:data:`DAY_APPROVAL_EVIDENCE`),
+    else ValueError (``page_evidence``'s)."""
+    if DAY_APPROVAL_EVIDENCE.fullmatch(text or ""):
+        return text
+    return page_evidence(text)
+
+
 def approval_source(evidence: Optional[str]) -> Optional[str]:
     """``"day_page"`` for a recorded approval's evidence, None for none."""
     return "day_page" if evidence else None
@@ -473,6 +545,91 @@ def page_evidence(text: str) -> str:
             "('day page <day>: signed approve at <time> by <owner> (entry sha256 <hex>)')"
         )
     return text.strip()
+
+
+#: The day's own Approve on the day page (or the email's Approve button, which opens the
+#: same signed page), as the media bridge verified it: the journal day, the signer, the
+#: time, and the sha256 of each signed receipt (the day's Facebook and Instagram posts).
+#: One approval per day: it covers the day's reel too, for the render the page showed.
+DAY_APPROVAL_EVIDENCE = re.compile(
+    r"day page (?P<day>(?P<slug>[a-z0-9-]{1,60})-(?P<n>[0-9]{1,3})): signed day approve at "
+    r"[0-9]{1,12} by [^\s@]{1,64}@[^\s@]{1,190} \(receipts sha256 [0-9a-f]{64}"
+    r"(?:, [0-9a-f]{64})?\)"
+)
+DAY_APPROVAL_FORMAT = (
+    "day page <slug>-<n>: signed day approve at <time> by <owner> (receipts sha256 <hex>[, <hex>])"
+)
+
+
+def day_approval_evidence(text: str) -> "re.Match[str]":
+    """The match when ``text`` is the day's own verified Approve, else ValueError."""
+    found = DAY_APPROVAL_EVIDENCE.fullmatch(text or "")
+    if not found:
+        raise ValueError(f"--from-day-approval needs the day's evidence: {DAY_APPROVAL_FORMAT}")
+    return found
+
+
+def _of_day(link: Optional[str], slug: str, n: str) -> bool:
+    return bool(link) and bool(re.search(rf"/journeys/{re.escape(slug)}/#day-{int(n)}$", str(link)))
+
+
+def approve_from_day(
+    conn,
+    *,
+    evidence: str,
+    shown: Sequence[str],
+    now: str,
+) -> List[Dict[str, Any]]:
+    """The day's one Approve covers its reel: approve every reel of that journal day
+    (:data:`DAY_APPROVAL_EVIDENCE` names it) still waiting for the owner whose queued
+    render is one the day page showed at the tap (``shown``, the render sha256s), with
+    the day's evidence. A reel whose render is not one the page showed (re-rendered
+    since, or rendered after the tap) is NOT approved: it is said, and alerted
+    (``queue_time.RERENDERED``, pushed), and waits for the day page's next Approve.
+
+    Returns one ``{project, outcome, detail}`` per reel of that day: ``approved``,
+    ``already_approved``, ``discarded``, ``not_shown`` or ``refused`` (``approve``'s
+    own refusal, e.g. not queued on all three). ValueError for bad evidence or shas.
+    A reel approved after its slot is moved by the next drain pass (``reslot_late``),
+    which reads the photo post's time; nothing here talks to a platform."""
+    from . import queue_time
+
+    found = day_approval_evidence(evidence)
+    shown = [_sha_arg(sha) for sha in shown]
+    out: List[Dict[str, Any]] = []
+    for reel in pending(conn, now=now):
+        if not _of_day(reel.get("journal_link"), found["slug"], found["n"]):
+            continue
+        project, sha = reel["project"], reel.get("media_sha256") or ""
+        if reel["state"] == DISCARDED:
+            out.append(dict(project=project, outcome="discarded", detail="it was discarded"))
+            continue
+        if (
+            reel["state"] == APPROVED
+            and (_decision(conn, project) or {}).get("media_sha256") == sha
+        ):
+            out.append(dict(project=project, outcome="already_approved", detail=sha))
+            continue
+        if sha not in shown:
+            detail = (
+                f"day reel {project}: the day's Approve ({found['day']}) covered the reel "
+                f"render{'s' if len(shown) > 1 else ''} the page showed "
+                f"({', '.join(shown) or 'none'}), not the one queued ({sha or 'unreadable'}); "
+                "it waits for the day page's next Approve"
+            )
+            queue_time.record_alert(
+                conn, queue_time.RERENDERED, project, detail, cause="approval", now=now,
+                replace=False,
+            )  # fmt: skip
+            out.append(dict(project=project, outcome="not_shown", detail=detail))
+            continue
+        try:
+            approve(conn, project, media_sha256=sha, evidence=evidence, now=now)
+        except ValueError as exc:
+            out.append(dict(project=project, outcome="refused", detail=str(exc)))
+            continue
+        out.append(dict(project=project, outcome="approved", detail=sha))
+    return out
 
 
 def _sha_arg(value: str) -> str:
