@@ -103,6 +103,96 @@ def _episode_titles(state) -> Optional[list]:
     return list(titles) if titles else None
 
 
+def _live_titles_for_gate() -> dict:
+    """``{normalized_title: video_id}`` already on the channel, from the on-disk ledger and the
+    live-catalog snapshot (``lf_listing._live_title_ids``, the lookup ``--label-dry-run`` uses)."""
+    from .drive_phases.lf_listing import _live_title_ids
+
+    return _live_title_ids()
+
+
+def _gate_labels(state) -> tuple[dict[int, str], list[str]]:
+    """``({lf_index: label}, problems)`` the drive will title its long-forms with, as far as the
+    run's state knows them before Phase A: a ``--bracket-gpx`` drive's checkpointed bracket
+    record (re-judged under today's rules, so a stale country-level one earns nothing), else the
+    per-LF overrides (``--per-lf-location`` / ``--placeless-label``). Anything else is derived
+    from GPS inside Phase B+C, and the same checks run there."""
+    bracket_files = getattr(state, "bracket_gpx", None)
+    record = getattr(state, "bracket_route", None)
+    if isinstance(bracket_files, (list, tuple)) and bracket_files and isinstance(record, dict):
+        from .bracket_route import recomputed_region
+
+        region = recomputed_region(record)
+        if region is None:
+            return {}, [
+                f"the checkpointed bracket route {record.get('label')!r} "
+                f"({record.get('level')} level) earns no place label under the current "
+                "bracket rules (a bare country is never a title); name the county with "
+                '--per-lf-location "County X", or re-measure with --bracket-gpx'
+            ]
+        return {1: region[1]}, []
+    overrides = getattr(state, "per_lf_overrides", None)
+    if isinstance(overrides, dict):
+        return {int(k): str(v) for k, v in overrides.items() if str(v).strip()}, []
+    return {}, []
+
+
+def title_gate_blockers(state, live_titles: Optional[dict] = None) -> list[tuple[str, str]]:
+    """Blockers for a drive whose long-form title is a bare country or duplicates a live video.
+
+    Runs before Phase A, so a refusal costs seconds instead of the scoring pass (the
+    kerry-to-cork drive scored for 49 min, then Phase B+C refused its title 'Ireland').
+    The duplicate check is ``title_builder.ensure_unique_titles`` itself, the one Phase B+C
+    runs, fed the on-disk ledger of live titles; the bare-country check is
+    ``content_gates.bare_country_problem``.
+    """
+    from .exceptions import PhaseBCExitContractError
+    from .title_builder import ensure_unique_titles
+    from .upload_intent import youtube_upload_off
+    from .validation.content_gates import bare_country_problem
+
+    labels, problems = _gate_labels(state)
+    blockers: list[tuple[str, str]] = [("title", p) for p in problems]
+    checkable: dict[int, str] = {}
+    for idx, label in sorted(labels.items()):
+        bare = bare_country_problem(label)
+        if bare:
+            blockers.append(("title", f"LF {idx}: {bare}"))
+        else:
+            checkable[idx] = label
+    if not checkable:
+        return blockers
+    live = _live_titles_for_gate() if live_titles is None else live_titles
+    src = getattr(state, "source_dir", None)
+    project = Path(str(src)).stem.replace(" ", "_").lower() if src else None
+    # Phase B+C dates a clash with another drive's video instead of refusing it; give the
+    # same measured date (the one distinct footage day, or the resumed per-LF dates).
+    lf_dates = (
+        {int(k): str(v) for k, v in (getattr(state, "per_lf_recording_date", None) or {}).items()}
+        if isinstance(getattr(state, "per_lf_recording_date", None), dict)
+        else {}
+    )
+    days = (
+        {str(d)[:10] for d in (getattr(state, "episode_dates", None) or []) if str(d).strip()}
+        if isinstance(getattr(state, "episode_dates", None), (list, tuple))
+        else set()
+    )
+    if len(days) == 1:
+        lf_dates = {idx: next(iter(days)) for idx in checkable} | lf_dates
+    try:
+        ensure_unique_titles(
+            checkable,
+            published_titles=set(live),
+            published_title_ids=dict(live),
+            drive_project=project,
+            lf_dates=lf_dates or None,
+            youtube_upload_off=youtube_upload_off(state),
+        )
+    except PhaseBCExitContractError as exc:
+        blockers.append(("title", str(exc)))
+    return blockers
+
+
 def _completed_source_bytes(state) -> float:
     """Sum recorded ``source_bytes`` across COMPLETED days.
 
@@ -354,6 +444,7 @@ def run_preflight_and_prompt(
         if refusal:
             blockers.append(("raw duration", refusal))
     if not dry_run:
+        blockers.extend(title_gate_blockers(state))
         blockers.extend(
             _readiness_blockers(
                 state=state,
