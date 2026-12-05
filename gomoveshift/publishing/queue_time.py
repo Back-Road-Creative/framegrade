@@ -45,6 +45,8 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from . import day_reel_gate
 
 #: How long past its slot an item may still be on its way before it counts as missed.
+#: THE grace: the missed-slot alarm and the late-release re-slot
+#: (``day_reel_gate.reslot_late``) both read this one constant.
 SLOT_MISSED_GRACE = timedelta(minutes=5)
 #: How often the drain runs is read from its own recorded passes (:func:`drain_period`:
 #: the longest of the recent gaps between passes), never assumed. This is the period
@@ -63,7 +65,14 @@ ALERT_TTL = timedelta(days=7)
 QUEUED_UNAPPROVED = "queued_unapproved"
 SLOT_MISSED = "slot_missed"
 QUEUE_CHECK_FAILED = "queue_check_failed"
-ALERT_KINDS = (QUEUED_UNAPPROVED, SLOT_MISSED, QUEUE_CHECK_FAILED)
+#: An approved item released after its slot plus the grace, moved to its next valid slot.
+RESLOTTED_LATE = "reslotted_late"
+ALERT_KINDS = (
+    QUEUED_UNAPPROVED,
+    SLOT_MISSED,
+    QUEUE_CHECK_FAILED,
+    RESLOTTED_LATE,
+)
 #: Kinds pushed to the phone the pass they are recorded. A reel waiting only for its
 #: approval is the day page's to show (:data:`QUEUED_UNAPPROVED`), and a re-slot already
 #: goes out as the reel's hold push (``day_reel_gate.note_hold``).
@@ -519,6 +528,45 @@ def is_late(conn, slot_at: Any, now: str, *, this_pass: bool = False) -> bool:
     if any(slot <= p and (p < moment or (this_pass and p <= moment)) for p in passes):
         return True
     return moment - slot >= drain_period(conn, now) + SLOT_MISSED_GRACE
+
+
+def console_missed_slot(conn, project: str, short_index: int, now: str) -> Optional[str]:
+    """For the console's own missed-slot check (``console/notify.check_missed_slots``):
+    the item's slot when the console is to push its missed slot, None when not. Exactly
+    one push per missed slot: an item whose missed slot is already alerted
+    (:data:`SLOT_MISSED`, by either) is never pushed again, and while the drain runs
+    (a pass within :func:`drain_period` plus the grace) and has run since the slot, the
+    dispatch pass alerts it (:func:`after_drain`). The console speaks for a drain that
+    stopped or never ran since the slot."""
+    ensure_schema(conn)
+    slot = _slot_of(_open(_item_rows(conn, project, short_index)))
+    if slot is None:
+        return None
+    if conn.execute(
+        "SELECT 1 FROM queue_alerts WHERE kind=? AND project_name=? AND short_index=? "
+        "AND slot_at=?",
+        (SLOT_MISSED, project, short_index, slot),
+    ).fetchone():
+        return None
+    moment, at = _when(now), _when(slot)
+    passes = _passes(conn)
+    running = any(moment - p <= drain_period(conn, now) + SLOT_MISSED_GRACE for p in passes)
+    if running and any(p >= at for p in passes):
+        return None
+    return slot
+
+
+def record_console_missed(
+    conn, project: str, short_index: int, slot: str, reason: str, *, cause: str, now: str
+) -> None:
+    """The console pushed this item's missed slot: recorded as its :data:`SLOT_MISSED`
+    alert, already pushed, so no dispatch pass pushes the same slot again."""
+    alert = record_alert(
+        conn, SLOT_MISSED, project, reason, cause=cause, now=now, short_index=short_index,
+        slot_at=slot,
+    )  # fmt: skip
+    if alert is not None:
+        mark_pushed(conn, alert["id"], now)
 
 
 def _paused(conn) -> Dict[str, str]:

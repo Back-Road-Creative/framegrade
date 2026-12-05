@@ -230,16 +230,34 @@ def slot_basis(conn, project: str) -> Optional[Dict[str, Any]]:
     return {"basis": row[0], "photo_live_at": row[1], "photo_post_at": row[2]}
 
 
+def _late_cause(conn, project: str, rows) -> str:
+    """Why an approved reel is being released after its slot: the hold the drain last
+    noted, else the last failure, else that no pass sent it in time."""
+    held = conn.execute(
+        "SELECT reason FROM day_reel_holds WHERE project_name=?", (project,)
+    ).fetchone()
+    if held:
+        return f"held until now: {held[0]}"
+    for row in rows:
+        if row["error_class"]:
+            return f"{row['platform']} failed ({row['error_class']}: {row['error_detail'] or ''})"
+    return "no drain pass sent it in time"
+
+
 def reslot_late(conn, project: str, *, now: str, slot_for: SlotFinder) -> Optional[Tuple[str, str]]:
-    """A reel approved after its slot never posts at once: every row moves to the
-    next free brand slot at least the photo gap after the day's photo post and not
-    before ``now`` (``slot_for``, which skips slots other day reels hold). Returns
-    ``(slot UTC ISO, slot in the brand zone)`` when it moved, None when it was not
-    late (approved before its slot, or already moved) or a row already started.
-    Raises when the new slot can't be found: the reel holds, nothing is guessed.
-    A reel whose booking was recorded (:func:`slot_basis`) hands it to ``slot_for``, so
-    a photo post published from a browser (no spool row) still moves it, on the owner's
-    stated time or the booking's own photo post time (``late_slot_finder``)."""
+    """A reel released late never posts at once: approved after its slot, or released
+    after its slot plus ``queue_time.SLOT_MISSED_GRACE`` for any other cause (a day
+    made public late, a 403, a drain that did not run: ``queue_time.is_late``), every
+    row moves to the next free brand slot at least the photo gap after the day's photo
+    post and not before ``now`` (``slot_for``, which skips slots other day reels hold),
+    with an alert saying why (``queue_time.RESLOTTED_LATE``). Returns ``(slot UTC ISO,
+    slot in the brand zone)`` when it moved, None when it was not late or a row already
+    started. Raises when the new slot can't be found: the reel holds, nothing is
+    guessed. A reel whose booking was recorded (:func:`slot_basis`) hands it to
+    ``slot_for``, so a photo post published from a browser (no spool row) still moves
+    it, on the owner's stated time or the booking's own photo post time
+    (``late_slot_finder``)."""
+    from . import queue_time
     from .day_reel_schedule import taken_slots
 
     decision = _decision(conn, project)
@@ -251,7 +269,15 @@ def reslot_late(conn, project: str, *, now: str, slot_for: SlotFinder) -> Option
     ):
         return None
     slot = min(_when(r["scheduled_at"]) for r in rows)
-    if _when(decision["decided_at"]) <= slot:
+    if _when(decision["decided_at"]) > slot:
+        why = "was approved after its slot"
+    elif queue_time.is_late(conn, slot.isoformat(), now):
+        late = _when(now) - slot
+        why = (
+            f"was released {int(late.total_seconds() // 60)} min after its slot "
+            f"({_late_cause(conn, project, rows)})"
+        )
+    else:
         return None
     link = journal_link(rows[0])
     if not link:
@@ -269,12 +295,15 @@ def reslot_late(conn, project: str, *, now: str, slot_for: SlotFinder) -> Option
             "AND status='queued'",
             (new, project),
         )
+    said = (
+        f"day reel {project} {why}, so it was not posted at once: moved to {label}, "
+        "the next free slot after its photo post"
+    )
     # Said on the day page (``pending``'s hold) and pushed to the owner's phone once.
-    note_hold(
-        conn, project,
-        f"day reel {project} was approved after its slot, so it was not posted at once: "
-        f"moved to {label}, the next free slot after its photo post",
-        now,
+    note_hold(conn, project, said, now)
+    queue_time.record_alert(
+        conn, queue_time.RESLOTTED_LATE, project, said, cause="late_release", now=now,
+        slot_at=slot.isoformat(),
     )  # fmt: skip
     return new, label
 

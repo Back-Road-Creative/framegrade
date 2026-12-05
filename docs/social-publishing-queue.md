@@ -1041,9 +1041,11 @@ link (`platform_reconciled`); a read that fails holds it, and a refused token on
 pauses the platform (`queue.pause_for_auth`). Every hold is journaled and pushed to the phone once per reason
 (`day_reel_held`); past its slot it raises the usual `delivery_held_past_slot` incident.
 
-**A reel approved after its slot is moved, never posted at once** (`day_reel_gate.reslot_late`). At
+**A reel released after its slot is moved, never posted at once** (`day_reel_gate.reslot_late`). At
 `record-approval`, and again when the drain reaches it (an approval recorded where the photo post
-could not be read), a reel whose approval came after its slot and with no platform started gets the
+could not be read), a reel whose approval came after its slot, or that the drain reaches after its
+slot plus `queue_time.SLOT_MISSED_GRACE` for any other cause (a drain that did not run, a failure at
+the slot, a hold lifted late: see "Late release" below), with no platform started, gets the
 next free slot by the same rule as above (photo post + 3 h and now, the brand cadence's own zone,
 slots held by other day reels skipped). All three rows' `scheduled_at` moves, so the day page's Reel
 slot shows the new time; the move is journaled and pushed once as a hold reason naming the new local
@@ -1265,10 +1267,31 @@ first chance, so an hourly drain at :05 is on time. The period is read from the 
 (`queue_time.drain_period`: the longest of the recent gaps, `DRAIN_PERIOD` one hour until two passes
 exist, a gap over six hours read as a stopped drain), never assumed.
 
+**Late release.** A day reel released after its slot plus `SLOT_MISSED_GRACE` (the missed-slot
+alarm's own constant, so the two never disagree), for any cause (approved late, a drain that did
+not run, a failure at the slot), is moved to its next valid slot (at least 3 h after the photo post)
+by `reslot_late`, with a `reslotted_late` alert naming how late it was and why (the hold the drain
+last noted, else the last failure, else that no pass sent it in time); it is never posted late. The
+alert reaches the phone as the reel's hold push. Any other late item has no next valid slot of its
+own: it is retried by the pass and alerted "posted, late" (above).
+
+**Drain order.** Due day reels (an owner approves them) go first in a pass (`dispatch._pass_order`),
+then everything else by slot, so a backlog of overdue Shorts never takes a platform's one turn from
+an approved day post. YouTube's one Short per hour never moves a day reel's YouTube row alone (that
+posted the reel on Facebook and Instagram without YouTube): the reel keeps its slot on all three and
+claims its hour, and a backlog Short in that hour is what moves.
+
+**One push per missed slot.** The console's `notify.check_missed_slots` speaks only for a drain that
+stopped (no recorded pass within its period plus the grace, or none since the slot), once per item
+(not per platform row), and records its push as the item's `slot_missed` alert
+(`queue_time.record_console_missed`), so the drain, once it runs again, does not push the same
+slot. While the drain runs, its own pass alone pushes it. A paused platform's row is no longer
+skipped there: it is notified with the pause as its cause.
+
 **Feeds.** `gomoveshift queue alerts [--json] [--kind K]` prints `{"schema": "gms.queue_alerts/v1",
 "alerts": [{kind, project, short_index, day_link, slot_at, reason, cause, at, platforms,
 approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
-`queue_check_failed`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
+`queue_check_failed` / `reslotted_late`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
 `plan_review` / null. `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each
 reel adds `slot_at` (ISO-8601 UTC or null), `hold_reason` (the gate's owner reason now, else the
 drain's last hold, or null), `slot_missed` (bool) and `approval_source`, and the document adds
