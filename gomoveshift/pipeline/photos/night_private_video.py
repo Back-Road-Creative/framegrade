@@ -209,6 +209,7 @@ def _render_private_video(source: Path, output: Path, mask: Path) -> dict:
     fps, frame_count, width, height = blur_timeline.probe_video(source)
     if fps <= 0 or frame_count <= 0 or width <= 0 or height <= 0:
         raise ValueError("timelapse video properties are incomplete")
+    trace: dict = {}
     boxes, decoded_count, faces, plates = detect_and_track(
         source,
         sample_fps=drive.blur_sample_fps,
@@ -238,7 +239,12 @@ def _render_private_video(source: Path, output: Path, mask: Path) -> dict:
         person_model_path=person_model,
         person_conf=getattr(drive, "blur_person_conf", 0.35),
         person_min_height_frac=getattr(drive, "blur_person_min_height_frac", 0.0),
+        trace=trace,
     )
+    # This camera barely moves, so the drive's face confirmation cannot tell a wall, a
+    # window or an animal's face from a person's: only faces a person or the stills
+    # threshold vouches for stay (``clip_faces``; fails closed, keeping every face).
+    boxes, face_check = _keep_person_faces(source, drive, boxes, trace)
     # A detector miss must not unmask an object still in frame: hold it per object.
     boxes = blur_gate.hold_missed_detections(
         boxes,
@@ -276,7 +282,24 @@ def _render_private_video(source: Path, output: Path, mask: Path) -> dict:
         "masked_frames": sum(1 for regions in boxes.values() if regions),
         "face_detections": int(faces),
         "plate_detections": int(plates),
+        "face_check": face_check,
     }
+
+
+def _keep_person_faces(source: Path, drive, boxes: dict, trace: dict) -> tuple[dict, dict]:
+    """``boxes`` with the face tracks no person vouches for taken out
+    (:func:`clip_faces.keep_corroborated_faces`), and what was decided. With no trace,
+    or no detector to look with, ``boxes`` comes back as it is (every face kept)."""
+    from . import clip_faces
+
+    entries = trace.get("entries")
+    if not isinstance(entries, dict):
+        return boxes, {"error": "the detector gave no trace: every face kept"}
+    try:
+        look_at = clip_faces.frame_looker(source, drive)
+    except clip_faces.ClipFaceCheckUnavailableError as exc:
+        return boxes, {"error": f"{exc}: every face kept"}
+    return clip_faces.keep_corroborated_faces(entries, look_at)
 
 
 def estimate_private_video_bytes(
