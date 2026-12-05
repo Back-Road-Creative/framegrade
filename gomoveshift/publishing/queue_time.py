@@ -970,12 +970,17 @@ def alerts(
     return keep
 
 
-def _pushes(row) -> bool:
+def _pushes(conn, row) -> bool:
     if row["kind"] in PUSH_KINDS:
         return True
+    if row["kind"] != DAY_NOT_PUBLIC:
+        return False
     # A day not public is the day page's to show while the reel waits for its approval
-    # anyway; once the reel is approved, it is the one thing in the way: pushed.
-    return row["kind"] == DAY_NOT_PUBLIC and row["approval_source"] in ("day_page", "chat")
+    # anyway; once the reel is approved, it is the one thing in the way: pushed. The
+    # approval is read now, not only as it stood when the alert was recorded: a reel
+    # queued ahead of its approval (day-reels process) is approved after its alert.
+    source = row["approval_source"] or approval_of(conn, row["project_name"])
+    return source in ("day_page", "chat")
 
 
 def to_push(conn) -> List[Dict[str, Any]]:
@@ -986,7 +991,7 @@ def to_push(conn) -> List[Dict[str, Any]]:
     return [
         _alert_dict(r)
         for r in conn.execute("SELECT * FROM queue_alerts WHERE pushed_at IS NULL ORDER BY id")
-        if _pushes(r)
+        if _pushes(conn, r)
     ]
 
 

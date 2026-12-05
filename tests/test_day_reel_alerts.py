@@ -77,6 +77,27 @@ def test_a_hand_queue_of_an_approved_reel_whose_day_is_a_draft_alerts_at_once(
         conn.close()
 
 
+def test_a_day_not_public_alert_recorded_before_the_approve_is_pushed_once_approved(tmp_path):
+    """day-reels process queues a reel ahead of its approval: its day-not-public alert
+    is recorded unapproved, and the Approve that follows is what makes it pushed (the
+    rehearsal's day_never_public drill: else the phone first hears of it at the slot)."""
+    from tests.test_queue_time import _approve
+
+    world = World(tmp_path)
+    try:
+        alert = queue_time.record_alert(
+            world.conn, queue_time.DAY_NOT_PUBLIC, PROJECT,
+            f"day reel {PROJECT}: its journal day {DAY_10} is not public yet",
+            cause="pending", now=RENDERED_AT,
+        )  # fmt: skip
+        assert alert is not None and alert["approval_source"] is None
+        assert queue_time.to_push(world.conn) == []
+        _approve(world.conn, world.sha)
+        assert [a["id"] for a in queue_time.to_push(world.conn)] == [alert["id"]]
+    finally:
+        world.conn.close()
+
+
 # --- the feed ------------------------------------------------------------------------
 
 
