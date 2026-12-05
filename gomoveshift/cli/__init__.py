@@ -43,6 +43,7 @@ from .handlers.publish_journal import cmd_publish_journal
 from .handlers.queue_recover import cmd_queue
 from .handlers.reconcile_playlists import cmd_reconcile_playlists
 from .handlers.reel_audio import cmd_reel_audio
+from .handlers.rehearse import cmd_drill, cmd_rehearse
 from .handlers.review_set import cmd_review_set
 from .handlers.route_story_film import cmd_route_story_film
 from .handlers.route_story_prepare import cmd_route_story_prepare
@@ -81,6 +82,8 @@ __all__ = [
     "cmd_process",
     "cmd_dispatch_queue",
     "cmd_queue",
+    "cmd_rehearse",
+    "cmd_drill",
     "cmd_review_set",
     "cmd_day_reels",
     "cmd_journal_captions",
@@ -135,6 +138,8 @@ _COMMAND_MAP = {
     "publish-journal": cmd_publish_journal,
     "dispatch-queue": cmd_dispatch_queue,
     "queue": cmd_queue,
+    "rehearse": cmd_rehearse,
+    "drill": cmd_drill,
     "review-set": cmd_review_set,
     "enqueue-plan": cmd_enqueue_plan,
     "enqueue-asset": cmd_enqueue_asset,
