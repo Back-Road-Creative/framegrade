@@ -360,15 +360,19 @@ def check_tenant_stamp(storage_path: Path) -> CheckResult:
 def check_day_reel_picture(check: Callable[[], None] = None) -> CheckResult:
     """A day reel's phone clip is stabilised (libvidstab) and graded (a LUT) before
     its privacy render; ``pipeline.preflight.check_day_reel_filters`` says whether this
-    ffmpeg can. FAIL here, before posting day, rather than a reel held on the day."""
+    ffmpeg can. Both are enhancements that fail open (the clip is posted as shot, the
+    outcome line says why), so a host that can't is a WARN, never a FAIL."""
     if check is None:
         from ...pipeline.preflight import check_day_reel_filters as check
+    as_shot = "day reel phone clips will be posted as shot"
     try:
         check()
     except (OSError, subprocess.SubprocessError) as exc:
-        return CheckResult("day_reel_picture", FAIL, f"could not run `ffmpeg -filters`: {exc}")
+        return CheckResult(
+            "day_reel_picture", WARN, f"could not run `ffmpeg -filters` ({exc}); {as_shot}"
+        )
     except RuntimeError as exc:
-        return CheckResult("day_reel_picture", FAIL, str(exc))
+        return CheckResult("day_reel_picture", WARN, f"{exc}; {as_shot}")
     return CheckResult("day_reel_picture", OK, "ffmpeg can stabilise and grade phone clips")
 
 

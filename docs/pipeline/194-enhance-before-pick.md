@@ -40,13 +40,16 @@ both, in `_default_renderer`, so no overlay shakes or is cropped. What both step
 did is the reel evidence's `picture` (in `day_reel_receipt.json`). Photo reels skip
 both: their stills were enhanced when the day was built.
 
-**Refusals.** An ffmpeg without libvidstab raises `StabilizeUnavailableError` before
-any encode, and the reel is held (not refused) with the reason on its outcome line,
-so the next hourly run tries again once ffmpeg is fixed. `gomoveshift doctor` fails
-`day_reel_picture` on such a host (`preflight.check_day_reel_filters`: vidstabdetect,
-vidstabtransform, lut3d), so it is found before posting day. A vidstab or grade
-encode that fails refuses the reel, as a failed privacy render does; nothing is
-queued unstabilised or ungraded by accident.
+**Both fail open.** They are enhancements, so a reel is never held or refused for
+its picture. An ffmpeg without libvidstab raises `StabilizeUnavailableError`
+(`stabilize.stabilise_clip` itself stays strict, before any encode), and
+`prepare_phone_clip` passes the clip on as shot, still graded; a grade that cannot
+run or fails passes it on ungraded. Each such step is recorded with `applied: false`
+and its reason in the receipt's `picture`, and said on the reel's outcome line
+(`picture_note`). A stabilise the gate turned down is a measured choice, recorded but
+not said. `gomoveshift doctor` WARNs `day_reel_picture` on a host that cannot
+(`preflight.check_day_reel_filters`: vidstabdetect, vidstabtransform, lut3d), so it
+is known before posting day.
 
 **Cost.** Developing is per photo and dominated by the measured denoise, which only
 runs when the frame is noisy; a re-run of a day costs a decode per photo (the cache

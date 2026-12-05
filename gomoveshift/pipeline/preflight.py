@@ -555,8 +555,9 @@ DAY_REEL_PICTURE_FILTERS = ("vidstabdetect", "vidstabtransform", "lut3d")
 
 def check_day_reel_filters(capabilities=None) -> None:
     """Raise RuntimeError when this ffmpeg cannot stabilise and grade a day reel's
-    phone clip. Run before posting day (``gomoveshift doctor``), so a host without
-    libvidstab is found then, not when a reel is held for it."""
+    phone clip. Run by ``gomoveshift doctor`` (a WARN: both steps fail open, so such
+    a host posts its phone clips as shot), so a host without libvidstab is known
+    before posting day, not first from a reel's outcome line."""
     from . import stabilize as _stab
 
     caps = capabilities if capabilities is not None else _stab.probe_ffmpeg_filters()

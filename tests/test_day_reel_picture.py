@@ -5,6 +5,7 @@ privacy render; a host without libvidstab is refused loudly, never passed throug
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -230,6 +231,70 @@ def test_prepare_on_a_real_shaky_clip(tmp_path):
     assert [p.name for p in (tmp_path / "work").iterdir()] == [out.name]
 
 
+def test_both_steps_fail_open_and_say_why(tmp_path, monkeypatch):
+    """A step that can't run here (no libvidstab) or fails passes the clip on as it got
+    it, and the outcome line says so; a reel is never held for its picture."""
+
+    def no_vidstab(source, work):
+        raise stabilize.StabilizeUnavailableError(stabilize.VIDSTAB_MISSING_REASON)
+
+    def grade_broke(source, work):
+        raise clip_grade.ClipGradeError(f"{Path(source).name}: lut3d broke")
+
+    monkeypatch.setattr(day_reels, "stabilise_phone_clip", no_vidstab)
+    monkeypatch.setattr(day_reels, "grade_phone_clip", grade_broke)
+    src = tmp_path / "clip.mp4"
+    src.write_bytes(b"shot")
+    out, record = day_reels.prepare_phone_clip(src, tmp_path / "work")
+    assert out == src and out.read_bytes() == b"shot"
+    assert record["stabilise"]["applied"] is False and record["grade"]["applied"] is False
+    assert record["stabilise"]["reason"].startswith("not stabilised:")
+    assert "libvidstab" in record["stabilise"]["reason"]
+    assert record["grade"]["reason"] == "not graded: clip.mp4: lut3d broke"
+    note = day_reels.picture_note({"picture": record})
+    assert "not stabilised:" in note and "libvidstab" in note and "not graded:" in note
+
+
+def test_a_measured_choice_not_to_stabilise_is_not_an_outcome_note():
+    record = {"stabilise": {"applied": False, "reason": "nothing to stabilise"},
+              "grade": {"applied": True, "reason": ""}}  # fmt: skip
+    assert day_reels.picture_note({"picture": record}) == ""
+    assert day_reels.picture_note({}) == ""
+    assert day_reels.picture_note({"picture": {"failed": "boom"}}) == (
+        "phone clip used as shot: boom"
+    )
+
+
+def _ffmpeg_without_vidstab(bin_dir: Path) -> None:
+    """An ``ffmpeg`` first on PATH that is the real one, built without libvidstab:
+    its ``-filters`` list has no vidstab filter, so nothing can call one."""
+    real = shutil.which("ffmpeg")
+    bin_dir.mkdir()
+    fake = bin_dir / "ffmpeg"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "-filters" ]; then\n'
+        f'  "{real}" -hide_banner -filters | grep -v vidstab\n'
+        "  exit 0\n"
+        "fi\n"
+        f'exec "{real}" "$@"\n'
+    )
+    fake.chmod(0o755)
+
+
+@needs_ffmpeg
+def test_an_ffmpeg_without_libvidstab_still_grades_the_shaky_clip(tmp_path, monkeypatch):
+    _ffmpeg_without_vidstab(tmp_path / "bin")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    assert not stabilize.probe_ffmpeg_filters().has_vidstab, "the fake hides vidstab"
+    src = _clip(tmp_path / "phone.mp4", jitter=6)
+    out, record = day_reels.prepare_phone_clip(src, tmp_path / "work")
+    assert record["stabilise"]["applied"] is False
+    assert "libvidstab" in record["stabilise"]["reason"]
+    assert record["grade"]["applied"] is True and out.name == "phone.graded.mp4"
+    assert [p.name for p in (tmp_path / "work").iterdir()] == [out.name]
+
+
 # --- caught before posting day -------------------------------------------------------
 
 
@@ -241,7 +306,9 @@ def test_preflight_names_what_this_ffmpeg_lacks():
         preflight.check_day_reel_filters(_caps("vidstabdetect", "vidstabtransform"))
 
 
-def test_doctor_fails_a_host_that_cannot_stabilise_phone_clips():
+def test_doctor_warns_a_host_that_cannot_stabilise_phone_clips():
+    """A WARN, not a FAIL: both steps fail open, so such a host still posts."""
+
     def missing():
         raise RuntimeError("day reel phone clips cannot be stabilised and graded: no vidstab")
 
@@ -249,9 +316,9 @@ def test_doctor_fails_a_host_that_cannot_stabilise_phone_clips():
         raise FileNotFoundError("ffmpeg")
 
     bad = doctor.check_day_reel_picture(missing)
-    assert (bad.name, bad.status) == ("day_reel_picture", doctor.FAIL)
-    assert "no vidstab" in bad.detail
-    assert doctor.check_day_reel_picture(no_ffmpeg).status == doctor.FAIL
+    assert (bad.name, bad.status) == ("day_reel_picture", doctor.WARN)
+    assert "no vidstab" in bad.detail and "posted as shot" in bad.detail
+    assert doctor.check_day_reel_picture(no_ffmpeg).status == doctor.WARN
     assert doctor.check_day_reel_picture(lambda: None).status == doctor.OK
 
 
