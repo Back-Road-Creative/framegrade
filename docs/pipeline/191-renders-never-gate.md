@@ -30,7 +30,9 @@ else starts on its dirs, and its pre-flight and disk checks run once it has the 
 **A job shares the card rather than wait for all of it.** While another render holds the lock, a
 job (a drive, a day reel, a host-worker request) takes a share slot beside it
 (`gpu.lock.share-N`, `GMS_GPU_SHARE_SLOTS`, default 1) when nvidia-smi reports at least
-`GMS_GPU_SHARE_MIN_FREE_MIB` (default 3072) MiB free, and runs at once. The render's own lock is
+`GMS_GPU_SHARE_MIN_FREE_MIB` (default 3072) MiB free, and runs at once. nvidia-smi is the one on
+PATH, else WSL's `/usr/lib/wsl/lib/nvidia-smi` (`orchestrator_lock.nvidia_smi`), since a job started by
+cron or a service has no WSL dir on PATH. The render's own lock is
 never touched: it keeps going and has the whole card again when the sharer releases its slot (a
 slot frees itself if its holder dies). No free slot, too little VRAM, or no nvidia-smi reading:
 the job queues as above and re-tries a slot every 30 s (`GPU_SHARE_RECHECK_S`). A foreign holder

@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -326,11 +327,26 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+#: Where WSL2 puts ``nvidia-smi``. A login shell has it on PATH; a render started by cron,
+#: the health tick or a service does not, so a bare-name call fails there (2026-12-05: every
+#: queued job read "unknown MiB VRAM free" and none shared the GPU).
+WSL_NVIDIA_SMI_DIR = Path("/usr/lib/wsl/lib")
+
+
+def nvidia_smi() -> str:
+    """``nvidia-smi`` on PATH, else WSL's copy, else the bare name (which then fails as before)."""
+    found = shutil.which("nvidia-smi")
+    if found:
+        return found
+    wsl = WSL_NVIDIA_SMI_DIR / "nvidia-smi"
+    return str(wsl) if os.access(wsl, os.X_OK) else "nvidia-smi"
+
+
 def _vram_free_mib() -> Optional[int]:
     """Free VRAM on GPU 0 in MiB, or ``None`` when nvidia-smi cannot say (then nobody shares)."""
     try:
         res = subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            [nvidia_smi(), "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
             capture_output=True,
             text=True,
             timeout=20,
