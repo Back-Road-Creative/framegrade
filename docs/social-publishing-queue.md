@@ -1381,8 +1381,10 @@ Facebook.
 "alerts": [{kind, project, short_index, day_link, slot_at, reason, cause, at, platforms,
 approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
 `queue_check_failed` / `day_not_public` / `photo_post_unknown` / `photo_post_waiting` / `reslotted_late` /
-`rerendered_after_approval`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
-`chat` / `plan_review` / null. `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each
+`rerendered_after_approval` / `receipt_red`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
+`chat` / `plan_review` / null. A `receipt_red` alert (a red proof receipt, one per red platform of an item
+that has posted, `cause` naming the failed field) is about a posted item, so it stays its 7 days.
+`day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each
 reel adds `slot_at` (ISO-8601 UTC or null), `hold_reason` (the gate's owner reason now, else the
 drain's last hold, or null), `slot_missed` (bool) and `approval_source`, and the document adds
 `alerts`: the day reels' live alerts as `{kind, project, day_link, slot_at, reason, at}`.
