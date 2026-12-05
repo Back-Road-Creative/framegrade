@@ -61,6 +61,9 @@ class Photo:
     # The enhanced file (``enhance.enhance``) its scores were measured on, and the file
     # every published copy and reel still is made from; None when measured raw.
     enhanced: Optional[Path] = None
+    # The enhanced file's own pHash; ``phash`` is always the original's, so the
+    # used-media ledger never drifts with the enhance (``used_media.mark_used``).
+    enhanced_phash: Optional[int] = None
 
     @property
     def id(self) -> str:
@@ -227,7 +230,9 @@ def _faces(gray: np.ndarray) -> int:
 
 def measure(path: Path, enhanced: Optional[Path] = None) -> Photo:
     """Score a photo. The EXIF (time, GPS, camera) is always the original's at
-    ``path``; the pixels are ``enhanced``'s when given (``enhance.enhance``)."""
+    ``path``; the pixels are ``enhanced``'s when given (``enhance.enhance``). The
+    pHash is always the original's (``phash``), as every used-media row made before
+    photos were enhanced holds it; the enhanced file's is ``enhanced_phash``."""
     im = open_upright(enhanced or path)
     photo = Photo(path=path, width=im.width, height=im.height, enhanced=enhanced)
     photo.taken, photo.gps = read_exif(path)
@@ -248,6 +253,10 @@ def measure(path: Path, enhanced: Optional[Path] = None) -> Photo:
         min(colourfulness / 100.0, 1.0), 4
     )  # Hasler-Suesstrunk, ~100 = very colourful
     photo.phash = phash(gray)
+    if enhanced is not None:
+        photo.enhanced_phash = photo.phash
+        original = _bounded(np.asarray(open_upright(path)))
+        photo.phash = phash(cv2.cvtColor(original, cv2.COLOR_RGB2GRAY))
     photo.faces = _faces(gray)
     photo.parts = dict(
         laplacian=round(lap, 1),

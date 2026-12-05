@@ -17,7 +17,11 @@ model, exported to the website and Instagram picks (`photos.export_jpeg`: resize
 EXIF, so no GPS), and planned into the photo reel's stills as is
 (`reel_plan.make_plan(..., pixels=...)`, `hud._load_pregraded_still`): one grade per
 photo, never two. The original keeps what is not pixels: its EXIF time, GPS and
-camera, its sha256 and its name. A developed file is cached under a key of the
+camera, its sha256 and its name. It also keeps the used-media hash: `Photo.phash` is always
+the original's, as every ledger row made before this change holds, and a day records
+it; the enhanced file's hash (`enhanced_phash`) is tried second, for a backfill of a
+posted, enhanced copy. So a posted photo is found as used however far the enhance
+moved its hash. A developed file is cached under a key of the
 original's content and `develop_cache_key` (which carries `DEVELOP_ALGO_VERSION`),
 so a re-run develops nothing new and a code or photo change develops it again; files
 a run did not use are removed. A photo nothing can open is skipped as before; one
