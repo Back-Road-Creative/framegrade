@@ -1075,12 +1075,25 @@ def _text_height(px: float) -> float:
         return px * 1.2
 
 
+def _readable(size: float, frame: Tuple[int, int]) -> bool:
+    """True when a line at ``size`` (share of ``min(w, h)``) is at or above both
+    floors: ``reel_safe_zone.TEXT_MIN`` and the measured ``reel_safe_zone.LINE_MIN``."""
+    if size < reel_safe_zone.TEXT_MIN:
+        return False
+    return _text_height(min(frame) * size) >= reel_safe_zone.min_line_px(*frame) - 0.5
+
+
 def _fit(text: str, largest: float, room_px: float, frame: Tuple[int, int]) -> float:
     """The largest size (share of ``min(w, h)``, 4 decimals, at most ``largest``)
     at which ``text`` measures no wider than ``room_px``."""
     per_px = _text_width(text, 1000) / 1000
     fit = room_px / (max(per_px, 1e-6) * min(frame))
-    return math.floor(min(largest, fit) * 10000) / 10000
+    size = math.floor(min(largest, fit) * 10000) / 10000
+    # The guard measures at the whole-pixel size the font is drawn at, so the scaled
+    # estimate can come out a pixel or two wide: step down until it truly fits.
+    while size > 0 and _text_width(text, min(frame) * size) > room_px:
+        size = round(size - 0.0001, 4)
+    return size
 
 
 def _margin(size: float, frame: Tuple[int, int], outline: Tuple[int, int]) -> Tuple[int, int]:
@@ -1120,7 +1133,7 @@ def title_font_size(title: str, frame: Tuple[int, int] = (1080, 1920)) -> float:
     area = reel_safe_zone.zone(*frame)
     room = area.inner_width - 2 * _margin(_TITLE_FONT_SIZE, frame, _TITLE_OUTLINE)[1]
     size = _fit(title, _TITLE_FONT_SIZE, room, frame)
-    if size < reel_safe_zone.TEXT_MIN:
+    if not _readable(size, frame):
         raise ValueError(f"title card {title!r} is too long to read on the reel; shorten it")
     return size
 
@@ -1177,7 +1190,9 @@ def place_lines(place: str, frame: Tuple[int, int] = (1080, 1920)) -> Tuple[floa
     :data:`_PLACE_FONT_SIZE` (share of ``min(w, h)``), or two split at a word
     (after a comma when there is one) when one line would be under
     :data:`_PLACE_ONE_LINE_MIN`. Raises ``ValueError`` when even two lines would
-    be under ``reel_safe_zone.TEXT_MIN``: the reel is never burned unreadable."""
+    be under ``reel_safe_zone.TEXT_MIN`` or measure under ``reel_safe_zone.LINE_MIN``:
+    the reel is never burned unreadable, and a name is never cut (only split at a
+    space). :func:`fit_place_label` picks what is shown instead."""
     area = reel_safe_zone.zone(*frame)
     room = _low_right(frame) - area.left - 2 * _margin(_PLACE_FONT_SIZE, frame, _PLACE_OUTLINE)[1]
     place = " ".join(place.split())
@@ -1195,9 +1210,41 @@ def place_lines(place: str, frame: Tuple[int, int] = (1080, 1920)) -> Tuple[floa
             if score > best[0]:
                 best = (score, lines)
     size, lines = min(fit(best[1]), _PLACE_FONT_SIZE), best[1]
-    if size < reel_safe_zone.TEXT_MIN:
-        raise ValueError(f"place {place!r} is too long to read on the reel, even on two lines")
+    if not _readable(size, frame):
+        raise ValueError(
+            f"place {place!r} is too long to read on the reel, even on two lines "
+            f"(lines at least {reel_safe_zone.min_line_px(*frame):.0f} px on {frame[0]}x{frame[1]})"
+        )
     return size, lines
+
+
+def fit_place_label(
+    place: str, county: str = "", frame: Tuple[int, int] = (1080, 1920)
+) -> Tuple[str, str]:
+    """``(label, note)``: what the place line shows on a ``frame`` and, when that is
+    not ``place``, why. In order: ``place`` on one line or wrapped to two
+    (:func:`place_lines`) at or above the readable floor; else the clip's
+    ``county`` (the shorter label already verified against its GPS) the same way;
+    else no place line at all. Never a smaller size, never a name cut short. The
+    note goes on the outcome line and the render receipt, never silently."""
+    place = " ".join((place or "").split())
+    county = " ".join((county or "").split())
+    if not place:
+        return "", ""
+    try:
+        place_lines(place, frame)
+        return place, ""
+    except ValueError:
+        pass
+    floor = f"{reel_safe_zone.min_line_px(*frame):.0f} px"
+    why = f"place {place!r} cannot fit the safe zone on two lines at the {floor} line floor"
+    if county and county.casefold() != place.casefold():
+        try:
+            place_lines(county, frame)
+            return county, f"{why}; the clip's county {county!r} shown"
+        except ValueError:
+            return "", f"{why}, nor can the county {county!r}; no place shown"
+    return "", f"{why}; no place shown"
 
 
 def place_font_size(place: str, frame: Tuple[int, int] = (1080, 1920)) -> float:
@@ -1633,16 +1680,19 @@ def burn_site_text(
     place: str = "",
     country: Optional[str] = None,
     quote: str = "",
+    report: Optional[dict] = None,
 ) -> Path:
     """Re-encode ``source`` with the site (and the title card, given a
     ``title``) burned in and all metadata stripped again. The sound is copied,
     or re-encoded through ``audio_filter`` (``reel_audio.fix_filter``) when one
     is given. Raises ``RuntimeError`` when ffmpeg fails, with nothing left at
     ``output``. ``country``'s flag (:func:`draw_flag`) goes over the title; one it
-    has that this host cannot draw raises :class:`FlagUnavailableError`."""
+    has that this host cannot draw raises :class:`FlagUnavailableError`. A
+    ``place`` that cannot be read on the real frame (:func:`fit_place_label`) is
+    not burned, and why is put in ``report["place_note"]``."""
     with tempfile.TemporaryDirectory(prefix="day-reel-flag-") as flags:
         flag = draw_flag(country, Path(flags)) if title else None
-        return _burn_site_text(source, output, title, audio_filter, place, flag, quote)
+        return _burn_site_text(source, output, title, audio_filter, place, flag, quote, report)
 
 
 def _burn_site_text(
@@ -1653,9 +1703,18 @@ def _burn_site_text(
     place: str,
     flag: Optional[Path],
     quote: str,
+    report: Optional[dict] = None,
 ) -> Path:
     opacity, top = _QUOTE_SCRIM_FLOOR, None
     frame = _frame_size(source)  # every box is placed in pixels on the real frame
+    if place:
+        # The place was fitted on a 9:16 frame when it was checked; on the real
+        # frame it is read again, and never burned under the readable floor.
+        place, note = fit_place_label(place, "", frame)
+        if note:
+            logger.warning("day reel place: %s", note)
+            if report is not None:
+                report["place_note"] = note
     if quote:
         # All checked against the real footage before anything is encoded: the
         # quote goes where the scene has the least detail (never over the
@@ -1714,15 +1773,20 @@ def _default_renderer(
 
     output = Path(output)
     blurred = output.with_name(f"{output.stem}.private{output.suffix}")
+    report: dict = {}
     try:
         evidence = _render_private_video(source, blurred, mask)
         audio = plan_reel_audio(blurred)
         burn_site_text(
-            blurred, output, title, audio.audio_filter, place=place, country=country, quote=quote
-        )
+            blurred, output, title, audio.audio_filter, place=place, country=country,
+            quote=quote, report=report,
+        )  # fmt: skip
     finally:
         blurred.unlink(missing_ok=True)
-    shown = {"place": place} if place else {}
+    if report.get("place_note"):  # the place could not be read on this frame: not burned
+        shown = {"place_note": report["place_note"]}
+    else:
+        shown = {"place": place} if place else {}
     if quote:
         shown["quote"] = quote
     return {
@@ -1820,7 +1884,9 @@ def checked_place(
     #730/#733): a named town stands only within ``SHORT_PLACE_KM`` of the clip's
     fix; a county the fix is in stands; a bare country never does. Anything else,
     or no place named, burns the clip's county. With no GPS or no county found,
-    nothing is burned. The note (``""`` when the named place stands) says what
+    nothing is burned. What is chosen must also be readable (:func:`fit_place_label`):
+    a place too long for two lines at the floor gives way to the county, and a county
+    too long is not burned. The note (``""`` when the named place stands) says what
     changed and why; it goes on the outcome line, never silently."""
     from ..pipeline.gopro_gps import extract_location_coords
     from ..pipeline.gps_enrichment import settlement_trace_problem
@@ -1839,12 +1905,17 @@ def checked_place(
     county = str(where.get("county") or "").strip()
     state = str(where.get("state") or "").strip()
     instead = f"the clip's county {county!r} shown" if county else "none shown (no county found)"
+
+    def readable(label: str, note: str) -> Tuple[str, str]:
+        shown, fit_note = fit_place_label(label, county)
+        return shown, "; ".join(n for n in (note, fit_note) if n)
+
     if not place:
-        return county, f"{named}; {instead}"
+        return readable(county, f"{named}; {instead}")
     if county and _place_name_key(place) == _place_name_key(county):
-        return place, ""
+        return readable(place, "")
     if bare_country_problem(place):
-        return county, f"{named} names only a country; {instead}"
+        return readable(county, f"{named} names only a country; {instead}")
     if places_fn is None:
         from ..pipeline.forward_geocode import forward_geocode_place_hits as places_fn
     # A phone clip's location tag is one fix: the clip stood there for its length.
@@ -1852,8 +1923,8 @@ def checked_place(
     dom = SimpleNamespace(name=place, county=county, state=state)
     problem = settlement_trace_problem(dom, points, places_fn, rank="day reel")
     if problem is None:
-        return place, ""
-    return county, f"{named} not at the clip ({problem}); {instead}"
+        return readable(place, "")
+    return readable(county, f"{named} not at the clip ({problem}); {instead}")
 
 
 def _default_location_check(path: Path) -> bool:
@@ -2286,6 +2357,8 @@ def _process_one(
     platforms, refusal = _short_platforms(request, fingerprint_media(output))
     if refusal:
         return _refuse(ledger, request, refusal)
+    if evidence.get("place_note"):
+        notes.append(evidence["place_note"])
     if audio_note(evidence):
         notes.append(audio_note(evidence))
     note = "; ".join(notes)
@@ -2309,6 +2382,8 @@ def _process_one(
     sidecar_path, _ = write_asset_bundle(work, doc, {"classes": privacy})
     receipt = {"request": request.name, "video_file_id": request.video_file_id}
     receipt.update(output_sha256=doc["shorts"][0]["media"]["sha256"], evidence=evidence)
+    if place_note:  # what the place line shows instead of the request's, and why
+        receipt.update(place_requested=request.place, place_shown=place, place_note=place_note)
     _write_json(work / "day_reel_receipt.json", {**receipt, "privacy_classes": privacy})
     verify_media(load_publish_plan(sidecar_path).shorts[0])
     conn = open_queue_db(storage_path)

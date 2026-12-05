@@ -1808,3 +1808,25 @@ def test_trip_country_reads_an_iso_code_and_refuses_junk():
     junk = json.dumps({"trips": [{"slug": "a", "start": "2026-01-01", "days": 5, "country": 3}]})
     assert day_reels.trip_country(junk, "", "2026-01-02") is None
     assert day_reels.trip_country("not json", "", "2026-01-02") is None
+
+
+def test_a_place_swapped_for_the_county_is_on_the_outcome_and_the_receipt(tmp_path):
+    note = (
+        "place 'X' cannot fit the safe zone on two lines; the clip's county 'County Donegal' shown"
+    )
+    drive = FakeDrive({"day10.json": _request(place="Dungloe")})
+
+    def render(source, output, mask, **shown):
+        output.write_bytes(b"blurred reel")
+        return {"masked_frames": 12, **shown}
+
+    outcomes, _ = _run(
+        tmp_path,
+        drive,
+        renderer=render,
+        place_check=lambda source, place: ("County Donegal", note),
+    )
+    assert [o.state for o in outcomes] == ["enqueued"] and note in outcomes[0].reason
+    receipt = json.loads(next((tmp_path / "state").rglob("day_reel_receipt.json")).read_text())
+    assert receipt["place_shown"] == "County Donegal" and receipt["place_note"] == note
+    assert receipt["place_requested"] == "Dungloe"

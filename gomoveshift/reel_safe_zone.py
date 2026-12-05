@@ -3,7 +3,8 @@
 Three parts, all checked before anything is encoded (:func:`check_filter_graph`):
 the text sits inside the safe zone below, it has a dark backing box behind it (as
 the quotes do), and it is no smaller than :data:`TEXT_MIN` of the frame's short
-side (owner, 2026-12-04: "County Donegal and my website URL ... hard to read").
+side and no shorter than :data:`LINE_MIN` measured (owner, 2026-12-04: "County
+Donegal and my website URL ... hard to read").
 
 Instagram Reels, Facebook Reels and YouTube Shorts draw their own interface over
 a vertical video: the top bar, the caption, account name and audio line at the
@@ -57,6 +58,16 @@ TOP, BOTTOM, LEFT, RIGHT = ZONE["top"], ZONE["bottom"], ZONE["left"], ZONE["righ
 
 #: Smallest burned text, as a share of ``min(w, h)`` (38 px on a 1080-wide reel).
 TEXT_MIN = 0.035
+#: Shortest a burned line may measure, ascent to descent as the guard measures it
+#: (:func:`_pillow_measure`), as a share of ``min(w, h)``: 43 px on a 1080-wide reel.
+#: A reel fills the phone's width, so this is 1/25 of the screen across. It sits
+#: just under the line :data:`TEXT_MIN` gives in the burn's font (DejaVu Sans Bold
+#: at 38 px measures 45 px in Pillow), so every size the font floor lets through
+#: passes, while a line the font floor would miss (a smaller-bodied font, a size
+#: rounded down on a small frame) is refused. The fault drill's 191-character place,
+#: shrunk to one line before this floor, burned at a 7 px font in an 11 px box.
+#: Text that cannot reach it is wrapped, swapped for the county, or not burned.
+LINE_MIN = 0.04
 #: Every burned line sits on a black box at least this opaque (the quote's floor).
 BACKING_MIN = 0.45
 
@@ -112,6 +123,11 @@ def zone(width: int, height: int) -> Zone:
 def min_text_px(width: int, height: int) -> float:
     """The smallest font size, in pixels, burned text may have on this frame."""
     return TEXT_MIN * min(width, height)
+
+
+def min_line_px(width: int, height: int) -> float:
+    """The shortest a burned line may measure, in pixels, on this frame (:data:`LINE_MIN`)."""
+    return LINE_MIN * min(width, height)
 
 
 def bottom_margin_px(height: int) -> int:
@@ -358,6 +374,12 @@ def text_boxes(
                 raise SafeZoneError(
                     f"{label} is too small to read on a {width}x{height} reel: "
                     f"{size:.0f} px, at least {least:.0f} px"
+                )
+            shortest = min_line_px(width, height)
+            if text_h < shortest - 0.5:
+                raise SafeZoneError(
+                    f"{label} is too small to read on a {width}x{height} reel: "
+                    f"a {text_h:.0f} px line, at least {shortest:.0f} px"
                 )
             opacity = _backing_opacity(_unquote(opts.get("boxcolor", ""))) if backed else 0.0
             if opacity < BACKING_MIN or pad < 1:

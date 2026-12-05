@@ -1140,7 +1140,11 @@ reel (`burn_site_text`), at the bottom right of the platforms' safe zone
 (`gomoveshift/reel_safe_zone.py`: the stricter of YouTube's and Meta's published margins, 65..888
 x 288..1248 at 1080x1920, and left of Meta's icon column at x 853), on a dark backing box. Before
 the encode, `reel_safe_zone.check_filter_graph` refuses any text or overlay outside that zone,
-without a backing box, under 3.5% of the frame's short side, or moving. Route Story's portrait
+without a backing box, under 3.5% of the frame's short side, a line measuring under 4% of it
+(`LINE_MIN`, 43 px at 1080 wide), or moving. The place line never shrinks under that floor
+(`day_reels.fit_place_label`): a long name wraps to two lines at a space, one too long for two
+gives way to the clip's county, and a county too long as well means no place line; the swap or
+drop is named on the outcome and in the receipt (`place_note`). Route Story's portrait
 `SHORT_BOTTOM_SAFE_PX` is the same zone's bottom margin (672 of 1920).
 It is a second encode (CRF 18, metadata stripped again), because redactcam's
 `apply_blur` takes no extra filter; the receipt's evidence records `site_text`. The same
