@@ -253,7 +253,13 @@ def approval_of(conn, project: str) -> Optional[str]:
 def _privacy_problem(rows: Sequence[Mapping[str, Any]]) -> Optional[str]:
     """The drain's privacy hold, read the way ``PrivacyAttestationLoader`` reads it:
     every attestation beside the row's sidecar, worst state wins."""
-    from .dispatch import PRIVACY_ATTESTATION_GLOB, merge_privacy_attestations, privacy_hold_reason
+    from .dispatch import (
+        PRIVACY_ATTESTATION_GLOB,
+        bind_owner_reviews,
+        merge_privacy_attestations,
+        plan_media_sha256s,
+        privacy_hold_reason,
+    )
 
     sidecars = sorted({str(r["sidecar_path"]) for r in rows if r.get("sidecar_path")})
     if not sidecars:
@@ -264,7 +270,8 @@ def _privacy_problem(rows: Sequence[Mapping[str, Any]]) -> Optional[str]:
             docs.append(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError) as exc:
             return f"privacy attestation {path.name} unreadable: {exc}"
-    return privacy_hold_reason(merge_privacy_attestations(docs))
+    merged = merge_privacy_attestations(docs)
+    return privacy_hold_reason(bind_owner_reviews(merged, plan_media_sha256s([sidecars[-1]])))
 
 
 def item_problems(conn, project: str, short_index: int, record: Any = None) -> List[Problem]:

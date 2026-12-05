@@ -1006,6 +1006,14 @@ since review" (exit 2).
 required class (`dispatch.PRIVACY_REQUIRED_CLASSES`) is written `inconclusive`, holding the
 delivery like any other unattested one.
 
+**The owner's review of one render** -- `--privacy-owner-reviewed` with `--approved-in-chat
+'<the owner's words>'` (required; not with `--receipt`) is for a clip with no detector record
+that the owner watched and approved. Each class is written `owner_reviewed` (never `verified`)
+with those words and the sha256 of the file just fingerprinted. `privacy_hold_reason` passes it
+only with both, and the drain's `PrivacyAttestationLoader` turns it back to `inconclusive` unless
+that sha256 is a file in the row's own publish plan (`dispatch.bind_owner_reviews`), so a changed
+or different render stays held. Worst-wins ranks it below `verified` and above `inconclusive`.
+
 **The bundle is a normal sidecar directory** -- `<project>_publish_plan.json` plus an attestation
 file matching `dispatch.PRIVACY_ATTESTATION_GLOB`, written into `--bundle-dir` (default: next to
 the video) so the existing drain serves it unchanged. There is no rollback

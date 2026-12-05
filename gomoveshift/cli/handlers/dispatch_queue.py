@@ -34,8 +34,10 @@ from ...publishing import queue_time
 from ...publishing.dispatch import (
     PRIVACY_ATTESTATION_GLOB,
     TransientMediaError,
+    bind_owner_reviews,
     drain_queue,
     merge_privacy_attestations,
+    plan_media_sha256s,
     reconcile_awaiting_ig,
     reconcile_awaiting_manual,
 )
@@ -170,7 +172,12 @@ class PrivacyAttestationLoader:
                 # A malformed attestation is not a pass: let it raise, and the
                 # drain's fail-closed handler turns it into a hold.
                 docs.append(json.loads(path.read_text(encoding="utf-8")))
-            self._cache[key] = merge_privacy_attestations(docs)
+            sidecars = (
+                [Path(sidecar_path)] if sidecar_path else sorted(base.glob("*_publish_plan.json"))
+            )
+            self._cache[key] = bind_owner_reviews(
+                merge_privacy_attestations(docs), plan_media_sha256s(sidecars)
+            )
         return self._cache[key]
 
 

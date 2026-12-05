@@ -19,7 +19,11 @@ import sys
 from pathlib import Path
 
 from ...publishing import queue_time
-from ...publishing.asset_plan import build_asset_sidecar, write_asset_bundle
+from ...publishing.asset_plan import (
+    build_asset_sidecar,
+    owner_privacy_attestation,
+    write_asset_bundle,
+)
 from ...publishing.enqueue_from_plan import enqueue_from_plan_sidecar
 from ...publishing.media_fingerprint import MediaVerificationError, verify_media
 from ...publishing.plan_io import load_publish_plan
@@ -74,6 +78,15 @@ def _load_privacy_attestation(receipt_path) -> dict | None:
 def cmd_enqueue_asset(args, config) -> int:
     video = Path(args.video).resolve()
     metadata = _load_metadata(args)
+    owner_reviewed = bool(getattr(args, "privacy_owner_reviewed", False))
+    if owner_reviewed and not getattr(args, "approved_in_chat", None):
+        raise SystemExit(
+            "Error: --privacy-owner-reviewed needs --approved-in-chat with the owner's words."
+        )
+    if owner_reviewed and args.receipt:
+        raise SystemExit(
+            "Error: --privacy-owner-reviewed replaces a detector record; drop --receipt."
+        )
     privacy_attestation = _load_privacy_attestation(args.receipt)
 
     try:
@@ -95,6 +108,10 @@ def cmd_enqueue_asset(args, config) -> int:
     record = doc["shorts"][0]
     review = record["reviewed_plan_hash"]
     media = record["media"]
+    if owner_reviewed:
+        # Bound to the exact file fingerprinted above: a changed render no longer matches.
+        privacy_attestation = owner_privacy_attestation(media["sha256"], args.approved_in_chat)
+        print("  privacy: owner reviewed (no detector record), bound to this file's sha256")
 
     print(f"Asset: {video}")
     print(
