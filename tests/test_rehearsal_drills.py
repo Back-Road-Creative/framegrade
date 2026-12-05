@@ -68,8 +68,8 @@ def _config() -> Config:
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
 
 
-def _day(root: Path):
-    today, zone = brand_now(NOW)
+def _day(root: Path, now: datetime = NOW):
+    today, zone = brand_now(now)
     return build_fixture_day(root, today=today, tz_name=zone)
 
 
@@ -96,6 +96,31 @@ def test_each_rehearsal_drill_gives_its_verdict(name, deadline, tmp_path):
     )
     assert found.ok is EXPECTED[name], f"{name}: {found.actual} | alert: {found.alert}"
     assert found.slot_at == deadline.isoformat() or found.slot_at
+
+
+#: Hours of the day the drills must not depend on (the real clock picks one on every CI run).
+CLOCK_HOURS = ["00:30", "06:00", "09:15", "14:00", "20:00", "23:30"]
+
+
+@pytest.mark.parametrize("hour", CLOCK_HOURS)
+def test_worker_down_drill_holds_at_any_hour_of_the_day(hour, tmp_path):
+    now = datetime.fromisoformat(f"2026-12-05T{hour}:00+00:00")
+    control = drills.run_one(
+        drills.ALL["control"],
+        (lambda d: drills.Day(d.root, d.day_link, d.render, now))(_day(tmp_path / "c", now)),
+        _config(),
+    )
+    assert control.ok, control.actual
+    deadline = datetime.fromisoformat(control.slot_at)
+    day = _day(tmp_path / "w", now)
+    found = drills.run_one(
+        drills.ALL["worker_down"],
+        drills.Day(day.root, day.day_link, day.render, now, deadline),
+        _config(),
+    )
+    assert found.ok, (
+        f"at {hour}Z: {found.actual} | slot {found.slot_at} vs control {control.slot_at}"
+    )
 
 
 @pytest.mark.parametrize("name", [d.name for d in drills.UNIT_DRILLS])
