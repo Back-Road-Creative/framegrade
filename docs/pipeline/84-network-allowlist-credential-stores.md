@@ -15,9 +15,11 @@ The contract line is "outbound HTTPS only to the allowlisted hosts, no inbound e
 - **upload.us.tiktokapis.com**, **open-upload.tiktokapis.com**, **open-upload.tiktokapis.us** — TikTok Direct Post video upload (`publishing/tiktok_adapter.py`'s own `ALLOWED_UPLOAD_HOSTS`, exact-host matched before any bytes are sent — never a suffix match). Same larger kind of egress as the Meta pair above: real video bytes, not a GET. `open-upload.tiktokapis.us` is TikTok's US data-residency namespace, cert-verified before being added to the adapter's allowlist.
 - **open.tiktokapis.com** — the TikTok API itself, as opposed to the upload hosts above. It serves the OAuth token exchange (`publishing/tiktok_auth.py`), creator-info, publish init and status (`publishing/tiktok_adapter.py`), and the video metrics query (`tracking/collector.py`). **Data goes out**: credentials on the token call, and the post title/caption text on publish init. No media bytes go here; those go to the upload hosts.
 - **elevation.nationalmap.gov**, **imagery.nationalmap.gov**, **gibs.earthdata.nasa.gov**,
-  **copernicus-dem-30m.s3.amazonaws.com**, **registry.npmjs.org** — Route Story's offline map
+  **copernicus-dem-30m.s3.amazonaws.com**, **tiles.maps.eox.at**, **registry.npmjs.org** — Route Story's offline map
   bundle: USGS 3DEP elevation and USGS NAIP orthoimagery for the trip's own bounding box, NASA GIBS
-  as the imagery fallback, the Copernicus GLO-30 bucket as the DEM fallback, and the pinned
+  as the imagery fallback, the Copernicus GLO-30 bucket as the DEM (primary outside the United
+  States, fallback inside it), EOX Sentinel-2 cloudless 2016 as the imagery outside the United
+  States, and the pinned
   MapLibre tarball from the npm registry (SHA512 SRI-verified before it is unpacked). **GET only,
   no data egress**: each request carries a bounding box, a cell name or a version string and
   nothing else — no media, no operator strings, no PHI path. Every one is fetched once per
