@@ -300,3 +300,19 @@ def test_a_same_day_twin_heals_with_its_own_weekday(conn, tmp_path):
     # The stamp is kept (it is this drive's own); the body takes the recording weekday,
     # which the description now carries too.
     assert _title(sidecar) == "Sep 19, 1st stretch: County Cork, on a Friday"
+
+
+def test_the_drain_pass_runs_the_rerun_and_prints_each_item(
+    conn, tmp_path, monkeypatch, capsys, v1
+):
+    from gomoveshift.cli.handlers import dispatch_queue
+
+    _live(conn, tmp_path, "County Kerry 🚗")
+    with monkeypatch.context() as old_code:
+        old_code.setattr(youtube_text_heal, "candidates", lambda record, ordinal: [])
+        enqueue_from_plan_sidecar(conn, _sunday_short(tmp_path))
+    monkeypatch.setattr(refusal_rerun, "code_version", lambda: "v2")
+    dispatch_queue._run_refusal_rerun(conn)
+    dispatch_queue._run_refusal_rerun(conn)
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("REFUSAL_RERUN")]
+    assert lines == ["REFUSAL_RERUN refused:sunday-drive:2 queued: youtube#2"]
