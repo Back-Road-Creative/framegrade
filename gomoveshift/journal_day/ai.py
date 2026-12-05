@@ -37,6 +37,8 @@ from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw
 
+from .. import spend
+
 MODEL_ENV = "GMS_JOURNAL_MODEL"  # API model id for the api backend; never pinned here
 # USD per million tokens (input, output) by model id, for run.json's cost. The
 # model is whatever GMS_JOURNAL_MODEL names, so the price follows it; an id not
@@ -366,7 +368,9 @@ def via_api(notes, candidates, facts="", hints=None, client=None, model=None) ->
         if response.stop_reason == "max_tokens":
             raise RuntimeError("the model ran out of room before finishing; nothing was written")
         text = next(b.text for b in response.content if b.type == "text")
-        _add_usage(usage, _api_usage(model, response.usage))
+        call = _api_usage(model, response.usage)
+        spend.record_usage("journal_draft", model, call)
+        _add_usage(usage, call)
         data, problems = _parsed(text)
         if data is not None:
             return _draft_from(data, candidates, "api", usage)
@@ -444,6 +448,7 @@ def _cli_once(notes, candidates, facts, hints, run, claude, retry: str) -> tuple
         raise RuntimeError(f"claude -p failed ({proc.returncode}): {proc.stderr.strip()[:300]}")
     envelope = json.loads(proc.stdout)
     usage = {"usd": envelope.get("total_cost_usd"), **(envelope.get("usage") or {})}
+    spend.record_usage("journal_draft", "haiku", usage)
     return str(envelope.get("result", "")).strip(), usage
 
 

@@ -138,7 +138,7 @@ class TestBuildPrompt:
 
 
 def _mock_subprocess_result(stdout_text, returncode=0):
-    """Helper: build a fake Popen handle matching claude -p output.
+    """Helper: build a fake Popen handle matching claude -p --output-format json.
 
     _call_llm runs claude in its own process group (Popen + communicate) so a
     timeout can reap MCP/node descendants. stderr is read lazily so a test can
@@ -147,7 +147,15 @@ def _mock_subprocess_result(stdout_text, returncode=0):
     proc = MagicMock()
     proc.returncode = returncode
     proc.stderr = ""
-    proc.communicate.side_effect = lambda *a, **k: (stdout_text, proc.stderr)
+    # _call_llm asks for --output-format json: the answer comes inside the envelope.
+    envelope = json.dumps(
+        {
+            "result": stdout_text,
+            "total_cost_usd": 0.001,
+            "usage": {"input_tokens": 10, "output_tokens": 2},
+        }
+    )
+    proc.communicate.side_effect = lambda *a, **k: (envelope, proc.stderr)
     return proc
 
 

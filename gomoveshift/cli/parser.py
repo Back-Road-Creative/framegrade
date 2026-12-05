@@ -1863,6 +1863,18 @@ def _add_used_media_parser(subparsers: argparse._SubParsersAction) -> None:
     )
 
 
+def _add_spend_parser(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser(
+        "spend",
+        help="Model tokens and cost from the spend ledger, for one run, day or month",
+    )
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--run", default=None, help="One run: the kick-off ref (GMS_RUN_ID).")
+    group.add_argument("--day", default=None, help="One UTC day, YYYY-MM-DD.")
+    group.add_argument("--month", default=None, help="One UTC month, YYYY-MM.")
+    p.add_argument("--json", action="store_true", help="Print JSON.")
+
+
 def _add_journal_secret_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "journal-secret",
@@ -4364,7 +4376,7 @@ command groups (run `gomoveshift <command> --help` for any of them):
                      publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
   catalog            catalog-inventory, catalog-classify, catalog-fetch, catalog-retire-title
-  metrics            metrics, platform-decline, post-anomaly, comments
+  metrics            metrics, platform-decline, post-anomaly, comments, spend
   photos             photos
 """
 
@@ -4439,6 +4451,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_journal_day_parser(subparsers)
     _add_journal_captions_parser(subparsers)
     _add_journal_secret_parser(subparsers)
+    _add_spend_parser(subparsers)
     _add_used_media_parser(subparsers)
     _add_reel_audio_parser(subparsers)
     _add_dispatch_queue_parser(subparsers)

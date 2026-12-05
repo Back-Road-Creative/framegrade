@@ -65,6 +65,24 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
   tokens; `run.json` records the exact usage and cost (a model id with no
   known price records the tokens and no cost).
 
+Every model call (each attempt of either backend, and every photo-caption
+call) also adds one line to the spend ledger (`gomoveshift/spend.py`):
+`<seo.storage_path>/ledger/spend.jsonl`, next to the queue database
+(`GMS_SPEND_LEDGER` overrides it). The proof receipt reads the same file. Each
+line has a `run_id` (the journal day's own name, `journal:<trip>/day-<N>`, for
+journal-day; `GMS_RUN_ID` elsewhere), the step (`journal_draft`,
+`photo_captions`), the model, input tokens (cache reads and writes included),
+output tokens and the cost the call reported. `--ai none` writes a measured zero
+for `journal_draft`, so the receipt shows 0 rather than "not counted"; it is not
+a model call, so `calls` stays 0. Every journal day gets the language cleanup, so
+the email kick-off runs `--ai claude-cli` and refuses the preview while the day's
+run shows `calls: 0` (`gomoveshift spend --run journal:<trip>/day-<N> --json`). A step that
+can't be measured is written as "not counted", never estimated.
+`gomoveshift spend --run <run_id>` (or `--day YYYY-MM-DD`, `--month YYYY-MM`,
+`--json`) prints the totals. On a Max plan the cost is a usage gauge, not a bill.
+A failed ledger write is logged and never stops a post.
+`tests/test_spend_ledger.py` fails any `claude -p` call site that doesn't record.
+
 The model is told the owner's rules: his words, first person, plain; it only
 fixes spelling, grammar, filler, order and flow; it adds no fact unless the
 facts file has it; both units; place names only from the notes or the facts

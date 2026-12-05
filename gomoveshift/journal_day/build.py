@@ -31,6 +31,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from .. import spend
 from . import ai, checks, places
 from . import photos as ph
 from . import regions as rg
@@ -396,14 +397,21 @@ def run(
     candidates = ph.choose_candidates(measured, limit)
 
     try:
-        if backend == "api":
-            draft = ai.via_api(notes, candidates, facts, hints, client=client)
-        elif backend == "claude-cli":
-            draft = ai.via_cli(
-                notes, candidates, facts, hints, **({"run": runner} if runner else {})
-            )
-        else:
-            draft = ai.without_ai(notes, candidates, hints)
+        with spend.run_scope(use):
+            if backend == "api":
+                draft = ai.via_api(notes, candidates, facts, hints, client=client)
+            elif backend == "claude-cli":
+                draft = ai.via_cli(
+                    notes, candidates, facts, hints, **({"run": runner} if runner else {})
+                )
+            else:
+                draft = ai.without_ai(notes, candidates, hints)
+                # No model ran: a measured zero, so the receipt says 0, not "not counted".
+                spend.record_usage(
+                    "journal_draft",
+                    spend.NO_MODEL,
+                    {"input_tokens": 0, "output_tokens": 0, "usd": 0},
+                )
     except RuntimeError as exc:
         result.errors.append(str(exc))
         draft = None
