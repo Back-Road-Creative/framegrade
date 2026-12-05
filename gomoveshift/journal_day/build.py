@@ -57,6 +57,7 @@ REEL_PLAN_NAME = "reel-plan.json"
 WALKS_NAME = "walks.json"
 WALKS_SCHEMA = "gms.day_walks/v1"
 SITE = "https://gomoveshift.com"
+REVIEW_PAGE = "review.html"
 
 
 @dataclass
@@ -545,8 +546,9 @@ def run(
 ) -> Result:
     out.mkdir(parents=True, exist_ok=True)
     result = Result(out=out)
-    # A plan from an earlier run never stands for this one.
+    # A plan or review page from an earlier run never stands for this one.
     (out / REEL_PLAN_NAME).unlink(missing_ok=True)
+    (out / REVIEW_PAGE).unlink(missing_ok=True)
     measured, skipped = [], []
     for path in ph.list_photos(folder):
         try:
@@ -555,7 +557,9 @@ def run(
             skipped.append(f"{path.name}: {exc}")
     result.warnings += [f"skipped {s}" for s in skipped]
     if not measured:
+        # A stop like any other check: the review page says why the day is blocked.
         result.errors.append(f"no readable photos in {folder}")
+        _review(out / REVIEW_PAGE, [], {}, result, {"backend": backend}, notes)
         (out / "run.json").write_text(json.dumps({"errors": result.errors}, indent=2))
         return result
 
@@ -828,7 +832,7 @@ def run(
     )
     cost = draft.usage if draft else {}
     day_label = (rg.label(draft.country, draft.region) or draft.country) if draft else ""
-    _review(out / "review.html", measured, numbering, result, {"backend": backend, **cost}, notes)
+    _review(out / REVIEW_PAGE, measured, numbering, result, {"backend": backend, **cost}, notes)
     record = {
         "day": day,
         "trip": trip,
@@ -892,7 +896,7 @@ def _track_sources(result, measured, records, bounds, gpx_dir, gpx_files, voice_
     elif paths and not day_track:
         result.warnings.append("GPX: no usable track point in " + ", ".join(p.name for p in paths))
     try:
-        voice, voice_warnings = tk.load_voice_notes(voice_notes)
+        voice, voice_warnings = tk.load_voice_notes(voice_notes, day_track, zone)
     except ValueError as exc:
         result.errors.append(f"voice notes: {exc}")
         voice, voice_warnings = [], []
