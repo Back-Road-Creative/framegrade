@@ -5,6 +5,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.220] - 2026-12-04
+
+### Added
+
+- Spend ledger: every model call (journal-day's text draft on either backend, each retry included, and every photo-caption call) writes its run ID, step, model, input and output tokens and reported cost to `<seo.storage_path>/ledger/spend.jsonl`, the file the proof receipt reads. Journal-day's run ID is the journal day's own name (`journal:<trip>/day-<N>`), and a day built with `--ai none` records a measured zero that is not a model call, so its `calls` total stays 0 and a gate can tell a cleaned day from one built without the model. `gomoveshift spend --run/--day/--month` prints the totals; a step that can't be measured shows as "not counted", never a guess.
+- A reel closed as already-posted or live-elsewhere now gets its Instagram story and Facebook story check, found from the live post in the account's feed. A reel closed more than the story window ago is skipped.
+
+### Changed
+
+- Photo captions: `claude -p` now runs with `--output-format json` so the call's token usage can be recorded; the caption text is read from the reply's `result`.
+- When Meta's own Facebook story card does not appear within the grace period, the pipeline posts the Facebook story once; an existing card is never doubled.
+
 ## [0.3.219] - 2026-12-04
 
 ### Fixed
@@ -2460,7 +2472,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.219...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.220...HEAD
+[0.3.220]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.219...v0.3.220
 [0.3.219]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.218...v0.3.219
 [0.3.218]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.217...v0.3.218
 [0.3.217]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.216...v0.3.217
