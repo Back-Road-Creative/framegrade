@@ -224,6 +224,17 @@ renderer or `SceneCapture` construction and, by default, refuses to render at al
 carries `interpolation_method`, `rejected_gps` (`{"latitude","longitude"}` or `null`), and
 `required_speed_mps` straight off the `MediaAnchor` that placed it.
 
+**Several clips on one film.** `--source-video` repeats (`--source-video a.mp4 --source-video
+b.mp4`; in a launch profile, `source-video:` is a list, and a lone string still means one clip).
+Each clip is anchored on its own (`anchor_media_to_segments` per clip) and every placed clip is its
+own `_ordered_media_beats` "video" beat, so the map splits at each one and the film plays
+`main-1`, `video`, `main-2`, `video-2`, `main-3`, ... `recap` in route-clock order, whatever order
+the flags were given in. An unplaced clip is refused or, with `--allow-unplaced`, left out, one by
+one; the placed ones still play. `--target-seconds` and the preset length ceiling count every
+placed clip. The receipt gains `source_videos` (one entry per clip, same fields as before);
+`source_video` is still written when exactly one clip was given, and is `null` otherwise. With one
+clip the film is byte-for-byte the same as before.
+
 `assembly._interlude_card`/`_interlude_subtitle`/`_video_backdrop` are no longer called from the
 render loop -- the located-beat above replaced the old "unlocated interlude" tail entirely -- but
 stay in `assembly.py` because `tests/test_route_story_interlude.py` still exercises them directly;

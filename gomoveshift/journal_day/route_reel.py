@@ -274,7 +274,7 @@ def plan(
         }
     )
     if clip is not None:
-        profile["source-video"] = str(clip)
+        profile["source-video"] = [str(clip)]
     from ..pipeline.route_story.profile import (
         ProfileError,
         build_film_argv,
