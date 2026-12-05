@@ -278,6 +278,8 @@ ignore = ["E501"]  # Line length handled separately
 # tree-cleanliness checkers: fixed git argv, no shell, no user-controlled arguments
 "tools/check_public_tree.py" = ["S603", "S607"]
 "tools/check_cleanliness_ci.py" = ["S603", "S607"]
+# enhance/stabilise benchmark: fixed ffmpeg/ffprobe argv, no shell
+"tools/bench_enhance.py" = ["S603", "S607"]
 # secret scanner: exception class name shared with the sibling projects (N818);
 # fixed git argv, no shell, no user-controlled arguments (S603, S607)
 "ci/secret_scan.py" = ["N818", "S603", "S607"]

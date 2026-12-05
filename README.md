@@ -414,6 +414,16 @@ Sweep time (UTC): 2030-01-01T12:00:00.000000+00:00
 - [`tools/retitle_worklist.py`](tools/retitle_worklist.py) — CSV worklist of live videos needing a retitle:
   duplicate/`Highlights from …`/county-only/`To X` titles. Reads `videos.yaml` + optional
   `--rss PATH` (no network); `suggested_title` uses only structured origin/destination/region/place fields, else `needs-human`.
+- [`tools/bench_enhance.py`](tools/bench_enhance.py) — measure photo enhancers and clip stabilisers on a folder of
+  real originals: the shipped `develop` grade vs a classical OpenCV chain, non-generative restoration nets
+  (Restormer, SCUNet PSNR, NAFNet via `spandrel`) and the image-adaptive 3D LUT; vidstab (raw and gated, as shipped)
+  vs ffmpeg `deshake` vs an OpenCV feature-track stabiliser; the video-mode grade vs an ffmpeg `eq`/`unsharp`
+  baseline. Scores with `pyiqa` (MUSIQ, CLIP-IQA, NIQE, BRISQUE; SSIM/LPIPS against the source), the journal pick
+  score and top-16 set, and `shake_residual`/`border_coverage` (plus the true residual on a `--synthetic-from`
+  clip with a known camera path). Writes `report.md`, `results.json` and `sheets/` contact sheets. Needs a separate
+  venv with `torch`, `pyiqa`, `spandrel` and `spandrel_extra_arches` (not pipeline dependencies) and a
+  `--weights` folder holding the official files it names in `--help`; no GAN/diffusion model is offered. Example:
+  `python tools/bench_enhance.py --photos D:/originals --clips D:/clips --synthetic-from D:/originals/one.jpg --weights D:/bench-weights --out D:/bench-out --device cuda`.
 
 ### Private night projects
 
