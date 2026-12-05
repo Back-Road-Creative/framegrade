@@ -1100,17 +1100,27 @@ def _day_reel_contents(conn, load_plan):
 
     rows = conn.execute(
         "SELECT project_name, platform, platform_post_id, published_at, sidecar_path, "
-        "first_comment_text FROM deliveries WHERE project_name LIKE ? AND shadow=0 "
+        "first_comment_text, permalink FROM deliveries WHERE project_name LIKE ? AND shadow=0 "
         "AND status='published' AND platform IN ('facebook','instagram') "
-        "AND platform_post_id IS NOT NULL AND published_at IS NOT NULL ORDER BY id",
+        "AND (platform_post_id IS NOT NULL OR permalink IS NOT NULL) "
+        "AND published_at IS NOT NULL ORDER BY id",
         ("day-reel-%",),
     ).fetchall()
     grouped = {}
-    for project, platform, post_id, published_at, sidecar, comment in (tuple(r) for r in rows):
+    for project, platform, post_id, published_at, sidecar, comment, link in (
+        tuple(r) for r in rows
+    ):
         live = meta_surfaces._when(published_at)
         if live is None:
             continue
-        entry = grouped.setdefault(project, dict(feed={}, sidecar=sidecar, texts=[]))
+        entry = grouped.setdefault(
+            project, dict(feed={}, sidecar=sidecar, texts=[], hand_closed=[])
+        )
+        if post_id is None:
+            # Closed as already-posted / live elsewhere: only the link is known, so the
+            # story pass reads the live post (id, time) from the account's feed.
+            entry["hand_closed"].append(platform)
+            post_id = link
         entry["feed"][platform] = meta_surfaces.FeedPost(str(post_id), live)
         entry["sidecar"] = entry["sidecar"] or sidecar
         if comment:
@@ -1128,6 +1138,7 @@ def _day_reel_contents(conn, load_plan):
                 key=project,
                 kind="video",
                 feed=entry["feed"],
+                hand_closed=tuple(entry["hand_closed"]),
                 match_texts=tuple(texts),
                 video_path=Path(record.media.path),
                 video_seconds=float(record.media.duration_seconds),
