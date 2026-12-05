@@ -28,7 +28,7 @@ from gomoveshift.publishing.instagram_adapter import (
     InstagramUploadError,
     InstagramUploadTimeoutError,
     UnsafeUploadHostError,
-    _mark_delivered,
+    _note_container,
     _raise_for_graph_error,
 )
 from gomoveshift.publishing.models import InstagramPayload
@@ -627,7 +627,8 @@ class _FakeReels:
 
 def _run(queue_conn, reels, *, resume_from=None, delivered=True):
     """Publish one record. ``resume_from`` seeds an 'uploaded' row holding that container,
-    whose bytes an earlier pass delivered unless ``delivered`` is False."""
+    recorded as uploaded (``delivered`` True) or created and never uploaded (False), or
+    with no record at all (None: a container made before the record existed)."""
     clock = _Clock()
     adapter = InstagramShortsAdapter(
         reels, worker_id="w1", sleep=clock.sleep, monotonic=clock.monotonic
@@ -639,8 +640,8 @@ def _run(queue_conn, reels, *, resume_from=None, delivered=True):
         transition(
             queue_conn, delivery_id, "submitting", "uploaded", platform_upload_id=resume_from
         )
-        if delivered:
-            _mark_delivered(queue_conn, delivery_id, resume_from)
+        if delivered is not None:
+            _note_container(queue_conn, delivery_id, resume_from, uploaded=delivered)
 
     def publish():
         return adapter.publish(record, conn=queue_conn, delivery_id=delivery_id, video_bytes=b"x")
@@ -758,9 +759,12 @@ def test_a_container_whose_upload_never_completed_is_dropped_for_a_fresh_one(que
     assert row()["platform_upload_id"] == "c-new" and row()["status"] == "published"
 
 
-def test_a_delivered_container_still_processing_is_kept_not_dropped(queue_conn):
+@pytest.mark.parametrize("delivered", [True, None], ids=["uploaded", "no-record"])
+def test_a_delivered_container_still_processing_is_kept_not_dropped(queue_conn, delivered):
+    """Restarting a container that is still processing would upload the reel again: only
+    one recorded as created and never uploaded is dropped."""
     reels = _FakeReels("IN_PROGRESS")
-    publish, row, _ = _run(queue_conn, reels, resume_from="c-old", delivered=True)
+    publish, row, _ = _run(queue_conn, reels, resume_from="c-old", delivered=delivered)
     with pytest.raises(InstagramContainerPendingError):
         publish()
     assert reels.created == [] and reels.published == []
