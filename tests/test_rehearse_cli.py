@@ -4,6 +4,7 @@ drills listed, bad arguments refused, and each drill's own copy of the render.""
 from __future__ import annotations
 
 import json
+import tempfile
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -28,8 +29,10 @@ def _args(**kw):
     return SimpleNamespace(**base)
 
 
-def test_rehearse_cli_prints_a_passing_json_report(capsys):
+def test_rehearse_cli_prints_a_passing_json_report(capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     assert cmd_rehearse(_args(), _config()) == 0
+    assert list(tmp_path.iterdir()) == []  # the synthetic day is removed after the run
     report = json.loads(capsys.readouterr().out)
     assert report["schema"] == "gms.rehearsal/v1" and report["ok"] is True
 

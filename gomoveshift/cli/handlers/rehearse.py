@@ -55,9 +55,10 @@ def cmd_rehearse(args, config) -> int:
             return 2
         root, link = Path(args.data_root), args.day_link
         render = Path(args.render) if args.render else None
+        scratch = None
     else:
-        root = Path(tempfile.mkdtemp(prefix="gms-rehearsal-"))
-        day = _fixture(root, start)
+        scratch = Path(tempfile.mkdtemp(prefix="gms-rehearsal-"))
+        day = _fixture(scratch, start)
         root, link, render = day.root, day.day_link, day.render
     options = Options(render=render, start=start, drain_minute=minute)
     try:
@@ -65,6 +66,9 @@ def cmd_rehearse(args, config) -> int:
     except LiveRefusedError as exc:
         print(f"Error: {exc}")
         return 2
+    finally:
+        if scratch is not None:  # the synthetic day is the run's own; nothing else is removed
+            shutil.rmtree(scratch, ignore_errors=True)
     if args.json:
         print(json.dumps(report.as_dict(), indent=2, default=str))
     else:
