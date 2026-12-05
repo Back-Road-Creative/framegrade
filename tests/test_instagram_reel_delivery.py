@@ -83,12 +83,17 @@ class Client:
         self.calls.append(("status", container_id))
         return {"status_code": self.statuses.pop(0) if self.statuses else "FINISHED"}
 
-    def publish_container(self, handle):
-        self.calls.append(("publish", handle.container_id))
+    def check_publishing_limit(self):
+        self.calls.append(("limit",))
+        if isinstance(self.publish, InstagramPublishingLimitError):
+            raise self.publish
+
+    def publish_media(self, container_id):
+        self.calls.append(("publish", container_id))
         if isinstance(self.publish, BaseException):
             raise self.publish
         self.recent.insert(0, live(CAPTION))
-        return {"media_id": "18000", "permalink": None}
+        return "18000"
 
     def made(self, kind):
         return [c for c in self.calls if c[0] == kind]
@@ -146,7 +151,7 @@ def test_posts_the_approved_reel_once_with_receipt_proof_and_story(setup):
     client = Client()
     receipt = make(client).deliver(identifier)
     assert [c[0] for c in client.calls] == [
-        "recent", "create", "upload", "status", "publish", "recent",
+        "recent", "create", "upload", "status", "limit", "publish", "recent",
     ]  # fmt: skip
     assert client.made("upload") == [("upload", SHA)], "the approved bytes"
     assert receipt.media_id == "18000" and receipt.evidence == "publish_confirmed"
@@ -220,12 +225,12 @@ def test_a_publish_with_no_answer_is_found_never_resent(setup):
     client = Client(publish=TimeoutError("read timed out"))
     client.recent = []
 
-    def lost(handle):  # the publish went through, its answer was lost
-        client.calls.append(("publish", handle.container_id))
+    def lost(container_id):  # the publish went through, its answer was lost
+        client.calls.append(("publish", container_id))
         client.recent.insert(0, live(CAPTION, "18001", clock() + timedelta(seconds=5)))
         raise TimeoutError("read timed out")
 
-    client.publish_container = lost
+    client.publish_media = lost
     receipt = make(client).deliver(identifier)
     assert receipt.media_id == "18001" and receipt.evidence == "found_after_unknown"
     assert len(client.made("publish")) == 1 and story.call_count == 1
@@ -253,12 +258,12 @@ def test_an_older_post_with_the_same_caption_is_not_taken_for_a_lost_publish(set
     client = Client(publish=TimeoutError("read timed out"))
     client.recent = []
 
-    def lost(handle):
-        client.calls.append(("publish", handle.container_id))
+    def lost(container_id):
+        client.calls.append(("publish", container_id))
         client.recent.append(live(CAPTION, "16000", clock() - timedelta(hours=1)))
         raise TimeoutError("read timed out")
 
-    client.publish_container = lost
+    client.publish_media = lost
     with pytest.raises(InstagramReelPendingError):
         make(client).deliver(identifier)
     assert _ledger(db, identifier)["state"] == "publish_unknown"
@@ -271,6 +276,7 @@ def test_the_publishing_limit_sends_nothing_and_holds(setup):
         make(client).deliver(identifier)
     row = _ledger(db, identifier)
     assert row["state"] == "container" and row["publish_started_at"] is None
+    assert not client.made("publish")
 
 
 def test_no_fresh_authority_sends_nothing(setup):
@@ -321,8 +327,8 @@ def test_a_refused_token_holds_as_auth_blocked(setup):
 
 def test_the_real_graph_client_makes_exactly_these_calls(setup):
     """The Graph calls the bridge's fakes pin (its runtime tests): the duplicate
-    read, the container, the upload, its status, the limit read, the publish, the
-    permalink read, then the confirming read."""
+    read, the container, the upload, its status, the limit read, the publish, then
+    the confirming read (which gives the permalink)."""
     db, identifier, _, _, make = setup
     reel = [live(CAPTION)]
     session = StrictSession(
@@ -335,7 +341,6 @@ def test_the_real_graph_client_makes_exactly_these_calls(setup):
                 {"data": [{"quota_usage": 1, "config": {"quota_total": 50}}]}
             ],
             ("POST", f"{GRAPH}/222/media_publish"): [{"id": "18000"}],
-            ("GET", f"{GRAPH}/18000"): [{"permalink": reel[0]["permalink"]}],
         }
     )
     receipt = make(InstagramReelsAdapter(CREDS, session=session)).deliver(identifier)
@@ -347,6 +352,6 @@ def test_the_real_graph_client_makes_exactly_these_calls(setup):
         ("GET", f"{GRAPH}/17901"),
         ("GET", f"{GRAPH}/222/content_publishing_limit"),
         ("POST", f"{GRAPH}/222/media_publish"),
-        ("GET", f"{GRAPH}/18000"),
         ("GET", f"{GRAPH}/222/media"),
     ]
+    assert receipt.permalink == reel[0]["permalink"], "read off the confirming read"

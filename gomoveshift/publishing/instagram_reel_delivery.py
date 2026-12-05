@@ -420,39 +420,37 @@ class InstagramReelDelivery:
         if row is None:
             self._begin(identifier, proof, binding)
             row = self._row(identifier)
-        failed = refused = False
+        failed = refused = limited = False
         try:
             container = self._container(identifier, row["state"], proof, data)
             refreshed = self._authorized(identifier)
             if _binding(refreshed) != binding:
                 raise ValueError("approved identity changed")
             self._current(refreshed)  # the last boundary before the public write
+            self._client.check_publishing_limit()  # live, right before the one write
             self._move(
                 identifier, CONTAINER, PUBLISH_UNKNOWN, publish_started_at=self._now().isoformat()
             )
         except (InstagramReelAuthBlockedError, InstagramReelPendingError):
             raise
+        except InstagramPublishingLimitError:
+            failed = limited = True
         except Exception as exc:  # noqa: BLE001 -- nothing was published
             failed, refused = True, is_auth_blocked(exc)
         if failed:
             raise (InstagramReelAuthBlockedError if refused else InstagramReelPendingError)(
-                "Instagram reel not sent; nothing published"
+                "Instagram publishing limit reached; nothing published"
+                if limited
+                else "Instagram reel not sent; nothing published"
             )
         try:
-            result = self._client.publish_container(ContainerHandle(container, "", self._now()))
-        except InstagramPublishingLimitError:
-            # Raised by the live limit read, before media_publish: nothing was sent.
-            self._move(identifier, PUBLISH_UNKNOWN, CONTAINER, publish_started_at=None)
-            raise InstagramReelPendingError(
-                "Instagram publishing limit reached; nothing published"
-            ) from None
+            media = self._client.publish_media(container)
         except Exception as exc:  # noqa: BLE001 -- the outcome is unknown: read, never resend
             if is_auth_blocked(exc):
                 raise InstagramReelAuthBlockedError(
                     "Instagram refused the token at publish; reconcile without retry"
                 ) from None
         else:
-            media = str((result or {}).get("media_id") or "")
             if _matches(_ID, media):
                 with self._conn:
                     self._conn.execute(
