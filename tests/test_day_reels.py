@@ -94,7 +94,7 @@ class FakeDrive:
 
 
 def _renderer(calls):
-    def render(source, output, mask, title=""):
+    def render(source, output, mask, title="", **_shown):
         calls.append((Path(source), Path(output), Path(mask)))
         render.titles.append(title)
         output.write_bytes(b"blurred reel")
@@ -141,9 +141,9 @@ def _run(
     location_free=True,
     journal_link=lambda recording_date: DAY_10,
     now_utc="2026-11-25T23:00:00+00:00",
-    trip_country=lambda journal_url, recording_date: None,
+    trip_country=lambda journal_url, recording_date: "Ireland",
     photo_post_live=lambda link: PHOTO_LIVE,
-    place_check=lambda source, place: (place, ""),
+    place_check=lambda source, place: (place or "County Donegal", ""),
     gpu_lock=day_reels.no_gpu_lock,
     **extra,
 ):
@@ -254,7 +254,7 @@ def test_an_unverified_privacy_class_never_holds_a_reel(tmp_path):
 
 
 def test_failed_privacy_render_is_refused_and_never_queued(tmp_path):
-    def failing(source, output, mask, title=""):
+    def failing(source, output, mask, title="", **_shown):
         raise ValueError("vehicle cabin coverage could not be verified")
 
     drive = FakeDrive({"day10.json": _request()})
@@ -824,10 +824,10 @@ def test_a_tracking_failure_never_undoes_a_queued_reel(tmp_path):
         gpu_lock=day_reels.no_gpu_lock,
         journal_link=lambda recording_date: DAY_10,
         register_tracking=broken,
-        trip_country_lookup=lambda journal_url, recording_date: None,
+        trip_country_lookup=lambda journal_url, recording_date: "Ireland",
         photo_post_live=lambda link: PHOTO_LIVE,
         cadence=lambda: CADENCE,
-        place_check=lambda source, place: (place, ""),
+        place_check=lambda source, place: (place or "County Donegal", ""),
     )
     assert [o.state for o in outcomes] == ["enqueued"]
     assert "tracking record not written: disk full" in outcomes[0].reason
@@ -896,15 +896,19 @@ def test_default_renderer_burns_the_site_over_the_privacy_render(tmp_path, monke
     monkeypatch.setattr(reel_audio, "plan_reel_audio", plan)
     monkeypatch.setattr(subprocess, "run", run)
     output = tmp_path / "short_01.mp4"
-    evidence = day_reels._default_renderer(tmp_path / "in.mp4", output, tmp_path / "m.mkv")
+    evidence = day_reels._default_renderer(
+        tmp_path / "in.mp4", output, tmp_path / "m.mkv",
+        title="Day 20", place="County Donegal", country="Ireland",
+    )  # fmt: skip
 
     assert output.read_bytes() == b"blurred + site"
     layout = evidence.pop("text_layout")
-    assert layout["subject"] == {"whole_reel": None} and layout["subject_clear"] is True
+    assert layout["subject"]["whole_reel"] is None and layout["subject_clear"] is True
     assert evidence == {
         "masked_frames": 4,
         "site_text": "gomoveshift.com",
-        "title_card": "",
+        "title_card": "Day 20",
+        "place": "County Donegal",
         "audio": _AUDIO_PLAN.evidence(),
     }
     (cmd,) = cmds
@@ -1096,7 +1100,7 @@ def _placed(tmp_path, **over):
 
 def test_a_request_can_name_the_place_its_reel_shows(tmp_path):
     assert _placed(tmp_path / "a", place="County Donegal") == ["County Donegal"]
-    assert _placed(tmp_path / "b") == [""], "the place check said no place"
+    assert _placed(tmp_path / "b") == ["County Donegal"], "no place named: the clip's county"
 
 
 @pytest.mark.parametrize("bad", ["", "  ", "x" * 41, "two\nlines", 3, True, False])
@@ -1541,7 +1545,7 @@ def test_a_local_reel_is_queued_to_all_three_with_the_day_link(tmp_path, _fake_f
     copied, calls = [], []
     plain = _renderer(calls)
 
-    def render(source, output, mask, title=""):
+    def render(source, output, mask, title="", **_shown):
         copied.append(Path(source).read_bytes())
         return plain(source, output, mask, title=title)
 
@@ -1608,7 +1612,7 @@ def test_a_local_request_without_its_reel_is_held_not_refused(tmp_path):
 
 
 def _sound_renderer(audio):
-    def render(source, output, mask, title=""):
+    def render(source, output, mask, title="", **_shown):
         output.write_bytes(b"blurred reel")
         return {"masked_frames": 12, "audio": audio}
 
@@ -1700,8 +1704,10 @@ def _countries(tmp_path, **over):
 
 
 def test_the_renderer_gets_the_country_only_when_the_request_names_one(tmp_path):
-    assert _countries(tmp_path / "a", country="United States") == [{"country": "United States"}]
-    assert _countries(tmp_path / "b") == [{}], "a legacy renderer call is unchanged"
+    asked = _countries(tmp_path / "a", country="United States")
+    assert [k["country"] for k in asked] == ["United States"]
+    trip = _countries(tmp_path / "b")
+    assert [k["country"] for k in trip] == ["Ireland"], "else the trip's country, never none"
 
 
 # --- a request with no country takes its trip's country from the trip list ------
@@ -1762,11 +1768,29 @@ def test_a_us_trip_without_a_country_in_the_request_gets_its_own_flag(tmp_path, 
     assert _flag_count(tmp_path, monkeypatch, COUNTRY_TRIPS, US_DAY_3, "2027-06-03") == "US"
 
 
-def test_a_failed_trip_list_lookup_draws_no_flag_and_still_renders(tmp_path, monkeypatch):
-    assert _flag_count(tmp_path, monkeypatch, None, US_DAY_3, "2027-06-03") is None
+def test_a_failed_trip_list_lookup_refuses_the_reel_before_any_render(tmp_path, monkeypatch):
+    # Intentionally changed (owner, 2026-12-05): a reel with no flag is never rendered.
+    monkeypatch.setattr(day_reels, "_fetch_trips", lambda timeout_s=20.0: (None, "HTTP 503"))
+    seen = []
+
+    def render(source, output, mask, title="", **kw):
+        seen.append(kw)
+        output.write_bytes(b"blurred reel")
+        return {"masked_frames": 12}
+
+    outcomes, _ = _run(
+        tmp_path,
+        FakeDrive({"r.json": _request(recording_date="2027-06-03")}),
+        renderer=render,
+        journal_link=lambda d: US_DAY_3,
+        now_utc="2027-06-03T23:00:00+00:00",
+        trip_country=day_reels.lookup_trip_country,
+    )
+    assert outcomes[0].state == "refused" and "flag" in outcomes[0].reason
+    assert seen == []
 
 
-def test_a_lookup_that_raises_never_fails_the_render(tmp_path):
+def test_a_lookup_that_raises_refuses_the_reel_it_does_not_crash(tmp_path):
     def broken(journal_url, recording_date):
         raise RuntimeError("boom")
 
@@ -1780,7 +1804,8 @@ def test_a_lookup_that_raises_never_fails_the_render(tmp_path):
     outcomes, _ = _run(
         tmp_path, FakeDrive({"r.json": _request()}), renderer=render, trip_country=broken
     )
-    assert outcomes[0].state == "enqueued" and seen == [{}]
+    # Intentionally changed (owner, 2026-12-05): no country, no flag, no render.
+    assert outcomes[0].state == "refused" and "flag" in outcomes[0].reason and seen == []
 
 
 def test_a_request_country_wins_over_the_trip_list(tmp_path):
