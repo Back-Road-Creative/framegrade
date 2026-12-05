@@ -170,3 +170,24 @@ def test_old_head_short_7_with_its_built_title_is_reviewed_agree(base):
         _short(base[1], refused, date="2025-09-19", regions=("County Cork",))
     )
     assert "name_unbacked:short_title:ireland" in review["reasons"]
+
+
+@pytest.mark.parametrize(
+    "title, detail",
+    [
+        ("Feb 24, 2nd stretch: 38 seconds, Polk County #PolkCounty", "38 seconds"),
+        ("Feb 24, 3rd stretch: Polk County, on a Tuesday #POVDriving", "on a Tuesday"),
+        ("Feb 24, 1st stretch: 38 seconds on a Tuesday", "38 seconds on a Tuesday"),
+        ("Feb 24, 5th stretch: Polk County", ""),
+        ("Feb 24, 2nd stretch: Polk County, on a Monday", ""),  # weekday != date
+        ("Mar 24, 2nd stretch: 38 seconds, Polk County", ""),  # stamp != date
+        ("Polk County #PolkCounty", ""),  # no stamp
+    ],
+)
+def test_the_title_detail_carries_only_words_the_record_backs(title, detail):
+    """Two drives filmed the same day each number their own Shorts, so their stamps
+    match; the title's other backed words are what the description adds to tell them
+    apart (Old Head / Clonakilty, Sep 19, 2026-12-03)."""
+    from gomoveshift.publishing.short_title_review import backed_title_detail
+
+    assert backed_title_detail(title, DATE) == detail
