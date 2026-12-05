@@ -882,40 +882,6 @@ def hermetic_overpass(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def hermetic_still_blur_models(request, monkeypatch):
-    """Keep still-photo blur model resolution OFFLINE in tests.
-
-    ``face_filter._get_detectors`` resolves the plate/face/vehicle/person ONNX
-    models through ``gomoveshift.analysis.resolve_*_model`` (download-once,
-    SHA256-verified by redactcam). A test reaching
-    the real builder (resizer / orchestrator paths) would otherwise attempt a
-    network fetch — or build real ONNX sessions from a warm workstation cache
-    CI doesn't have. Stubbing face_filter's resolver BINDINGS to None keeps
-    those tests on the hermetic degraded path (CenterFace fallback, no plate,
-    no vehicle, no whole-person blur) while the video path's resolvers — bound
-    at call time from ``gomoveshift.analysis`` directly — stay untouched. The
-    detector/config caches are reset so no test inherits another's sessions.
-
-    Opt-out: ``@pytest.mark.real_blur_models``.
-    """
-    if not HAS_GOMOVESHIFT:
-        return
-    if request.node.get_closest_marker("real_blur_models"):
-        return
-    from gomoveshift.pipeline.photos import face_filter
-
-    monkeypatch.setattr(face_filter, "_detectors", None)
-    monkeypatch.setattr(face_filter, "_drive_cfg", None, raising=False)
-    for name in (
-        "resolve_plate_model",
-        "resolve_face_model",
-        "resolve_vehicle_model",
-        "resolve_person_model",
-    ):
-        monkeypatch.setattr(face_filter, name, lambda _drive: None, raising=False)
-
-
-@pytest.fixture(autouse=True)
 def restore_root_logging():
     """Snapshot and restore root logger handlers + level around each test.
 

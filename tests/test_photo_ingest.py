@@ -12,11 +12,9 @@ import numpy as np
 import pytest
 
 from gomoveshift.pipeline.photos import develop as develop_mod
-from gomoveshift.pipeline.photos import face_filter
 from gomoveshift.pipeline.photos import ingest as ingest_mod
 from gomoveshift.pipeline.photos.cull import CullFloors
 from gomoveshift.pipeline.photos.develop import DevelopedPhoto, PhotoDecodeError
-from gomoveshift.pipeline.photos.face_filter import FaceBlurError
 from gomoveshift.pipeline.photos.exif_gps import (
     NO_EXIF_GPS,
     RESOLVED,
@@ -324,18 +322,6 @@ class TestExifDatePartition:
 BLUR_PATCH = (60, 40, 50, 50)  # x, y, w, h of the synthetic "face"
 
 
-@pytest.fixture(autouse=True)
-def _passthrough_blur(monkeypatch):
-    """Wiring tests own the ingest loop, not the detector: blur passes through
-    by default. The gallery-blur tests rebind the real thing (or a spy)."""
-    monkeypatch.setattr(
-        ingest_mod,
-        "blur_faces_for_publish",
-        lambda rgb, label, blur=None: (rgb, 0),
-        raising=False,
-    )
-
-
 def _striped_rgb():
     """Frame with a STRIPED bright patch — stripes so a real blur must change pixels."""
     img = np.full((200, 200, 3), 90, dtype=np.uint8)
@@ -346,13 +332,6 @@ def _striped_rgb():
 
 def _striped_developed(path):
     return DevelopedPhoto(rgb=_striped_rgb(), path=path, params=None, cluster_index=0)
-
-
-class _PatchDetector:
-    """Fake face detector (no model dep): reports the patch when it is present."""
-
-    def detect(self, frame, conf):
-        return [BLUR_PATCH] if (frame[:, :, 0] > 200).any() else []
 
 
 def _core_std(rgb) -> float:
@@ -369,75 +348,35 @@ def _gallery_rgb(tmp_path, name):
         return np.asarray(img.convert("RGB"))
 
 
-class TestGalleryBlurBeforeExport:
-    """Blur lands BEFORE the gallery JPEG is written, mirroring the video
-    contract: blur the master, every derived/published surface inherits it."""
+class TestGalleryIsNeverBlurred:
+    """Blur is off (owner decision, 2026-12-05): the gallery JPEG is the developed frame."""
 
-    def _real_blur(self, monkeypatch):
-        monkeypatch.setattr(
-            ingest_mod, "blur_faces_for_publish", face_filter.blur_faces_for_publish, raising=False
-        )
-
-    def test_gallery_jpeg_is_blurred_by_default(self, tmp_path, monkeypatch):
+    def test_gallery_jpeg_is_exported_as_developed_and_recorded_skipped(self, tmp_path):
         journey = _site(tmp_path)
         card = _card(tmp_path, ["face.DNG"])
-        self._real_blur(monkeypatch)
-        monkeypatch.setattr(face_filter, "_get_detectors", lambda: (_PatchDetector(), None))
 
         report = ingest(card, journey, develop_fn=_striped_developed, **DAY)
 
-        assert report.blurred == 1 and report.blur_skipped is False
-        assert _core_std(_gallery_rgb(tmp_path, "face.jpg")) < _core_std(_striped_rgb()) / 2
+        assert report.blur_skipped is True and report.blurred == 0
+        assert _core_std(_gallery_rgb(tmp_path, "face.jpg")) > _core_std(_striped_rgb()) / 2
 
-    def test_skip_blur_exports_unblurred_and_reports_it(self, tmp_path, monkeypatch):
+    def test_skip_blur_changes_nothing(self, tmp_path):
         journey = _site(tmp_path)
         card = _card(tmp_path, ["face.DNG"])
-        self._real_blur(monkeypatch)
-        monkeypatch.setattr(
-            face_filter,
-            "_get_detectors",
-            lambda: pytest.fail("--skip-blur must never consult a detector"),
-        )
 
         report = ingest(card, journey, develop_fn=_striped_developed, skip_blur=True, **DAY)
 
         assert report.blur_skipped is True and report.blurred == 0
         assert _core_std(_gallery_rgb(tmp_path, "face.jpg")) > _core_std(_striped_rgb()) / 2
 
-    def test_detector_failure_fails_closed_naming_the_file(self, tmp_path, monkeypatch):
-        journey = _site(tmp_path)
-        card = _card(tmp_path, ["face.DNG"])
-
-        def _boom(rgb, label, blur=None):
-            raise FaceBlurError(f"Privacy detection failed for {label}: session died")
-
-        monkeypatch.setattr(ingest_mod, "blur_faces_for_publish", _boom, raising=False)
-
-        with pytest.raises(PhotoIngestError, match="face.DNG"):
-            ingest(card, journey, develop_fn=_striped_developed, **DAY)
-        # Fail-closed BEFORE the write: no unblurred file may land in the
-        # gallery dir the website renders, and the journey stays untouched.
-        gallery = tmp_path / "static" / "images" / "journeys" / "journey-a"
-        assert list(gallery.iterdir()) == []
-        assert journey.read_text() == JOURNEY_MD
-
-    def test_blur_composes_with_pair_dedupe_and_date_partition(self, tmp_path, monkeypatch):
-        """A skipped file (paired JPEG, out-of-day) is never decoded OR blurred."""
+    def test_pair_dedupe_and_date_partition_still_apply(self, tmp_path, monkeypatch):
         journey = _site(tmp_path)
         card = _card(tmp_path, ["DSC_1.NEF", "DSC_1.JPG", "old.NEF"])
         _stub_dates(monkeypatch, {"DSC_1.NEF": "2025-01-01", "old.NEF": "2024-12-30"})
-        seen = []
-
-        def _spy(rgb, label, blur=None):
-            seen.append(label)
-            return rgb, 1
-
-        monkeypatch.setattr(ingest_mod, "blur_faces_for_publish", _spy, raising=False)
 
         report = ingest(card, journey, develop_fn=_developed, **DAY)
 
-        assert seen == ["DSC_1.NEF"]
-        assert report.ingested == ["dsc_1.jpg"] and report.blurred == 1
+        assert report.ingested == ["dsc_1.jpg"] and report.blurred == 0
 
 
 def test_cli_registers_skip_blur_on_photos_ingest():
@@ -523,21 +462,6 @@ class TestPartialCardResidueCleanup:
             ingest(card, journey, develop_fn=_develop, **DAY)
         assert sorted(p.name for p in _gallery_dir(tmp_path).iterdir()) == ["photo-001.jpg"]
         assert preexisting.read_bytes() == b"registered by an earlier run"
-        assert journey.read_text() == JOURNEY_MD
-
-    def test_later_blur_failure_removes_earlier_exports(self, tmp_path, monkeypatch):
-        journey = _site(tmp_path)
-        card = _card(tmp_path, ["a.jpg", "b.jpg"])
-
-        def _blur(rgb, label, blur=None):
-            if label == "b.jpg":
-                raise FaceBlurError(f"Privacy detection failed for {label}: session died")
-            return rgb, 0
-
-        monkeypatch.setattr(ingest_mod, "blur_faces_for_publish", _blur, raising=False)
-        with pytest.raises(PhotoIngestError, match="b.jpg"):
-            ingest(card, journey, develop_fn=_developed, **DAY)
-        assert list(_gallery_dir(tmp_path).iterdir()) == []
         assert journey.read_text() == JOURNEY_MD
 
     def test_later_export_failure_removes_earlier_exports(self, tmp_path, monkeypatch):
