@@ -147,7 +147,7 @@ def cmd_journal_day(args, config=None) -> int:
         "area": args.area or "",
     }
     site_root = getattr(getattr(config, "photos", None), "site_root", "") or ""
-    hints["base_region"], base_how = site.journey_base_region(site_root, args.trip)
+    hints["base_region"], base_how = site.journey_base_region(site_root, args.trip, args.day)
     print(f"journey base county: {hints['base_region'] or 'none'} ({base_how})")
     try:
         _build_options(args)

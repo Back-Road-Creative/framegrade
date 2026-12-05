@@ -165,3 +165,54 @@ def test_the_base_county_is_set_per_journey_in_its_own_file(tmp_path):
     assert region == "" and "sets no trip.base_region" in how
     assert site.journey_base_region("", "ireland-2026-11")[0] == ""
     assert site.journey_base_region(tmp_path / "site", "../etc")[0] == ""
+
+
+RANGED = (
+    "---\ntrip:\n  start_date: '2026-11-01'\n  base_region: County Kerry\n"
+    "  base_regions:\n"
+    "  - {from_day: 12, to_day: 13, region: County Cork}\n"
+    "  - {from_day: 16, region: County Donegal}\n"
+    "  - {from_day: 9, to_day: 2, region: Nowhere}\n"
+    "---\nbody\n"
+)
+
+
+def _journey(tmp_path, text: str) -> Path:
+    journeys = tmp_path / "site" / "content" / "journeys"
+    journeys.mkdir(parents=True, exist_ok=True)
+    (journeys / "ireland-2026-11.md").write_text(text)
+    return tmp_path / "site"
+
+
+def test_a_day_inside_a_range_takes_that_ranges_county(tmp_path):
+    root = _journey(tmp_path, RANGED)
+    region, how = site.journey_base_region(root, "ireland-2026-11", 13)
+    assert region == "County Cork" and "trip.base_regions (Days 12-13)" in how
+    region, how = site.journey_base_region(root, "ireland-2026-11", 16)
+    assert region == "County Donegal" and "(Day 16)" in how
+
+
+def test_a_day_in_no_range_falls_back_to_the_trip_base_region(tmp_path):
+    root = _journey(tmp_path, RANGED)
+    region, how = site.journey_base_region(root, "ireland-2026-11", 14)
+    assert region == "County Kerry" and "trip.base_region in" in how
+    assert "no trip.base_regions entry covers Day 14" in how
+    assert "1 entry of trip.base_regions not well formed" in how
+    assert site.journey_base_region(root, "ireland-2026-11")[0] == "County Kerry"
+
+
+def test_nothing_set_for_the_day_gives_the_country_and_the_flag(tmp_path, gaz):
+    root = _journey(tmp_path, "---\ntrip:\n  start_date: '2026-11-01'\n---\n")
+    region, how = site.journey_base_region(root, "ireland-2026-11", 12)
+    assert region == "" and "sets no trip.base_region" in how
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    _save(folder / "A.jpg", 1, T0)
+    result = build.run(
+        folder, NO_PLACES, 12, tmp_path / "out", "ireland-2026-11", gazetteer=gaz,
+        hints={"country": "Ireland", "base_region": region},
+    )  # fmt: skip
+    assert result.errors == [], result.errors
+    flag = "Places: country only (no GPS, no places in notes, no base county for the journey)"
+    assert result.warnings[0] == flag
+    assert result.draft.place_line == "Ireland" and result.draft.region == ""

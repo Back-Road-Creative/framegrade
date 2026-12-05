@@ -232,14 +232,61 @@ def _trips(text: str) -> list[tuple[str, date, int | None, timezone | ZoneInfo]]
 
 
 BASE_REGION_KEY = "base_region"
+BASE_REGIONS_KEY = "base_regions"
 
 
-def journey_base_region(site_root: Path | None, slug: str) -> tuple[str, str]:
-    """``(region, note)``: the county (or broader region) of the journey's base, from
-    ``trip.base_region`` in the journey's own file
-    (``<photos.site_root>/content/journeys/<slug>.md``), set per journey. A day whose
-    notes name no place and whose photos have no GPS is labelled with it. ``("", why)``
-    when it is not set or cannot be read; never a guess."""
+def _day_range_region(entries, day: int) -> tuple[str, str]:
+    """``(region, why)`` from ``trip.base_regions`` for ``day``: a list of
+    ``{from_day, to_day, region}``, both days inclusive (``to_day`` defaults to
+    ``from_day``). Entries that are not well formed are skipped and named in
+    ``why``; two entries giving different regions for the day give none."""
+    if entries is None:
+        return "", ""
+    if not isinstance(entries, list):
+        return "", f"trip.{BASE_REGIONS_KEY} is not a list, so it was not used"
+    hits: list[tuple[str, int, int]] = []
+    bad = 0
+    for entry in entries:
+        start = entry.get("from_day") if isinstance(entry, dict) else None
+        stop = entry.get("to_day", start) if isinstance(entry, dict) else None
+        region = entry.get("region") if isinstance(entry, dict) else None
+        valid = (
+            all(isinstance(n, int) and not isinstance(n, bool) for n in (start, stop))
+            and start <= stop
+            and isinstance(region, str)
+            and region.strip()
+        )
+        if not valid:
+            bad += 1
+        elif start <= day <= stop:
+            hits.append((" ".join(region.split()), start, stop))
+    skipped = (
+        f"{bad} entr{'y' if bad == 1 else 'ies'} of trip.{BASE_REGIONS_KEY} not well formed, skipped"
+        if bad
+        else ""
+    )
+    if len({h[0] for h in hits}) > 1:
+        names = ", ".join(sorted({h[0] for h in hits}))
+        why = f"trip.{BASE_REGIONS_KEY} gives Day {day} more than one region ({names}), so none was used"
+        return "", "; ".join(x for x in (why, skipped) if x)
+    if hits:
+        region, start, stop = hits[0]
+        days = f"Day {start}" if start == stop else f"Days {start}-{stop}"
+        return region, f"trip.{BASE_REGIONS_KEY} ({days})"
+    return "", "; ".join(
+        x for x in (f"no trip.{BASE_REGIONS_KEY} entry covers Day {day}", skipped) if x
+    )
+
+
+def journey_base_region(
+    site_root: Path | None, slug: str, day: int | None = None
+) -> tuple[str, str]:
+    """``(region, note)``: the county (or broader region) of the journey's base on
+    ``day``, from the journey's own file (``<photos.site_root>/content/journeys/<slug>.md``).
+    ``trip.base_regions``, a list of ``{from_day, to_day, region}``, gives it per day or
+    day range; a day no entry covers (or no ``day``) falls back to ``trip.base_region``.
+    A day whose notes name no place and whose photos have no GPS is labelled with it.
+    ``("", why)`` when neither is set or the file cannot be read; never a guess."""
     if not site_root:
         return "", "photos.site_root is not configured, so the journey's base county is unknown"
     path = Path(site_root).expanduser() / "content" / "journeys" / f"{slug}.md"
@@ -252,10 +299,17 @@ def journey_base_region(site_root: Path | None, slug: str) -> tuple[str, str]:
     except Exception as exc:  # a broken file must not stop the day: said instead
         return "", f"{path.name} unreadable ({type(exc).__name__}: {exc})"
     trip = doc.get("trip") if isinstance(doc, dict) else None
-    value = trip.get(BASE_REGION_KEY) if isinstance(trip, dict) else None
+    trip = trip if isinstance(trip, dict) else {}
+    ranged, range_why = (
+        ("", "") if day is None else _day_range_region(trip.get(BASE_REGIONS_KEY), day)
+    )
+    if ranged:
+        return ranged, f"{range_why} in {path.name}"
+    value = trip.get(BASE_REGION_KEY)
+    lead = f"{range_why}; " if range_why else ""
     if not isinstance(value, str) or not value.strip():
-        return "", f"{path.name} sets no trip.{BASE_REGION_KEY} (the journey's base county)"
-    return " ".join(value.split()), f"trip.{BASE_REGION_KEY} in {path.name}"
+        return "", f"{lead}{path.name} sets no trip.{BASE_REGION_KEY} (the journey's base county)"
+    return " ".join(value.split()), f"{lead}trip.{BASE_REGION_KEY} in {path.name}"
 
 
 def resolve_trip_day(trips_text: str, slug: str | None, dates, day: int | None) -> tuple[str, int]:
