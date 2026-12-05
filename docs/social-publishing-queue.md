@@ -1249,7 +1249,14 @@ without a backing box, under 3.5% of the frame's short side, a line measuring un
 (`LINE_MIN`, 43 px at 1080 wide), or moving. The place line never shrinks under that floor
 (`day_reels.fit_place_label`): a long name wraps to two lines at a space, one too long for two
 gives way to the clip's county, and a county too long as well means no place line; the swap or
-drop is named on the outcome and in the receipt (`place_note`). Route Story's portrait
+drop is named on the outcome and in the receipt (`place_note`).
+No burned line covers what the reel is of: `day_reels.find_subjects` reads every person and
+animal (COCO classes 0 and 14-23) with the privacy blur's own COCO model (`drive.person_model_*`)
+at 2 fps, each box grown by 1% of the short side. The place and site stack rises the least that
+clears every box in the clip (`choose_stack_lift`), the title card moves to the clear top nearest
+its usual one (`choose_title_top`, boxes shown in its first 3 s) and the quote skips any band that
+meets a box in its window (`choose_quote_top`). No clear spot, or a model that does not resolve,
+refuses the burn before any encode: text is never placed on a guess. Route Story's portrait
 `SHORT_BOTTOM_SAFE_PX` is the same zone's bottom margin (672 of 1920).
 It is a second encode (CRF 18, metadata stripped again), because redactcam's
 `apply_blur` takes no extra filter; the receipt's evidence records `site_text`. The same
