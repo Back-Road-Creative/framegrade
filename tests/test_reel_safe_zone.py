@@ -23,15 +23,52 @@ def _drawtext(x, y, size=48, extra=BACKED, text="gomoveshift.com"):
     )
 
 
-def test_the_zone_is_the_stricter_published_margin_on_each_edge():
-    assert rsz.ZONE["top"] == 288 / 1920 and rsz.ZONE["bottom"] == 672 / 1920
-    assert rsz.ZONE["left"] == 0.06 and rsz.ZONE["right"] == 192 / 1080
-    assert (rsz.ZONE["corner_right"], rsz.ZONE["corner_bottom"]) == (0.21, 0.40)
+def test_the_zone_is_what_every_platforms_organic_interface_covers():
+    # Intentionally changed (owner, 2026-12-05: "the safe area is too small"): the
+    # zone was the platforms' ad margins (top 15 %, bottom 35 %, a full-height 17.8 %
+    # strip on the right); it is now the union of what each app's interface covers on
+    # an organic reel, with the button column as steps down the lower right.
+    assert rsz.ZONE["top"] == 250 / 1920 and rsz.ZONE["bottom"] == 440 / 1920
+    assert rsz.ZONE["left"] == rsz.ZONE["right"] == 0.06
     area = rsz.zone(*FRAME)
-    assert (area.left, area.top, area.right, area.bottom) == (65, 288, 888, 1248)
-    assert (area.corner_left, area.corner_top) == (853, 1152)
-    assert day_reels.safe_zone(*FRAME) == (65, 288, 888, 1248)
-    assert rsz.bottom_margin_px(1920) == SHORT_BOTTOM_SAFE_PX == 672
+    assert (area.left, area.top, area.right, area.bottom) == (65, 250, 1015, 1480)
+    assert area.rails == ((936, 499), (880, 1040), (850, 1130))
+    assert (area.corner_left, area.corner_top) == (850, 499)
+    assert day_reels.safe_zone(*FRAME) == (65, 250, 1015, 1480)
+    assert rsz.bottom_margin_px(1920) == SHORT_BOTTOM_SAFE_PX == 440
+    assert rsz.REEL_BOTTOM_SAFE == 440 / 1920
+    # Larger than the ad zone it replaces: 950 x 1230 px against 823 x 960 px.
+    assert (area.inner_width, area.bottom - area.top) == (950, 1230)
+
+
+def test_each_platform_keeps_only_its_own_interface_clear():
+    youtube = rsz.zone(*FRAME, platforms=["youtube"])
+    instagram = rsz.zone(*FRAME, platforms=["instagram"])
+    facebook = rsz.zone(*FRAME, platforms=["facebook"])
+    assert (youtube.top, youtube.bottom, youtube.rails) == (240, 1480, ((936, 499), (850, 1130)))
+    assert (instagram.top, instagram.bottom, instagram.rails) == (250, 1600, ((880, 1040),))
+    assert (facebook.top, facebook.bottom, facebook.rails) == (240, 1620, ((920, 1130),))
+    # A day reel posts to all three, so it keeps clear of all of them.
+    assert set(day_reels.PLATFORMS) == set(rsz.PLATFORMS)
+    assert rsz.zone(*FRAME, platforms=rsz.PLATFORMS) == rsz.zone(*FRAME)
+    every = rsz.zone(*FRAME)
+    for one in (youtube, instagram, facebook):
+        assert every.top >= one.top and every.bottom <= one.bottom
+        for x, y in one.rails:  # each platform's buttons are clear in the union
+            assert not every.contains((x, y, x + 1, y + 1))
+    with pytest.raises(ValueError):
+        rsz.union([])
+
+
+def test_the_right_side_above_the_buttons_is_open_and_the_buttons_are_not():
+    area = rsz.zone(*FRAME)
+    # Above the button column text may run to the 6 % edge (the old strip refused it).
+    rsz.check_box("top right", (700, 300, 1015, 480), *FRAME)
+    # Beside each step of the column it must stay left of that step.
+    for x, y in area.rails:
+        rsz.check_box("beside", (500, y + 10, x, y + 60), *FRAME)
+        with pytest.raises(rsz.SafeZoneError, match="button column"):
+            rsz.check_box("beside", (500, y + 10, x + 1, y + 60), *FRAME)
 
 
 @pytest.mark.parametrize("edge", ["left", "top", "right", "bottom", "corner"])
@@ -43,7 +80,7 @@ def test_a_box_one_pixel_past_any_edge_is_refused(edge, frame):
     inside = {
         "left": (area.left, mid_y, mid_x, mid_y + 10),
         "top": (mid_x, area.top, mid_x + 10, mid_y),
-        "right": (mid_x, mid_y, area.right, mid_y + 10),
+        "right": (mid_x, area.top, area.right, area.corner_top),  # above the buttons
         "bottom": (mid_x - 10, mid_y, mid_x, area.bottom),
         "corner": (mid_x, mid_y, area.corner_left, area.bottom),
     }[edge]
@@ -84,8 +121,8 @@ def test_the_old_220_px_site_placement_is_refused():
         rsz.check_filter_graph(old, *FRAME)
 
 
-def test_text_in_metas_icon_column_is_refused():
-    with pytest.raises(rsz.SafeZoneError, match="icon column"):
+def test_text_in_the_button_column_is_refused():
+    with pytest.raises(rsz.SafeZoneError, match="button column"):
         rsz.check_filter_graph(_drawtext("880-text_w", "1230-text_h"), *FRAME)
 
 
@@ -165,5 +202,6 @@ def test_a_rendered_reel_has_no_ink_outside_the_zone(tmp_path):
         assert len(ys), "something was burned"
         assert xs.min() >= area.left and xs.max() < area.right
         assert ys.min() >= area.top and ys.max() < area.bottom
-        low = ys >= area.corner_top
-        assert not low.any() or xs[low].max() < area.corner_left, "clear of the icon column"
+        for rail_x, rail_y in area.rails:
+            low = ys >= rail_y
+            assert not low.any() or xs[low].max() < rail_x, "clear of the button column"

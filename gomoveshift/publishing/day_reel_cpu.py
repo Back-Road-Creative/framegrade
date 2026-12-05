@@ -22,7 +22,10 @@ def main(argv) -> int:
             Path(job["source"]), Path(job["output"]), Path(job["mask"]), **job["shown"]
         )
     except Exception as exc:  # noqa: BLE001 -- reported to the parent, which refuses the reel
-        result.write_text(json.dumps({"error": f"{type(exc).__name__}: {exc}"}), encoding="utf-8")
+        answer = {"error": f"{type(exc).__name__}: {exc}"}
+        if isinstance(exc, day_reels.SubjectCoveredError):  # where the text went, and why
+            answer["text_layout"] = exc.layout
+        result.write_text(json.dumps(answer, default=str), encoding="utf-8")
         return day_reels.CPU_RENDER_FAILED
     result.write_text(json.dumps({"evidence": evidence}, default=str), encoding="utf-8")
     return 0

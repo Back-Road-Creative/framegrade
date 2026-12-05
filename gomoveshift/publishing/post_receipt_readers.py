@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
+from ..reel_safe_zone import PLATFORM_UI, REEL_BOTTOM_SAFE
 from .post_receipt import (
     VISUAL_LABEL,
     Frame,
@@ -64,16 +65,7 @@ from .post_receipt import (
 )
 from .queue import is_auth_blocked
 
-try:  # the shared definition, once fix/reel-safe-zone-stories lands
-    from ..reel_safe_zone import REEL_BOTTOM_SAFE  # type: ignore[import-not-found]
-
-    SAFE_ZONE_SOURCE = "gomoveshift.reel_safe_zone.REEL_BOTTOM_SAFE"
-except ImportError:  # pragma: no cover - exercised until the shared definition lands
-    # TODO(fix/reel-safe-zone-stories): use gomoveshift/reel_safe_zone.py, the shared
-    # safe-zone definition that branch adds, and drop this local copy. 0.35 is the
-    # bottom band feat/day-reel-text-safe-zones keeps burned text out of.
-    REEL_BOTTOM_SAFE = 0.35
-    SAFE_ZONE_SOURCE = "local constant (shared gomoveshift/reel_safe_zone.py not on main yet)"
+SAFE_ZONE_SOURCE = "gomoveshift.reel_safe_zone.REEL_BOTTOM_SAFE"
 
 #: The frame the visual proof shows, in seconds from the start.
 FRAME_AT_S = 3.0
@@ -81,10 +73,10 @@ FRAME_AT_S = 3.0
 MAX_MEDIA_BYTES = 300 * 1024 * 1024
 MEDIA_TIMEOUT = (10, 120)
 #: Each platform's overlay zone over a reel, as fractions of the frame height,
-#: from the shared safe-zone definition: the bottom band the platform's caption,
-#: buttons and progress bar cover.
+#: from the shared safe-zone definition (``reel_safe_zone.PLATFORM_UI``): the bottom
+#: band that platform's caption, account line and progress bar cover.
 OVERLAY_ZONES: Mapping[str, Tuple[Tuple[str, float, float], ...]] = {
-    platform: (("bottom overlay", 1.0 - REEL_BOTTOM_SAFE, 1.0),)
+    platform: (("bottom overlay", 1.0 - PLATFORM_UI[platform]["bottom"], 1.0),)
     for platform in ("facebook", "instagram", "youtube")
 }
 _PANEL_HEIGHT = 960

@@ -1177,7 +1177,7 @@ Recap"` changes the words (one line, at most 40 characters); they must name the 
 the request is refused.
 
 **Place line (R6).** The place is burned for the whole reel, one line above the site name and
-sharing its right edge (one line, at most 40 characters; a long name is drawn smaller to fit),
+sharing its edge (it moves with the site off the subject; see below) (one line, at most 40 characters; a long name is drawn smaller to fit),
 and recorded in the render evidence. It is checked against the clip's own GPS (its location
 tag, read before the blur strips it) by the Shorts' rule (`settlement_trace_problem`, #730/#733):
 a named town stands only within 0.5 km of the fix, the clip's own county stands, a bare country
@@ -1203,8 +1203,8 @@ holds and fades out 5 s later. It is centred, in the same font on a translucent 
 fades with it, and it sits where the footage has the least detail, never over the subject: before
 the encode the render scans the quote's time window (2 frames a second, Sobel edges, a box's detail
 is its busiest row so a thin horizon or ridge counts in full, worst frame kept) for every box
-position inside the platform safe zone (below the top bars, above the place line and the site) and
-takes the quietest, the higher one on a tie (sky first). If every position is busier than the fixed
+position inside the platform safe zone (below the top bars, clear of the place line and the site)
+and clear of the subject, and takes the quietest, the higher one on a tie (sky first). If every position is busier than the fixed
 limit (`_QUOTE_MAX_DETAIL`, calibrated on the Day 18 beach clip: sky 92, wet sand 118, ridge 204, surf
 184, limit 140) the render fails with "quote would cover the scene" rather than cover it. It is never drawn below 0.05 of the frame's short side
 (the place line is 0.045): the quote wraps into as many lines as it needs (at most 5), each within
@@ -1219,6 +1219,27 @@ reel. `journal-day --reel-quote "..."` writes it into the request (with
 the request names it. The render evidence records it. Likewise `--reel-place`, `--reel-at`
 and `--reel-photo-post-at` write `"place"`, `"at"` and `"photo_post_at"`; a
 `--reel-photo-post-at` with no UTC offset is refused there, not an hour later.
+
+**Text never covers the subject (owner, 2026-12-05).** Before any line is placed, the burn
+finds every person and animal in the clip with the privacy blur's COCO model (`find_subjects`:
+classes person and bird to giraffe, 5 frames a second read 540 px wide, each box grown 1 %); with
+no model the render is refused, never guessed. Each line must miss the box round every detection
+over the seconds it is on screen plus one sampling step either side (`reel_subject.hull`), so a
+moving subject can't slip between samples: the place line and the site the whole reel, the flag
+and title their 3 s, the quote its 5 s. The place-over-site stack is placed first, then the title
+card and the quote in the rows it leaves; each tries its usual place, then the other alignments
+(left, centre, right), wrapped forms (a title on two lines or beside its flag, a place on two
+lines, a quote at 0.5 or 0.4 of the width) and other heights in the platform safe zone, never
+smaller than its usual size, and takes one clear of the subject (the quote, of those, the quietest
+band as before). With none clear it takes the least overlap, and the gate after the guard
+(`_check_subject_clear`) refuses the render: any drawn rectangle, measured by the guard, that
+touches the subject's box in its seconds fails it before anything is encoded, the reel is refused
+(pushed to the phone like any refusal) and the ledger keeps the layout. The render evidence's
+`text_layout` records the subject boxes, each line's box, alignment and line count, and the
+subject pixels under it. `python -m gomoveshift.publishing.day_reel_text_check CLIP --title
+"Day 19" --country IE --place "County Donegal" --quote "..." --png boxes.png` prints the same for
+one real clip (every detection's box, the chosen boxes, the gate's verdict) and draws them on a
+frame; it encodes and queues nothing.
 
 **First comment.** On Facebook and YouTube the first comment is `Day N in full: <journal day
 link>` when the link names a day (`#day-N`); a link without a day anchor is posted bare.
@@ -1266,8 +1287,18 @@ review applies; the drain's one-Short-per-hour rule may move it to the next free
 **Every day reel shows the site and links its journal day, on every route.** `_default_renderer`
 burns `gomoveshift.com` (`ffmpeg_filters.WEBSITE_TEXT`) over the blurred render for the whole
 reel (`burn_site_text`), at the bottom right of the platforms' safe zone
-(`gomoveshift/reel_safe_zone.py`: the stricter of YouTube's and Meta's published margins, 65..888
-x 288..1248 at 1080x1920, and left of Meta's icon column at x 853), on a dark backing box. Before
+(`gomoveshift/reel_safe_zone.py`), on a dark backing box. The zone is what the three apps'
+own interfaces cover on an organic reel, per platform (`PLATFORM_UI`), and a reel posted to all
+three keeps clear of the union: top 13.0 % (250 px of 1920), bottom 22.9 % (440 px, from
+YouTube's Subscribe row), 6 % at each side, and the right-hand button column as steps down the
+lower right (nothing right of x 936 below y 499, of x 880 below y 1040, of x 850 below y 1130).
+At 1080x1920 that is x 65..1015, y 250..1480. Until 2026-12-05 it was the platforms' *ad*
+margins (YouTube's vertical-ad sheet and Meta's Reels ads guide: top 15 %, bottom 35 %, a
+full-height 17.8 % strip on the right and Meta's icon column 21 % wide up to 40 % from the
+bottom; x 65..888, y 288..1248), which keep room for a sponsor label and a call-to-action an
+organic reel never shows (owner, 2026-12-05: "the safe area is too small"). No platform
+publishes organic numbers; the measurements used, and their sources, are in the module and in
+PR #854. Before
 the encode, `reel_safe_zone.check_filter_graph` refuses any text or overlay outside that zone,
 without a backing box, under 3.5% of the frame's short side, a line measuring under 4% of it
 (`LINE_MIN`, 43 px at 1080 wide), or moving. The place line never shrinks under that floor
@@ -1276,12 +1307,10 @@ gives way to the clip's county, and a county too long as well means no place lin
 drop is named on the outcome and in the receipt (`place_note`).
 No burned line covers what the reel is of: `day_reels.find_subjects` reads every person and
 animal (COCO classes 0 and 14-23) with the privacy blur's own COCO model (`drive.person_model_*`)
-at 2 fps, each box grown by 1% of the short side. The place and site stack rises the least that
-clears every box in the clip (`choose_stack_lift`), the title card moves to the clear top nearest
-its usual one (`choose_title_top`, boxes shown in its first 3 s) and the quote skips any band that
-meets a box in its window (`choose_quote_top`). No clear spot, or a model that does not resolve,
-refuses the burn before any encode: text is never placed on a guess. Route Story's portrait
-`SHORT_BOTTOM_SAFE_PX` is the same zone's bottom margin (672 of 1920).
+at 5 fps, each box grown by 1% of the short side, and `plan_text_layout` places each line clear
+of them, above, beside or below (see "Text never covers the subject" above). A model that does
+not resolve refuses the burn before any encode: text is never placed on a guess. Route Story's
+portrait `SHORT_BOTTOM_SAFE_PX` is the same zone's bottom margin (440 of 1920, was 672).
 It is a second encode (CRF 18, metadata stripped again), because redactcam's
 `apply_blur` takes no extra filter; the receipt's evidence records `site_text`. The same
 encode checks and fixes the sound (note 193): a 100 Hz rumble cut and one linear gain toward
