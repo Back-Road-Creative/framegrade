@@ -8,6 +8,10 @@ the newest edit (the highest ``~N``) is the one taken, never the original beside
 The folder is read up to ``MAX_DEPTH`` levels down (a trip folder with a folder per
 day), never more than ``MAX_FILES`` photos, each at most ``MAX_BYTES``.
 
+Two files with one name (case ignored) anywhere in the folder tree are never picked
+between: the day is refused before anything is read, naming both, so the extra copy
+can be removed (see ``gomoveshift.drive_names``).
+
 The reader is read-only: ``publishing.day_reels.RcloneDrive`` with the
 ``drive.readonly`` sign-in ``gomoveshift day-reels authorize`` saves, as
 ``gpx_drive`` uses for the GPX files. The folder is given with
@@ -21,6 +25,8 @@ import shutil
 import tempfile
 from datetime import date
 from pathlib import Path
+
+from .. import drive_names
 
 MAX_DEPTH = 3
 MAX_FILES = 60
@@ -53,14 +59,28 @@ def fetch(drive, day: date, dest: Path) -> tuple[list[Path], list[str]]:
     """Copy the day's photos from ``drive`` (``list_tree`` and ``download``, as
     ``RcloneDrive`` has) into ``dest``, keeping their names; returns
     ``(paths, warnings)``. ``dest`` must hold no photo yet (no mixing with another
-    source). A read failure raises the reader's error."""
+    source). A read failure raises the reader's error, and so does a day photo name
+    more than one file answers to (``DriveReadError``, before anything is read)."""
     from . import photos as ph
 
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     if ph.list_photos(dest):
         raise ValueError(f"{dest} already holds photos; the Drive photos need an empty folder")
-    chosen = for_day(drive.list_tree(SUFFIXES, MAX_DEPTH), day)
+    listed = drive.list_tree(SUFFIXES, MAX_DEPTH)
+    mark = day.strftime("%Y%m%d")
+    days_own = [e for e in listed if (m := NAME.fullmatch(e["name"])) and m["day"] == mark]
+    clashes = [
+        sorted(e.get("path", e["name"]) for e in days_own if drive_names.name_key(e["name"]) == key)
+        for key in sorted(
+            {drive_names.name_key(g[0]) for g in drive_names.ambiguous(e["name"] for e in days_own)}
+        )
+    ]
+    if clashes:
+        from ..publishing.day_reels import DriveReadError
+
+        raise DriveReadError(drive_names.refusal(f"photos on Drive for {day.isoformat()}", clashes))
+    chosen = for_day(listed, day)
     warnings, paths = [], []
     if len(chosen) > MAX_FILES:
         warnings.append(

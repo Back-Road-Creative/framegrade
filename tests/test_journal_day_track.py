@@ -845,3 +845,42 @@ def test_notes_that_are_all_left_out_stop_the_day(tmp_path, capsys):
     )
     assert jd.cmd_journal_day(args) == 2
     assert "ERROR: --notes: no notes text" in capsys.readouterr().out
+
+
+class ListGpxDrive:
+    """A GPSLogger folder that, like Drive, can hold two files under one name."""
+
+    def __init__(self, entries):
+        self.entries, self.read = entries, []
+
+    def list_entries(self, suffix):
+        return [{"name": n, "mod_time": m} for n, m in self.entries]
+
+    def read_request(self, name):
+        self.read.append(name)
+        return FIXTURE.read_text()
+
+
+@pytest.mark.parametrize("twin", ["20261205.gpx", "20261205.GPX"])
+def test_a_gpx_name_two_files_answer_to_reads_nothing(tmp_path, twin):
+    from gomoveshift.publishing.day_reels import DriveReadError
+
+    dest = tmp_path / "dl"
+    dest.mkdir()
+    (dest / "kept.gpx").write_text("old")
+    drive = ListGpxDrive([("20261205.gpx", "2026-12-05T18:00:00Z"), (twin, "2026-12-05T19:00Z")])
+    with pytest.raises(DriveReadError, match="more than one file answers to the same name"):
+        gpx_drive.fetch(drive, [datetime(2026, 12, 5).date()], dest)
+    assert drive.read == [] and (dest / "kept.gpx").exists(), "nothing read or cleared"
+
+
+def test_a_gpx_clash_on_another_day_does_not_block_this_one(tmp_path):
+    drive = ListGpxDrive(
+        [
+            ("20261205.gpx", "2026-12-05T18:00:00Z"),
+            ("20261101.gpx", "2026-11-01T18:00:00Z"),
+            ("20261101.gpx", "2026-11-01T19:00:00Z"),
+        ]
+    )
+    paths, _warnings = gpx_drive.fetch(drive, [datetime(2026, 12, 5).date()], tmp_path / "dl")
+    assert [p.name for p in paths] == ["20261205.gpx"]

@@ -12,8 +12,9 @@ own upload token has the ``drive.file`` scope, which sees only the files the
 pipeline itself made, so it cannot list GPSLogger's uploads). The folder is the
 GPSLogger folder's own Drive id, given with ``--gpx-drive-folder``. A reader with
 ``list_tree`` (``RcloneDrive`` has it) is read ``MAX_DEPTH`` levels down, so a trip
-folder with a folder per day works: each file is copied by its Drive id, and of two
-files with one name the first by path is kept.
+folder with a folder per day works: each file is copied by its Drive id. A day whose
+file name more than one file answers to (case ignored, any subfolder) is refused
+before anything is read.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ import re
 import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+from .. import drive_names
 
 MAX_FILES = 48
 MAX_DEPTH = 3
@@ -53,14 +56,34 @@ def fetch(drive, days: list[date], dest: Path) -> tuple[list[Path], list[str]]:
     """Copy the day's GPX files from ``drive`` (``list_tree`` and ``download``, as
     ``RcloneDrive`` has; else ``list_entries`` and ``read_request``) into ``dest``; returns
     ``(paths, warnings)``. A file with an unsafe name, or over ``MAX_BYTES``, is left
-    out with a warning; a read failure raises the reader's error."""
+    out with a warning; a read failure raises the reader's error, and so does a name
+    that more than one of the folder's files answers to (``DriveReadError``, before
+    anything is read or the old copies are cleared)."""
+    tree = hasattr(drive, "list_tree")
+    entries = drive.list_tree((".gpx",), MAX_DEPTH) if tree else drive.list_entries(".gpx")
+    chosen = for_days(entries, days)
+    # Each file is read by its name (or, from a tree, kept by name with the first by
+    # path winning), so a name more than one file answers to (case ignored) would read
+    # one copy by chance: refuse the day's GPX before any read.
+    chosen_keys = {drive_names.name_key(e["name"]) for e in chosen}
+    clashes = [
+        sorted(e.get("path", e["name"]) for e in entries if drive_names.name_key(e["name"]) == key)
+        for key in sorted(
+            {
+                drive_names.name_key(group[0])
+                for group in drive_names.ambiguous(e["name"] for e in entries)
+            }
+            & chosen_keys
+        )
+    ]
+    if clashes:
+        from ..publishing.day_reels import DriveReadError
+
+        raise DriveReadError(drive_names.refusal("GPX on Drive", clashes))
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     for old in dest.glob("*.gpx"):
         old.unlink()
-    tree = hasattr(drive, "list_tree")
-    listed = drive.list_tree((".gpx",), MAX_DEPTH) if tree else drive.list_entries(".gpx")
-    chosen = for_days(listed, days)
     warnings, paths = [], []
     if len(chosen) > MAX_FILES:
         warnings.append(

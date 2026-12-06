@@ -33,7 +33,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, Tuple
 
-from .. import reel_safe_zone
+from .. import drive_names, reel_safe_zone
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
 from ..pipeline.text_format import cap_hashtags
@@ -116,6 +116,9 @@ LINK_HOLD_INCIDENT_AFTER = timedelta(hours=24)
 LINK_HOLD_KIND = "day_reel_held_for_link"
 #: A reel held this long for its day's photo post to go live raises one incident too.
 PHOTO_HOLD_KIND = "day_reel_held_for_photo_post"
+#: Two or more request files answer to one name (same name, a case variant or a Drive
+#: ``"name (1).json"`` copy): none of them is read or rendered, one incident says which.
+AMBIGUOUS_NAME_KIND = "day_reel_ambiguous_name"
 #: A photo reel whose plan is missing, changed or does not match its stills: refused,
 #: never re-planned, with one health incident so it does not go quiet.
 PLAN_REFUSED_KIND = "day_reel_plan_refused"
@@ -3362,6 +3365,58 @@ def _hold_for_link(
     return Outcome(request.name, "held", reason)
 
 
+def _hold_ambiguous(group) -> Outcome:
+    """Held, never refused: no ledger is written, so once the extra copy is gone the
+    next run reads the one file left."""
+    return Outcome(group[0], "held", drive_names.refusal(f"day reel request {group[0]}", [group]))
+
+
+def _sync_ambiguous_incidents(clashes, now_utc: str) -> None:
+    """One open ``day_reel_ambiguous_name`` incident per clash, deduped on its key; a
+    clash that is gone has its incident closed. A failed write never stops the run."""
+    from ..health.store import (
+        default_data_root,
+        default_incidents_dir,
+        load_all,
+        new_incident,
+        safe_name,
+        utc_iso,
+        write_row,
+    )
+
+    wanted = {
+        f"{AMBIGUOUS_NAME_KIND}:{drive_names.name_key(group[0], copies=True)}": group
+        for group in clashes
+    }
+    try:
+        incidents_dir = default_incidents_dir(default_data_root())
+        rows, _bad = load_all(incidents_dir)
+        open_rows = {
+            r.get("key"): r
+            for r in rows
+            if r.get("kind") == AMBIGUOUS_NAME_KIND and not r.get("resolved_at")
+        }
+        for key, row in open_rows.items():
+            if key not in wanted:
+                write_row(incidents_dir, {**row, "resolved_at": utc_iso()})
+        for key, group in wanted.items():
+            if key in open_rows and open_rows[key].get("names") == group:
+                continue
+            write_row(
+                incidents_dir,
+                new_incident(
+                    AMBIGUOUS_NAME_KIND,
+                    key,
+                    f"{safe_name(key)}.json",
+                    now_utc,
+                    names=group,
+                    detail=drive_names.refusal(f"Day reel request {group[0]}", [group]),
+                ),
+            )
+    except OSError as exc:
+        logger.warning("could not record the ambiguous request name incident: %s", exc)
+
+
 def _gap_hours() -> str:
     return f"{day_reel_schedule.PHOTO_POST_GAP.total_seconds() / 3600:g}"
 
@@ -3505,7 +3560,17 @@ def process_requests(
     from ..operator_hold import publish_hold  # the operator's hold: nothing new goes out
 
     operator_hold = publish_hold() if apply else None
-    for name in drive.list_requests():
+    names = list(drive.list_requests())
+    # The gate before any read: a request name that more than one file answers to is
+    # never read (rclone would take one copy by chance), so neither copy is rendered.
+    clashes = drive_names.ambiguous(names, copies=True)
+    blocked = {name for group in clashes for name in group}
+    outcomes.extend(_hold_ambiguous(group) for group in clashes)
+    if apply:
+        _sync_ambiguous_incidents(clashes, now_utc)
+    for name in names:
+        if name in blocked:
+            continue
         ledger = state_dir / "requests" / f"{_key(name)}.json"
         if ledger.exists():
             prior = json.loads(ledger.read_text(encoding="utf-8"))
