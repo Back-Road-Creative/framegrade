@@ -157,9 +157,17 @@ def test_missing_media_refused(conn, tmp_path):
     _refuses(conn, did, _deps(tmp_path, media_ok=False), "not deliverable")
 
 
-def test_privacy_unverified_refused(conn, tmp_path):
+def test_privacy_unverified_is_not_a_refusal(conn, tmp_path):
+    """Blur is off (owner decision, 2026-12-05): no attestation state refuses a recovery."""
     did = _gone_row(conn)
-    _refuses(conn, did, _deps(tmp_path, privacy=_attested("pending")), "privacy")
+    deps = _deps(tmp_path, privacy=_attested("pending"))
+    new_id = recover_terminal(conn, did, "operator 2026-10-15 noon ET", deps, now=NOW)
+    assert (
+        conn.execute(
+            "SELECT recovers_delivery_id FROM deliveries WHERE id=?", (new_id,)
+        ).fetchone()[0]
+        == did
+    )
 
 
 def test_same_title_on_channel_refused(conn, tmp_path):
@@ -191,7 +199,7 @@ def test_pass_inserts_linked_row_and_clears_validate_problem(conn, tmp_path):
     assert ev["old_video"] == {"id": "GONEvid0001", "returned": False}
     assert ev["slot"] == FUTURE_SLOT
     assert ev["duplicate_scan"] == {"scanned": 1, "matches": 0}
-    assert ev["privacy"] == "verified"
+    assert ev["privacy"] == "not_gated"
     assert _missing_remote_problems(conn) == []
 
 

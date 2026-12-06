@@ -559,8 +559,8 @@ For Instagram it refuses (one `REFUSED:` line, exit 1, nothing written) unless a
    been read (`MEDIA_SCAN_CAP`); only a scan that hits the cap short of `created_at` refuses;
 4. the sidecar record loads and its media verifies and resolves to the same Instagram rendition
    path the drain uploads (`ensure_instagram_rendition`; never the over-cap master);
-5. `dispatch.privacy_hold_reason` returns no hold on the run's merged attestations; an absent
-   attestation refuses, exactly as the drain holds it.
+5. `dispatch.privacy_hold_reason` returns no hold (blur disabled by owner 2026-12-05); an absent
+   attestation no longer refuses.
 
 The Graph reads are `InstagramReelsAdapter.check_container_status` and `list_recent_media`
 (read-only); tests inject fakes.
@@ -1044,10 +1044,13 @@ prints that hash and writes nothing; `--apply --confirm <hash>` proceeds only wh
 value matches the hash recomputed from the CURRENT content, else refuses with "content changed
 since review" (exit 2).
 
-**Privacy is fail-closed, never self-attested** -- no `--attest-privacy-verified` flag exists.
-`--receipt <film.receipt.json>` reads the film's own `privacy` block as-is; without it, every
-required class (`dispatch.PRIVACY_REQUIRED_CLASSES`) is written `inconclusive`, holding the
-delivery like any other unattested one.
+**Blur disabled by owner 2026-12-05.** No render detects, masks or blurs, so the publish gate
+does not hold for privacy: `dispatch.privacy_hold_reason` always returns `None` (a missing,
+`inconclusive` or `failed` attestation is not a hold), and `queue_time._privacy_problem` likewise.
+Already-queued rows with no attestation file are no longer held. Non-privacy holds are unchanged.
+`--receipt <film.receipt.json>` still records the film's own `privacy` block as-is; without it,
+every required class (`dispatch.PRIVACY_REQUIRED_CLASSES`) is written `inconclusive`, which no
+longer holds the delivery. No `--attest-privacy-verified` flag exists.
 
 **The owner's review of one render** -- `--privacy-owner-reviewed` with `--approved-in-chat
 '<the owner's words>'` (required; not with `--receipt`) is for a clip with no detector record
@@ -1301,11 +1304,10 @@ frame; it encodes and queues nothing.
 link>` when the link names a day (`#day-N`); a link without a day anchor is posted bare.
 Instagram gets no comment (links there are not clickable).
 
-**Privacy is the night private-video blur pass, never self-attested.** If any required class is
-not `verified` by `attestable_privacy_classes(blur=True)`, the request is held for the next hour
-with nothing downloaded. Otherwise the reel is downloaded, blurred by `_render_private_video`
-(cabin check included) under the shared GPU lock, checked for location tags, and only the
-blurred file is spooled through `asset_plan.build_asset_sidecar(..., caption=...)`. A failed
+**Blur disabled by owner 2026-12-05.** The reel is never held for privacy classes. It is
+downloaded, passed through `_render_private_video` (now an ffmpeg stream copy that strips
+metadata; no detection, mask or blur) under the shared GPU lock, checked for location tags, and
+only the rendered file is spooled through `asset_plan.build_asset_sidecar(..., caption=...)`. A failed
 render or leftover location tag refuses it for good; the original is deleted after the render.
 A ledger under `<gms_data_home>/day_reels/requests/` makes each request file run once.
 The GPU lock is tried once (a share slot beside our own render included), never waited on.

@@ -284,7 +284,7 @@ def test_current_record_router_refuses_durable_photo_before_loading_record(setup
     legacy.assert_not_called()
 
 
-def test_new_writes_still_obey_dispatch_privacy_hold(setup):
+def test_new_writes_are_not_held_by_the_privacy_attestation(setup):
     db, identifier, _, authorize, client, delivery = setup
     result = drain_queue(
         db,
@@ -294,9 +294,7 @@ def test_new_writes_still_obey_dispatch_privacy_hold(setup):
         privacy_attestations=lambda _: None,
         facebook_photo_reconciler=delivery.reconcile,
     )
-    assert result.held_privacy_unverified == 1
-    authorize.assert_not_called()
-    client.upload_photo.assert_not_called()
+    assert result.held_privacy_unverified == 0  # blur is off (owner, 2026-12-05): never a hold
 
 
 def test_foreign_live_lease_prevents_checkpoint_and_write(setup):

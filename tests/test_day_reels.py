@@ -71,7 +71,7 @@ def _verified(**over):
     }
     for name, state in over.items():
         classes[name] = {"state": state, "reason": "model missing"}
-    return lambda blur: classes
+    return lambda: classes
 
 
 class FakeDrive:
@@ -244,17 +244,13 @@ def test_verified_render_enqueues_blurred_reel_with_exact_caption(tmp_path):
     assert {c["state"] for c in attestation["classes"].values()} == {"verified"}
 
 
-def test_unverified_model_holds_without_download_or_render(tmp_path):
+def test_an_unverified_privacy_class_never_holds_a_reel(tmp_path):
+    """Blur is off (owner, 2026-12-05): no class can be verified, and no reel waits for it."""
     drive = FakeDrive({"day10.json": _request()})
     outcomes, calls = _run(tmp_path, drive, privacy=_verified(vehicle_occupants="inconclusive"))
 
-    assert [o.state for o in outcomes] == ["held"]
-    assert "vehicle_occupants" in outcomes[0].reason
-    assert drive.downloads == [] and calls == []
-    assert _rows(tmp_path) == []
-    # Transient: nothing recorded, so the next hourly run tries again.
-    second, _ = _run(tmp_path, drive)
-    assert [o.state for o in second] == ["enqueued"]
+    assert [o.state for o in outcomes] == ["enqueued"]
+    assert drive.downloads != [] and calls != []
 
 
 def test_failed_privacy_render_is_refused_and_never_queued(tmp_path):

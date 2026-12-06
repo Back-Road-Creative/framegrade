@@ -14,7 +14,7 @@ keeps the old fingerprint so old bytes can never upload silently, one
 
 * identity: the re-render at that path is the same clip (same parent LF, and the stages' Shorts
   audit window and the new media agree with the old duration to ``DURATION_TOLERANCE_S``);
-* the new run's privacy attestation covers it (:func:`privacy_hold_reason`, never weakened);
+* no privacy attestation gate: blur is off (owner decision, 2026-12-05), :func:`privacy_refusal` is always ``None``;
 * the mask-frame gate passes (:func:`mask_frame_refusal`, never weakened);
 * the plan hash is the derived one (``review_hash`` over title, description, tags and media
   sha), so it can be recomputed; a hand-set hash needs a human re-review and is refused;
@@ -39,12 +39,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from gomoveshift.publishing.asset_plan import review_hash
-from gomoveshift.publishing.dispatch import (
-    PRIVACY_ATTESTATION_GLOB,
-    bind_owner_reviews,
-    merge_privacy_attestations,
-    privacy_hold_reason,
-)
 from gomoveshift.publishing.mask_frame_gate import mask_frame_refusal
 from gomoveshift.publishing.media_fingerprint import fingerprint_media
 from gomoveshift.publishing.queue import TERMINAL_STATUSES
@@ -91,18 +85,10 @@ class RebuildResult:
 
 
 def privacy_refusal(stages_dir: Path) -> Optional[str]:
-    """``None`` when the new run's attestations (one per day, merged worst-wins) verify every
-    required class; else the hold reason. Absent attestations are a refusal."""
-    base = Path(stages_dir)
-    paths = sorted(base.glob(PRIVACY_ATTESTATION_GLOB)) + sorted(
-        base.glob("day_*/" + PRIVACY_ATTESTATION_GLOB)
-    )
-    try:
-        docs = [json.loads(p.read_text(encoding="utf-8")) for p in paths]
-    except (OSError, ValueError) as exc:
-        return f"privacy attestation unreadable: {exc}"
-    # A rebuilt drive run has no owner-reviewed file: such a record never passes here.
-    return privacy_hold_reason(bind_owner_reviews(merge_privacy_attestations(docs), ()))
+    """Always ``None``: blur is off by owner decision (2026-12-05), so no attestation, missing,
+    unreadable or short of verified, refuses a rebuild. Kept so callers keep one gate to inject."""
+    del stages_dir
+    return None
 
 
 def _audit_entry(stages_dir: Path, date: str, rank: int) -> Optional[dict]:

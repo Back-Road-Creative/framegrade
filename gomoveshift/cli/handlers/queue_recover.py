@@ -19,8 +19,7 @@ c. a FRESH remote scan of the account's recent media finds no caption-prefix
    ``created_at``, or a post the failed attempt made could sit beyond it;
 d. the sidecar record loads and its media verifies and resolves to the same
    Instagram rendition path the drain uploads (never the raw over-cap master);
-e. the privacy attestation permits it, decided by ``dispatch.privacy_hold_reason``
-   exactly as the drain decides a hold. An absent attestation refuses.
+e. no privacy gate: blur is off (owner decision, 2026-12-05), so no attestation is read.
 
 A YouTube row recovers only from ``missing_remote`` (the channel stopped
 returning its video), through its own gates, in order:
@@ -62,7 +61,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from ...publishing.dispatch import privacy_hold_reason
 from ...publishing.ig_media_scan import SCAN_LIMIT, scan_for_post
 from ...publishing.ig_media_scan import parse_ts as ig_parse_ts
 from ...publishing.plan_title_sync import applied_retitles, sync_plan_title
@@ -238,10 +236,9 @@ def _loaded_media(row, deps: RecoveryDeps):
 
 
 def _privacy_gate(row, deps: RecoveryDeps) -> None:
-    """Gate (e), by the drain's own rule."""
-    held = privacy_hold_reason(deps.privacy_loader(row))
-    if held is not None:
-        raise RecoveryRefusedError(f"privacy hold: {held}")
+    """Gate (e), by the drain's own rule: none. Blur is off (owner decision, 2026-12-05), so no
+    attestation, missing, unreadable or short of verified, refuses a recovery; it is never read."""
+    del row, deps
 
 
 def _youtube_final_text_gates(row, deps: RecoveryDeps, now: str) -> Dict[str, Any]:
@@ -298,7 +295,7 @@ def _youtube_common_gates(
     evidence["rendition_path"] = str(media)
 
     _privacy_gate(row, deps)  # (e)
-    evidence["privacy"] = "verified"
+    evidence["privacy"] = "not_gated"
 
     # (c) no same-title video already on the channel
     title = record.payloads.youtube.title
@@ -345,7 +342,7 @@ def _instagram_gates(row, deps: RecoveryDeps, now: str) -> Dict[str, Any]:
     evidence["rendition_path"] = str(rendition)
 
     _privacy_gate(row, deps)  # (e)
-    evidence["privacy"] = "verified"
+    evidence["privacy"] = "not_gated"
 
     # (c) fresh remote duplicate scan (the one reconcile_awaiting_ig uses)
     created = ig_parse_ts(row["created_at"])
