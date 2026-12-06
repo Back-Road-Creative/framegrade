@@ -5,6 +5,16 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.237] - 2026-12-05
+
+### Removed
+
+- Auto-blur is off for every still photo (blur disabled by owner 2026-12-05). The still-photo resizer, route-story gate and night private export/video pass pixels through; only EXIF/GPS is stripped.
+
+### Fixed
+
+- The publish gate no longer holds a delivery for a missing, inconclusive or failed privacy attestation, including rows already queued with no attestation file. `dispatch.privacy_hold_reason` and `queue_time._privacy_problem` return no hold. Non-privacy holds are unchanged.
+
 ## [0.3.236] - 2026-12-05
 
 ### Added
@@ -2753,7 +2763,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.236...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.237...HEAD
+[0.3.237]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.236...v0.3.237
 [0.3.236]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.235...v0.3.236
 [0.3.235]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.234...v0.3.235
 [0.3.234]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.233...v0.3.234
