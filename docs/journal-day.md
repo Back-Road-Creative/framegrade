@@ -305,6 +305,14 @@ The reply also carries:
   and the place-name rule); a failing one is replaced with the photo's place
   label, or dropped when the photo has no place, with a warning.
 
+**Pictures he says he took.** A voice note saying "I got a picture of it" (got,
+took, grabbed or snapped a picture, photo, pic, shot or snap) names the photo taken
+nearest before that note starts (up to 15 minutes before, or 2 minutes into it).
+The brief lists those photos and the model must place each one; a reply that
+leaves one out (and saw no recognisable face in it) is sent back once with the
+labels, and one still left out is a warning. A face means one close enough to
+recognise: a small, distant figure, such as a farmer down the road, is not one.
+
 ## What it writes (`--out`, default `journal-day-N` beside the photos)
 
 - `Day N post picks/`: `01.jpg`... (2048 px, no EXIF, so no GPS leaves) and

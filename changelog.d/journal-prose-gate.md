@@ -8,3 +8,4 @@
 
 - Journal photo descriptions are now short labels (at most 6 words, no commas): the place a photo was taken, or one plain subject. A description that lists what the photo shows is replaced with the photo's place label, with a warning.
 - A question the notes ask ("we'll have to figure out what that is") is answered in the entry from the facts, never left as "nobody knew".
+- A photo the voice notes say he took ("I got a picture of it") is always placed in the post; a small, distant figure no longer counts as a face.
