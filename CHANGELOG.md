@@ -5,6 +5,23 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.241] - 2026-12-06
+
+### Added
+
+- Road privacy zones: `photos.route_reel_privacy_roads` (`FILE` or `FILE,BUFFER_M`, default 1000 m) hides every point within the buffer of a whole road, side roads and driveways included, from the map, the line and the place names. A photo pinned inside a zone refuses the reel, named.
+- `gomoveshift privacy-road`: fetches a road's lines from OpenStreetMap once and writes a local, name-free GeoJSON file for the setting above.
+- `photos.gazetteer`: the default GeoNames country file for the journal day (the production intake passes no `--gazetteer`), so the route reel's place names work unattended. With no gazetteer the route reel is refused, named.
+
+### Changed
+
+- A brand's `surfaces:` that lists a Facebook or Instagram feed without that platform's story is now refused, and a test fails if any post or reel type lacks either story. Every post gets both stories, every time.
+- The journal day's trail film no longer trims 500 m off both ends of the track. A walk started away from home, or a GPS switched on late, keeps every metre (owner, 2026-12-06).
+- Drives on the track stay on the trail film's map and play fast (about 3 s each, `--fast-driving`); the walk keeps its pace.
+- The journal day's route reel (trail film) now hides the stay without an address: it always trims 500 m off both ends of the track, so the map never shows where the day started or ended. `photos.route_reel_privacy_zones` is now optional and only adds interior zones (owner, 2026-12-06: no hand flags).
+- `--every-photo` also keeps photos shot before the recording (or in its trimmed-off start) as "Before the trail" bookends instead of leaving them out.
+- `photos.route_reel_profile` / `--route-reel-profile` may name a folder of launch profiles; the day takes the smallest one whose local raster covers its track, and none covering it refuses the reel, named.
+
 ## [0.3.240] - 2026-12-06
 
 ### Added
@@ -2803,7 +2820,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.240...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.241...HEAD
+[0.3.241]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.240...v0.3.241
 [0.3.240]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.239...v0.3.240
 [0.3.239]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.238...v0.3.239
 [0.3.238]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.237...v0.3.238
