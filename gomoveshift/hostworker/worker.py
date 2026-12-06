@@ -22,7 +22,9 @@ holds up another job's claim and a short job never waits behind a render. The la
 takes the shared GPU lock for every command but drive (which takes its own whole-run
 lock); while a render holds it past ``GMS_GPU_LOCK_WAIT_S`` the request goes back to
 pending at the end of the line (``queued``, with a ``waiting`` note), never failed.
-The worker adds no pipeline gates and never falls back to the CPU.
+The worker adds no pipeline gates and never falls back to the CPU. A job runs under the
+service's release current when it starts (``runtime.current_release``), never the one
+current when it was queued or when this worker started.
 """
 
 from __future__ import annotations
@@ -94,7 +96,8 @@ def _validate_argv(argv: object) -> list[str]:
     if not ok:
         raise HostWorkerError(f"argv not on the allowlist: {argv!r}")
     # The console builds argv[0] from its container's interpreter, which does not exist on
-    # the host: run the checked request under the worker's own interpreter instead.
+    # the host. Nothing past the check keeps it: the launch spec stores the arguments only
+    # and the launcher runs them under the release current when the job starts.
     return [sys.executable, *argv[1:]]  # type: ignore[index]
 
 
@@ -337,7 +340,9 @@ class HostWorker:
         for suffix in ("proc", "exit"):
             (jobs / f"{job_id}.{suffix}.json").unlink(missing_ok=True)
         spec = {
-            "argv": self._child_argv(argv),
+            # No interpreter: the launcher runs these under the release current when
+            # the job starts (runtime.current_release), never one resolved now.
+            "args": self._child_argv(argv)[1:],
             "env": {**os.environ, **env, "GMS_GPU_LOCK_PATH": str(self.lock_path)},
             "log": str(self.spool / "logs" / f"{job_id}.log"),
             "lock_path": str(self.lock_path),
