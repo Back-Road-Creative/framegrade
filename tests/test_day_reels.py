@@ -410,7 +410,7 @@ def test_every_reel_also_goes_to_youtube_as_a_short(tmp_path):
     assert [o.state for o in outcomes] == ["enqueued"]
     assert "youtube" in outcomes[0].reason
     youtube = _record(tmp_path)["payloads"]["youtube"]
-    assert youtube["title"] == "Up on Peakeen Ridge, Sheep's Head."
+    assert youtube["title"] == "Day 10: Up on Peakeen Ridge, Sheep's Head."
     assert youtube["description"] == (CAPTION + f"\n\nRead the full day: {DAY_10}\n\n#Shorts")
     assert youtube["tags"] == ["Ireland", "CountyCork", "WestCork", "SheepsHead"]
     # The YouTube upload guard admits only canonical short names.
@@ -483,7 +483,7 @@ def test_the_queued_short_passes_the_youtube_upload_gates(tmp_path):
 
     assert re.match(DriveConfig().youtube_upload_filename_pattern, Path(record.media.path).name)
     assert short_review_refusal(record) is None
-    assert record.payloads.youtube.title == "Up on Peakeen Ridge, Sheep's Head."
+    assert record.payloads.youtube.title == "Day 10: Up on Peakeen Ridge, Sheep's Head."
 
 
 # --- Journal day link --------------------------------------------------------
