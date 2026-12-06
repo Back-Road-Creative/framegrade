@@ -285,3 +285,41 @@ def solve_map_seconds(
             "raise the target or keep fewer photos"
         )
     return map_seconds, paced(map_seconds)
+
+
+# --every-photo: the map never shrinks below this many seconds to make room
+# for stills. A plan that needs less map than this is refused, never shipped
+# with photos dropped.
+EVERY_PHOTO_MIN_MAP_SECONDS = 8.0
+
+
+def every_photo_map_seconds(
+    *,
+    length_seconds: float,
+    kept_count: int,
+    mapped_count: int,
+    photo_seconds: float,
+    intro_seconds: float,
+    recap_seconds: float,
+    extra_seconds: float = 0.0,
+) -> float:
+    """Map seconds for an ``--every-photo`` film of ``length_seconds``.
+
+    Every kept still keeps ``photo_seconds`` (no share cap, no photo dropped);
+    intro, recap, each mapped beat's settle hold and ``extra_seconds`` (placed
+    clips plus their arrival holds) keep theirs, and the map gets what is left.
+    Raises ``ValueError`` -- before any render -- when that leaves less than
+    ``EVERY_PHOTO_MIN_MAP_SECONDS``, naming what fills the length.
+    """
+    held = mapped_count * MAP_SETTLE_SECONDS + extra_seconds
+    stills = kept_count * photo_seconds
+    map_seconds = length_seconds - intro_seconds - recap_seconds - held - stills
+    if map_seconds < EVERY_PHOTO_MIN_MAP_SECONDS:
+        raise ValueError(
+            f"every photo does not fit in {length_seconds:.1f}s: {kept_count} photos at "
+            f"{photo_seconds:.1f}s ({stills:.1f}s), {extra_seconds:.1f}s of video, intro "
+            f"{intro_seconds:.1f}s and recap {recap_seconds:.1f}s leave "
+            f"{max(0.0, map_seconds):.1f}s of map (needs {EVERY_PHOTO_MIN_MAP_SECONDS:.0f}s); "
+            "use a shorter clip or the full preset for a longer film"
+        )
+    return map_seconds

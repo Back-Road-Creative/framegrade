@@ -67,6 +67,7 @@ from .frame_qa import FrameQaError, FrameQaLedger, save_refusal_evidence
 from .gpx import select_gpx_day
 from .hud import (
     DEFAULT_WATERMARK_TEXT,
+    PIXELS_DIR_ENV,
     STILL_SOURCES,
     DisplayCaps,
     _draw_media_arrival,
@@ -79,6 +80,7 @@ from .hud import (
     high_point_callout,
     motion_cell_mode,
     parse_utc_offset,
+    pregraded_pixels,
     resolve_dashboard_utc_offset,
     resolve_opening_title,
     set_active_dashboard_clock,
@@ -130,6 +132,7 @@ from .select import SelectionOptions
 from .still_selection import (
     PHOTO_SECONDS_FLOOR,
     STILLS_SHARE_CAP,
+    every_photo_map_seconds,
     max_stills_for_cap,
     resolve_photo_seconds,
     select_kept_photos,
@@ -845,6 +848,7 @@ def render_route_story_film(
     recorded_on: date | None = None,
     watermark: str | None = DEFAULT_WATERMARK_TEXT,
     max_speed_mps: float = 8.0,
+    photo_captions: Mapping[str, str] | None = None,
 ) -> FilmTimeline:
     """Render an H.264 Route Story film from local assets and original media.
 
@@ -1088,6 +1092,7 @@ def render_route_story_film(
                     height,
                     mapped=True,
                     still_source=still_source,
+                    caption=(photo_captions or {}).get(beat_photo.source.name),
                     watermark=watermark,
                     dissolve_from=settled,
                 )
@@ -1622,6 +1627,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         "look-alike group (default: on -- see --keep to rescue a specific loser)",
     )
     parser.add_argument(
+        "--every-photo",
+        action="store_true",
+        help="Show every placed photo: no look-alike pick, no stills share cap and "
+        "no preset photo limit. Each still keeps --photo-seconds; the map gets what "
+        "is left of --target-seconds, or shrinks to the preset's length ceiling. A "
+        "plan that still does not fit is refused before any render, never cut.",
+    )
+    parser.add_argument(
+        "--photo-captions-json",
+        type=Path,
+        default=None,
+        help="JSON object of photo file name -> place caption drawn on that placed "
+        "still. Every placed photo the film shows must have one, else the run is "
+        "refused before any render.",
+    )
+    parser.add_argument(
+        "--pixels-dir",
+        type=Path,
+        default=None,
+        help="With --still-source pregraded: the folder holding each photo's "
+        "already-graded pixels as '<photo name>.<ext>' (a journal day's enhanced "
+        "files). Every photo must have exactly one, checked before any render.",
+    )
+    parser.add_argument(
         "--keep",
         action="append",
         default=[],
@@ -1864,6 +1893,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--bundle is required when --renderer scene")
     if args.map_seconds is not None and args.map_seconds <= 0:
         parser.error("--map-seconds must be positive")
+    if (args.still_source == "pregraded") != (args.pixels_dir is not None):
+        parser.error("--still-source pregraded and --pixels-dir go together")
+    if args.pixels_dir is not None:
+        if not args.pixels_dir.is_dir():
+            parser.error(f"--pixels-dir {args.pixels_dir}: not a folder")
+        # Handed to the still loaders and their spawned workers. Only read for
+        # --still-source pregraded, which always comes with --pixels-dir, so a
+        # later run in the same process never sees a stale folder.
+        os.environ[PIXELS_DIR_ENV] = str(args.pixels_dir.resolve())
+    if args.every_photo:
+        # No look-alike pick either: every placed photo is the point of the run.
+        args.no_best_pick = True
+    photo_captions: dict[str, str] | None = None
+    if args.photo_captions_json is not None:
+        try:
+            raw_captions = json.loads(args.photo_captions_json.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            parser.error(f"--photo-captions-json {args.photo_captions_json}: {error}")
+        if not isinstance(raw_captions, dict):
+            parser.error("--photo-captions-json must be a JSON object of name -> caption")
+        photo_captions = {
+            str(name): str(text).strip() for name, text in raw_captions.items() if str(text).strip()
+        }
     if args.target_seconds is not None:
         if args.target_seconds <= 0:
             parser.error("--target-seconds must be positive")
@@ -1956,6 +2008,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         if path.suffix.lower()
         in {".nef", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic", ".heif"}
     ]
+    if args.pixels_dir is not None:
+        missing_pixels = []
+        for source in sources:
+            try:
+                pregraded_pixels(source, args.pixels_dir)
+            except ValueError as error:
+                missing_pixels.append(str(error))
+        if missing_pixels:
+            parser.error("pregraded stills: " + "; ".join(missing_pixels))
     available_names = {source.name.lower(): source.name for source in sources}
     keep_names: set[str] = set()
     for raw_name in args.keep:
@@ -2148,15 +2209,30 @@ def main(argv: Sequence[str] | None = None) -> int:
                 parser.error(f"--target-seconds cannot read {clip}'s duration")
             video_seconds += clip_seconds + VIDEO_ARRIVAL_HOLD_SECONDS
         try:
-            args.map_seconds, _ = solve_map_seconds(
-                target_seconds=args.target_seconds,
-                kept_count=len(kept_mapped) + len(kept_before_bookends) + len(kept_after_bookends),
-                mapped_count=len(kept_mapped),
-                requested_photo_seconds=args.photo_seconds,
-                intro_seconds=intro_seconds,
-                recap_seconds=recap_seconds,
-                extra_seconds=video_seconds,
-            )
+            if args.every_photo:
+                args.map_seconds = every_photo_map_seconds(
+                    length_seconds=args.target_seconds,
+                    kept_count=len(kept_mapped)
+                    + len(kept_before_bookends)
+                    + len(kept_after_bookends),
+                    mapped_count=len(kept_mapped),
+                    photo_seconds=args.photo_seconds,
+                    intro_seconds=intro_seconds,
+                    recap_seconds=recap_seconds,
+                    extra_seconds=video_seconds,
+                )
+            else:
+                args.map_seconds, _ = solve_map_seconds(
+                    target_seconds=args.target_seconds,
+                    kept_count=len(kept_mapped)
+                    + len(kept_before_bookends)
+                    + len(kept_after_bookends),
+                    mapped_count=len(kept_mapped),
+                    requested_photo_seconds=args.photo_seconds,
+                    intro_seconds=intro_seconds,
+                    recap_seconds=recap_seconds,
+                    extra_seconds=video_seconds,
+                )
         except ValueError as error:
             parser.error(str(error))
         logger.info(
@@ -2249,7 +2325,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     all_kept_stills = kept_mapped + kept_before_bookends + kept_after_bookends
-    if len(all_kept_stills) > cap_limit:
+    # --every-photo: no still is ever dropped for the cap; the length gate below
+    # refuses a plan that cannot hold them all instead.
+    if not args.every_photo and len(all_kept_stills) > cap_limit:
         candidate_scores = {
             name: score for group in selection_result.groups for name, score in group.scores.items()
         }
@@ -2286,6 +2364,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         map_seconds=used_map_seconds,
         recap_seconds=recap_seconds,
     )
+    if args.every_photo:
+        # Every still keeps the seconds asked for: the share cap shrinks nothing.
+        kept_total = len(kept_mapped) + len(kept_before_bookends) + len(kept_after_bookends)
+        shown = kept_total * args.photo_seconds
+        pacing.update(
+            {
+                "used_seconds": args.photo_seconds,
+                "floor_hit": False,
+                "every_photo": True,
+                "stills_share": shown / (shown + intro_seconds + recap_seconds + used_map_seconds)
+                if shown
+                else 0.0,
+            }
+        )
     pacing["dropped_for_cap"] = dropped_for_cap
     if pacing["floor_hit"]:
         logger.warning(
@@ -2311,13 +2403,59 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ceiling_video_seconds += ceiling_clip_seconds + VIDEO_ARRIVAL_HOLD_SECONDS
         else:
             plan_clips.append({"name": clip.name, "seconds": None, "left_out": "unplaced"})
+    kept_still_count = len(kept_mapped) + len(kept_before_bookends) + len(kept_after_bookends)
     planned_seconds = (
         intro_seconds
         + recap_seconds
         + used_map_seconds
-        + photo_seconds * (len(kept_mapped) + len(kept_before_bookends) + len(kept_after_bookends))
+        + photo_seconds * kept_still_count
         + ceiling_video_seconds
     )
+    if (
+        args.every_photo
+        and args.target_seconds is None
+        and preset.max_seconds is not None
+        and planned_seconds > preset.max_seconds
+    ):
+        # Length gate: every photo stays, so the map gives way -- down to
+        # EVERY_PHOTO_MIN_MAP_SECONDS, below which the plan is refused here,
+        # before any render, never cut to fit.
+        try:
+            args.map_seconds = every_photo_map_seconds(
+                length_seconds=preset.max_seconds,
+                kept_count=kept_still_count,
+                mapped_count=0,
+                photo_seconds=photo_seconds,
+                intro_seconds=intro_seconds,
+                recap_seconds=recap_seconds,
+                extra_seconds=ceiling_video_seconds,
+            )
+        except ValueError as error:
+            parser.error(str(error))
+        if pacing_points and pacing_display_segments:
+            _, pacing_frame_counts = plan_map_legs(
+                pacing_leg_bounds, args.fps, map_seconds=args.map_seconds
+            )
+            used_map_seconds = sum(pacing_frame_counts) / args.fps
+        else:
+            used_map_seconds = args.map_seconds
+        pacing["map_shrunk_to_fit"] = round(used_map_seconds, 3)
+        planned_seconds = (
+            intro_seconds
+            + recap_seconds
+            + used_map_seconds
+            + photo_seconds * kept_still_count
+            + ceiling_video_seconds
+        )
+    if photo_captions is not None:
+        uncaptioned = sorted(
+            photo.source.name for photo in kept_mapped if photo.source.name not in photo_captions
+        )
+        if uncaptioned:
+            parser.error(
+                "placed photos with no place caption in --photo-captions-json: "
+                + ", ".join(uncaptioned)
+            )
     try:
         check_ceiling(preset, planned_seconds=planned_seconds)
     except FilmTooLongError as error:
@@ -2570,6 +2708,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             recorded_on=date.fromisoformat(args.recorded_on),
             watermark=None if args.no_watermark else args.watermark,
             max_speed_mps=activity_profile.max_speed_mps,
+            photo_captions=photo_captions,
         )
         try:
             if preset.hevc_delivery:
