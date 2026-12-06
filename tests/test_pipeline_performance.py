@@ -528,6 +528,14 @@ class TestBatchFrameSampling:
 # =============================================================================
 
 
+def _empty_drive():
+    """A Drive stand-in whose folder listing is empty, so the same-name upload gate
+    (``_refuse_ambiguous_names``) passes and the test reaches what it checks."""
+    drive = MagicMock()
+    drive.files.return_value.list.return_value.execute.return_value = {"files": []}
+    return drive
+
+
 class TestParallelDriveUploads:
     """Sequential upload of 15 shorts takes ~60 minutes.
     4 parallel threads -> ~15 minutes."""
@@ -546,7 +554,7 @@ class TestParallelDriveUploads:
             token_path=tmp_path / "token.json",
         )
 
-        mock_drive = MagicMock()
+        mock_drive = _empty_drive()
         with patch.object(uploader, "_get_client", return_value=mock_drive):
             with patch.object(uploader, "_build_drive_service", return_value=mock_drive):
                 with patch.object(uploader, "_get_or_create_folder_path", return_value="folder123"):
@@ -585,7 +593,7 @@ class TestParallelDriveUploads:
             save_count += 1
             original_save(self_manifest, path)
 
-        mock_drive = MagicMock()
+        mock_drive = _empty_drive()
         with patch.object(uploader, "_get_client", return_value=mock_drive):
             with patch.object(uploader, "_build_drive_service", return_value=mock_drive):
                 with patch.object(uploader, "_get_or_create_folder_path", return_value="folder123"):
@@ -633,7 +641,7 @@ class TestParallelDriveUploads:
                 raise RuntimeError("Upload failed")
             return f"https://drive.google.com/{fp.name}"
 
-        mock_drive = MagicMock()
+        mock_drive = _empty_drive()
         with patch.object(uploader, "_get_client", return_value=mock_drive):
             with patch.object(uploader, "_get_or_create_folder_path", return_value="folder123"):
                 with patch.object(uploader, "_upload_file", side_effect=upload_with_failure):

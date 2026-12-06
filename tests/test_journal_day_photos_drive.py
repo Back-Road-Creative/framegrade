@@ -204,8 +204,25 @@ class TreeDrive:
         return path
 
 
-def test_gpx_from_a_trip_folder_tree_by_id_first_name_kept(tmp_path):
+def test_gpx_from_a_trip_folder_tree_by_id(tmp_path):
     from gomoveshift.journal_day import gpx_drive
+
+    text = FIXTURE.read_text()
+    drive = TreeDrive(
+        {
+            "Day20Test/20261205-125319 - Track2.gpx": ("2026-12-05T15:15:37Z", text),
+            "Day17/20261202-090000 - Track1.gpx": ("2026-12-02T12:00:00Z", text),
+        }
+    )
+    paths, warnings = gpx_drive.fetch(drive, [DAY], tmp_path / "gpx")
+    assert [p.name for p in paths] == ["20261205-125319 - Track2.gpx"]
+    assert drive.downloaded == ["Day20Test/20261205-125319 - Track2.gpx"]
+    assert not [p for p in (tmp_path / "gpx").iterdir() if p.is_dir()]
+
+
+def test_gpx_one_name_in_two_tree_folders_is_refused_before_any_read(tmp_path):
+    from gomoveshift.journal_day import gpx_drive
+    from gomoveshift.publishing.day_reels import DriveReadError
 
     text = FIXTURE.read_text()
     drive = TreeDrive(
@@ -215,8 +232,65 @@ def test_gpx_from_a_trip_folder_tree_by_id_first_name_kept(tmp_path):
             "Day17/20261202-090000 - Track1.gpx": ("2026-12-02T12:00:00Z", text),
         }
     )
-    paths, warnings = gpx_drive.fetch(drive, [DAY], tmp_path / "gpx")
-    assert [p.name for p in paths] == ["20261205-125319 - Track2.gpx"]
-    assert drive.downloaded == ["Day20Test/20261205-125319 - Track2.gpx"]
-    assert any("a second" in w for w in warnings)
-    assert not [p for p in (tmp_path / "gpx").iterdir() if p.is_dir()]
+    old = tmp_path / "gpx" / "old.gpx"
+    old.parent.mkdir()
+    old.write_text(text)
+    with pytest.raises(DriveReadError) as refused:
+        gpx_drive.fetch(drive, [DAY], tmp_path / "gpx")
+    assert "Day20Test/20261205-125319 - Track2.gpx" in str(refused.value)
+    assert "Day20Test/again/20261205-125319 - Track2.gpx" in str(refused.value)
+    assert drive.downloaded == []
+    assert old.exists()
+
+
+def test_day_photo_one_name_in_two_tree_folders_is_refused_before_any_read(tmp_path):
+    from gomoveshift.publishing.day_reels import DriveReadError
+
+    drive = TreeDrive(
+        {
+            "Day20/20261205_101010.jpg": ("2026-12-05T10:10:10Z", "a"),
+            "Day20/copy/20261205_101010.JPG": ("2026-12-05T10:10:11Z", "b"),
+            "Day20/20261205_111111.jpg": ("2026-12-05T11:11:11Z", "c"),
+            "Day19/20261204_090000.jpg": ("2026-12-04T09:00:00Z", "d"),
+        }
+    )
+    with pytest.raises(DriveReadError) as refused:
+        pd.fetch(drive, DAY, tmp_path / "photos")
+    assert "Day20/20261205_101010.jpg" in str(refused.value)
+    assert "Day20/copy/20261205_101010.JPG" in str(refused.value)
+    assert drive.downloaded == []
+
+
+def test_day_photo_edits_are_distinct_names_and_another_days_copy_is_not_the_days():
+    entries = [
+        {
+            "name": "20261205_101010.jpg",
+            "path": "a/20261205_101010.jpg",
+            "id": "1",
+            "mod_time": "1",
+            "size": 1,
+        },
+        {
+            "name": "20261205_101010~2.jpg",
+            "path": "a/20261205_101010~2.jpg",
+            "id": "2",
+            "mod_time": "2",
+            "size": 1,
+        },
+        {
+            "name": "20261204_090000.jpg",
+            "path": "b/20261204_090000.jpg",
+            "id": "3",
+            "mod_time": "3",
+            "size": 1,
+        },
+        {
+            "name": "20261204_090000.jpg",
+            "path": "c/20261204_090000.jpg",
+            "id": "4",
+            "mod_time": "4",
+            "size": 1,
+        },
+    ]
+
+    assert [e["id"] for e in pd.for_day(entries, DAY)] == ["2"]

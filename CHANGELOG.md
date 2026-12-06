@@ -5,6 +5,16 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.243] - 2026-12-06
+
+### Added
+
+- Trip and county YouTube playlists (`pipeline/playlist_registry.py`): one playlist per journey, titled from its dates (`"Ireland Road Trip – Nov–Dec 2026"`), and one per Irish county once it has `playlist_reconciler.county_min_long_forms` public long-forms. Filed at upload and by the nightly `reconcile-playlists --apply`; `reconcile-playlists --registry` is the dry run (per-video CSV report). Off until `playlist_reconciler.registry_enabled` is true. Every upload path refuses a video whose recording date falls in two trips, or in a trip in another country, before the insert.
+
+### Fixed
+
+- Instagram captions and first comments carry at most five hashtags (`text_format.INSTAGRAM_MAX_HASHTAGS`), Instagram's limit since December 2025: shorts, day reels, journal day posts and photo posts.
+
 ## [0.3.242] - 2026-12-06
 
 ### Changed
@@ -2826,7 +2836,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.242...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.243...HEAD
+[0.3.243]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.242...v0.3.243
 [0.3.242]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.241...v0.3.242
 [0.3.241]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.240...v0.3.241
 [0.3.240]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.239...v0.3.240
