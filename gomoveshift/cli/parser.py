@@ -1843,7 +1843,7 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--ai",
         choices=("none", "claude-cli", "api"),
         default="claude-cli",
-        help="none: no model, zero tokens. claude-cli: one 'claude -p --model haiku' call on "
+        help="none: no model, zero tokens. claude-cli: one 'claude -p --model sonnet' call on "
         "this machine's Claude plan. api: one Claude Haiku API call (needs ANTHROPIC_API_KEY; billed).",
     )
     p.add_argument(

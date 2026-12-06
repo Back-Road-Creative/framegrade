@@ -178,7 +178,7 @@ def test_journal_day_cli_backend_records_each_call(ledger):
             ai.via_cli("notes", [], run=runner)
     lines = _lines(ledger)
     assert [x["step"] for x in lines] == ["journal_draft", "journal_draft"]
-    assert all(x["model"] == "haiku" and x["input_tokens"] == 40 for x in lines)
+    assert all(x["model"] == "sonnet" and x["input_tokens"] == 40 for x in lines)
     assert lines[0]["usd"] == 0.003
 
 

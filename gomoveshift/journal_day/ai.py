@@ -7,11 +7,14 @@ One request per day. Backends:
   model id from ``GMS_JOURNAL_MODEL``, so no id is pinned in code). Billed
   per token on the API account: a day of ~14 small photos and a page of notes is
   about 8k input and 2k output tokens.
-- ``claude-cli``: the same prompt through ``claude -p --model haiku`` on the PC,
+- ``claude-cli``: the same prompt through ``claude -p --model sonnet`` on the PC,
   with the photos as one labelled contact sheet; it uses the Claude plan already
   signed in there and needs no API account.
 - ``none``: no model. The notes go in as written and the best photos are spread
   through them in time order. Zero tokens.
+
+A draft that still reads as dictation (``checks.transcribed``) is sent back once
+with the sentences named; if it comes back the same it is kept, with a warning.
 
 Whatever comes back is only a proposal. Its shape is checked against
 ``SCHEMA`` (both backends; one retry with the problem named, then the day
@@ -38,7 +41,9 @@ from urllib.parse import urlsplit
 from PIL import Image, ImageDraw
 
 from .. import spend
+from . import checks
 
+DRAFT_MODEL = "sonnet"  # claude-cli draft model (an alias; Haiku came back as dictation)
 MODEL_ENV = "GMS_JOURNAL_MODEL"  # API model id for the api backend; never pinned here
 # USD per million tokens (input, output) by model id, for run.json's cost. The
 # model is whatever GMS_JOURNAL_MODEL names, so the price follows it; an id not
@@ -57,15 +62,15 @@ MAX_SUGGESTED_FACTS = 3
 
 SYSTEM = """You tidy a traveller's own trip notes into one journal day and place his photos in it.
 Rules, all of them hard:
-1. NOTES are free-flow dictation, not a script: interpret them, don't transcribe them. Write a polished first-person journal entry in his voice, confident and well-travelled, that reads as if he wrote it at a desk. Keep every place, event and detail he gives and what he meant by it; rebuild sentences, merge and reorder freely so the day flows. Drop what he said to the assistant rather than to readers (what to do with photos or reels, "you'll have to look that up", "so those are my notes"), hedges ("I'm not sure", "I forget"), repeats and filler. No brochure words (stunning, breathtaking, nestled, hidden gem, must-see, iconic).
-2. Add nothing he did not write: no history, facts, dates, numbers, names or claims that are not in NOTES. You may use a fact or spelling from FACTS where it fits what NOTES say. If NOTES say "the bay" and PLACES or FACTS name it, you may use that name; otherwise keep his wording.
+1. NOTES are free-flow dictation, not a script: interpret them, don't transcribe them. Write a polished first-person journal entry in his voice, confident and well-travelled, in the past tense and the register of a written desk piece. Never narrate as dictation (\"I'm here now\", \"now I'm headed to\", \"I got a picture of it\"); say what happened, as a writer looking back would. Keep every place, event and detail he gives and what he meant by it; rebuild sentences, merge and reorder freely so the day flows. Drop what he said to the assistant rather than to readers (what to do with photos or reels, "you'll have to look that up", "so those are my notes"), hedges ("I'm not sure", "I forget"), repeats and filler. No brochure words (stunning, breathtaking, nestled, hidden gem, must-see, iconic).
+2. Add nothing he did not write: no history, facts, dates, numbers, names or claims that are not in NOTES. You may use a fact or spelling from FACTS where it fits what NOTES say. If NOTES say "the bay" and PLACES or FACTS name it, you may use that name; otherwise keep his wording. When NOTES ask a question or say he must find out what something is or why ("we'll have to figure out what that is"), answer it in the entry in a sentence or two from FACTS, stated only as FACTS state it; if FACTS do not answer it, leave the question out, and never write that it is unknown or that nobody could say.
 3. Every distance, height or temperature appears in both units, metric first: "2 km (about 1.2 miles)", "470 m (about 1,540 feet)", "9°C (48°F)". Convert only numbers that are in NOTES or FACTS.
 4. Photos: each label (P1, P2, ...) at most once, at most 10, each listed under the paragraph whose words describe what that photo shows. Leave out photos that fit no paragraph, are soft, or repeat another.
 5. Never place a photo that shows a person's face. List every label where you see a face in "faces".
-6. "social_text": 1 to 3 sentences for Facebook and Instagram, taken from his words, no hashtags, no links.
+6. "social_text": 1 to 3 sentences for Facebook and Instagram, taken from his words, no hashtags, no links. It summarises the whole day's main moments in order; skip none of them.
 7. "place_line": where the day was, using only place names NOTES name, e.g. "Dooneen and the Reen headland, Sheep's Head".
 8. "country": the country from NOTES, PLACES or FACTS, or "". "region": the region (county, state or province) from NOTES, PLACES or FACTS, e.g. "Cork" or "North Carolina", or "". "area": the area, park or peninsula NOTES name, or "".
-9. "photo_alts": for each photo you placed, {"photo": label, "alt": a short literal description of what the photo shows}, at most 125 characters, no people's names, no brochure words, and no place name unless NOTES name it.
+9. "photo_alts": for each photo you placed, {"photo": label, "alt": a plain label of at most 6 words}: the place it was taken when NOTES or FACTS name it (e.g. "Granny's Pass"), else one plain subject (e.g. "Sheep on the road"). Never list or detail what can be seen in the photo, no commas, no people's names, no brochure words, and no place name unless NOTES or FACTS name it.
 10. "suggested_facts": at most 3 short facts you think would add to this day, each with "source_url", a public web page that states it. They are only suggestions for him to check: never put them in the text, the place line or the social text.
 Answer with the JSON object only."""
 
@@ -200,6 +205,8 @@ class Draft:
     usage: dict = field(default_factory=dict)
     # How the photos were placed in the paragraphs (``build`` records it per pick).
     pick_note: str = ""
+    # Problems the draft kept after its retry (it still reads as dictation).
+    warnings: list[str] = field(default_factory=list)
 
 
 def labels(candidates) -> dict[str, str]:
@@ -316,6 +323,23 @@ def _retry_note(problems: list[str]) -> str:
     )
 
 
+def _prose_note(sentences: list[str]) -> str:
+    quoted = "; ".join(f'"{s}"' for s in sentences[:10])
+    return (
+        "Your previous answer reads as dictated speech, not written prose: "
+        + quoted
+        + ". Rewrite those sentences as past-tense written prose, as a writer at a desk "
+        "would, with no copied runs of his words and no narration of the moment. "
+        "Answer again with the whole JSON object, following every rule."
+    )
+
+
+def _kept_warning(sentences: list[str]) -> str:
+    return "still reads as dictation after one rewrite (rewrite by hand): " + " | ".join(
+        sentences[:10]
+    )
+
+
 def _add_usage(total: dict, more: dict) -> dict:
     """Sum two attempts' usage; a cost either attempt could not price stays None."""
     for k, v in more.items():
@@ -357,6 +381,7 @@ def via_api(notes, candidates, facts="", hints=None, client=None, model=None) ->
             }
         )
     usage: dict = {}
+    kept: tuple[dict, list[str]] | None = None
     for attempt in range(2):
         response = client.messages.create(
             model=model,
@@ -374,10 +399,16 @@ def via_api(notes, candidates, facts="", hints=None, client=None, model=None) ->
         spend.record_usage("journal_draft", model, call)
         _add_usage(usage, call)
         data, problems = _parsed(text)
+        note = _retry_note(problems) if data is None else ""
         if data is not None:
-            return _draft_from(data, candidates, "api", usage)
+            flagged = checks.transcribed(data["paragraphs"], notes)
+            if not flagged:
+                return _draft_from(data, candidates, "api", usage)
+            kept, note = (data, flagged), _prose_note(flagged)
         if attempt == 0:
-            content = [*content, {"type": "text", "text": _retry_note(problems)}]
+            content = [*content, {"type": "text", "text": note}]
+    if kept:
+        return _kept_draft(kept, candidates, "api", usage)
     raise RuntimeError(
         "the model's answer did not fit the journal's shape twice; nothing was written: "
         + "; ".join(problems[:5])
@@ -396,25 +427,43 @@ def _api_usage(model: str, raw) -> dict:
     return usage
 
 
-def via_cli(notes, candidates, facts="", hints=None, run=subprocess.run, claude="claude") -> Draft:
+def via_cli(
+    notes, candidates, facts="", hints=None, run=subprocess.run, claude="claude", model=DRAFT_MODEL
+) -> Draft:
     if not shutil.which(claude) and run is subprocess.run:
         raise RuntimeError("claude-cli backend: the claude command is not on PATH")
     usage: dict = {}
     retry = ""
+    kept: tuple[dict, list[str]] | None = None
     for attempt in range(2):
-        text, used = _cli_once(notes, candidates, facts, hints, run, claude, retry)
+        text, used = _cli_once(notes, candidates, facts, hints, run, claude, retry, model)
         _add_usage(usage, used)
         data, problems = _parsed(text)
+        retry = _retry_note(problems) if data is None else ""
         if data is not None:
-            return _draft_from(data, candidates, "claude-cli", usage)
-        retry = _retry_note(problems)
+            flagged = checks.transcribed(data["paragraphs"], notes)
+            if not flagged:
+                return _draft_from(data, candidates, "claude-cli", usage)
+            kept, retry = (data, flagged), _prose_note(flagged)
+    if kept:
+        return _kept_draft(kept, candidates, "claude-cli", usage)
     raise RuntimeError(
         "claude -p's answer did not fit the journal's shape twice; nothing was written: "
         + "; ".join(problems[:5])
     )
 
 
-def _cli_once(notes, candidates, facts, hints, run, claude, retry: str) -> tuple[str, dict]:
+def _kept_draft(kept, candidates, backend: str, usage: dict) -> Draft:
+    """The last draft that fit the shape, kept (not blocked) with a warning."""
+    data, flagged = kept
+    draft = _draft_from(data, candidates, backend, usage)
+    draft.warnings.append(_kept_warning(flagged))
+    return draft
+
+
+def _cli_once(
+    notes, candidates, facts, hints, run, claude, retry: str, model: str = DRAFT_MODEL
+) -> tuple[str, dict]:
     with tempfile.TemporaryDirectory(prefix="journal-day-") as tmp:
         sheet = Path(tmp) / "photos.jpg"
         contact_sheet(candidates).save(sheet, "JPEG", quality=85)
@@ -433,7 +482,7 @@ def _cli_once(notes, candidates, facts, hints, run, claude, retry: str) -> tuple
                 "-p",
                 prompt,
                 "--model",
-                "haiku",
+                model,
                 "--output-format",
                 "json",
                 "--allowedTools",
@@ -454,7 +503,7 @@ def _cli_once(notes, candidates, facts, hints, run, claude, retry: str) -> tuple
         envelope = None
     if envelope is not None:
         usage = {"usd": envelope.get("total_cost_usd"), **(envelope.get("usage") or {})}
-        spend.record_usage("journal_draft", "haiku", usage)
+        spend.record_usage("journal_draft", model, usage)
     if proc.returncode != 0 or envelope is None or envelope.get("is_error"):
         # --output-format json puts the reason in stdout's envelope, not stderr
         why = (str(envelope.get("result") or "") if envelope else "") or proc.stderr.strip()
