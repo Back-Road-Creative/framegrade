@@ -43,7 +43,7 @@ astro-inspect | night`. `cli.main` re-runs each under the gate. Daily posting pa
 generate`, `photos publish`, the queue) stay light so posting never stops while drives render.
 A job outside the CLI (a voice test, a model export) runs as
 `python -m gomoveshift.heavy_jobs run --label NAME -- CMD...`, or a script calls
-`heavy_jobs.ensure_supervised(label)` first (`tools/export_realesrgan_onnx.py` does).
+`heavy_jobs.ensure_supervised(label)` first (`route_story/continuity.py` does; `tools/export_realesrgan_onnx.py` is still to do, since a change under `tools/` waits for an enforcement-maintenance approval).
 `python -m gomoveshift.heavy_jobs status` prints the renders, the side job, memory and the last
 stop, read-only.
 

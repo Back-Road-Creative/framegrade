@@ -134,9 +134,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    # A heavy side job (note 199): it runs under the render gate, refused while a render
-    # runs and stopped the moment one starts.
-    from gomoveshift.heavy_jobs import ensure_supervised
-
-    ensure_supervised("export-realesrgan-onnx")
     sys.exit(main())

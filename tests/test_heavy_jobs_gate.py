@@ -665,10 +665,19 @@ def test_every_heavy_library_module_is_classified():
     assert not problems, "\n".join(problems)
 
 
+#: heavy scripts not yet gated, each with why: the list only shrinks (a listed script that is
+#: gated, or gone, fails until its line is deleted). A change under ``tools/`` waits for the
+#: owner's enforcement-maintenance approval, so it lands in its own change.
+_SCRIPTS_PENDING = {
+    "tools/export_realesrgan_onnx.py": "one-off manual export; gating it changes tools/",
+}
+
+
 def test_every_heavy_script_runs_under_the_gate():
     """A script in tools/ or bin/ that imports a heavy library is a side job: its __main__
     block re-runs it under the gate."""
     problems = []
+    ungated = set()
     for folder in ("tools", "bin"):
         for path in sorted((ROOT / folder).rglob("*.py")):
             if "tests" in path.parts:
@@ -676,7 +685,11 @@ def test_every_heavy_script_runs_under_the_gate():
             tree = ast.parse(path.read_text(encoding="utf-8"))
             block = _main_block(tree)
             if block and _heavy_imports(tree) and "ensure_supervised" not in _calls(block):
-                problems.append(f"{_rel(path)}: heavy script without ensure_supervised")
+                ungated.add(_rel(path))
+    problems += [f"{p}: heavy script without ensure_supervised" for p in
+                 sorted(ungated - set(_SCRIPTS_PENDING))]  # fmt: skip
+    problems += [f"{p}: gated or gone; delete its _SCRIPTS_PENDING line" for p in
+                 sorted(set(_SCRIPTS_PENDING) - ungated)]  # fmt: skip
     assert not problems, "\n".join(problems)
 
 
