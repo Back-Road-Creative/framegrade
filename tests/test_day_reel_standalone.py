@@ -1,7 +1,7 @@
 """``day-reels render-clip``: a standalone phone reel for the owner to watch.
 
 The clip goes through the same steps as a day reel's (place check, stabilise and
-grade, privacy render, location check, vertical Short) with no journal day and no
+grade, render, location check, vertical Short) with no journal day and no
 Day N card, and leaves a receipt whose ``privacy`` block ``enqueue-asset --receipt``
 reads. Nothing is queued."""
 
@@ -34,8 +34,7 @@ def _clip(path, size="360x640", seconds=2):
     return path
 
 
-def _verified(*, blur):
-    assert blur is True
+def _verified():
     return {name: {"state": PRIVACY_VERIFIED} for name in PRIVACY_REQUIRED_CLASSES}
 
 
@@ -118,16 +117,19 @@ def test_a_busy_gpu_renders_on_the_cpu(tmp_path):
     assert cpu and not calls["render"]
 
 
-def test_unverified_privacy_models_refuse_before_anything_runs(tmp_path):
+def test_an_unverified_privacy_class_never_refuses_a_render(tmp_path):
+    """Blur is off (owner, 2026-12-05): no class can be verified, and no render waits
+    for it. The receipt still records the classes as they are."""
     source = _clip(tmp_path / "clip.mp4")
 
-    def unverified(*, blur):
+    def unverified():
         return {name: {"state": "inconclusive"} for name in PRIVACY_REQUIRED_CLASSES}
 
     kw, calls = _kwargs(tmp_path, privacy_reporter=unverified)
-    with pytest.raises(StandaloneRenderError, match="privacy models not verified"):
-        render_standalone_clip(source, tmp_path / "out", **kw)
-    assert not calls["picture"] and not calls["render"]
+    receipt = render_standalone_clip(source, tmp_path / "out", **kw)
+    assert calls["picture"] and calls["render"]
+    assert (tmp_path / "out" / "short_01.mp4").is_file()
+    assert {c["state"] for c in receipt["privacy"]["classes"].values()} == {"inconclusive"}
 
 
 def test_no_libvidstab_renders_the_clip_as_shot_and_says_so(tmp_path):
@@ -194,7 +196,7 @@ def test_cli_render_clip_reports_a_refusal(tmp_path, monkeypatch, capsys):
 
     def refuse(source, out, place="", title="", country=None, quote="", as_shot=False):
         assert (place, title, country, quote) == ("Glenties", "", None, "")
-        raise StandaloneRenderError("privacy models not verified for: face")
+        raise StandaloneRenderError("location metadata is still present in the render")
 
     monkeypatch.setattr(day_reels, "render_standalone_clip", refuse)
     args = build_parser().parse_args(
@@ -202,7 +204,7 @@ def test_cli_render_clip_reports_a_refusal(tmp_path, monkeypatch, capsys):
          "--out", str(tmp_path / "o"), "--place", "Glenties"]
     )  # fmt: skip
     assert handler.cmd_day_reels(args, config=None) == 1
-    assert "RENDER_CLIP refused: privacy models not verified for: face" in capsys.readouterr().out
+    assert "RENDER_CLIP refused: location metadata is still present in the render" in capsys.readouterr().out
 
 
 def test_title_card_flag_and_quote_go_to_the_render_and_the_receipt(tmp_path):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 from dataclasses import asdict, dataclass
@@ -21,7 +22,10 @@ from .facebook_adapter import (
     UploadHandle,
     reel_permalink,
 )
+from .meta_surfaces import story_after_publish
 from .models import FacebookPayload
+
+log = logging.getLogger(__name__)
 
 
 class ReelAuthorizationError(Exception):
@@ -139,6 +143,9 @@ class FacebookReelDelivery:
 
     No generic driving record is invented. The caller binds delivery_id to its
     reservation in authorize(), and supplies a qualified, non-retrying client.
+    ``story`` is the reel's story step (``meta_surfaces.reel_story_step``), run
+    once, when the reel is first confirmed published; it never changes the
+    delivery.
     """
 
     def __init__(
@@ -148,9 +155,11 @@ class FacebookReelDelivery:
         *,
         authorize: Callable[[int], AuthorizedReel] | None = None,
         clock: Callable[[], datetime] | None = None,
+        story: Callable | None = None,
     ):
         self._conn, self._client, self._authorize = conn, client, authorize
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._story = story
 
     def _now(self):
         value = self._clock()
@@ -342,12 +351,45 @@ class FacebookReelDelivery:
             raise ReelDeliveryPendingError("Reel account or retained identity changed")
         receipt = _receipt(row, evidence)
         with self._conn:
-            self._conn.execute(
+            confirmed = self._conn.execute(
                 "UPDATE facebook_reel_attempts SET state='published',receipt=? "
                 "WHERE delivery_id=? AND upload_id=? AND state!='published'",
                 (_json(asdict(receipt)), identifier, row["upload_id"]),
+            ).rowcount
+        published = ReelDeliveryReceipt(**json.loads(self._row(identifier)["receipt"]))
+        if confirmed == 1 and self._story is not None:
+            self._run_story(identifier, row, published)
+        return published
+
+    def _run_story(self, identifier, row, receipt):
+        """The reel's story step, once, right after it is first confirmed: keyed on
+        its queue row (project and index), live now, its Graph id the video's."""
+        try:
+            found = self._conn.execute(
+                "SELECT project_name, short_index FROM deliveries WHERE id=?", (identifier,)
+            ).fetchone()
+        except sqlite3.Error:
+            found = None
+        live = self._clock()
+        if found is None or not _aware(live):
+            log.warning(
+                "reel story: delivery %s has no queue row or trusted time; no story recorded",
+                identifier,
             )
-        return ReelDeliveryReceipt(**json.loads(self._row(identifier)["receipt"]))
+            return
+        binding = json.loads(row["binding"])
+        story_after_publish(
+            self._story,
+            dict(
+                id=identifier,
+                project_name=found[0],
+                short_index=found[1],
+                platform_post_id=receipt.video_id,
+                published_at=live.astimezone(timezone.utc).isoformat(),
+            ),
+            dict(caption=binding["caption"], media_sha256=binding["media_sha256"]),
+            receipt.video_id,
+        )
 
     def reconcile(self, identifier: int) -> ReelDeliveryReceipt:
         """Only read a known provider ID; no approval refresh or provider writes."""

@@ -10,30 +10,42 @@ Instagram Reels, Facebook Reels and YouTube Shorts draw their own interface over
 a vertical video: the top bar, the caption, account name and audio line at the
 bottom, and the like/comment/share column down the right. Text under any of it is
 covered (owner, 2026-12-04, on his phone: the place line is covered on Facebook
-and Instagram). The zone is the stricter of the platforms' published margins on
-each edge:
+and Instagram).
 
-============  =========================================  ==================
-edge          published margin                           kept clear here
-============  =========================================  ==================
-top           YouTube 288 px of 1920 (15 %); Meta 14 %    15 % (288 px)
-bottom        YouTube 672 px of 1920 (35 %); Meta 35 %    35 % (672 px)
-left          Meta 6 %; YouTube 48 px of 1080 (4.4 %)     6 % (65 px)
-right         YouTube 192 px of 1080 (17.8 %); Meta 6 %   17.8 % (192 px)
-bottom-right  Meta: its icon column, 21 % of the width,   21 % of the width
-corner        up to 40 % from the bottom                  below 60 % height
-============  =========================================  ==================
+The zone is what that interface covers on an *organic* reel, per platform
+(:data:`PLATFORM_UI`), and a reel posted to several platforms keeps clear of the
+union of theirs (:func:`union`). Owner, 2026-12-05: "the safe area is too small;
+other creators put plenty of text on videos". It used to be the platforms' *ad*
+margins (YouTube's vertical-ad sheet, 288 / 672 / 48 / 192 px of 1080x1920, and
+Meta's Reels ads guide, 14 % / 35 % / 6 %), which reserve room for a sponsor label
+and a call-to-action button an organic reel never shows, and it treated the
+right-hand button column as a full-height strip although it only runs down the
+lower part of the right side. No platform publishes organic numbers, so these are
+the largest of the measurements below of each platform's current app, at 1080x1920:
 
-At 1080x1920: x 65..888, y 288..1248, and nothing right of x 853 below y 1152.
+=========  ==========  ===============  ===================================  ======================
+platform   top bar     bottom band      right-hand button column              measured by
+=========  ==========  ===============  ===================================  ======================
+YouTube    240 px      440 px (from     144 px wide from y 499; 230 px clear  CapQA (2026-09-11),
+                       the Subscribe    from y 1130                           Krumzi (2026-11-02)
+                       row, y 1480)
+Instagram  250 px      320 px           200 px wide from y 1040               adchecklab (2026-09-28),
+                                                                              Krumzi (2026-11-02)
+Facebook   240 px      300 px           160 px wide from y 1130               FOOH (2026-10), Mark
+                                                                              Studios (2026-10-10),
+                                                                              AdaptlyPost (2026-10-20)
+=========  ==========  ===============  ===================================  ======================
 
-Sources: Google Ads Help, "safe zones for vertical video ads" (answer 9128498),
-whose 1080x1920 "YouTube | Vertical Video Ads Safe Zone" figure labels 288 / 672 /
-48 / 192 px (read from the figure itself). Meta's Ads Guide Reels pages ("Consider
-leaving roughly 14% of the top, 35% of the bottom, and 6% on each side of your
-asset free from text") and Business Help article 980593475366490 (its diagram's
-bottom-right column, 21 % wide, where the clear bottom rises to 40 %): Meta's own
-pages refuse automated reading, so these come from guides that quote them; see the
-pull request. :data:`ZONE` is the one set every placement and every guard reads.
+plus :data:`EDGE` (Meta's 6 %) on the left and right, where nothing is drawn but a
+phone's rounded corners and bezel take the edge. All three (a day reel posts to every
+one of them): top 13.0 % (250 px), bottom 22.9 % (440 px), sides 6 % (65 px), and the
+button column as steps down the right: nothing right of x 936 below y 499 (26.0 %),
+of x 880 below y 1040 (54.2 %), of x 850 below y 1130 (58.9 %). At 1080x1920: x
+65..1015, y 250..1480. It was x 65..888, y 288..1248, and nothing right of x 853 below
+y 1152: the text area grows from 823 x 960 px to 950 x 1230 px, and the right side
+above the buttons is open. The sources, with their URLs, are in the pull request
+that made this change (#854). :data:`ZONE` is the one set every placement and every
+guard reads.
 """
 
 from __future__ import annotations
@@ -42,19 +54,55 @@ import ast
 import math
 import operator
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-#: Fractions of the frame kept clear of text: the stricter published margin on
-#: each edge (see the module docstring). One set; every placement and guard reads it.
-ZONE = {
-    "top": max(288 / 1920, 0.14),
-    "bottom": max(672 / 1920, 0.35),
-    "left": max(48 / 1080, 0.06),
-    "right": max(192 / 1080, 0.06),
-    "corner_right": 0.21,  # Meta's icon column ...
-    "corner_bottom": 0.40,  # ... up this far from the bottom
+#: Kept clear on the left and right of every platform: Meta's 6 % side margin.
+EDGE = 0.06
+#: What each platform's own interface covers on an organic 9:16 reel, as fractions of
+#: the frame (see the module docstring): the top bar's and bottom band's heights, and
+#: the right-hand button column as ``(width from the right edge, top from the top)``
+#: steps, each running down to the bottom band.
+PLATFORM_UI: Dict[str, dict] = {
+    "youtube": {
+        "top": 240 / 1920,
+        "bottom": 440 / 1920,
+        "rails": ((144 / 1080, 499 / 1920), (230 / 1080, 1130 / 1920)),
+    },
+    "instagram": {"top": 250 / 1920, "bottom": 320 / 1920, "rails": ((200 / 1080, 1040 / 1920),)},
+    "facebook": {"top": 240 / 1920, "bottom": 300 / 1920, "rails": ((160 / 1080, 1130 / 1920),)},
 }
+#: Every platform a reel is posted to (``day_reels.PLATFORMS``).
+PLATFORMS = tuple(PLATFORM_UI)
+
+
+def union(platforms: Iterable[str] = PLATFORMS) -> dict:
+    """The margins that keep text clear of every one of ``platforms``' interfaces:
+    the tallest top bar and bottom band, :data:`EDGE` at the sides, and every button
+    column's steps (a step another one already covers is dropped)."""
+    chosen = [PLATFORM_UI[p] for p in platforms]
+    if not chosen:
+        raise ValueError("a reel is posted to at least one platform")
+    steps = sorted({rail for ui in chosen for rail in ui["rails"]}, key=lambda r: (r[1], -r[0]))
+    rails: list = []
+    for width, top in steps:  # top to bottom; a lower step must reach further left
+        if not rails or width > rails[-1][0]:
+            rails.append((width, top))
+    return {
+        "top": max(ui["top"] for ui in chosen),
+        "bottom": max(ui["bottom"] for ui in chosen),
+        "left": EDGE,
+        "right": EDGE,
+        "rails": tuple(rails),
+    }
+
+
+#: Fractions of the frame kept clear of text on a reel posted to every platform: one
+#: set; every placement and guard reads it (see the module docstring).
+ZONE = union(PLATFORMS)
 TOP, BOTTOM, LEFT, RIGHT = ZONE["top"], ZONE["bottom"], ZONE["left"], ZONE["right"]
+#: The bottom band, as a share of the height, every platform's caption, account
+#: line and progress bar cover (``post_receipt_readers`` shows it on read-backs).
+REEL_BOTTOM_SAFE = BOTTOM
 
 #: Smallest burned text, as a share of ``min(w, h)`` (38 px on a 1080-wide reel).
 TEXT_MIN = 0.035
@@ -79,7 +127,8 @@ class SafeZoneError(ValueError):
 @dataclass(frozen=True)
 class Zone:
     """The safe zone of one frame, in pixels: text may cover ``left <= x < right``
-    and ``top <= y < bottom``, and nothing right of ``corner_left`` below ``corner_top``."""
+    and ``top <= y < bottom``, and for each ``(x, y)`` of ``rails`` (the button
+    column's steps) nothing right of ``x`` below ``y``."""
 
     width: int
     height: int
@@ -87,17 +136,34 @@ class Zone:
     top: int
     right: int
     bottom: int
-    corner_left: int
-    corner_top: int
+    rails: Tuple[Tuple[int, int], ...] = ()
 
     @property
     def inner_width(self) -> int:
         return self.right - self.left
 
+    @property
+    def corner_left(self) -> int:
+        """The furthest left the button column reaches (its lowest step)."""
+        return min((x for x, _ in self.rails), default=self.right)
+
+    @property
+    def corner_top(self) -> int:
+        """The highest the button column reaches (its top step)."""
+        return min((y for _, y in self.rails), default=self.bottom)
+
+    def right_at(self, low: float) -> int:
+        """The rightmost a box whose bottom edge is at ``low`` may reach."""
+        return min([self.right] + [x for x, y in self.rails if low > y])
+
+    def floor_at(self, right: float) -> int:
+        """The lowest a box whose right edge is at ``right`` may reach."""
+        return min([self.bottom] + [y for x, y in self.rails if right > x])
+
     def contains(self, box: Sequence[float]) -> bool:
         x0, y0, x1, y1 = box
         inside = x0 >= self.left and y0 >= self.top and x1 <= self.right and y1 <= self.bottom
-        return inside and not (x1 > self.corner_left and y1 > self.corner_top)
+        return inside and all(not (x1 > x and y1 > y) for x, y in self.rails)
 
 
 def _in(value: float, up: bool) -> int:
@@ -105,18 +171,21 @@ def _in(value: float, up: bool) -> int:
     return math.ceil(value) if up else math.floor(value)
 
 
-def zone(width: int, height: int) -> Zone:
-    """The safe zone of a ``width`` x ``height`` reel frame, in whole pixels
-    (rounded inward, so a box inside it is inside the fractions too)."""
+def zone(width: int, height: int, platforms: Optional[Iterable[str]] = None) -> Zone:
+    """The safe zone of a ``width`` x ``height`` reel frame posted to ``platforms``
+    (default: every one, :data:`ZONE`), in whole pixels (rounded inward, so a box
+    inside it is inside the fractions too)."""
+    margins = ZONE if platforms is None else union(platforms)
     return Zone(
         width=width,
         height=height,
-        left=_in(width * ZONE["left"], True),
-        top=_in(height * ZONE["top"], True),
-        right=_in(width * (1 - ZONE["right"]), False),
-        bottom=_in(height * (1 - ZONE["bottom"]), False),
-        corner_left=_in(width * (1 - ZONE["corner_right"]), False),
-        corner_top=_in(height * (1 - ZONE["corner_bottom"]), False),
+        left=_in(width * margins["left"], True),
+        top=_in(height * margins["top"], True),
+        right=_in(width * (1 - margins["right"]), False),
+        bottom=_in(height * (1 - margins["bottom"]), False),
+        rails=tuple(
+            (_in(width * (1 - w), False), _in(height * t, False)) for w, t in margins["rails"]
+        ),
     )
 
 
@@ -151,10 +220,9 @@ def check_box(name: str, box: Sequence[float], width: int, height: int) -> None:
         edges.append(f"right edge {x1} > {area.right} (button column)")
     if y1 > area.bottom:
         edges.append(f"bottom edge {y1} > {area.bottom} (caption band)")
-    if x1 > area.corner_left and y1 > area.corner_top and not edges:
-        edges.append(
-            f"right edge {x1} > {area.corner_left} below {area.corner_top} (Meta's icon column)"
-        )
+    for rail_x, rail_y in area.rails:
+        if x1 > rail_x and y1 > rail_y and not edges:
+            edges.append(f"right edge {x1} > {rail_x} below {rail_y} (the button column)")
     raise SafeZoneError(
         f"{name} would sit under the platforms' interface on a {width}x{height} reel: "
         + "; ".join(edges)

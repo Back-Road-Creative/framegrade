@@ -1,0 +1,287 @@
+"""journal-day --route-reel: the opt-in 9:16 Route Story map reel of the day's GPX."""
+
+from __future__ import annotations
+
+import json
+from datetime import date, datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+from PIL import Image
+
+from gomoveshift.journal_day import build, site
+from gomoveshift.journal_day import photos as ph
+from gomoveshift.journal_day import route_reel as rr
+from gomoveshift.journal_day import track as tk
+from tests.test_journal_day_track import FIXTURE, save_photo
+
+AREA = "County Donegal, Ireland"
+ZONES = ["54.8400,-8.4500,250"]  # the test's own stay zone, as config.yaml would give it
+DAY = date(2026, 12, 5)
+SKIP = ("bare.jpg", "late.jpg")
+
+
+def _profile(tmp_path, bounds=(-8.6, 54.7, -8.3, 54.9), **extra) -> Path:
+    for name in ("world.jpg", "donegal.jpg"):
+        Image.new("RGB", (64, 32), (40, 80, 120)).save(tmp_path / name)
+    data = {
+        "national-raster": "world.jpg",
+        "national-credit": "Test world imagery",
+        "local-raster": "donegal.jpg",
+        "local-credit": "Test Donegal imagery",
+        "local-bounds": list(bounds),
+        "photos-dir": "/somewhere/else",
+        "privacy-zone": ["0,0,1"],
+        **extra,
+    }
+    path = tmp_path / "donegal.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def day_track():
+    track, _ = tk.load_track([FIXTURE])
+    return track
+
+
+def _photos(tmp_path):
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    walk = save_photo(folder / "walk.jpg", 1, datetime(2026, 12, 5, 10, 30), "+00:00")
+    bare = save_photo(folder / "bare.jpg", 2, datetime(2026, 12, 5, 10, 31))
+    late = save_photo(folder / "late.jpg", 3, datetime(2026, 12, 5, 18, 0), "+00:00")
+    return [ph.measure(p) for p in (walk, bare, late)]
+
+
+def _plan(tmp_path, day_track, **kw):
+    if "profile_path" not in kw:
+        kw["profile_path"] = _profile(tmp_path)
+    if "photos" not in kw:
+        kw["photos"] = _photos(tmp_path)
+    args = dict(
+        out=tmp_path / "out", track=day_track, zone=timezone.utc, day=DAY,
+        zones_config=ZONES, area=AREA,
+    )  # fmt: skip
+    args.update(kw)
+    return rr.plan(**args)
+
+
+def _flag(argv, flag):
+    return [argv[i + 1] for i, a in enumerate(argv) if a == flag]
+
+
+def test_the_length_is_clamped_to_what_every_platform_takes():
+    assert rr.MAX_SECONDS == 90.0 and (rr.WIDTH, rr.HEIGHT) == (1080, 1920)
+    assert rr.clamp_seconds(None) == (60.0, "")
+    assert rr.clamp_seconds(200) == (90.0, "route reel: 200 s clamped to 90 s")
+    assert rr.clamp_seconds(5)[0] == rr.MIN_SECONDS
+    with pytest.raises(rr.RouteReelError, match="positive"):
+        rr.clamp_seconds(0)
+
+
+def test_the_social_preset_limit_and_day_reels_limit_allow_it():
+    from gomoveshift.pipeline.route_story.presets import PRESETS
+    from gomoveshift.publishing.day_reels import MAX_SHORT_SECONDS
+
+    assert rr.MAX_SECONDS <= PRESETS[rr.PRESET].max_seconds <= MAX_SHORT_SECONDS
+    assert (PRESETS[rr.PRESET].width, PRESETS[rr.PRESET].height) == (rr.WIDTH, rr.HEIGHT)
+
+
+def test_no_stay_zone_in_the_config_refuses_the_reel():
+    with pytest.raises(rr.RouteReelError, match="photos.route_reel_privacy_zones"):
+        rr.privacy_zones([])
+    with pytest.raises(rr.RouteReelError, match="LAT,LON,RADIUS_M"):
+        rr.privacy_zones(["54.84,-8.45"])
+    with pytest.raises(rr.RouteReelError, match="out of range"):
+        rr.privacy_zones(["54.84,-8.45,0"])
+
+
+def test_no_raster_profile_is_a_missing_raster_for_the_area():
+    with pytest.raises(rr.RouteReelError, match=f"missing raster for {AREA}: no Route Story"):
+        rr.load_profile(None, AREA)
+
+
+def test_a_raster_file_not_on_the_machine_is_named(tmp_path, day_track):
+    profile = _profile(tmp_path)
+    (tmp_path / "donegal.jpg").unlink()
+    with pytest.raises(rr.RouteReelError, match=f"missing raster for {AREA}: .*donegal.jpg"):
+        _plan(tmp_path, day_track, profile_path=profile)
+
+
+def test_a_local_raster_that_does_not_cover_the_track_is_refused(tmp_path, day_track):
+    profile = _profile(tmp_path, bounds=(-9.9, 51.5, -9.4, 51.8))  # West Cork
+    with pytest.raises(rr.RouteReelError, match=f"missing raster for {AREA}: the local raster"):
+        _plan(tmp_path, day_track, profile_path=profile)
+
+
+def test_the_plan_renders_9_16_with_the_configured_zone_and_the_days_photos(tmp_path, day_track):
+    plan = _plan(tmp_path, day_track, seconds=120, allow_photo_skip=SKIP)
+    argv = plan.argv
+    assert _flag(argv, "--preset") == ["social"]
+    assert (_flag(argv, "--width"), _flag(argv, "--height")) == (["1080"], ["1920"])
+    assert _flag(argv, "--target-seconds") == ["90.0"] and plan.seconds == 90.0
+    # The config's zone replaces whatever the profile held; nothing hardcoded.
+    assert _flag(argv, "--privacy-zone") == ZONES
+    assert _flag(argv, "--recorded-on") == ["2026-12-05"]
+    assert _flag(argv, "--photos-dir") == [str(tmp_path / "out" / rr.DIR_NAME / "photos")]
+    assert _flag(argv, "--national-raster") == [str(tmp_path / "world.jpg")]
+    i = argv.index("--local-bounds")
+    assert argv[i + 1 : i + 5] == ["-8.6", "54.7", "-8.3", "54.9"]
+    # Only the photo with its own offset, taken while the track ran, is staged.
+    assert plan.photos == ["walk.jpg"]
+    assert any("bare.jpg (no OffsetTimeOriginal)" in w for w in plan.warnings)
+    assert any("late.jpg (taken outside the track)" in w for w in plan.warnings)
+    assert "route reel: 120 s clamped to 90 s" in plan.warnings
+    written, _ = tk.load_track([plan.gpx])
+    assert len(written.points) == 80
+
+
+def test_the_day_gpx_keeps_only_the_days_points_in_its_zone(tmp_path, day_track):
+    path = tmp_path / "d.gpx"
+    assert rr.write_day_gpx(day_track.points, tk.zone_named("Pacific/Kiritimati"), DAY, path) == 0
+    assert rr.write_day_gpx(day_track.points, timezone.utc, DAY, path) == 80
+    assert "+00:00</time>" in path.read_text()
+
+
+def test_render_runs_the_renderer_and_refuses_a_missing_film(tmp_path, day_track):
+    plan = _plan(tmp_path, day_track, allow_photo_skip=SKIP)
+    seen = []
+
+    def runner(argv):
+        seen.append(argv)
+        plan.output.write_bytes(b"film")
+        return 0
+
+    rr.render(plan, runner=runner)
+    assert seen == [plan.argv]
+    plan.output.unlink()
+    with pytest.raises(rr.RouteReelError, match="no film"):
+        rr.render(plan, runner=lambda argv: 0)
+    with pytest.raises(rr.RouteReelError, match="ValueError: no zoned"):
+        rr.render(plan, runner=lambda argv: (_ for _ in ()).throw(ValueError("no zoned")))
+
+
+# --- the CLI ---------------------------------------------------------------------
+
+
+def _cli_args(tmp_path, *extra):
+    from gomoveshift.cli.parser import _build_parser
+
+    return _build_parser().parse_args(
+        ["journal-day", str(tmp_path / "p"), "--notes", "n.txt", "--day", "20",
+         "--trip", "ireland-2026-11", *extra]
+    )  # fmt: skip
+
+
+def test_the_route_reel_is_off_unless_asked():
+    from gomoveshift.cli.parser import _build_parser
+
+    args = _build_parser().parse_args(["journal-day", "p", "--notes", "n.txt"])
+    assert args.route_reel is False and args.gpx_dir is None and args.time_zone is None
+
+
+def test_the_cli_refuses_a_route_reel_before_the_build_without_a_stay_zone(tmp_path):
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    args = _cli_args(tmp_path, "--route-reel", "--gpx-dir", str(FIXTURE.parent))
+    config = SimpleNamespace(photos=SimpleNamespace(route_reel_privacy_zones=[], gpx_dir=""))
+    jd._track_inputs(args, config, tmp_path / "out")
+    with pytest.raises(rr.RouteReelError, match="no stay location"):
+        jd._route_reel_inputs(args, config)
+    config.photos.route_reel_privacy_zones = ZONES
+    config.photos.route_reel_profile = ""
+    with pytest.raises(rr.RouteReelError, match="missing raster for"):
+        jd._route_reel_inputs(args, config)
+
+
+def test_the_gpx_folder_comes_from_the_config_when_not_given(tmp_path, capsys):
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    args = _cli_args(tmp_path, "--time-zone", "Europe/Dublin")
+    config = SimpleNamespace(photos=SimpleNamespace(gpx_dir=str(FIXTURE.parent)))
+    jd._track_inputs(args, config, tmp_path / "out")
+    assert args.gpx_dir == FIXTURE.parent and args.time_zone == "Europe/Dublin"
+    assert "(photos.gpx_dir)" in capsys.readouterr().out
+    opts = jd._build_options(args)
+    assert opts["gpx_dir"] == FIXTURE.parent and opts["time_zone"] == "Europe/Dublin"
+
+
+def test_the_trip_lists_own_zone_is_used_and_utc_default_is_not():
+    trips = json.dumps(
+        {"trips": [{"slug": "ireland-2026-11", "start": "2026-11-16", "timezone": "Europe/Dublin"},
+                   {"slug": "usa", "start": "2026-01-01"}]}
+    )  # fmt: skip
+    assert site.trip_zone_name(trips, "ireland-2026-11") == "Europe/Dublin"
+    assert site.trip_zone_name(trips, "usa") == ""
+
+
+def test_apply_hands_the_route_reel_to_day_reels_as_its_own_reel(tmp_path, monkeypatch, capsys):
+    from gomoveshift.cli.handlers import day_reels as dr_handler
+    from tests.test_journal_day import _save_cli
+
+    jd, args, out, result, _ = _save_cli(
+        tmp_path,
+        monkeypatch,
+        ["--apply"],
+        lambda kw: {"draft": kw["draft"], "was_public": False, "site_has_drafts": True},
+    )
+    (out / "run.json").write_text(
+        json.dumps({"draft": {"country": "Ireland", "region": "Donegal"}})
+    )
+    film = tmp_path / "route-reel.mp4"
+    film.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    route = SimpleNamespace(output=film, argv=["--recorded-on", "2026-12-05"])
+    inbox = tmp_path / "reel-inbox"
+    monkeypatch.setattr(dr_handler, "local_inbox_dir", lambda: inbox)
+    assert jd._report(build, site, args, out, result, route=route) == 0
+    request = json.loads((inbox / "ireland-2026-11-day12-route.json").read_text())
+    assert request["video_file_id"] == "ireland-2026-11-day12-route"
+    assert request["recording_date"] == "2026-12-05" and request["place"] == "County Donegal"
+    assert (inbox / "ireland-2026-11-day12-route.mp4").read_bytes() == film.read_bytes()
+    assert "route reel: handed to day-reels" in capsys.readouterr().out
+
+
+def test_a_dry_run_hands_nothing_over(tmp_path, monkeypatch, capsys):
+    from gomoveshift.cli.handlers import day_reels as dr_handler
+    from tests.test_journal_day import _save_cli
+
+    jd, args, out, result, calls = _save_cli(tmp_path, monkeypatch, [], lambda kw: {})
+    inbox = tmp_path / "reel-inbox"
+    monkeypatch.setattr(dr_handler, "local_inbox_dir", lambda: inbox)
+    route = SimpleNamespace(output=tmp_path / "x.mp4", argv=[])
+    assert jd._report(build, site, args, out, result, route=route) == 0
+    assert calls == [] and not inbox.exists()
+    assert "dry run: nothing published" in capsys.readouterr().out
+
+
+def test_every_photo_pinned_or_refused(tmp_path, day_track):
+    with pytest.raises(rr.RouteReelError) as err:
+        _plan(tmp_path, day_track)
+    msg = str(err.value)
+    assert "bare.jpg (no OffsetTimeOriginal)" in msg
+    assert "late.jpg (taken outside the track)" in msg
+    assert "walk.jpg" not in msg and "--allow-photo-skip" in msg
+
+
+def test_allow_photo_skip_is_per_photo_name(tmp_path, day_track):
+    photos = _photos(tmp_path)
+    with pytest.raises(rr.RouteReelError, match=r"late\.jpg"):
+        _plan(tmp_path, day_track, photos=photos, allow_photo_skip=["bare.jpg"])
+    plan = _plan(tmp_path, day_track, photos=photos, allow_photo_skip=list(SKIP))
+    assert plan.photos == ["walk.jpg"]
+    assert any("bare.jpg" in w and "late.jpg" in w for w in plan.warnings)
+
+
+def test_the_cli_flag_repeats():
+    from gomoveshift.cli.parser import _build_parser
+
+    args = _build_parser().parse_args(
+        [
+            *("journal-day", "p", "--notes", "n.txt", "--day", "12"),
+            *("--allow-photo-skip", "a.jpg", "--allow-photo-skip", "b.jpg"),
+        ]
+    )
+    assert args.allow_photo_skip == ["a.jpg", "b.jpg"]

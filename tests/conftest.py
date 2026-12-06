@@ -213,6 +213,18 @@ def journal_days_are_public(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def day_reel_clips_have_no_subject(monkeypatch):
+    """A day reel's burn reads the clip's subject (people, animals) with the COCO model
+    before placing text; no test loads that model: every clip shows no subject unless a
+    test says otherwise (``test_day_reel_text_avoids_subject.py`` drives the real read)."""
+    if not HAS_GOMOVESHIFT:
+        return
+    from gomoveshift.publishing import day_reels as _day_reels
+
+    monkeypatch.setattr(_day_reels, "find_subjects", lambda source, frame, detector=None: ())
+
+
+@pytest.fixture(autouse=True)
 def reset_retired_key_warning_memo():
     """``RETIRED_CONFIG_KEY`` logs once per process; each test starts with nothing warned."""
     from gomoveshift import config as _config
@@ -867,40 +879,6 @@ def hermetic_overpass(request, monkeypatch):
 
     monkeypatch.setattr(overpass_source, "_query_overpass", _hermetic_query)
     monkeypatch.setattr(chapters, "_query_overpass", _hermetic_query)
-
-
-@pytest.fixture(autouse=True)
-def hermetic_still_blur_models(request, monkeypatch):
-    """Keep still-photo blur model resolution OFFLINE in tests.
-
-    ``face_filter._get_detectors`` resolves the plate/face/vehicle/person ONNX
-    models through ``gomoveshift.analysis.resolve_*_model`` (download-once,
-    SHA256-verified by redactcam). A test reaching
-    the real builder (resizer / orchestrator paths) would otherwise attempt a
-    network fetch — or build real ONNX sessions from a warm workstation cache
-    CI doesn't have. Stubbing face_filter's resolver BINDINGS to None keeps
-    those tests on the hermetic degraded path (CenterFace fallback, no plate,
-    no vehicle, no whole-person blur) while the video path's resolvers — bound
-    at call time from ``gomoveshift.analysis`` directly — stay untouched. The
-    detector/config caches are reset so no test inherits another's sessions.
-
-    Opt-out: ``@pytest.mark.real_blur_models``.
-    """
-    if not HAS_GOMOVESHIFT:
-        return
-    if request.node.get_closest_marker("real_blur_models"):
-        return
-    from gomoveshift.pipeline.photos import face_filter
-
-    monkeypatch.setattr(face_filter, "_detectors", None)
-    monkeypatch.setattr(face_filter, "_drive_cfg", None, raising=False)
-    for name in (
-        "resolve_plate_model",
-        "resolve_face_model",
-        "resolve_vehicle_model",
-        "resolve_person_model",
-    ):
-        monkeypatch.setattr(face_filter, name, lambda _drive: None, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -1605,3 +1583,13 @@ def no_gpu_sharing(monkeypatch):
     every test (the whole-GPU lock alone, the behaviour those tests pin); ``test_gpu_lock.py``'s
     ``vram`` fixture turns it back on with a fake VRAM reading."""
     monkeypatch.setenv("GMS_GPU_SHARE_SLOTS", "0")
+
+
+@pytest.fixture(autouse=True)
+def _video_blur_armed(monkeypatch):
+    """Video blur ships off (owner decision, 2026-12-05): ``blur_gate.blur_required`` is always
+    False. The blur machinery stays for a drive rendered while blur still ran, so these tests
+    arm it; ``tests/test_blur_disabled_video.py`` puts the shipped state back."""
+    from gomoveshift.pipeline import blur_gate
+
+    monkeypatch.setattr(blur_gate, "_BLUR_ARMED", True)

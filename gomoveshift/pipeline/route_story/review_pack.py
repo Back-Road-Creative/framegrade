@@ -419,9 +419,10 @@ def gather_review_inputs(
     points: Sequence[Any],
     photos: Sequence[Any],
     kept_mapped: Sequence[Any],
-    source_video: Path | None,
-    video_placed: bool,
-    video_clock_s: float | None,
+    source_video: Path | None = None,
+    video_placed: bool = False,
+    video_clock_s: float | None = None,
+    videos: Sequence[tuple[Path, bool, float | None]] = (),
     width: int,
     height: int,
     still_source: str = "developed",
@@ -479,24 +480,101 @@ def gather_review_inputs(
             bookend=bookend_of.get(photo.source.name),
         )
         rows.append(PlacementRow(photo.source.name, "photo", status, "—", reason))
+    # ``videos`` is every clip of a multi-clip film as (path, placed, clock);
+    # the single ``source_video`` triple stays for one-clip callers.
+    clips = list(videos)
     if source_video is not None:
-        if video_placed:
+        clips.insert(0, (source_video, video_placed, video_clock_s))
+    for clip, placed, clock_s in clips:
+        if placed:
             rows.append(
-                PlacementRow(
-                    source_video.name,
-                    "video",
-                    "placed on route",
-                    format_route_clock(video_clock_s),
-                )
+                PlacementRow(clip.name, "video", "placed on route", format_route_clock(clock_s))
             )
         else:
             status, reason = classify_placement(
                 is_mapped=False,
-                captured_at_s=video_clock_s,
+                captured_at_s=clock_s,
                 track_start_s=track_start_s,
                 track_end_s=track_end_s,
             )
-            rows.append(PlacementRow(source_video.name, "video", status, "—", reason))
+            rows.append(PlacementRow(clip.name, "video", status, "—", reason))
     placements = placement_table(rows, directory / PLACEMENT_TABLE_NAME)
 
     return {"opening": opening, "stills": stills, "placements": placements}
+
+
+PLAN_JSON = "plan.json"
+
+
+def photos_left_out(
+    *,
+    unplaced_media: Sequence[dict],
+    excluded_pretrip: Sequence[str],
+    selection_groups: Sequence[Any],
+    dropped_for_cap: Sequence[str],
+) -> list[dict[str, str]]:
+    """Every photo the film leaves out, with the reason the run already resolved."""
+    out = [
+        {"name": str(m["media_id"]), "reason": f"unplaced ({m['anchor_status']})"}
+        for m in unplaced_media
+    ]
+    out += [
+        {"name": n, "reason": "taken before the recording (--pre-trip-photos)"}
+        for n in excluded_pretrip
+    ]
+    out += [
+        {"name": n, "reason": f"lost best-of-look-alike: {g.reason}"}
+        for g in selection_groups
+        for n in g.losers
+    ]
+    out += [{"name": n, "reason": "dropped for the still-share cap"} for n in dropped_for_cap]
+    return out
+
+
+def resolved_film_plan(
+    *,
+    preset: Any,
+    planned_seconds: float,
+    target_seconds: float | None,
+    map_seconds: float,
+    photo_seconds: float,
+    kept_mapped: Sequence[str],
+    kept_before: Sequence[str],
+    kept_after: Sequence[str],
+    left_out: Sequence[dict[str, str]],
+    clips: Sequence[dict],
+    terrain_source: str,
+) -> dict[str, Any]:
+    """What this run will render, as already resolved (nothing new is computed)."""
+    return {
+        "preset": {
+            "name": preset.name,
+            "max_photos": preset.max_photos,
+            "max_seconds": preset.max_seconds,
+        },
+        "target_seconds": target_seconds,
+        "planned_seconds": round(planned_seconds, 1),
+        "map_seconds": round(map_seconds, 1),
+        "photo_seconds": photo_seconds,
+        "photos_in": {
+            "mapped": list(kept_mapped),
+            "bookends_before": list(kept_before),
+            "bookends_after": list(kept_after),
+        },
+        "photos_out": list(left_out),
+        "clips": list(clips),
+        "terrain_source": terrain_source,
+    }
+
+
+def write_film_plan(plan: dict[str, Any], path: Path) -> None:
+    """Write the resolved plan as JSON at ``path`` (parent folders made)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def echo_film_plan(plan: dict[str, Any], path: Path) -> None:
+    """Print the resolved plan and keep a copy at ``path`` (beside the film)."""
+    print(f"route story plan:\n{json.dumps(plan, indent=2, sort_keys=True)}")
+    write_film_plan(plan, path)

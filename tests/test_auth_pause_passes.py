@@ -327,7 +327,18 @@ _NO_PLATFORM_CALL = {
     ),
     "publishing/plan_bracket_sync.py:sync_bracket_short_text": "the local text generator",
     "publishing/queue_repair.py:repair_queued_shorts": "local plans and the geocoder",
+    "publishing/refusal_rerun.py:_rerun_holds": (
+        "the local queue and plan sidecars: the near-identical check and its heal"
+    ),
+    "publishing/refusal_rerun.py:_rerun_refusals": (
+        "enqueue_from_plan_sidecar: the local queue, plan sidecars and the journal site's "
+        "public day; no platform token"
+    ),
     "publishing/queue_short_text.py:_generate": "the local text generator",
+    "cli/handlers/dispatch_queue.py:_reel_story_contents": (
+        "reads the local queue and publish-plan sidecars to list stories; the story "
+        "pass that calls Meta routes its own refusals"
+    ),
     "publishing/queue_time.py:dry_run": (
         "queue check --dry-run: the local queue database and plan sidecars, read-only"
     ),
@@ -419,10 +430,10 @@ _NO_TOKEN_CATCH = {
     "publishing/day_reel_gate.py:pending": "local plan sidecars, for the day page's reel list",
     "publishing/dispatch.py:_hold_day_reel": "writes the hold's local note; no platform call",
     "publishing/day_reels.py:_fetch_trips": "the site's own public trip list; no platform token",
-    "publishing/day_reels.py:_process_one": "the local privacy render",
     "publishing/day_reels.py:_fail_open": (
-        "a phone clip's local stabilise or grade (ffmpeg); no platform token"
+        "a local ffmpeg stabilise or grade of the phone clip; no platform call"
     ),
+    "publishing/day_reels.py:_process_one": "the local privacy render",
     "publishing/day_reels.py:_standalone_picture": (
         "a standalone clip's local stabilise and grade (ffmpeg); no platform token"
     ),
@@ -457,6 +468,14 @@ _NO_TOKEN_CATCH = {
     "publishing/facebook_reel_delivery.py:_authorized": "the local approval callback",
     "publishing/instagram_photo_client.py:_token_refused": "decodes a response already received",
     "publishing/instagram_photo_delivery.py:_authorized": "the local approval callback",
+    "publishing/instagram_reel_delivery.py:_authorized": "the local approval callback",
+    "publishing/youtube_short_delivery.py:_authorized": "the local approval callback",
+    "publishing/youtube_short_delivery.py:_gate": (
+        "a local ffprobe of the approved file; an unreadable one is not sent"
+    ),
+    "publishing/youtube_short_delivery.py:_preflight": (
+        "the uploader's local config (its admitted file names); nothing sent"
+    ),
     "publishing/meta_comments.py:drain_meta_first_comments": (
         "run_corrections routes each refusal itself; this keeps a broken pass from stopping posts"
     ),
@@ -468,6 +487,13 @@ _NO_TOKEN_CATCH = {
     "publishing/plan_bracket_sync.py:sync_bracket_short_text": "the local text generator",
     "publishing/queue.py:_register_platform_id_best_effort": "local tracking files",
     "publishing/queue_repair.py:repair_queued_shorts": "local plans and the geocoder",
+    "publishing/refusal_rerun.py:_rerun_holds": (
+        "the local queue and plan sidecars: the near-identical check and its heal"
+    ),
+    "publishing/refusal_rerun.py:_rerun_refusals": (
+        "enqueue_from_plan_sidecar: the local queue, plan sidecars and the journal site's "
+        "public day; no platform token"
+    ),
     "publishing/queue_short_text.py:_generate": "the local text generator",
     "publishing/queue_short_text.py:sync_short_text": "local sidecar writes",
     "publishing/queue_slot_refill.py:config_grid": "local plan sidecars",

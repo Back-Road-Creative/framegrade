@@ -23,7 +23,18 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from ..console.settings import current_brand
 from ..operator_hold import PublishHeldError, publish_hold
@@ -170,6 +181,12 @@ PRIVACY_REQUIRED_CLASSES = ("people", "faces", "plates", "vehicle_occupants")
 PRIVACY_VERIFIED = "verified"
 PRIVACY_FAILED = "failed"
 PRIVACY_INCONCLUSIVE = "inconclusive"
+#: No detector record, but the owner watched this exact render and approved it
+#: in a chat (``enqueue-asset --privacy-owner-reviewed``). Passes only with the
+#: owner's words and the render's sha256 on the entry; never written as ``verified``.
+PRIVACY_OWNER_REVIEWED = "owner_reviewed"
+#: Fields an ``owner_reviewed`` entry must carry to pass.
+OWNER_REVIEW_FIELDS = ("approved_in_chat", "media_sha256")
 
 #: Filename glob of the per-day attestations beside a run's publish plan. The
 #: day-master encoder writes them into the stage dir; Phase D places them (or
@@ -179,11 +196,50 @@ PRIVACY_ATTESTATION_GLOB = "day_*_privacy_attestation.json"
 
 #: Worst-wins ordering when a run's days disagree. An unrecognised state
 #: sorts worst of all: a state this code doesn't understand is not a pass.
-_PRIVACY_STATE_RANK = {PRIVACY_VERIFIED: 0, PRIVACY_INCONCLUSIVE: 1, PRIVACY_FAILED: 2}
+_PRIVACY_STATE_RANK = {
+    PRIVACY_VERIFIED: 0,
+    PRIVACY_OWNER_REVIEWED: 1,
+    PRIVACY_INCONCLUSIVE: 2,
+    PRIVACY_FAILED: 3,
+}
 
 
 def _state_rank(state: Any) -> int:
-    return _PRIVACY_STATE_RANK.get(state, 3)
+    return _PRIVACY_STATE_RANK.get(state, len(_PRIVACY_STATE_RANK))
+
+
+def bind_owner_reviews(
+    attestation: Optional[Mapping[str, Any]], media_sha256s: Iterable[str]
+) -> Optional[Dict[str, Any]]:
+    """Downgrade every ``owner_reviewed`` entry whose ``media_sha256`` is not one
+    of the queued files' (the plan's fingerprints) to ``inconclusive``: the
+    owner approved another file, so it says nothing about this one."""
+    if not attestation:
+        return attestation
+    shas = {str(s) for s in media_sha256s if s}
+    classes = {}
+    for name, entry in (attestation.get("classes") or {}).items():
+        entry = dict(entry or {})
+        if entry.get("state") == PRIVACY_OWNER_REVIEWED and entry.get("media_sha256") not in shas:
+            entry["state"] = PRIVACY_INCONCLUSIVE
+            entry["reason"] = "owner review was for another file than the one queued"
+        classes[name] = entry
+    return {**attestation, "classes": classes}
+
+
+def plan_media_sha256s(sidecars: Iterable[Path]) -> List[str]:
+    """Every short's file fingerprint in these publish plans: what an owner
+    review must name to count (``bind_owner_reviews``). An unreadable plan
+    contributes none, so a review it would have matched stays held."""
+    shas = []
+    for path in sidecars:
+        try:
+            doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        for short in doc.get("shorts") or []:
+            shas.append(((short or {}).get("media") or {}).get("sha256"))
+    return [s for s in shas if s]
 
 
 def merge_privacy_attestations(
@@ -210,31 +266,18 @@ def merge_privacy_attestations(
 
 
 def privacy_hold_reason(attestation: Optional[Mapping[str, Any]]) -> Optional[str]:
-    """``None`` when every required privacy class is attested ``verified``;
-    otherwise the one-line reason this delivery is HELD.
+    """Always ``None``: blur disabled by owner 2026-12-05.
 
-    Fail-closed at both ends: an absent attestation and an absent class are
-    holds, not passes, because "nobody wrote it down" and "the detector
-    cleared it" are the two claims this gate exists to keep apart. The state
-    string is carried through verbatim so ``inconclusive`` (no detector ran)
-    never reads like ``failed`` (one ran and the class is uncovered)."""
-    if not attestation:
-        return "no privacy attestation covers this delivery"
-    classes = attestation.get("classes") or {}
-    problems = []
-    for name in PRIVACY_REQUIRED_CLASSES:
-        entry = classes.get(name)
-        if entry is None:
-            problems.append(f"{name}=unattested")
-            continue
-        state = entry.get("state")
-        if state == PRIVACY_VERIFIED:
-            continue
-        reason = entry.get("reason")
-        problems.append(f"{name}={state}" + (f" ({reason})" if reason else ""))
-    if not problems:
-        return None
-    return "required privacy classes not verified: " + "; ".join(problems)
+    The owner turned privacy blur off for every video and photo, so no run can
+    attest a class ``verified`` any more. A delivery is therefore no longer held
+    for a missing attestation (no file, no ``--receipt``) or for a class that is
+    ``inconclusive`` or ``failed``. Every hold that is not about blur (place
+    label, schedule, media validity) lives elsewhere and is unchanged.
+
+    The signature stays so every caller (drain, queue-time, recover, replace
+    and rebuild, TikTok pack) goes through this one place."""
+    del attestation
+    return None
 
 
 def compute_next_attempt_at(
@@ -1303,12 +1346,9 @@ def drain_queue(
     or a single handler's exception — all recorded on ``DrainResult`` so one
     bad delivery never aborts the pass for the rest.
 
-    ``privacy_attestations`` resolves a delivery row to the privacy attestation
-    covering its media; a row whose required classes are not all ``verified``
-    is HELD, never attempted. Injected like ``handlers`` rather than read from
-    disk here — the writer lives under ``pipeline/`` and importing it would
-    drag the encoder into the drain loop. Left ``None``, the gate is inert, so
-    wiring the loader in is what arms it.
+    ``privacy_attestations`` is accepted and ignored: blur disabled by owner
+    2026-12-05, so no delivery is held for a missing or unverified blur
+    attestation.
 
     ``held_scopes`` is the validate gate: ``(platform, project)`` pairs whose
     rows are HELD the same way, because the validator names a problem on that
@@ -1493,28 +1533,8 @@ def drain_queue(
             _raise_held_incident(row, now, reason, incidents_dir)
             continue
 
-        # Same reasoning, one rung earlier in the same "check before locking"
-        # sequence: publication is the irreversible step, so media whose
-        # required privacy classes were never verified is refused HERE rather
-        # than at the encode, and refused without taking a lease it would only
-        # hold for the full duration. A hold is not a failure — no transition,
-        # no attempt bump — so the delivery publishes normally once the model
-        # is restored and the day re-run.
-        if not photo_read and privacy_attestations is not None:
-            try:
-                hold = privacy_hold_reason(privacy_attestations(row))
-            except Exception as exc:  # noqa: BLE001 -- unreadable == unattested
-                # Fail closed. An attestation that can't be read is not a
-                # privacy pass; the row stays exactly where it is.
-                hold = f"privacy attestation unreadable: {_detail(exc)}"
-            if hold is not None:
-                result.held_privacy_unverified += 1
-                result.errors.append(f"{platform}#{delivery_id}: privacy hold: {hold}")
-                logger.warning(
-                    "dispatch: delivery %s held, privacy not verified: %s", delivery_id, hold
-                )
-                _raise_held_incident(row, now, f"privacy hold: {hold}", incidents_dir)
-                continue
+        # No privacy hold here: blur disabled by owner 2026-12-05. ``privacy_attestations``
+        # is still accepted so callers need not change, but it is never read.
 
         if not photo_read and place_label_problem is not None:
             try:

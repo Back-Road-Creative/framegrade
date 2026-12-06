@@ -238,10 +238,18 @@ def reused_reel(ledger: UsedMedia, hashes: list[int], current_use: str) -> str:
 
 
 def mark_used(photos: list, ledger: UsedMedia, current_use: str = "") -> int:
-    """Set ``used_in`` on each photo the ledger already holds; returns how many."""
+    """Set ``used_in`` on each photo the ledger already holds; returns how many.
+
+    Matched on the original's hash (``phash``: what a day records, and what every
+    row made before photos were enhanced holds), then on the enhanced file's
+    (``enhanced_phash``: what a backfill of a posted, enhanced copy holds), so
+    neither kind of row is missed however far the enhance moved the hash."""
     n = 0
     for p in photos:
         hit = ledger.match(p.phash, p.taken, ignore_use=current_use)
+        enhanced = getattr(p, "enhanced_phash", None)
+        if hit is None and enhanced is not None:
+            hit = ledger.match(enhanced, p.taken, ignore_use=current_use)
         if hit:
             p.used_in = hit.use
             n += 1

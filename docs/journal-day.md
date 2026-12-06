@@ -10,6 +10,23 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
     --ai claude-cli --gazetteer <CC>.txt
 ```
 
+## The notes
+
+`--notes` is a plain notes file, a Samsung Voice Recorder transcript, or a
+folder of transcripts; give it more than once to combine them (`--notes
+notes.txt --notes "Voice notes"`). A transcript is the phone's speech-to-text
+file, e.g. `Voice 261205_093319_original.txt`: the name's `YYMMDD_HHMMSS` is the
+recording's local start time, the text is UTF-16 (LE or BE, with or without a
+byte-order mark) or UTF-8, and the body is blocks of an `MM:SS` (or `H:MM:SS`)
+offset line followed by the words said from then (`journal_day/transcripts.py`).
+This shape comes from one real file of 2026-12-05; other versions of the app are
+not verified. The day's notes are the plain files in the order given, then the
+transcripts in time order, each headed `Voice note HH:MM` (its local start
+time) with its words exactly as the phone wrote them; the AI cleanup step
+interprets them. A transcript whose name has no recording time, or that is not
+offset blocks, is left out with the reason printed; when nothing is left the
+run stops. One plain notes file alone is read as before.
+
 ## The journey, the day and the facts
 
 - **Journey and day.** `--trip` and `--day` are optional. Left out, they come
@@ -25,7 +42,8 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
   or photos from several dates (a recap) stop the run and say which flag to
   pass. Given flags always win.
 - **Facts.** `--facts` names the verified-facts file. Left out, the run uses
-  `verified-facts.md` beside the notes when there is one. The file used (or
+  `verified-facts.md` beside the (first) `--notes` path, or inside it when it
+  is a folder, when there is one. The file used (or
   none) is printed and recorded as `facts_file` in `run.json`.
 - **Country and region.** `--country` (`Ireland`, `United States`, ...) and
   `--region` (an Irish county, a US state, a province; `--county` still works)
@@ -34,19 +52,70 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
   with no country at all is blocked. The region is the model's when it is a
   real region of that country, else the one most placed photos were taken in.
 
+- **Photos from Drive.** `--photos-drive-folder ID --photos-date YYYY-MM-DD`
+  copies the day's phone photos into the photos folder (which must hold no
+  photo yet) before anything else reads it: full size, with the EXIF Drive
+  kept and the phone's own names. A file is the day's when its name starts
+  with the date (Samsung's `YYYYMMDD_HHMMSS.jpg`); for one capture time the
+  newest edit (`~2`, `~3`) is taken, never the original beside it. The folder
+  is read 3 levels down (a trip folder with a folder per day), at most 60
+  photos of at most 80 MB each, with the read-only `day-reels authorize`
+  sign-in (`journal_day/photos_drive.py`). None for the date stops the run.
+  A journal-page copy is resized and loses its capture time; these do not.
+- **Capture time from the name.** A photo whose EXIF has no capture time (a
+  stripped copy) takes the time its phone name gives (`YYYYMMDD_HHMMSS`, the
+  camera's local time), recorded as `time_source: "file name"` in `run.json`,
+  so the GPX track still places it.
+
 ## Placement and GPS, before the Approve
 
-- **The base always works.** Every photo is placed with no GPS at all. The
-  order is the capture time: EXIF `DateTimeOriginal` plus its
-  `OffsetTimeOriginal` (a photo without an offset takes the one most of the
-  day's photos carry); a photo with no capture time falls back to its file's
-  mtime, and one with neither keeps its place in the folder's file-name order,
-  after the timed ones. Each photo's source (`exif`, `file mtime`,
-  `input order`) and place in that order go in `run.json` (`time_source`,
-  `order`). The photos in that order are split into as many runs as the notes
-  name places (the gazetteer's names, in the order the notes first name them),
-  each run under the next place. A photo with no named place takes the day's
-  county (`place_source` `county`, `place_label` in `run.json`).
+- **Where a photo was: four sources, in this order.** The notes never place a
+  photo; times or places dictated in them are not a source.
+  1. **The GPX track** (GPSLogger). The photo's capture time (EXIF
+     `DateTimeOriginal` with its `OffsetTimeOriginal`, else `--time-zone`,
+     else the trip list's `timezone` for the journey; with none of them the
+     photo is not matched and the run says to pass `--time-zone`) is matched
+     to the nearest track point within `MATCH_MAX_GAP_S` (10 min), and
+     interpolated between the two bracketing points when they are at most
+     `INTERPOLATE_MAX_SPAN_S` (5 min) apart (`journal_day/track.py`). Further
+     than 10 min from every point, the photo has no track. The track comes
+     from `--gpx-dir DIR` (every `*.gpx` in it; `photos.gpx_dir` in the config
+     when not given) and from `--gpx-drive-folder ID`, the Drive folder
+     GPSLogger uploads to, read with the read-only `day-reels authorize`
+     sign-in (only the files named for the day or changed that day or the
+     next), read 3 levels down, so one trip folder with a folder per day can
+     hold both the photos and the tracks. Overlapping files are merged; a point repeated across files keeps
+     the first file's (by name), said as a warning. The track wins over a
+     voice-note time and over the photo's own EXIF fix.
+  2. **A voice note**, only for a photo the track does not cover, and only with
+     `--voice-notes PATH`. PATH is either a `gms.voice_notes/v1` file
+     (`{"schema": "gms.voice_notes/v1", "notes": [{"recorded_at": "<ISO-8601
+     with an offset>", "lat", "lon"}]}`; an entry without an offset or a fix is
+     left out), or the phone's own voice notes, one file or a folder of them
+     (directly in it): transcripts (`.txt`, as under "The notes"; each segment
+     is a note at the name's local time in the day's time zone plus its offset)
+     or audio files (`.m4a`, `.mp3`, `.wav`, `.ogg`, `.3gp`, `.aac`; the
+     container's `creation_time` read with ffprobe, else, only when the file
+     has none, a `YYYYMMDD_HHMMSS` stamp in its name in the day's time zone).
+     Neither carries GPS: the coordinates are the GPX track's at that time, by
+     the same 10-minute rule as a photo. A file with no time, or a moment with
+     no track, places nothing and is named in a warning; without a time zone a
+     transcript places nothing, and without ffprobe a folder with audio files
+     blocks the day. The note recorded
+     nearest the photo, within `VOICE_MAX_GAP_S` (15 min), places it, flagged
+     in `gps.json` and on the review page as `voice-note time: the recording
+     may lag the photo`. Missing, the path counts as absent.
+  3. **Google Photos full originals** (below).
+  4. **The day's county**, the floor (`place_source` `county`, `place_label` in
+     `run.json`).
+
+  Each photo's `time_utc`, `time_from` (`OffsetTimeOriginal` or `the day's
+  time zone`), the track match (`how`: `track point`, `interpolated` or
+  `nearest point`, and `gap_s`) or voice note go in `gps.json`, with the GPX
+  files used. A placed photo takes the nearest place the notes name within
+  4 km, else its county: never more specific than the fix supports. The time
+  order (EXIF time, else file mtime, else file-name order; `time_source`,
+  `order` in `run.json`) still orders the photos.
 - **The county floor.** The day's county is `--region`, else the notes or the
   model, else the photos' GPS, else the journey's base county, read from the
   journey's own file (`<photos.site_root>/content/journeys/<slug>.md`), set per
@@ -81,8 +150,45 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
   with no EXIF GPS and no camera make or model gives `not the original: ...` (a
   re-encoded or stripped copy, so the wrong download is caught). Both are on the
   review page and in `review.json`, which the phone shows before the Approve. A
-  photo with no GPS may name no place in its description but its own
-  notes-and-time place. Nothing after the Approve reads GPS from anywhere.
+  photo with no GPS may name no place in its description but its county. Nothing after the Approve reads GPS from anywhere.
+
+## Walks, from the track (no model)
+
+`journal_day/walks.py` finds each walk in the GPX track: steps at
+`FOOT_MIN_KMH` to `FOOT_MAX_KMH` (0.5 to 7 km/h), pauses up to `PAUSE_MERGE_S`
+(5 min) merged in, a gap of `GAP_BREAK_S` (10 min) with no points ending it,
+and kept when it lasts `MIN_WALK_S` (10 min), covers `MIN_WALK_M` (300 m) and
+gets `MIN_WALK_REACH_M` (150 m) from its start, so GPS wander while parked is
+not a walk. Each walk gets its start place (a place the notes name within 4 km,
+else its county), start and end time, duration, haversine distance, the
+8-point compass direction from the start to its farthest point, whether it came
+back near the start (out and back) or went round (a loop), and the photos taken
+during it. One fixed sentence tells it, rounded by named constants (50 m under
+1 km, then 0.1 km; 5 minutes): `Walked about 3 km east along Narin, about 40
+minutes, out and back.` They go in `walks.json` (`gms.day_walks/v1`),
+`run.json` (`walks`) and `review.json` (`walks`), and the same sentences, in the
+order walked, are the post text's last paragraph (`post.txt`), shown as added
+words in the Approve preview's diff.
+
+## The route reel (`--route-reel`, opt-in)
+
+A picked photo the map cannot place (no `OffsetTimeOriginal`, or taken outside the track) refuses the reel and is named; `--allow-photo-skip NAME` (once per photo) leaves it out on purpose.
+
+Renders the day's track as a 1080x1920 Route Story film
+(`pipeline/route_story/film.py`, preset `social`) into `route-reel/` beside the
+other outputs, with the day's photos taken while the track ran (each needs its
+own `OffsetTimeOriginal`) and any `--route-reel-clip` videos. The length is
+`--route-reel-seconds` (default 60), clamped to 15 to 90 s so Facebook,
+Instagram and YouTube Shorts all take it; the text keeps to the same reel safe
+zone as the other reels. The stay location is hidden with Route Story's privacy
+zones, from `photos.route_reel_privacy_zones` (`LAT,LON,RADIUS_M` each); with
+none the reel is refused. The rasters, credits and `local-bounds` come from a
+Route Story launch profile (`--route-reel-profile` or
+`photos.route_reel_profile`); with no profile, a raster file that is not on the
+machine, or local bounds that do not cover the track, the run stops before the
+build with `missing raster for <area>: ...`. A dry run renders it; `--apply`
+hands it to day-reels as its own reel (`<trip>-dayN-route`), so it goes through
+the same approval, queue, digest and receipts.
 
 ## What runs, and what it costs
 
@@ -97,7 +203,7 @@ gomoveshift journal-day "<photos folder>" --notes notes.txt \
 | Faces | OpenCV frontal-face cascade: a warning on the review page | free |
 | Tidy notes, place photos | One model call (below), at most 16 candidate photos | one call or none |
 | `--keep-photos` | For photos the owner already chose (the worker's GMS cleanup passes his journal-page day): every photo in file-name order, with no ledger skip, look-alike drop, re-pick or re-sort. Each keeps the paragraph the model gave it where that holds the order, else moves up to the next photo's. Places and time order still come from each photo's own time; the checks (faces, at most 10) still apply | free |
-| `--reel-only` | With `--apply` and `--reel-stills`: hands over only the day's photo reel, for the day an earlier `--apply` saved from the same folder (its `captions.json` and `run.json`). No model call, no website save, no captions. A reel already in the local inbox for the day is left as it is (exit 0), so the worker's GMS reel step can re-run without a second reel. A blocked reel plan exits 2 | free |
+| `--reel-only` | With `--apply` and `--reel-stills`: hands over only the day's photo reel, for the day an earlier `--apply` saved from the same folder (its `captions.json` and `run.json`). No model call, no website save, no captions. The stills get their GPS as the full run gives it (the GPX track and voice notes over the Google fixes, with the same `--gpx-dir`, `--gpx-drive-folder`, `--voice-notes` and `--time-zone`). A reel already in the local inbox for the day is left as it is (exit 0), so the worker's GMS reel step can re-run without a second reel. A blocked reel plan exits 2 | free |
 | Checks | Refuse added numbers, names or brochure words; both units; photo labels; faces the model saw; caption layout. Warn on every content word the notes and facts don't have | free |
 
 `--ai` picks the one call (default `claude-cli`):
@@ -180,6 +286,9 @@ The reply also carries:
   marked, dropped words struck; a word whose spelling, capital or punctuation
   changed shows as both), the words that are in neither the notes nor
   the facts, the suggested facts, and the post text. Read it before publishing.
+  A run that stops (no readable photos, a failed check) still writes it, headed
+  `Blocked` with the reason; the command prints its path only when the page
+  exists, and a page from an earlier run is removed first.
 - `run.json`: the same as data, plus the model's draft and usage, `facts_file`,
   `place_notes` and `inserted_words`; each photo row also has its `sha256`,
   `gps_source`, `camera`, `place_source` and `pick_rule`.
@@ -199,8 +308,8 @@ The reply also carries:
   title card (also with `--reel-video`); a quote `day-reels` would refuse is
   an error here and no request is written.
   `--reel-place "County Donegal"` sets the reel's place line (checked against
-  the clip's GPS; a reel with no GPS, such as one from `photos reel`, shows it
-  only when it is a county or broader area). `--reel-at` sets the earliest
+  the clip's GPS, else the day's GPX at the clip's time (120 s), else the reel is refused; a
+  photo reel's stills with no GPS show it only when it is a county or broader area). `--reel-at` sets the earliest
   post time and `--reel-photo-post-at` the time the day's photo post went live
   when it was published outside the media bridge (from a browser); both are
   ISO-8601 with a UTC offset, and `day-reels` uses the photo post time only

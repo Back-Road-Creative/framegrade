@@ -11,6 +11,7 @@ within 5 bits at any time apart, or within 16 bits when both shots are at most
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -49,18 +50,23 @@ class Photo:
     place: Optional[str] = None
     duplicate_of: Optional[str] = None
     used_in: Optional[str] = None  # where it already went (used_media ledger)
-    gps_source: str = ""  # exif | google-photos-pin | none (``gps.resolve``)
+    gps_source: str = ""  # gpx-track | voice-note (``track``) | exif | google-photos-pin | none
     sha256: str = ""
     pick_rule: str = ""  # why it is, or is not, a candidate (``choose_candidates``)
     camera: str = ""  # EXIF Make and Model; "" when the file carries neither
-    place_source: str = ""  # places.BY_NOTES | places.BY_GPS | places.GPS_FAR
+    place_source: str = ""  # places.BY_GPS | places.GPS_FAR | places.BY_COUNTY
     offset: Optional[timedelta] = None  # EXIF OffsetTimeOriginal, when the camera wrote it
-    time_source: str = ""  # TIME_EXIF | TIME_MTIME | TIME_INPUT (``capture_order``)
+    time_source: str = ""  # TIME_EXIF | TIME_NAME | TIME_MTIME | TIME_INPUT (``capture_order``)
+    # True when ``taken`` came from the file name (``time_from_name``), not the EXIF.
+    taken_from_name: bool = False
     order: int = -1  # 0-based place in capture order (``capture_order``); -1 unset
     parts: dict = field(default_factory=dict)
     # The enhanced file (``enhance.enhance``) its scores were measured on, and the file
     # every published copy and reel still is made from; None when measured raw.
     enhanced: Optional[Path] = None
+    # The enhanced file's own pHash; ``phash`` is always the original's, so the
+    # used-media ledger never drifts with the enhance (``used_media.mark_used``).
+    enhanced_phash: Optional[int] = None
 
     @property
     def id(self) -> str:
@@ -128,13 +134,30 @@ def read_offset(path: Path) -> Optional[timedelta]:
     return zone.utcoffset(None) if zone else None
 
 
+_NAME_TIME = re.compile(r"(20[0-9]{6})_([0-9]{6})(?:~[0-9]{1,2})?(?:\.[A-Za-z0-9]+)$")
+
+
+def time_from_name(path: Path) -> Optional[datetime]:
+    """The phone's capture time from a file name it gave (``YYYYMMDD_HHMMSS.jpg``, an
+    edit ``YYYYMMDD_HHMMSS~2.jpg``): the camera's plain local time; None for any
+    other name or an impossible date."""
+    found = _NAME_TIME.fullmatch(Path(path).name)
+    if not found:
+        return None
+    try:
+        return datetime.strptime(found[1] + found[2], "%Y%m%d%H%M%S")
+    except ValueError:
+        return None
+
+
 def read_capture_time(path: Path) -> Optional[datetime]:
     """The capture time, with its UTC offset when the camera wrote
     ``OffsetTimeOriginal`` (an aware datetime), else the camera's plain local
-    time; None when unreadable."""
+    time, else the phone's file name's time (:func:`time_from_name`); None when
+    none of them is there."""
     taken, _ = read_exif(path)
     if taken is None:
-        return None
+        return time_from_name(path)
     offset = read_offset(path)
     return taken.replace(tzinfo=timezone(offset)) if offset is not None else taken
 
@@ -227,11 +250,15 @@ def _faces(gray: np.ndarray) -> int:
 
 def measure(path: Path, enhanced: Optional[Path] = None) -> Photo:
     """Score a photo. The EXIF (time, GPS, camera) is always the original's at
-    ``path``; the pixels are ``enhanced``'s when given (``enhance.enhance``)."""
+    ``path``; the pixels are ``enhanced``'s when given (``enhance.enhance``). The
+    pHash is always the original's (``phash``), as every used-media row made before
+    photos were enhanced holds it; the enhanced file's is ``enhanced_phash``."""
     im = open_upright(enhanced or path)
     photo = Photo(path=path, width=im.width, height=im.height, enhanced=enhanced)
     photo.taken, photo.gps = read_exif(path)
     photo.offset = read_offset(path) if photo.taken else None
+    if photo.taken is None and (named := time_from_name(path)) is not None:
+        photo.taken, photo.taken_from_name = named, True
     photo.camera = read_camera(path)
     rgb = _bounded(np.asarray(im))
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -248,6 +275,10 @@ def measure(path: Path, enhanced: Optional[Path] = None) -> Photo:
         min(colourfulness / 100.0, 1.0), 4
     )  # Hasler-Suesstrunk, ~100 = very colourful
     photo.phash = phash(gray)
+    if enhanced is not None:
+        photo.enhanced_phash = photo.phash
+        original = _bounded(np.asarray(open_upright(path)))
+        photo.phash = phash(cv2.cvtColor(original, cv2.COLOR_RGB2GRAY))
     photo.faces = _faces(gray)
     photo.parts = dict(
         laplacian=round(lap, 1),
@@ -306,6 +337,7 @@ def choose_candidates(photos: list[Photo], limit: int = 16) -> list[Photo]:
 
 
 TIME_EXIF = "exif"  # DateTimeOriginal, with OffsetTimeOriginal where the camera wrote it
+TIME_NAME = "file name"  # the phone's YYYYMMDD_HHMMSS name, when the EXIF has no time
 TIME_MTIME = "file mtime"
 TIME_INPUT = "input order"
 
@@ -330,7 +362,7 @@ def capture_order(photos: list[Photo]) -> list[str]:
             instant = p.taken - offset if offset is not None else p.taken
             if offset is None:
                 wall.append(p.id)
-            p.time_source = TIME_EXIF
+            p.time_source = TIME_NAME if p.taken_from_name else TIME_EXIF
         else:
             try:
                 mtime = Path(p.path).stat().st_mtime

@@ -235,6 +235,19 @@ exactly the file that produced the row, never a directory guess.
   The plan builder (`plan_builder.build_publish_plan`) first drops a Short's unreviewable
   tags with `reviewable_short_tags`, the filter `queue sync-plan-tags` applies, and logs
   a warning for a Short that still fails.
+- **Which posts get stories**: every one. Owner, 2026-12-05: every Facebook and
+  Instagram post and reel gets its stories, every time. The recurring story pass
+  (`dispatch-queue`) and `queue share-story` select by delivery state, never by project
+  name: any published, non-shadow Facebook or Instagram video delivery qualifies (day
+  reels `day-reel-*`, `queue enqueue-asset` reels `asset:<sha8>`, long-form Shorts such
+  as `nctopa-*` and `ireland-*`). Photo deliveries are left to the photo ledger
+  (`meta_surfaces.photo_contents`), by upload kind. Once the feed delivery is confirmed
+  published, the pass posts the Instagram story and checks Facebook's own card (posting
+  it once if Meta made none), within `meta_surfaces.STORY_POST_WINDOW` (12 hours) of the
+  feed post going live. A plan's first short is keyed by the bare project name, a later
+  one `<project>#<short_index>`. A post whose publish plan cannot be read is reported
+  (`stories: <project>#<n> skipped`) and the pass goes on. `tests/test_reel_stories_hand_closed.py`
+  walks every name shape and fails if a project-name filter returns.
 - **The same content never queues twice under two names**: the queue's own
   uniqueness knows a row only by `(project, short_index, platform)`, and a day reel is
   `day-reel-<drive file id>`, so it and the drive Short of the same footage both went
@@ -255,13 +268,40 @@ exactly the file that produced the row, never a directory guess.
   0.9 or more. A number is a fact: "Mar 5, 2nd stretch" and "Mar 5, 3rd stretch" are
   distinct, "Tryon" and "Tryon drive 🚗" are not. It compares the title and the
   description the adapter sends (a reviewed Short's `Drive through <place>` line, which
-  now carries a stamped title's stamp) over the channel's live rows: queued, in flight,
+  now carries a stamped title's stamp and its other backed words -- "38 seconds", "on a
+  Friday" -- so two drives filmed the same day, whose Shorts both open "Sep 19, 1st
+  stretch", send different descriptions whenever their titles differ) over the channel's
+  live rows: queued, in flight,
   and published in the last 60 days. Enqueue refuses such a Short like a twin (one
   `near_duplicate_text_refused` incident); the YouTube adapter re-checks against rows
   that reached YouTube before each insert; and every drain pass holds the later of two
   colliding queued rows. A hold parks the row at `needs_operator` with
   `error_class=near_duplicate_text` and the reason; it is never uploaded or deleted, and
   raises a `delivery_needs_operator` incident.
+- **A near-identical Short heals itself before it is refused or held**
+  (`publishing/youtube_text_heal.py`): enqueue and the drain sweep first try the
+  generator's stamped title, `"{Mon} {D}, {N}th stretch: {body}"`, built from the Short's
+  own recording day, its position in that day (`plan_bracket_sync.ordinal_basis`), its
+  measured length and its title's place, with the generator's body templates, in a fixed
+  order. A candidate is taken only when the final-text review agrees, the payload fits,
+  no live title shares its first three words and the near-identical rule (unchanged)
+  finds nothing near it; the sidecar then takes it atomically (`reviewed_plan_hash`
+  kept). No model is called. When none passes, the Short is refused or held as before.
+- **Refused or held Shorts run again once per release** (`publishing/refusal_rerun.py`):
+  every enqueue refusal (`short_review_refused`, `duplicate_content_refused`,
+  `near_duplicate_text_refused`) and every near-identical hold records the code that
+  judged it (the installed `gomoveshift-video` version, `+<commit>` when readable) in the
+  queue's `refusal_reruns` table, and the incident carries it too. Each
+  `dispatch-queue --apply` pass runs every item not yet judged on the running code once
+  through its normal path (`enqueue_from_plan_sidecar` with `only=`, or the
+  near-identical check and heal for a hold), then records the running version: it never
+  runs twice on one release. One that passes is queued for its plan slot (a hold goes
+  back to `queued`) and its incident is resolved; one refused again keeps its incident,
+  re-written (and pushed) only when the reason changed. A refusal from before this
+  table counts as unjudged and runs once. Never run again: a Short with a `cancelled` row
+  (the owner's Reject, a discarded day reel), a refusal incident a person resolved, rows
+  parked at `needs_operator` for any other reason, and privacy holds (no refusal state).
+  The three refusal kinds push as `health_short_not_queued`, once each.
 - **Untrusted-input handling**: the sidecar is JSON on disk, so malformed
   JSON, a missing key, a wrong-typed field, or a platform outside
   `KNOWN_PLATFORMS` (`gomoveshift/publishing/models.py`) raises
@@ -489,7 +529,7 @@ three paths: the platform call it may be mid-flight on cannot be un-sent.
 `retry_delivery` and `cancel_delivery` refuse terminal rows by design, and raw SQL is not an
 approved way past that. `gomoveshift queue recover-terminal --id N --authorized-by "<who/when>"
 [--sidecar-dir DIR] [--apply]` is the audited one. It is an operator-only command: the hourly
-drain never calls it, and each invocation handles exactly one named row. Without `--apply` it is
+drain never calls it (its automatic Instagram replacement, below, goes through the same insert), and each invocation handles exactly one named row. Without `--apply` it is
 a dry run: every gate below runs (the same platform reads), it prints `dry run: delivery N passes
 every recovery gate; nothing written` and exits 0, and nothing is written. Re-queueing any
 specific row is the operator's per-row decision. It never edits row `N`: with `--apply`, on success it inserts ONE new
@@ -512,14 +552,44 @@ For Instagram it refuses (one `REFUSED:` line, exit 1, nothing written) unless a
    exposes no media hash, so the live fingerprint leg can only match when a client supplies one;
    the caption leg is the one that fires against the real account. A full page of 50 must reach
    back past the row's `created_at`, or the scan refuses: a post the failed attempt made could
-   sit beyond it;
+   sit beyond it. `recover-terminal` and the automatic replacement therefore follow Graph's
+   `paging.cursors.after` (`InstagramReelsAdapter.list_recent_media(until=created_at)`, the
+   lister the reconcile also uses) page by page until the oldest media read is at or before
+   `created_at`, the account runs out (then the scan is the whole account), or 500 media have
+   been read (`MEDIA_SCAN_CAP`); only a scan that hits the cap short of `created_at` refuses;
 4. the sidecar record loads and its media verifies and resolves to the same Instagram rendition
    path the drain uploads (`ensure_instagram_rendition`; never the over-cap master);
-5. `dispatch.privacy_hold_reason` returns no hold on the run's merged attestations; an absent
-   attestation refuses, exactly as the drain holds it.
+5. `dispatch.privacy_hold_reason` returns no hold (blur disabled by owner 2026-12-05); an absent
+   attestation no longer refuses.
 
 The Graph reads are `InstagramReelsAdapter.check_container_status` and `list_recent_media`
 (read-only); tests inject fakes.
+
+### Automatic replacement of a failed Instagram reel
+
+The hourly drain does the same for a reel that just failed. Each `dispatch-queue --apply` pass
+(after the YouTube repair, before the drain reads the queue) calls
+`queue_slot_refill.replace_failed_instagram` on every non-shadow Instagram row that is
+`failed_permanent`, went terminal within the last 7 days (`REPLACE_WINDOW`) and has no
+recovery row. For each it runs the five gates above (the same `_instagram_gates`; Graph reads
+only), and on a pass inserts ONE `queued` row through `recover_terminal_delivery` on the
+pipeline route (so `queue_time.check_item` alerts instead of refusing), with
+`recovery_authorized_by` set to `AUTO_REPLACE_AUTHORIZED_BY`. Its `scheduled_at` is the next
+free time of the Short's regional Waypost shorts grid at least an hour ahead, in an hour no
+other live Instagram row holds. The sidecar is not touched (its `publishAt` is the Short's
+YouTube slot). Output: `IG_REPLACE <id> -> <slot> queued_as:<new id>`, or
+`IG_REPLACE_REFUSED <id> <reason>` when a gate refuses (tried again next pass until the row
+leaves the window; a container still not `EXPIRED` is the usual reason for the first hours).
+
+Bound: one automatic replacement per original. A row that is itself a replacement made by this
+gate, or recovers one, is never replaced again; the drain prints `QUEUE_SLOT_SKIPPED <id> its
+automatic replacement already failed` and the failure stays for a person
+(`recover-terminal`, or leave it). A person's own recovery row does not use the replacement
+up, so a hand-recovered row that fails gets one automatic one. Never a shadow row, never an
+older failure (those stay `recover-terminal`'s, one named row at a time), and a dry-run
+`dispatch-queue` calls nothing. The anti-spam and weekly-ceiling gates run at enqueue and are
+not re-run: the replacement carries the content that already passed them, and the platform's
+own publishing limit still applies at publish.
 
 For a YouTube `missing_remote` row it refuses unless all hold, in order:
 
@@ -974,10 +1044,21 @@ prints that hash and writes nothing; `--apply --confirm <hash>` proceeds only wh
 value matches the hash recomputed from the CURRENT content, else refuses with "content changed
 since review" (exit 2).
 
-**Privacy is fail-closed, never self-attested** -- no `--attest-privacy-verified` flag exists.
-`--receipt <film.receipt.json>` reads the film's own `privacy` block as-is; without it, every
-required class (`dispatch.PRIVACY_REQUIRED_CLASSES`) is written `inconclusive`, holding the
-delivery like any other unattested one.
+**Blur disabled by owner 2026-12-05.** No render detects, masks or blurs, so the publish gate
+does not hold for privacy: `dispatch.privacy_hold_reason` always returns `None` (a missing,
+`inconclusive` or `failed` attestation is not a hold), and `queue_time._privacy_problem` likewise.
+Already-queued rows with no attestation file are no longer held. Non-privacy holds are unchanged.
+`--receipt <film.receipt.json>` still records the film's own `privacy` block as-is; without it,
+every required class (`dispatch.PRIVACY_REQUIRED_CLASSES`) is written `inconclusive`, which no
+longer holds the delivery. No `--attest-privacy-verified` flag exists.
+
+**The owner's review of one render** -- `--privacy-owner-reviewed` with `--approved-in-chat
+'<the owner's words>'` (required; not with `--receipt`) is for a clip with no detector record
+that the owner watched and approved. Each class is written `owner_reviewed` (never `verified`)
+with those words and the sha256 of the file just fingerprinted. `privacy_hold_reason` passes it
+only with both, and the drain's `PrivacyAttestationLoader` turns it back to `inconclusive` unless
+that sha256 is a file in the row's own publish plan (`dispatch.bind_owner_reviews`), so a changed
+or different render stays held. Worst-wins ranks it below `verified` and above `inconclusive`.
 
 **The bundle is a normal sidecar directory** -- `<project>_publish_plan.json` plus an attestation
 file matching `dispatch.PRIVACY_ATTESTATION_GLOB`, written into `--bundle-dir` (default: next to
@@ -991,7 +1072,7 @@ The console's Publishing tab has a matching "Enqueue a standalone asset" form
 **A standalone phone reel** (a clip the owner wants out on its own, not as a day's reel) is
 rendered with `gomoveshift day-reels render-clip --source <clip> --out <folder> [--place ...]
 [--title ... --country ...] [--quote ...] [--as-shot]` (`day_reels.render_standalone_clip`): the day reel's
-own steps (place check on the clip's GPS, stabilise and grade, privacy render on the GPU or the
+own steps (place check on the clip's GPS, stabilise and grade, render (no blur: disabled by owner 2026-12-05) on the GPU or the
 CPU while a backlog render holds it, location check, vertical Short) with no Day N card, and
 nothing queued. `--title` is its opening title card, with `--country`'s flag over it (a day
 reel's card and flag, any words); `--quote` fades in after it, its speaker written into it
@@ -1002,8 +1083,8 @@ reel's card and flag, any words); `--quote` fades in after it, its speaker writt
 --at <slot> --title <YouTube title> --description <YouTube text> --caption <Instagram caption>
 --facebook-caption <Facebook text> --receipt <folder>/short_01.receipt.json
 --approved-in-chat '<evidence>'`. `--caption`/`--facebook-caption` are covered by the
-`--confirm` hash. Not yet: a standalone asset gets no story step (stories run for day-reel
-rows only).
+`--confirm` hash. Once published on Facebook and Instagram it gets its stories from the
+recurring story pass, as every `enqueue-asset` reel does.
 
 ## Day reels from Drive
 
@@ -1167,12 +1248,17 @@ Recap"` changes the words (one line, at most 40 characters); they must name the 
 the request is refused.
 
 **Place line (R6).** The place is burned for the whole reel, one line above the site name and
-sharing its right edge (one line, at most 40 characters; a long name is drawn smaller to fit),
+sharing its edge (it moves with the site off the subject; see below) (one line, at most 40 characters; a long name is drawn smaller to fit),
 and recorded in the render evidence. It is checked against the clip's own GPS (its location
 tag, read before the blur strips it) by the Shorts' rule (`settlement_trace_problem`, #730/#733):
 a named town stands only within 0.5 km of the fix, the clip's own county stands, a bare country
 never does. Anything else, or no `"place"` at all, burns the clip's county (reverse geocoded);
-with no county found, no line. A clip with no GPS fix (a `photos reel` render) can't check a
+with no county found, no line, and no render. A phone clip with no GPS tag takes its fix from the
+day's GPX tracks (`photos.gpx_dir`) at the clip's recording time, a point within 120 s
+(`GPX_MATCH_MAX_S`); the outcome line says `place found by GPX <s>s from <time>`. With neither the
+reel is refused before any render (`PlaceNotFoundError`); the county is never typed in. One pre-render
+gate (`required_text_problems`) also refuses a reel with no flag, title card, place line or site text,
+naming each, and the real renderer burns with the same check on. A photo reel's stills with no GPS can't check a
 town, so a `"place"` stands without a fix only when it names a county or a broader area inside
 a country (a state, province or region): the geocoder's own kind for the name before the first
 comma decides (`names_county_or_broader`, kinds `forward_geocode.BROAD_AREA_KINDS`), never a
@@ -1193,8 +1279,8 @@ holds and fades out 5 s later. It is centred, in the same font on a translucent 
 fades with it, and it sits where the footage has the least detail, never over the subject: before
 the encode the render scans the quote's time window (2 frames a second, Sobel edges, a box's detail
 is its busiest row so a thin horizon or ridge counts in full, worst frame kept) for every box
-position inside the platform safe zone (below the top bars, above the place line and the site) and
-takes the quietest, the higher one on a tie (sky first). If every position is busier than the fixed
+position inside the platform safe zone (below the top bars, clear of the place line and the site)
+and clear of the subject, and takes the quietest, the higher one on a tie (sky first). If every position is busier than the fixed
 limit (`_QUOTE_MAX_DETAIL`, calibrated on the Day 18 beach clip: sky 92, wet sand 118, ridge 204, surf
 184, limit 140) the render fails with "quote would cover the scene" rather than cover it. It is never drawn below 0.05 of the frame's short side
 (the place line is 0.045): the quote wraps into as many lines as it needs (at most 5), each within
@@ -1210,15 +1296,35 @@ the request names it. The render evidence records it. Likewise `--reel-place`, `
 and `--reel-photo-post-at` write `"place"`, `"at"` and `"photo_post_at"`; a
 `--reel-photo-post-at` with no UTC offset is refused there, not an hour later.
 
+**Text never covers the subject (owner, 2026-12-05).** Before any line is placed, the burn
+finds every person and animal in the clip with the privacy blur's COCO model (`find_subjects`:
+classes person and bird to giraffe, 5 frames a second read 540 px wide, each box grown 1 %); with
+no model the render is refused, never guessed. Each line must miss the box round every detection
+over the seconds it is on screen plus one sampling step either side (`reel_subject.hull`), so a
+moving subject can't slip between samples: the place line and the site the whole reel, the flag
+and title their 3 s, the quote its 5 s. The place-over-site stack is placed first, then the title
+card and the quote in the rows it leaves; each tries its usual place, then the other alignments
+(left, centre, right), wrapped forms (a title on two lines or beside its flag, a place on two
+lines, a quote at 0.5 or 0.4 of the width) and other heights in the platform safe zone, never
+smaller than its usual size, and takes one clear of the subject (the quote, of those, the quietest
+band as before). With none clear it takes the least overlap, and the gate after the guard
+(`_check_subject_clear`) refuses the render: any drawn rectangle, measured by the guard, that
+touches the subject's box in its seconds fails it before anything is encoded, the reel is refused
+(pushed to the phone like any refusal) and the ledger keeps the layout. The render evidence's
+`text_layout` records the subject boxes, each line's box, alignment and line count, and the
+subject pixels under it. `python -m gomoveshift.publishing.day_reel_text_check CLIP --title
+"Day 19" --country IE --place "County Donegal" --quote "..." --png boxes.png` prints the same for
+one real clip (every detection's box, the chosen boxes, the gate's verdict) and draws them on a
+frame; it encodes and queues nothing.
+
 **First comment.** On Facebook and YouTube the first comment is `Day N in full: <journal day
 link>` when the link names a day (`#day-N`); a link without a day anchor is posted bare.
 Instagram gets no comment (links there are not clickable).
 
-**Privacy is the night private-video blur pass, never self-attested.** If any required class is
-not `verified` by `attestable_privacy_classes(blur=True)`, the request is held for the next hour
-with nothing downloaded. Otherwise the reel is downloaded, blurred by `_render_private_video`
-(cabin check included) under the shared GPU lock, checked for location tags, and only the
-blurred file is spooled through `asset_plan.build_asset_sidecar(..., caption=...)`. A failed
+**Blur disabled by owner 2026-12-05.** The reel is never held for privacy classes. It is
+downloaded, passed through `_render_private_video` (now an ffmpeg stream copy that strips
+metadata; no detection, mask or blur) under the shared GPU lock, checked for location tags, and
+only the rendered file is spooled through `asset_plan.build_asset_sidecar(..., caption=...)`. A failed
 render or leftover location tag refuses it for good; the original is deleted after the render.
 A ledger under `<gms_data_home>/day_reels/requests/` makes each request file run once.
 The GPU lock is tried once (a share slot beside our own render included), never waited on.
@@ -1256,15 +1362,30 @@ review applies; the drain's one-Short-per-hour rule may move it to the next free
 **Every day reel shows the site and links its journal day, on every route.** `_default_renderer`
 burns `gomoveshift.com` (`ffmpeg_filters.WEBSITE_TEXT`) over the blurred render for the whole
 reel (`burn_site_text`), at the bottom right of the platforms' safe zone
-(`gomoveshift/reel_safe_zone.py`: the stricter of YouTube's and Meta's published margins, 65..888
-x 288..1248 at 1080x1920, and left of Meta's icon column at x 853), on a dark backing box. Before
+(`gomoveshift/reel_safe_zone.py`), on a dark backing box. The zone is what the three apps'
+own interfaces cover on an organic reel, per platform (`PLATFORM_UI`), and a reel posted to all
+three keeps clear of the union: top 13.0 % (250 px of 1920), bottom 22.9 % (440 px, from
+YouTube's Subscribe row), 6 % at each side, and the right-hand button column as steps down the
+lower right (nothing right of x 936 below y 499, of x 880 below y 1040, of x 850 below y 1130).
+At 1080x1920 that is x 65..1015, y 250..1480. Until 2026-12-05 it was the platforms' *ad*
+margins (YouTube's vertical-ad sheet and Meta's Reels ads guide: top 15 %, bottom 35 %, a
+full-height 17.8 % strip on the right and Meta's icon column 21 % wide up to 40 % from the
+bottom; x 65..888, y 288..1248), which keep room for a sponsor label and a call-to-action an
+organic reel never shows (owner, 2026-12-05: "the safe area is too small"). No platform
+publishes organic numbers; the measurements used, and their sources, are in the module and in
+PR #854. Before
 the encode, `reel_safe_zone.check_filter_graph` refuses any text or overlay outside that zone,
 without a backing box, under 3.5% of the frame's short side, a line measuring under 4% of it
 (`LINE_MIN`, 43 px at 1080 wide), or moving. The place line never shrinks under that floor
 (`day_reels.fit_place_label`): a long name wraps to two lines at a space, one too long for two
 gives way to the clip's county, and a county too long as well means no place line; the swap or
-drop is named on the outcome and in the receipt (`place_note`). Route Story's portrait
-`SHORT_BOTTOM_SAFE_PX` is the same zone's bottom margin (672 of 1920).
+drop is named on the outcome and in the receipt (`place_note`).
+No burned line covers what the reel is of: `day_reels.find_subjects` reads every person and
+animal (COCO classes 0 and 14-23) with the privacy blur's own COCO model (`drive.person_model_*`)
+at 5 fps, each box grown by 1% of the short side, and `plan_text_layout` places each line clear
+of them, above, beside or below (see "Text never covers the subject" above). A model that does
+not resolve refuses the burn before any encode: text is never placed on a guess. Route Story's
+portrait `SHORT_BOTTOM_SAFE_PX` is the same zone's bottom margin (440 of 1920, was 672).
 It is a second encode (CRF 18, metadata stripped again), because redactcam's
 `apply_blur` takes no extra filter; the receipt's evidence records `site_text`. The same
 encode checks and fixes the sound (note 193): a 100 Hz rumble cut and one linear gain toward

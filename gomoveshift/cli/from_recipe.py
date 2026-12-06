@@ -34,6 +34,7 @@ OVERRIDE_FLAGS: Dict[str, int] = {
     "-p": 1,
     "--lf-day": 1,
     "--lf-publish-date": 1,
+    "--post-at": 1,
     "--skip-upload": 0,
     "--no-youtube-upload": 0,
     "--force": 0,

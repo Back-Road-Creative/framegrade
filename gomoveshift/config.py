@@ -810,6 +810,15 @@ class PhotosConfig(BaseModel):
     # ``*.gpx`` files become a position index (built by ``sun_track.load_track_index``) so a
     # capture time can take a (lat, lon). "" = off — no track lookup at all.
     gpx_dir: str = ""
+    # ``journal-day --route-reel`` (opt-in): the Route Story launch profile YAML that
+    # names the credited map rasters (national-raster/-credit, local-raster/-credit/
+    # -bounds, optional regional triples) for the area the day is in. "" = none: a
+    # route reel is refused with "missing raster for <area>", never skipped.
+    route_reel_profile: str = ""
+    # The stay location(s) hidden from every route reel, as "LAT,LON,RADIUS_M"
+    # (``route_privacy.PrivacyZone``). Empty refuses a route reel: the zone comes
+    # from here, never from code.
+    route_reel_privacy_zones: list[str] = Field(default_factory=list)
     # ``photos develop`` (style variants into a LOCAL working dir, never the
     # public site tree): "" → --out required / auto-select per SceneProfile.
     developed_output_dir: str = ""

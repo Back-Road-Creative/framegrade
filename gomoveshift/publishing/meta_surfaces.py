@@ -92,7 +92,14 @@ CREATE TABLE IF NOT EXISTS meta_surface_alerts (
 CREATE TABLE IF NOT EXISTS meta_story_photos (
     content_key TEXT NOT NULL, platform TEXT NOT NULL, post_id TEXT NOT NULL,
     live_at TEXT NOT NULL, image_url TEXT, caption TEXT NOT NULL DEFAULT '',
-    noted_at TEXT NOT NULL, PRIMARY KEY (content_key, platform)
+    noted_at TEXT NOT NULL, image_path TEXT, image_sha256 TEXT,
+    PRIMARY KEY (content_key, platform)
+);
+CREATE TABLE IF NOT EXISTS meta_story_reels (
+    content_key TEXT NOT NULL, platform TEXT NOT NULL, post_id TEXT NOT NULL,
+    live_at TEXT NOT NULL, video_path TEXT, video_seconds REAL, video_sha256 TEXT,
+    caption TEXT NOT NULL DEFAULT '', noted_at TEXT NOT NULL,
+    PRIMARY KEY (content_key, platform)
 );
 """
 
@@ -176,9 +183,20 @@ def brand_surfaces(
     return parse_surfaces(raw.get("surfaces") if isinstance(raw, dict) else None)
 
 
+#: Columns added to ``meta_story_photos`` after it first shipped: the approved
+#: photo's file and sha256, for a Facebook story uploaded from its bytes.
+PHOTO_FILE_COLUMNS = ("image_path", "image_sha256")
+
+
 def init_ledger(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     conn.commit()
+    have = {row[1] for row in conn.execute("PRAGMA table_info(meta_story_photos)")}
+    missing = [c for c in PHOTO_FILE_COLUMNS if c not in have]
+    if missing:  # a ledger made before them: added, nothing else changes
+        with conn:
+            for column in missing:
+                conn.execute(f"ALTER TABLE meta_story_photos ADD COLUMN {column} TEXT")
 
 
 def _iso(moment: datetime) -> str:
@@ -266,6 +284,14 @@ class Content:
     image_url: Optional[str] = None
     video_path: Optional[Path] = None
     video_seconds: Optional[float] = None
+    #: The approved reel's sha256: a story client posts the file only when it still
+    #: matches (a reel delivered by the media bridge); None posts it unchecked.
+    video_sha256: Optional[str] = None
+    #: The approved photo's file and sha256 (a photo post's first photo): a
+    #: Facebook story uploads these bytes when the photo has no public address
+    #: (a Picker photo); the bytes must still match ``image_sha256``.
+    image_path: Optional[Path] = None
+    image_sha256: Optional[str] = None
     #: Platforms whose feed row was closed by hand (``day-reels already-posted``) or as
     #: live elsewhere: no post id or real post time is recorded, so the story pass
     #: reads the live post from the account's feed before its story.
@@ -365,11 +391,15 @@ def story_match(
 
 
 class StoryNotSentError(Exception):
-    """Nothing was created on Meta: the reservation is released, or refused for good."""
+    """Nothing was created on Meta: the reservation is released, or refused for good.
 
-    def __init__(self, message: str, *, permanent: bool = False):
+    ``again_now=False``: not asked again in the same pass (a byte upload whose
+    answer was lost or refused); the next pass reads the surface before it asks."""
+
+    def __init__(self, message: str, *, permanent: bool = False, again_now: bool = True):
         super().__init__(message)
         self.permanent = permanent
+        self.again_now = again_now
 
 
 class StoryPendingError(Exception):
@@ -673,11 +703,11 @@ def _one(conn, content, platform, client, alert, now, result) -> None:
                 story_id = client.publish_story(content)
                 break
             except StoryNotSentError as exc:
-                if exc.permanent or ask == 2:
+                if exc.permanent or not exc.again_now or ask == 2:
                     raise
                 result.held.append(f"{content.key} {surface}: not sent ({exc}); asked once more")
     except StoryNotSentError as exc:
-        _not_sent(conn, content, surface, exc, now, result, alert, tries=2)
+        _not_sent(conn, content, surface, exc, now, result, alert, tries=2 if exc.again_now else 1)
         return
     except Exception as exc:  # noqa: BLE001 -- the answer was lost: never retried by itself
         if is_auth_blocked(exc):  # refused, so nothing was made: asked again once it works
@@ -741,8 +771,8 @@ def _verify_posted(conn, content, surface, client, mark, alert, now, result) -> 
 
 
 def _not_sent(conn, content, surface, exc, now, result, alert=None, tries=1) -> None:
-    """Nothing was made. Refused for good (a photo with no public address, a
-    Facebook video story outside 3 to 60 s) or failed (``tries`` asks this pass):
+    """Nothing was made. Refused for good (a photo with neither a public address
+    nor its approved file, a Facebook video story outside 3 to 60 s) or failed (``tries`` asks this pass):
     one alert, named with its cause. A failure that may pass is released, so the
     next story pass (``dispatch-queue``, photo posts and reels alike) asks again."""
     note = _noter(conn, content.key, surface, now)
@@ -830,6 +860,7 @@ def photo_story_step(
     surfaces: Optional[Mapping[str, Mapping[str, str]]] = None,
     now: Optional[Callable[[], datetime]] = None,
     pause: Optional[Callable[[str, BaseException], Any]] = None,
+    image_file: Optional[Callable[[Mapping[str, Any]], Optional[Path]]] = None,
 ) -> Callable[[Mapping[str, Any], Mapping[str, Any]], StoryResult]:
     """The story step a photo delivery runs once its feed post is confirmed live
     (``instagram_photo_delivery``, ``facebook_photo_delivery``,
@@ -838,12 +869,85 @@ def photo_story_step(
     by hand. Called as ``step(row, request, post_id="")`` with the published delivery row and
     the attempt's request snapshot; the story shows the post's first photo, from
     the request's ``image_urls`` when it has them, else ``image_url(row)`` (the
-    public copy the caller hosts); ``post_id`` is the feed post's Graph id when the row
+    public copy the caller hosts). ``image_file(row)`` names the approved first
+    photo's file: with no public address, a Facebook story uploads its bytes,
+    checked against the request's approved ``media_sha256`` (or the first of
+    ``media_sha256s``); an Instagram story still needs the address. ``post_id`` is the feed post's Graph id when the row
     keeps something else (Instagram keeps the permalink). :func:`post_stories` decides: posted once,
     never twice (the recorded mark, then the surface itself is read). The post is
     first recorded (:func:`enroll_photo`), so the recurring story pass
     (:func:`photo_contents`, run by ``dispatch-queue`` beside the reels) reads the
     story back, asks again after a failure, and alerts, as it does for a reel."""
+
+    def photo(row, request, feed):
+        urls = [u for u in (request.get("image_urls") or ()) if isinstance(u, str)]
+        url = urls[0] if urls else (image_url(row) if image_url is not None else None)
+        caption = str(request.get("caption") or "")
+        path = image_file(row) if image_file is not None else None
+        shas = [s for s in (request.get("media_sha256s") or ()) if isinstance(s, str)]
+        sha = request.get("media_sha256") or (shas[0] if shas else None)
+        return Content(
+            key=content_key(row),
+            kind="photo",
+            feed=feed,
+            match_texts=(caption,) if caption else (),
+            image_url=url,
+            image_path=Path(path) if path else None,
+            image_sha256=str(sha) if path and sha else None,
+        )
+
+    return _feed_story_step(
+        conn, platform, "photo post", photo, enroll_photo,
+        client=client, alert=alert, surfaces=surfaces, now=now, pause=pause,
+    )  # fmt: skip
+
+
+def reel_story_step(
+    conn: sqlite3.Connection,
+    platform: str,
+    *,
+    client: Any,
+    alert: Callable[[str], None],
+    video: Optional[Callable[[Mapping[str, Any]], Optional[Tuple[Path, float]]]] = None,
+    surfaces: Optional[Mapping[str, Mapping[str, str]]] = None,
+    now: Optional[Callable[[], datetime]] = None,
+    pause: Optional[Callable[[str, BaseException], Any]] = None,
+) -> Callable[[Mapping[str, Any], Mapping[str, Any]], StoryResult]:
+    """The story step a reel delivery runs once its reel is confirmed live
+    (``facebook_reel_delivery``: its ``story=`` argument; the media bridge's
+    reels). Owner, 2026-12-04: reels reach the stories as photo posts do, never by
+    hand. Called as :func:`photo_story_step`'s step is, with the request's
+    ``caption`` and ``media_sha256`` (the approved reel's). ``video(row)`` gives the
+    reel's file and its length in seconds, for a story the pipeline posts itself;
+    without it no video story can be posted (refused once, with one alert). The
+    brand's ``surfaces: reel:`` decide as for any reel: Facebook's story is Meta's
+    own card, checked, and posted from the reel's file only when none came. The
+    reel is first recorded (:func:`enroll_reel`), so the recurring story pass
+    (:func:`reel_contents`) checks it again, reads it back and alerts."""
+
+    def reel(row, request, feed):
+        found = video(row) if video is not None else None
+        path, seconds = found if found else (None, None)
+        caption = str(request.get("caption") or "")
+        return Content(
+            key=content_key(row),
+            kind="video",
+            feed=feed,
+            match_texts=(caption,) if caption else (),
+            video_path=Path(path) if path else None,
+            video_seconds=float(seconds) if seconds is not None else None,
+            video_sha256=str(request.get("media_sha256") or "") or None,
+        )
+
+    return _feed_story_step(
+        conn, platform, "reel", reel, enroll_reel,
+        client=client, alert=alert, surfaces=surfaces, now=now, pause=pause,
+    )  # fmt: skip
+
+
+def _feed_story_step(conn, platform, what, build, enroll, *, client, alert, surfaces, now, pause):
+    """A delivery's ``story=`` step: ``build(row, request, feed)`` names the content,
+    ``enroll`` records it for the recurring pass, then :func:`post_stories` runs."""
     clock = now or (lambda: datetime.now(timezone.utc))
     chosen = surfaces if surfaces is not None else brand_surfaces()
 
@@ -852,23 +956,14 @@ def photo_story_step(
         post_id = str(post_id or row.get("platform_post_id") or "")
         if live is None or not post_id:
             result = StoryResult()
-            result.held.append(f"{content_key(row)}: photo post not confirmed; no story yet")
+            result.held.append(f"{content_key(row)}: {what} not confirmed; no story yet")
             return result
-        urls = [u for u in (request.get("image_urls") or ()) if isinstance(u, str)]
-        url = urls[0] if urls else (image_url(row) if image_url is not None else None)
-        caption = str(request.get("caption") or "")
-        content = Content(
-            key=content_key(row),
-            kind="photo",
-            feed={platform: FeedPost(post_id, live)},
-            match_texts=(caption,) if caption else (),
-            image_url=url,
-        )
+        content = build(row, request, {platform: FeedPost(post_id, live)})
         try:
-            enroll_photo(conn, content, platform, clock())
+            enroll(conn, content, platform, clock())
         except Exception as exc:  # noqa: BLE001 -- not recorded: no later pass will ask
             alert(
-                f"{FAILED_PREFIX}: {content.key} {STORY[platform]}: the photo post was not "
+                f"{FAILED_PREFIX}: {content.key} {STORY[platform]}: the {what} was not "
                 f"recorded for the story pass ({type(exc).__name__}: {exc}); no story posted"
             )
             raise
@@ -887,20 +982,23 @@ def photo_story_step(
 
 def enroll_photo(conn: sqlite3.Connection, content: Content, platform: str, now: datetime) -> None:
     """Record a confirmed photo post for the recurring story pass: what its story
-    needs (feed post, first photo's public address, caption). A later call keeps a
-    photo address already known."""
+    needs (feed post, first photo's public address or its approved file and
+    sha256, caption). A later call keeps a photo address or file already known."""
     init_ledger(conn)
     feed = content.feed[platform]
     caption = content.match_texts[0] if content.match_texts else ""
+    path = str(content.image_path) if content.image_path else None
     with conn:
         conn.execute(
             "INSERT INTO meta_story_photos (content_key, platform, post_id, live_at, image_url, "
-            "caption, noted_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(content_key, platform) DO "
+            "caption, noted_at, image_path, image_sha256) VALUES (?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(content_key, platform) DO "
             "UPDATE SET post_id=excluded.post_id, live_at=excluded.live_at, "
             "image_url=COALESCE(excluded.image_url, image_url), caption=excluded.caption, "
-            "noted_at=excluded.noted_at",
+            "noted_at=excluded.noted_at, image_path=COALESCE(excluded.image_path, image_path), "
+            "image_sha256=COALESCE(excluded.image_sha256, image_sha256)",
             (content.key, platform, feed.post_id, _iso(feed.live_at), content.image_url,
-             caption, _iso(now)),
+             caption, _iso(now), path, content.image_sha256),
         )  # fmt: skip
 
 
@@ -911,11 +1009,13 @@ def photo_contents(conn: sqlite3.Connection, now: datetime) -> List[Content]:
     ledger mark answers first."""
     init_ledger(conn)
     rows = conn.execute(
-        "SELECT content_key, platform, post_id, live_at, image_url, caption "
-        "FROM meta_story_photos ORDER BY live_at"
+        "SELECT content_key, platform, post_id, live_at, image_url, caption, image_path, "
+        "image_sha256 FROM meta_story_photos ORDER BY live_at"
     ).fetchall()
     contents = []
-    for key, platform, post_id, live_at, image_url, caption in (tuple(r) for r in rows):
+    for key, platform, post_id, live_at, image_url, caption, path, sha256 in (
+        tuple(r) for r in rows
+    ):
         live = _when(live_at)
         if live is None or now - live > STORY_LIFETIME or platform not in STORY:
             continue
@@ -926,6 +1026,58 @@ def photo_contents(conn: sqlite3.Connection, now: datetime) -> List[Content]:
                 feed={platform: FeedPost(str(post_id), live)},
                 match_texts=(caption,) if caption else (),
                 image_url=image_url or None,
+                image_path=Path(path) if path else None,
+                image_sha256=sha256 or None,
+            )
+        )
+    return contents
+
+
+def enroll_reel(conn: sqlite3.Connection, content: Content, platform: str, now: datetime) -> None:
+    """Record a confirmed reel for the recurring story pass: its feed post, its
+    file, length and sha256, and its caption. A later call keeps a file already known."""
+    init_ledger(conn)
+    feed = content.feed[platform]
+    caption = content.match_texts[0] if content.match_texts else ""
+    path = str(content.video_path) if content.video_path else None
+    with conn:
+        conn.execute(
+            "INSERT INTO meta_story_reels (content_key, platform, post_id, live_at, video_path, "
+            "video_seconds, video_sha256, caption, noted_at) VALUES (?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(content_key, platform) DO UPDATE SET post_id=excluded.post_id, "
+            "live_at=excluded.live_at, video_path=COALESCE(excluded.video_path, video_path), "
+            "video_seconds=COALESCE(excluded.video_seconds, video_seconds), "
+            "video_sha256=COALESCE(excluded.video_sha256, video_sha256), "
+            "caption=excluded.caption, noted_at=excluded.noted_at",
+            (content.key, platform, feed.post_id, _iso(feed.live_at), path,
+             content.video_seconds, content.video_sha256, caption, _iso(now)),
+        )  # fmt: skip
+
+
+def reel_contents(conn: sqlite3.Connection, now: datetime) -> List[Content]:
+    """The recorded reels (:func:`enroll_reel`) whose feed post went live within
+    :data:`STORY_LIFETIME`, one :class:`Content` per reel and platform, for the
+    recurring story pass (the media bridge runs it over its own queue). A story
+    already settled costs no request there: the ledger mark answers first."""
+    init_ledger(conn)
+    rows = conn.execute(
+        "SELECT content_key, platform, post_id, live_at, video_path, video_seconds, "
+        "video_sha256, caption FROM meta_story_reels ORDER BY live_at"
+    ).fetchall()
+    contents = []
+    for key, platform, post_id, live_at, path, seconds, sha256, caption in (tuple(r) for r in rows):
+        live = _when(live_at)
+        if live is None or now - live > STORY_LIFETIME or platform not in STORY:
+            continue
+        contents.append(
+            Content(
+                key=key,
+                kind="video",
+                feed={platform: FeedPost(str(post_id), live)},
+                match_texts=(caption,) if caption else (),
+                video_path=Path(path) if path else None,
+                video_seconds=float(seconds) if seconds is not None else None,
+                video_sha256=sha256 or None,
             )
         )
     return contents
@@ -934,7 +1086,8 @@ def photo_contents(conn: sqlite3.Connection, now: datetime) -> List[Content]:
 def story_after_publish(step, row, request, post_id: str = "") -> Optional[StoryResult]:
     """Run a delivery's ``story=`` step after its feed post is confirmed. Never
     changes the delivery: a failure is logged and the post stays published; the
-    recorded post is asked again by the next story pass (:func:`photo_contents`)."""
+    recorded post is asked again by the next story pass (:func:`photo_contents`,
+    :func:`reel_contents`)."""
     if step is None:
         return None
     try:

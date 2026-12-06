@@ -75,10 +75,25 @@ def test_refuses_to_start_without_gpu(tmp_path):
         _make(tmp_path, gpu_checker=_no_gpu)
 
 
-def test_check_nvidia_smi_fails_when_binary_missing(monkeypatch):
+def test_check_nvidia_smi_fails_when_binary_missing(monkeypatch, tmp_path):
+    from gomoveshift.pipeline import orchestrator_lock as ol
+
     monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(ol, "WSL_NVIDIA_SMI_DIR", tmp_path / "nowhere")
     with pytest.raises(HostWorkerError):
         worker_mod.check_nvidia_smi()
+
+
+def test_check_nvidia_smi_finds_wsls_copy_off_path(monkeypatch, tmp_path):
+    from gomoveshift.pipeline import orchestrator_lock as ol
+
+    exe = tmp_path / "wsl" / "nvidia-smi"
+    exe.parent.mkdir()
+    exe.write_text("#!/bin/sh\nexit 0\n")
+    exe.chmod(0o700)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(ol, "WSL_NVIDIA_SMI_DIR", exe.parent)
+    worker_mod.check_nvidia_smi()
 
 
 def test_spool_dir_defaults_from_env(tmp_path, monkeypatch):

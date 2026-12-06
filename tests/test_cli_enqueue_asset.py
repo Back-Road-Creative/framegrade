@@ -118,7 +118,7 @@ def test_apply_with_matching_confirm_spools_one_row_per_platform(tmp_path, video
     assert sorted(r["platform"] for r in rows) == ["facebook", "youtube"]
 
 
-def test_apply_with_no_receipt_spools_but_privacy_attestation_holds(tmp_path, video):
+def test_apply_with_no_receipt_spools_and_records_an_inconclusive_attestation(tmp_path, video):
     from gomoveshift.publishing import dispatch
     from gomoveshift.publishing.asset_plan import ASSET_ATTESTATION_FILENAME
 
@@ -135,7 +135,7 @@ def test_apply_with_no_receipt_spools_but_privacy_attestation_holds(tmp_path, vi
     assert rc == 0
     attestation = json.loads((bundle_dir / ASSET_ATTESTATION_FILENAME).read_text())
     merged = dispatch.merge_privacy_attestations([attestation])
-    assert dispatch.privacy_hold_reason(merged) is not None
+    assert dispatch.privacy_hold_reason(merged) is None  # blur off (owner, 2026-12-05)
 
 
 def test_caption_flags_set_each_platforms_text_and_are_covered_by_confirm(tmp_path, video):

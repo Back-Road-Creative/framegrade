@@ -755,53 +755,230 @@ def apply_picture_steps(
     return PictureStepsResult(current, record)
 
 
-# --- One phone clip (a day reel): stabilise, judged, or refuse loudly ---------
+# --- One phone clip (a day reel): stabilised with OpenCV, judged ------------------
+#
+# Feature tracking (Shi-Tomasi corners, pyramidal Lucas-Kanade), one partial affine
+# (shift and roll) per frame pair, the camera path smoothed by a centred moving
+# average, and each frame warped by the difference inside a small zoom so no edge
+# is ever empty. Chosen over vidstab by the enhance/stabilise benchmark
+# (``tools/bench_enhance.py`` on bench/enhance-stabilize: on shaken 720p clips a
+# true residual of 1.16 px and 0.041 deg of roll against vidstab's 1.93 px and
+# 0.072 deg), and it needs no libvidstab. Unlike the benchmark it streams: motion is
+# tracked on a grey decode at most ``CLIP_ANALYSIS_WIDTH`` wide, then the clip is
+# decoded again and each frame warped as 16-bit YUV 4:4:4 (no colour conversion, the
+# source's depth, range and tags kept) and piped to the intermediate encoder.
+
 #: ``stabilise_clip``'s method tag in the record it returns.
-CLIP_STABILISE_METHOD = "vidstab"
+CLIP_STABILISE_METHOD = "opencv"
+#: The moving average spans 2 * radius + 1 frames (31: about a second of footage).
+CLIP_SMOOTH_RADIUS = 15
+#: Every frame is scaled up this much about its centre, so a correction inside the
+#: margin never shows an edge (4 %, as benchmarked).
+CLIP_ZOOM = 1.04
+#: Motion is tracked at no more than this width; shifts are scaled back up.
+CLIP_ANALYSIS_WIDTH = 1280
+CLIP_MAX_CORNERS = 400
+_CLIP_WARP_PIX_FMT = "yuv444p16le"
+_CLIP_STREAM_TIMEOUT_S = 3600
+
+
+def moving_average(traj, window: int):
+    """Centred moving average of each column, edges odd-reflected (so a steady pan
+    is its own average, as in :func:`shake_residual`)."""
+    import numpy as np
+
+    traj = np.asarray(traj, dtype=np.float64)
+    if traj.ndim == 1:
+        traj = traj[:, None]
+    pad = min(window // 2, len(traj) - 1)
+    if pad <= 0:
+        return traj.copy()
+    padded = np.pad(traj, ((pad, pad), (0, 0)), mode="reflect", reflect_type="odd")
+    kernel = np.ones(2 * pad + 1) / (2 * pad + 1)
+    return np.stack(
+        [np.convolve(padded[:, k], kernel, mode="valid") for k in range(traj.shape[1])], axis=1
+    )
+
+
+@dataclass(frozen=True)
+class ClipGeometry:
+    """The upright frame size a decode yields, and the frame rate to re-time it at."""
+
+    width: int
+    height: int
+    rate: str
+
+
+def probe_clip_geometry(path: StrPath, *, run=subprocess.run, ffprobe_bin="ffprobe"):
+    """Width and height after the decoder's autorotation, and the average frame rate."""
+    argv = [ffprobe_bin, "-v", "error", "-select_streams", "v:0", "-show_entries",
+            "stream=width,height,avg_frame_rate,r_frame_rate:stream_tags=rotate:"
+            "stream_side_data=rotation", "-of", "json", str(path)]  # fmt: skip
+    res = run(argv, capture_output=True, text=True, timeout=_FFMPEG_TIMEOUT_S * 3)
+    if res.returncode != 0:
+        raise RuntimeError(f"{Path(path).name}: ffprobe failed: {res.stderr.strip()[-300:]}")
+    try:
+        stream = json.loads(res.stdout)["streams"][0]
+        width, height = int(stream["width"]), int(stream["height"])
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError(f"{Path(path).name}: no video stream to stabilise ({exc})") from exc
+    turn = [side.get("rotation") for side in stream.get("side_data_list") or []]
+    turn.append((stream.get("tags") or {}).get("rotate"))
+    if any(t is not None and int(float(t)) % 180 == 90 for t in turn):
+        width, height = height, width
+    rate = next(
+        (r for r in (stream.get("avg_frame_rate"), stream.get("r_frame_rate"))
+         if r and not str(r).startswith("0")),
+        "30",
+    )  # fmt: skip
+    return ClipGeometry(width, height, str(rate))
+
+
+def _frames(argv: list, frame_bytes: int, popen):
+    """Each raw frame an ffmpeg decode writes to stdout; raises when it fails."""
+    proc = popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        while True:
+            raw = proc.stdout.read(frame_bytes)
+            if len(raw) < frame_bytes:
+                break
+            yield raw
+        err = proc.stderr.read()
+        if proc.wait(timeout=_CLIP_STREAM_TIMEOUT_S) != 0:
+            raise RuntimeError(f"decode failed: {err.decode(errors='replace')[-300:]}")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def _decode_argv(src: Path, ffmpeg_bin: str, pix_fmt: str, vf: str = "") -> list:
+    argv = [ffmpeg_bin, "-nostdin", "-v", "error", "-i", str(src), "-map", "0:v:0"]
+    if vf:
+        argv += ["-vf", vf]
+    return argv + ["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"]
+
+
+def clip_corrections(src: StrPath, geometry: ClipGeometry, *, popen=None, ffmpeg_bin="ffmpeg"):
+    """Per-frame ``(dx, dy, roll)`` that moves each frame onto the smoothed camera
+    path, in full-size pixels and radians. One row per decoded frame."""
+    import math
+
+    import cv2
+    import numpy as np
+
+    popen = popen or subprocess.Popen
+    aw = min(geometry.width, CLIP_ANALYSIS_WIDTH) // 2 * 2
+    ah = max(2, round(geometry.height * aw / geometry.width / 2) * 2)
+    argv = _decode_argv(Path(src), ffmpeg_bin, "gray", f"scale={aw}:{ah}")
+    steps, prev = [], None
+    for raw in _frames(argv, aw * ah, popen):
+        cur = np.frombuffer(raw, np.uint8).reshape(ah, aw)
+        if prev is not None:
+            dx = dy = da = 0.0
+            pts = cv2.goodFeaturesToTrack(
+                prev, maxCorners=CLIP_MAX_CORNERS, qualityLevel=0.01, minDistance=20, blockSize=3
+            )
+            if pts is not None and len(pts) >= 8:
+                nxt, status, _ = cv2.calcOpticalFlowPyrLK(prev, cur, pts, None)
+                good = status.ravel() == 1
+                if good.sum() >= 8:
+                    m, _ = cv2.estimateAffinePartial2D(
+                        pts[good], nxt[good], method=cv2.RANSAC, ransacReprojThreshold=3.0
+                    )
+                    if m is not None:
+                        dx, dy, da = m[0, 2], m[1, 2], math.atan2(m[1, 0], m[0, 0])
+            steps.append((dx, dy, da))
+        prev = cur
+    if prev is None:
+        raise RuntimeError(f"{Path(src).name}: no frames to stabilise")
+    path = np.vstack([np.zeros((1, 3)), np.cumsum(np.asarray(steps).reshape(-1, 3), axis=0)])
+    correction = moving_average(path, 2 * CLIP_SMOOTH_RADIUS + 1) - path
+    correction[:, :2] *= geometry.width / aw
+    return correction
+
+
+def _warp_encode(src, out, geometry, corrections, spec, *, popen, ffmpeg_bin) -> None:
+    """Decode ``src`` again as 16-bit YUV 4:4:4, warp each plane by its frame's
+    correction inside :data:`CLIP_ZOOM`, and encode to ``out`` with the source's audio."""
+    import math
+
+    import cv2
+    import numpy as np
+
+    w, h = geometry.width, geometry.height
+    rng = spec.color_range if spec.color_range in ("tv", "pc") else ""
+    keep_range = f"scale=in_range={rng}:out_range={rng}" if rng else ""
+    decode = _decode_argv(Path(src), ffmpeg_bin, _CLIP_WARP_PIX_FMT, keep_range)
+    encode = [ffmpeg_bin, "-nostdin", "-v", "error", "-y", "-f", "rawvideo",
+              "-pix_fmt", _CLIP_WARP_PIX_FMT, "-s", f"{w}x{h}", "-r", geometry.rate,
+              *_color_flags(spec), "-i", "-", "-i", str(src), "-map", "0:v", "-map", "1:a?",
+              *intermediate_video_args(spec), "-c:a", "copy", str(out)]  # fmt: skip
+    zoom = np.vstack([cv2.getRotationMatrix2D((w / 2, h / 2), 0, CLIP_ZOOM), [0, 0, 1]])
+    sink = popen(encode, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        frames = _frames(decode, w * h * 3 * 2, popen)
+        try:
+            for k, raw in enumerate(frames):
+                dx, dy, da = corrections[min(k, len(corrections) - 1)]
+                m = np.array(
+                    [[math.cos(da), -math.sin(da), dx], [math.sin(da), math.cos(da), dy],
+                     [0, 0, 1]]
+                )  # fmt: skip
+                warp = (zoom @ m)[:2]
+                planes = np.frombuffer(raw, np.uint16).reshape(3, h, w)
+                for plane in planes:
+                    sink.stdin.write(
+                        cv2.warpAffine(plane, warp, (w, h), flags=cv2.INTER_LINEAR,
+                                       borderMode=cv2.BORDER_REPLICATE).tobytes()
+                    )  # fmt: skip
+            sink.stdin.close()
+        except BrokenPipeError:  # the encoder stopped: its own error says why
+            frames.close()
+        err = sink.stderr.read()
+        if sink.wait(timeout=_CLIP_STREAM_TIMEOUT_S) != 0:
+            raise RuntimeError(f"encode failed: {err.decode(errors='replace')[-300:]}")
+    finally:
+        if sink.poll() is None:
+            sink.kill()
+            sink.wait()
 
 
 def stabilise_clip(
     src: StrPath,
     out_dir: StrPath,
     *,
-    capabilities: FfmpegFilterCapabilities | None = None,
     run: Callable[..., subprocess.CompletedProcess] | None = None,
+    popen: Callable[..., subprocess.Popen] | None = None,
     judge: Callable[..., MotionGateResult] | None = None,
+    ffmpeg_bin: str = "ffmpeg",
 ) -> tuple[Path, dict]:
-    """Stabilise one clip with the vidstab two-pass and keep it only when
-    :func:`judge_stabilisation` says the shake dropped and the borders stayed small.
+    """Stabilise one clip (OpenCV, see above) and keep it only when
+    :func:`judge_stabilisation` says the shake dropped and the borders stayed clean.
 
     Returns ``(path, record)``: the stabilised file in ``out_dir`` when kept, else
-    ``src`` itself, and the record of what was measured and why (``applied``,
-    ``reason``). Unlike :func:`apply_picture_steps` nothing is swallowed: an ffmpeg
-    without libvidstab raises :class:`StabilizeUnavailableError` before any encode,
-    and a failed encode raises ``RuntimeError`` -- a request to stabilise is never
-    answered with a quiet pass-through.
+    ``src`` itself, and the record of what was measured and why (``method``,
+    ``applied``, ``input_residual``, ``output_residual``, ``border_coverage``,
+    ``reason``). A clip that cannot be read or encoded raises ``RuntimeError`` and
+    leaves nothing behind; the day reel's caller turns that into the clip as shot.
     """
     run = run or subprocess.run
+    popen = popen or subprocess.Popen
     judge = judge or judge_stabilisation
     src, out_dir = Path(src), Path(out_dir)
-    caps = capabilities if capabilities is not None else probe_ffmpeg_filters(run)
-    require_vidstab(caps)
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"{src.stem}.stabilised.mp4"
-    trf = out_dir / f"{src.stem}.stabilise.trf"
     try:
-        for argv in (
-            build_vidstabdetect_argv(src, trf, caps),
-            build_vidstabtransform_argv(
-                src, trf, out, caps, stream=probe_stream_spec(src, run=run)
-            ),
-        ):
-            res = run(argv, capture_output=True, text=True, timeout=_ENCODE_TIMEOUT_S)
-            if res.returncode != 0:
-                raise RuntimeError(f"vidstab rc={res.returncode}: {res.stderr[-800:]}")
+        geometry = probe_clip_geometry(src, run=run)
+        corrections = clip_corrections(src, geometry, popen=popen, ffmpeg_bin=ffmpeg_bin)
+        spec = probe_stream_spec(src, run=run)
+        _warp_encode(src, out, geometry, corrections, spec, popen=popen, ffmpeg_bin=ffmpeg_bin)
         gate = judge(src, out, run=run)
-    except Exception:
+    except Exception as exc:
         out.unlink(missing_ok=True)
-        raise
-    finally:
-        trf.unlink(missing_ok=True)
+        if isinstance(exc, RuntimeError):
+            raise
+        raise RuntimeError(f"{src.name}: could not be stabilised: {exc}") from exc
     record = {
         "method": CLIP_STABILISE_METHOD,
         "applied": gate.passed,

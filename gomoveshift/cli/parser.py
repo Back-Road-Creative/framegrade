@@ -896,6 +896,14 @@ def _add_drive_parser(subparsers: argparse._SubParsersAction) -> None:
         "another project; the message names the next free date.",
     )
     p.add_argument(
+        "--post-at",
+        default=None,
+        metavar="ISO_DATETIME",
+        help="When this drive's video is scheduled to post. Orders the shared-GPU queue only "
+        "(the render whose video posts soonest gets the card first); never changes publishing. "
+        "Falls back to --lf-publish-date.",
+    )
+    p.add_argument(
         "--day-gpx",
         default=None,
         metavar="PATH",
@@ -1684,6 +1692,14 @@ def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
         "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"'.",
     )
     p.add_argument(
+        "--privacy-owner-reviewed",
+        action="store_true",
+        help="No detector record: the owner watched this exact render and approved it "
+        "(--approved-in-chat, required). Recorded per privacy class as 'owner_reviewed' "
+        "with those words and the file's sha256, which releases the privacy hold for "
+        "this render only. Not with --receipt.",
+    )
+    p.add_argument(
         "--await-approval",
         action="store_true",
         help="Queue a day reel that is still waiting for its approval anyway (it holds "
@@ -1720,7 +1736,7 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         "(--project --sha256 --evidence); or the day's own Approve for every reel of that day "
         "(--from-day-approval). render-clip: one phone clip made into a standalone reel "
         "(no journal day, no Day N card) for the owner to watch: stabilised, graded, "
-        "privacy-blurred, with a receipt for enqueue-asset (--source --out [--place] "
+        "with a receipt for enqueue-asset (--source --out [--place] "
         "[--title --country --quote] [--as-shot]); "
         "nothing is queued.",
     )
@@ -1797,7 +1813,15 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     p.add_argument("photos", type=Path, help="Folder with the day's photos.")
     p.add_argument(
-        "--notes", type=Path, required=True, help="The owner's notes for the day (text file)."
+        "--notes",
+        type=Path,
+        action="append",
+        required=True,
+        metavar="PATH",
+        help="The owner's notes for the day: a text file, a Samsung Voice Recorder "
+        "transcript (Voice YYMMDD_HHMMSS....txt, UTF-16 or UTF-8), or a folder of "
+        "transcripts; give it more than once to combine them. Transcripts are added in "
+        "time order, each headed by its local time, words as the phone wrote them.",
     )
     p.add_argument(
         "--day",
@@ -1984,6 +2008,91 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         metavar="S,W,N,E",
         help="The day's route bounds in degrees: a GPS fix outside them is not used.",
+    )
+    p.add_argument(
+        "--gpx-dir",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Folder of the day's GPSLogger GPX files (flat): the first source of each "
+        "photo's place, matched at its capture time. Default: photos.gpx_dir in the config.",
+    )
+    p.add_argument(
+        "--gpx-drive-folder",
+        default=None,
+        metavar="FOLDER_ID",
+        help="Drive folder id GPSLogger uploads to: the day's GPX files are read from it "
+        "(read-only, with the day-reels Drive sign-in) and used as --gpx-dir is.",
+    )
+    p.add_argument(
+        "--photos-drive-folder",
+        default=None,
+        metavar="FOLDER_ID",
+        help="Drive folder id the phone's photos are uploaded to (read up to 3 levels "
+        "down, read-only, with the day-reels Drive sign-in): the day's photos (named "
+        "YYYYMMDD_HHMMSS, the newest ~N edit of each) are copied full size into the photos "
+        "folder, which must hold no photo yet. Needs --photos-date.",
+    )
+    p.add_argument(
+        "--photos-date",
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="The day whose photos --photos-drive-folder copies (their names start with it).",
+    )
+    p.add_argument(
+        "--voice-notes",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="gms.voice_notes/v1 (each recording's timestamp and coordinates), or the "
+        "phone's own voice notes, one file or a folder: Samsung Voice Recorder transcripts "
+        "(.txt; each segment at the name's YYMMDD_HHMMSS in --time-zone plus its offset) "
+        "or audio files (.m4a .mp3 .wav .ogg .3gp .aac; their creation_time, else a "
+        "YYYYMMDD_HHMMSS name in --time-zone), placed by the GPX track at that time. Used "
+        "for a photo only when no GPX track covers it, flagged as possibly lagging.",
+    )
+    p.add_argument(
+        "--time-zone",
+        default=None,
+        metavar="IANA",
+        help="The day's time zone (e.g. Europe/Dublin) for photos without "
+        "OffsetTimeOriginal. Default: the journey's timezone in the site's trip list "
+        "when it was read; with neither, such photos are not matched to the track.",
+    )
+    p.add_argument(
+        "--route-reel",
+        action="store_true",
+        help="Also render a 9:16 Route Story map reel of the day's GPX track and picked "
+        "photos (opt-in); with --apply it goes to day-reels like the other reels.",
+    )
+    p.add_argument(
+        "--route-reel-profile",
+        type=Path,
+        default=None,
+        metavar="YAML",
+        help="Route Story launch profile naming the credited map rasters for the day's "
+        "area. Default: photos.route_reel_profile in the config.",
+    )
+    p.add_argument(
+        "--route-reel-seconds",
+        type=float,
+        default=None,
+        help="Route reel length (default 60; clamped to 15..90 s).",
+    )
+    p.add_argument(
+        "--route-reel-clip",
+        type=Path,
+        default=None,
+        metavar="VIDEO",
+        help="A clip of the day placed on the route in the route reel (optional).",
+    )
+    p.add_argument(
+        "--allow-photo-skip",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Route reel: leave this photo (by file name) out of the map on purpose "
+        "instead of refusing the reel; repeat per photo.",
     )
     p.add_argument(
         "--recording-date",
@@ -2749,6 +2858,11 @@ def _add_health_parser(subparsers: argparse._SubParsersAction) -> None:
         "--dry-run", action="store_true", help="Report what would launch; change nothing."
     )
     h.add_argument("--json", action="store_true", help="Print the result as JSON.")
+    sub.add_parser(
+        "gpu-queue",
+        help="Read-only: who holds the shared GPU, who shares it, and the waiting renders in "
+        "the order they will get it (soonest post date first)",
+    )
     b = sub.add_parser(
         "backlog",
         help="Launch the next drive_backlog.yaml row for the region's first uncovered LF slot "
@@ -2785,6 +2899,15 @@ def _add_health_parser(subparsers: argparse._SubParsersAction) -> None:
         ("--reason", None, "Why --supersede replaces the earlier run (written to the record)."),
     ):
         b.add_argument(flag, type=kind, default=None, help=text)
+    b.add_argument(
+        "--stages-fallback-root",
+        type=Path,
+        action="append",
+        default=None,
+        help="Another stage parent for a fresh run when --stages-root lacks room; repeatable, "
+        "tried in order (env GMS_STAGES_FALLBACK_ROOTS, os.pathsep-separated; default the "
+        "pipeline's own cache home). The run is linked from <stages root>/<project>.",
+    )
     b.add_argument(
         "--replace-scheduled",
         action="store_true",

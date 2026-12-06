@@ -54,13 +54,22 @@ MIN_LEAD = timedelta(hours=1)
 
 _SEARCH_DAYS = 21
 AUTHORIZED_BY = "dispatch-queue slot refill: the final-text review now passes"
+#: Recorded on an automatic Instagram replacement row (``recovery_authorized_by``); how a
+#: chain's use of its one automatic replacement is found again.
+AUTO_REPLACE_AUTHORIZED_BY = (
+    "dispatch-queue auto-replace: an Instagram row failed_permanent (one automatic "
+    "replacement per original)"
+)
+#: A failure older than this is left to a person (``queue recover-terminal``): the gate
+#: replaces what just failed, never a backlog, and bounds its Graph reads per pass.
+REPLACE_WINDOW = timedelta(days=7)
 
 Grid = Callable[[Any], Optional[Tuple[List[str], ZoneInfo]]]
 
 
 @dataclass(frozen=True)
 class SlotAction:
-    kind: str  # "slot" | "recovered" | "unrecoverable" | "skipped"
+    kind: str  # "slot" | "recovered" | "replaced" | "unrecoverable" | "skipped"
     delivery_id: int
     old: str = ""
     new: str = ""
@@ -72,6 +81,10 @@ class SlotAction:
             return f"QUEUE_SLOT {self.delivery_id} {self.old} -> {self.new} {self.reason}"
         if self.kind == "recovered":
             return f"QUEUE_RECOVER {self.delivery_id} -> {self.new} {self.reason}"
+        if self.kind == "replaced":
+            return f"IG_REPLACE {self.delivery_id} -> {self.new} {self.reason}"
+        if self.kind == "unrecoverable" and self.old == "instagram":
+            return f"IG_REPLACE_REFUSED {self.delivery_id} {self.reason}"
         if self.kind == "unrecoverable":
             return f"QUEUE_FAILED {self.delivery_id} still_refused:{self.reason}"
         return f"QUEUE_SLOT_SKIPPED {self.delivery_id} {self.reason}"
@@ -296,6 +309,104 @@ def refill_slots(
         out.append(
             SlotAction(
                 "recovered", rid, "", slot.isoformat(), f"queued_as:{new_id or 'dry-run'}", apply
+            )
+        )
+    return out
+
+
+_INSTAGRAM_FREE = ("cancelled", "failed_permanent", "missing_remote")
+
+
+def _auto_replacement_used(conn, row) -> bool:
+    """True when ``row``, or any row it recovers back along ``recovers_delivery_id``, was
+    itself made by this gate: a chain gets ONE automatic replacement, so a replacement
+    that fails too is a person's. (A person's own recovery rows do not use it up.)"""
+    seen = set()
+    while row is not None and row["id"] not in seen:
+        if (row["recovery_authorized_by"] or "") == AUTO_REPLACE_AUTHORIZED_BY:
+            return True
+        seen.add(row["id"])
+        parent = row["recovers_delivery_id"]
+        row = (
+            conn.execute("SELECT * FROM deliveries WHERE id=?", (parent,)).fetchone()
+            if parent
+            else None
+        )
+    return False
+
+
+def replace_failed_instagram(
+    conn,
+    *,
+    apply: bool,
+    now: datetime,
+    grid_for: Grid,
+    gates: Callable[[Any, str], Dict[str, Any]],
+) -> List[SlotAction]:
+    """A non-shadow Instagram row that went ``failed_permanent`` within ``REPLACE_WINDOW``
+    and has no recovery row yet is requeued ONCE, through ``recover_terminal_delivery``
+    (its queue-time check alerts on the pipeline route), in the next free Instagram slot
+    of its grid. ``gates(row, now_iso)`` is ``queue recover-terminal``'s Instagram gate set
+    (old container gone, no duplicate on the account, media deliverable, privacy) and
+    raises ``RecoveryRefusedError``; a row it refuses is reported and tried again next pass
+    until it leaves the window. The sidecar is untouched: its ``publishAt`` is the Short's
+    YouTube slot, already booked. One automatic replacement per chain
+    (:func:`_auto_replacement_used`), so a replacement that fails too stops there and is
+    left to a person. Never a shadow row, never a Graph write."""
+    floor = now + MIN_LEAD
+    held: Dict[int, datetime] = {
+        r["id"]: _utc(r["scheduled_at"])
+        for r in conn.execute(
+            "SELECT id, scheduled_at, status FROM deliveries "
+            "WHERE platform='instagram' AND scheduled_at IS NOT NULL"
+        )
+        if r["status"] not in _INSTAGRAM_FREE
+    }
+    since = (now - REPLACE_WINDOW).isoformat()
+    out: List[SlotAction] = []
+    for row in conn.execute(
+        "SELECT * FROM deliveries WHERE platform='instagram' AND shadow=0 "
+        "AND status='failed_permanent' AND updated_at>=? ORDER BY id",
+        (since,),
+    ).fetchall():
+        rid = row["id"]
+        if conn.execute("SELECT 1 FROM deliveries WHERE recovers_delivery_id=?", (rid,)).fetchone():
+            continue
+        if _auto_replacement_used(conn, row):
+            out.append(
+                SlotAction("skipped", rid, reason="its automatic replacement already failed")
+            )
+            continue
+        try:
+            evidence = dict(gates(row, now.isoformat()))
+        except RecoveryRefusedError as exc:
+            out.append(SlotAction("unrecoverable", rid, "instagram", reason=_one_line(exc)))
+            continue
+        grid = grid_for(row)
+        slot = _next_free(grid, floor, held) if grid else None
+        if slot is None:
+            out.append(SlotAction("skipped", rid, reason="no free slot on the daily grid"))
+            continue
+        new_id = 0
+        if apply:
+            evidence.update({"slot": slot.isoformat(), "automatic": True})
+            try:
+                new_id = recover_terminal_delivery(
+                    conn,
+                    rid,
+                    authorized_by=AUTO_REPLACE_AUTHORIZED_BY,
+                    evidence=evidence,
+                    now=now.isoformat(),
+                    scheduled_at=slot.isoformat(),
+                    route="pipeline",
+                )
+            except RecoveryRefusedError as exc:
+                out.append(SlotAction("skipped", rid, reason=_one_line(exc)))
+                continue
+        held[-rid] = slot  # a synthetic key: this slot is now taken
+        out.append(
+            SlotAction(
+                "replaced", rid, "", slot.isoformat(), f"queued_as:{new_id or 'dry-run'}", apply
             )
         )
     return out

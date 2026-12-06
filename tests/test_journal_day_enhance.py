@@ -14,6 +14,7 @@ from PIL import Image
 from gomoveshift.journal_day import build
 from gomoveshift.journal_day import enhance as en
 from gomoveshift.journal_day import photos as ph
+from gomoveshift.journal_day import used_media as um
 from gomoveshift.pipeline.photos import reel_plan as rp
 from tests.test_journal_day import KILCROHANE, NOTES, _save, _scene, day  # noqa: F401
 from tests.test_photo_reel import _landscape
@@ -157,6 +158,8 @@ def test_a_photo_that_cannot_be_enhanced_blocks_the_day_naming_it(day, tmp_path,
     assert "grade failed" in result.errors[0]
     assert not (out / "Day 12 post picks").exists(), "nothing published, raw or not"
     assert json.loads((out / "run.json").read_text())["errors"] == result.errors
+    page = (out / "review.html").read_text()
+    assert "Blocked" in page and "IMG_3.jpg" in page, "the review page says why"
 
 
 def test_an_unreadable_file_is_still_only_skipped(day, tmp_path):  # noqa: F811 (the imported fixture)
@@ -216,3 +219,48 @@ def test_reel_only_stops_on_a_photo_that_cannot_be_enhanced(tmp_path, monkeypatc
     result = build.plan_reel_only(folder, tmp_path / "out", ["IMG_0.jpg"])
     assert result.errors and "IMG_0.jpg" in result.errors[0]
     assert not (tmp_path / "out" / build.REEL_PLAN_NAME).exists()
+
+
+# --- the used-media ledger keys on the original, never the enhanced pixels ---------
+
+
+def _measured(src, cache, enhancer=None):
+    return ph.measure(src, en.enhance(src, cache, enhancer))
+
+
+@pytest.mark.parametrize("method", ["develop", "far"])
+def test_a_photo_recorded_raw_before_enhancement_is_still_used_after(tmp_path, method):
+    """A ledger row written before photos were enhanced holds the original's hash.
+    The same photo, enhanced, is still found as used, even when the enhance moved
+    its hash past the look-alike tolerance ("far": an enhance that inverts it)."""
+    src = _save(tmp_path / "IMG_4.jpg", _dark(4), datetime(2025, 9, 20, 10), KILCROHANE)
+    raw = ph.measure(src)  # what every ledger row made before #843 holds
+    with um.UsedMedia(tmp_path / "used.sqlite") as ledger:
+        ledger.record(raw.phash, "journal:ireland-2026-11/day-3", str(src), raw.taken)
+        photo = _measured(src, tmp_path / "c", None if method == "develop" else _inverting())
+        if method == "far":
+            enhanced_hash = ph.measure(photo.enhanced).phash
+            assert ph.hamming(raw.phash, enhanced_hash) > um.MATCH_BITS, "the case is real"
+        assert um.mark_used([photo], ledger, current_use="journal:ireland-2026-11/day-4") == 1
+        assert photo.used_in == "journal:ireland-2026-11/day-3"
+
+
+def test_a_photo_recorded_after_enhancement_is_found_too(tmp_path):
+    """Rows written by an enhanced day (``record_used``) and a backfill of what was
+    posted (the enhanced, EXIF-free copy) both still match the same photo later."""
+    src = _save(tmp_path / "IMG_5.jpg", _scene(5), datetime(2025, 9, 20, 11), KILCROHANE)
+    far = _inverting()
+    photo = _measured(src, tmp_path / "c", far)
+    with um.UsedMedia(tmp_path / "used.sqlite") as ledger:
+        assert build.record_used(ledger, "ireland-2026-11", 5, [photo]) == 1
+        (row,) = ledger.uses()
+        assert row.phash == ph.measure(src).phash, "recorded under the original's hash"
+        again = _measured(src, tmp_path / "c2", far)
+        assert um.mark_used([again], ledger, current_use="recap:ireland-2026-11/south") == 1
+    posted = tmp_path / "posted"
+    posted.mkdir()
+    ph.export_jpeg(photo.enhanced, posted / "01.jpg", build.PUBLISH_DIM)
+    with um.UsedMedia(tmp_path / "backfill.sqlite") as ledger:
+        assert ledger.record_folder(posted, "journal:ireland-2026-11/day-5")[0] == 1
+        later = _measured(src, tmp_path / "c3", far)
+        assert um.mark_used([later], ledger) == 1, "the posted enhanced copy is matched"

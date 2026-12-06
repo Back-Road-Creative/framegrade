@@ -42,6 +42,10 @@ _EVENTS = {
     "dispatch_stalled": "health_dispatch_stalled",
     "first_comment_failing": "health_first_comment_failing",
     "day_reel_hour_split": "health_day_reel_hour_split",
+    # Written by ``enqueue_from_plan`` when a Short is not queued; pushed once each.
+    "short_review_refused": "health_short_not_queued",
+    "duplicate_content_refused": "health_short_not_queued",
+    "near_duplicate_text_refused": "health_short_not_queued",
 }
 
 #: Kinds ``health sync-short-text`` owns end to end: it alone files, resolves and pushes them
@@ -207,6 +211,10 @@ def _line(row: Dict[str, Any]) -> str:
             f"{row['n']} settled Shorts in a row are under {row['threshold_views']:g} day-7 views "
             f"(channel median {row['median_views']:g}): {runs}; causes are in the incident row."
         )
+    if row["kind"] == "release_behind":
+        from .. import release_guard  # noqa: PLC0415
+
+        return release_guard.message(row)
     if row["kind"] == "install_deferred":
         pinned, running = row["pinned_version"], row.get("running_version")
         if row["installed_version"] != pinned:
@@ -1311,6 +1319,7 @@ def run_check(
         "drive_failed": drive_rows,
         **_cadence_rows(config, ledger_path, now, now_iso, notes, youtube_fn),
     }
+    versions: Tuple[Optional[str], Optional[str]] = (None, None)
     try:
         versions = (versions_fn or (lambda: default_versions(code_root)))()
         deferred = install_deferred_rows(
@@ -1323,6 +1332,17 @@ def run_check(
         deferred = None
     if deferred is not None:
         found["install_deferred"] = deferred
+    try:
+        from .. import release_guard  # noqa: PLC0415
+
+        behind = release_guard.release_behind_rows(
+            versions[0] if versions else None, now, now_iso, notes
+        )
+    except Exception as exc:  # noqa: BLE001 -- a broken rule is reported, never fatal
+        notes.append(f"rule release_behind not evaluated: {type(exc).__name__}: {exc}")
+        behind = None
+    if behind is not None:
+        found["release_behind"] = behind
     held_dirs: List[str] = []
     backlog_rows = _backlog_rows(notes)
     if backlog_rows is not None:

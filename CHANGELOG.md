@@ -5,6 +5,227 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.238] - 2026-12-06
+
+### Added
+
+- `instagram_reel_delivery.InstagramReelDelivery`: the media bridge's approved reel posted to Instagram as a reel, as `facebook_reel_delivery` posts it to Facebook (owner, 2026-12-05: every reel goes to Facebook, Instagram and YouTube Shorts, and every post and reel reaches the stories). It uses the existing Instagram reels client (resumable upload, no public address), a fresh trusted authorization before any write and again right before `media_publish`, a ledger (`instagram_reel_attempts`) holding the proof and the receipt, and the reel's Instagram story step once the reel is confirmed. A caption already on the account's newest media is never posted again; a failed upload or a refused container starts over on a fresh private container; `media_publish` is sent once and never again, and a publish with no answer is only read back (found once, or settled `unconfirmed` after two hours). The bridge picks it up once its Framegrade pin carries it.
+- A photo post with no public photo address (a media-bridge Picker photo) now gets its Facebook Page story: the story client uploads the approved photo's own bytes as a multipart `source` to `/{page}/photos` with `published=false`, then posts `/{page}/photo_stories` with that photo's id. The bytes must still match the approved sha256, be a JPEG and be at most 10 MB, or the story is refused with one alert and nothing sent. `photo_story_step(image_file=...)` names the photo's file; the photo story ledger (`meta_story_photos`) keeps the file and sha256 (two new columns, added to an existing ledger), so the recurring story pass can ask again. A photo with a public address keeps the `url` upload. An Instagram photo story still needs the public address.
+
+### Changed
+
+- A Facebook photo story's byte upload that failed or answered with no photo id is not asked again in the same pass; the next story pass reads the surface before it asks (one alert, as before). An unpublished upload answered without a photo id is now "not sent" rather than a lost story answer.
+
+## [0.3.237] - 2026-12-05
+
+### Removed
+
+- Auto-blur is off for every still photo (blur disabled by owner 2026-12-05). The still-photo resizer, route-story gate and night private export/video pass pixels through; only EXIF/GPS is stripped.
+
+### Fixed
+
+- The publish gate no longer holds a delivery for a missing, inconclusive or failed privacy attestation, including rows already queued with no attestation file. `dispatch.privacy_hold_reason` and `queue_time._privacy_problem` return no hold. Non-privacy holds are unchanged.
+
+## [0.3.236] - 2026-12-05
+
+### Added
+
+- The Route Story film always prints its resolved plan before the render starts (photos in and out with reasons, clips and their seconds, terrain source, preset caps, planned and target seconds) and saves it as `<output>-plan.json` beside the film (and as `plan.json` in the review pack when one is written). It no longer needs `--preflight-frames`, `--preflight-only` or `--receipt`.
+- `tests/test_route_story_single_path.py` fails when a module other than the route reel, the drive's trail film and the route-story CLI handler imports the film renderer, or when a second map-tile or trail-finder renderer appears.
+
+### Removed
+
+- Auto-blur is off for every video (blur disabled by owner 2026-12-05). `blur_gate.blur_required` is always false, so the day master, single-pass encode, inserts, preflight and calibration detect, mask and blur nothing, `BlurDetectionStage` never runs, and no gate waits for a mask. The detection and proof code stays, unarmed, to check a drive rendered while blur still ran. The `cached_day_master_blur` rehearsal drill is removed with the behaviour it tested.
+
+### Fixed
+
+- `journal-day --route-reel` now refuses to render when a picked photo cannot be placed on the map (no `OffsetTimeOriginal`, or taken outside the track), and names each one. Pass `--allow-photo-skip NAME` (once per photo) to leave a photo out on purpose. Before, such photos were dropped with only a warning.
+
+## [0.3.235] - 2026-12-05
+
+### Removed
+
+- Auto-blur is off for every still photo (blur disabled by owner 2026-12-05). The still-photo resizer, route-story gate and night private export/video pass pixels through; only EXIF/GPS is stripped.
+
+### Fixed
+
+- The publish gate no longer holds a delivery for a missing, inconclusive or failed privacy attestation, including rows already queued with no attestation file. `dispatch.privacy_hold_reason` and `queue_time._privacy_problem` return no hold. Non-privacy holds are unchanged.
+
+## [0.3.234] - 2026-12-05
+
+### Added
+
+- The Route Story film plays every phone clip of the day, not just one. `--source-video` can be
+  repeated (`--source-video a.mp4 --source-video b.mp4`); each clip plays at the point on the
+  route where it was shot, in route order. The receipt lists them under `source_videos`
+  (`source_video` is still written when there is exactly one clip). One clip behaves exactly as
+  before.
+
+### Fixed
+
+- `route-story-prepare` no longer fails for a track outside the United States. A bbox outside 3DEP/NAIP coverage now uses Copernicus GLO-30 for terrain and EOX Sentinel-2 cloudless 2016 (CC BY 4.0) for imagery; United States tracks are unchanged.
+
+## [0.3.233] - 2026-12-05
+
+### Fixed
+
+- Every published Facebook and Instagram video post now gets its stories from the recurring story pass, and `queue share-story` finds it, whatever the project is called: day reels, `queue enqueue-asset` reels (`asset:<sha8>`) and long-form Shorts (`nctopa-*`, `ireland-*`). The pass selects by delivery state, not project name; photo deliveries stay with the photo ledger. A post whose publish plan cannot be read is reported and skipped; it no longer stops the pass for the others.
+- A day reel made from a phone clip with no GPS tag no longer burns no county line.
+  Its place now comes from the clip's GPS, else the day's GPX track (`photos.gpx_dir`)
+  at the clip's recording time (a point within 120 s), else the reel is refused before
+  any render, with the reason. The outcome line and receipt say how the place was found
+  (`GPX 0s from <time>`). The county is never typed in or taken from the trip's region.
+- Every day reel passes one pre-render gate: a reel with no flag, title card, place line
+  or site text is refused before the privacy pass and the encode, naming each missing
+  item. Text on the subject or inside the platforms' interface was already refused by
+  the burn; the real renderer now always runs it with the complete-text check on.
+
+## [0.3.232] - 2026-12-05
+
+### Added
+
+- A reel that goes `failed_permanent` on Instagram now gets one replacement row on its own.
+  Each `dispatch-queue --apply` pass runs `queue recover-terminal`'s Instagram gates (old
+  container gone, no duplicate on the account, media deliverable, privacy) on every non-shadow
+  Instagram failure from the last 7 days that has no recovery row, and queues one new row in
+  the next free Instagram slot (`IG_REPLACE` line). A replacement that fails too is not
+  replaced again: one automatic replacement per original, then it is a person's
+  (`QUEUE_SLOT_SKIPPED` names it). A refused gate prints `IG_REPLACE_REFUSED` and is tried again next
+  pass until the failure leaves the 7-day window.
+
+### Fixed
+
+- `queue recover-terminal` (and the automatic Instagram replacement) no longer refuse a row
+  with "remote scan of 50 media does not reach back to the row's creation". The duplicate scan
+  now follows Graph's paging cursor until it reaches the row's creation, the account runs out,
+  or 500 media are read; only a scan stopped by that cap still refuses.
+
+## [0.3.231] - 2026-12-05
+
+### Added
+
+- A reel the media bridge delivers (`FacebookReelDelivery`) now reaches its
+  story too: its new `story=` step (`meta_surfaces.reel_story_step`) runs once,
+  when the reel is first confirmed published, and records it
+  (`meta_story_reels`) for the recurring story pass (`meta_surfaces.reel_contents`).
+  The brand's `surfaces: reel:` decide as for a day reel: Facebook's story is
+  Meta's own card, checked, and posted from the reel's own file only when none
+  came; posted once, never twice, one alert on failure.
+- A video story is posted only from a file that is there and, when the approved
+  reel's sha256 is known, still matches it; otherwise it is refused before any
+  request, with one alert.
+
+## [0.3.230] - 2026-12-05
+
+### Added
+
+- `python -m gomoveshift.publishing.day_reel_text_check CLIP [--title] [--country] [--place]
+  [--quote] [--png]` prints a real clip's subject boxes, where each line would go and whether the
+  gate passes, without rendering.
+
+### Fixed
+
+- Day reels and standalone phone reels no longer burn text over the clip's subject. The title
+  card and the place line sat at fixed heights (26 % down, and just above the caption band), so
+  the sheep reel had both over the sheep. The burn now boxes every person and animal the COCO
+  detector finds (5 frames a second, with one sample either side of each line's seconds) and
+  places each line where it misses them for the seconds it is shown and stays inside the
+  platforms' safe zone, moving, aligning or wrapping it at its readable size as needed. Text that
+  still touches the subject refuses the render, so it is never posted, and the receipt records the
+  subject boxes and each line's box.
+
+- Burned reel text may use what the platforms' interfaces leave free on an organic reel, not
+  their ad margins: the safe zone grows from 15-65 % of the height and 6-82.2 % of the width to
+  13-77.1 % and 6-94 %, with the right-hand button column kept clear only where it is (its steps
+  from 26 % down) instead of as a full-height strip. Each platform's own numbers are in
+  `reel_safe_zone.PLATFORM_UI`; a reel posted to all three keeps clear of the union.
+
+## [0.3.229] - 2026-12-05
+
+### Fixed
+
+- A YouTube Short refused at enqueue as near-identical to a live post (`near_duplicate_text_refused`) sat unqueued with nothing running it again. Enqueue and the drain sweep now first give it the generator's stamped title, built from its own day, its place in that day and its measured length, and queue it when the final-text review and the unchanged near-identical rule both pass it; no model is called.
+- A Short refused at enqueue (final-text review, duplicate content, near-identical text) or held as near-identical now records the release that judged it, and the next `dispatch-queue --apply` pass on a new release runs it once more through its normal path: queued if it passes, kept with its one alert if refused again. The owner's Reject, a closed incident and other operator holds are never re-run. The three refusal incidents push as `health_short_not_queued`.
+
+## [0.3.228] - 2026-12-05
+
+### Added
+
+- A journal day's photos are developed (measured denoise, exposure, contrast, white balance, colour, sharpening) before they are scored and picked; the website and Instagram picks, the drafting model and the photo reel all use that one developed file, cached under `<out>/enhanced/`. A photo that cannot be developed blocks the day, naming it.
+- Phone clips in day reels are stabilised (OpenCV feature tracking and a smoothed camera path inside a 4% zoom, no libvidstab needed; kept only when it measurably steadied the clip) and given the measured grade in its video mode before the privacy render; the text is burned after. What both did is in the reel evidence's `picture`. Both fail open: when a step cannot run or fails, the reel is still rendered and queued with the clip as it was, the reason on its outcome line and in its receipt, and `gomoveshift doctor` warns `day_reel_picture`.
+
+### Fixed
+
+- Renders (`drive`, `pipeline`, `process`, `batch`, `day-reels`, `journal-day`,
+  `route-story-film`) and posts (`dispatch-queue`, `publish-journal`, `upload`)
+  refuse with exit 75 when the installed release is older than the newest
+  release tag and a newer release has been out for over 2 hours. An unknown
+  newest release refuses a render and lets a post go ahead. `health check`
+  raises a `release_behind` incident for the same gap.
+
+## [0.3.227] - 2026-12-05
+
+### Added
+
+- `journal-day --notes` takes Samsung Voice Recorder transcripts (UTF-16 or
+  UTF-8 `Voice YYMMDD_HHMMSS....txt`), one or a folder, and can be given more
+  than once: the day's notes are the plain notes, then the transcripts in time
+  order, each headed by its local time, words as the phone wrote them.
+- `journal-day --voice-notes` takes the same transcripts (each segment at the
+  file name's time plus its offset) and the phone's audio memos (`creation_time`
+  from ffprobe, else a `YYYYMMDD_HHMMSS` name), one or a folder, placed by the
+  day's GPX track at that time; one with no time or no track places nothing and
+  is named in a warning.
+
+### Fixed
+
+- `journal-day` printed a `review.html` path it had not written when the run
+  stopped early (no readable photos). The stopped run now writes the page,
+  headed `Blocked` with the reason; the path is printed only when the page
+  exists, and an earlier run's page is removed first.
+
+## [0.3.226] - 2026-12-05
+
+### Added
+
+- `journal-day` places photos from a GPSLogger GPX track first (`--gpx-dir`, or
+  the Drive folder with `--gpx-drive-folder`), then a flagged voice-note time
+  (`--voice-notes`), then Google Photos GPS, then the day's county. Time zones
+  come from `OffsetTimeOriginal`, else `--time-zone` or the trip's zone.
+  `--reel-only` places its stills the same way.
+- `journal-day` finds walks in the track and tells each in one fixed sentence
+  (`walks.json`), with the photos taken during it; the sentences are the post
+  text's last paragraph.
+- `journal-day --route-reel`: an opt-in 9:16 Route Story map reel of the day,
+  with the stay location hidden, handed to day-reels on `--apply`.
+
+### Changed
+
+- `journal-day` no longer places photos under the places the notes name in
+  time order; notes name places, never where a photo is.
+
+## [0.3.225] - 2026-12-05
+
+### Changed
+
+- Renders waiting for the shared GPU now go in order of when their video is scheduled to post: the soonest post gets the card (or the share slot) next, a render with no known post date goes last, a day reel ranks as posting now (it posts today), and a render already running is never stopped. `drive --post-at` carries the time (backlog and heal launches pass the slot; it falls back to `--lf-publish-date`), and `health gpu-queue` prints who holds, shares and waits.
+
+## [0.3.224] - 2026-12-05
+
+### Fixed
+
+- `health backlog` no longer refuses a fresh run whose stage disk is short while another disk has room: it stages on the first stage fallback parent with room (`--stages-fallback-root`, `GMS_STAGES_FALLBACK_ROOTS`, default the pipeline's cache home), linked from `<stages root>/<project>`. A prior run's stage root is never moved; a dry run creates nothing.
+- A render queued behind another one never shared the GPU when started by cron, the health
+  tick or a service: their PATH lacks WSL's `/usr/lib/wsl/lib`, so the free-VRAM check could
+  not run `nvidia-smi` and read "unknown". The check, and the host worker's GPU check, now
+  fall back to WSL's `nvidia-smi` when it is not on PATH.
+
+## [0.3.223] - 2026-12-05
+
+### Fixed
+
+- The rehearsal's `worker_down` drill no longer depends on the hour it runs at. The rehearsal copy now starts with the drain's recent hourly passes on record, as the live queue has, so a reel released after the outage is judged against a known drain rhythm instead of the default hour.
+
 ## [0.3.222] - 2026-12-05
 
 ### Added
@@ -2553,7 +2774,23 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.222...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.238...HEAD
+[0.3.238]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.237...v0.3.238
+[0.3.237]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.236...v0.3.237
+[0.3.236]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.235...v0.3.236
+[0.3.235]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.234...v0.3.235
+[0.3.234]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.233...v0.3.234
+[0.3.233]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.232...v0.3.233
+[0.3.232]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.231...v0.3.232
+[0.3.231]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.230...v0.3.231
+[0.3.230]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.229...v0.3.230
+[0.3.229]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.228...v0.3.229
+[0.3.228]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.227...v0.3.228
+[0.3.227]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.226...v0.3.227
+[0.3.226]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.225...v0.3.226
+[0.3.225]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.224...v0.3.225
+[0.3.224]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.223...v0.3.224
+[0.3.223]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.222...v0.3.223
 [0.3.222]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.221...v0.3.222
 [0.3.221]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.220...v0.3.221
 [0.3.220]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.219...v0.3.220

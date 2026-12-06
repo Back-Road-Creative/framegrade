@@ -19,6 +19,13 @@ from tests.test_mask_frame_gate import DATE, finished_day, probe_by_name
 HALF = 30000 / 1001
 
 
+@pytest.fixture(autouse=True)
+def _arm_mask_gate(monkeypatch):
+    """Blur is off by owner decision (2026-12-05), so the gate ships disarmed; these tests
+    exercise its checks, which stay for a drive rendered while blur still ran."""
+    monkeypatch.setattr(gate, "_BLUR_MASK_GATE_ARMED", True)
+
+
 def test_a_master_at_another_rate_with_nothing_else_is_unknown_naming_both_rates(
     tmp_path, monkeypatch
 ):

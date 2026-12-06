@@ -44,7 +44,8 @@ def _run(tmp_path: Path, date: str, config, state):
     day_scores = _make_scores(3600)
     master_path = tmp_path / "out" / f"day_{date}" / f"day_{date}_master.mp4"
     master_path.parent.mkdir(parents=True, exist_ok=True)
-    master_path.write_bytes(b"fake master")
+    if not master_path.is_file():  # a resume keeps the master; rewriting it is a rebuild
+        master_path.write_bytes(b"fake master")
 
     def _fake_ost(input_path, output_path, location, layout, **kwargs):
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)

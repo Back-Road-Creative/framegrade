@@ -1,15 +1,15 @@
-"""Each photo's GPS, from either source, settled before the day's Approve.
+"""Each photo's Google-route GPS (source 3 of 4), settled before the day's Approve.
 
-Placement never needs GPS: every photo is first placed by the notes and capture order,
-with the day's county (``places.base_assign``). GPS only refines that, and only
-when it is real. GPS comes ONLY from Google Photos full-original downloads, the
-folder named by ``--gps-originals`` (it may be the photos folder itself): a photo's
-EXIF GPS counts when the file is one of them (same sha256), or when an original of
-the same file name and capture time carries it. Coordinates in any other copy (an
-email attachment, whose location Android removes; a Drive or Media Bridge upload)
-are ignored, whatever they say. The fallback is ``gps-sidecar.json``: one entry per
-photo, written by whoever read the photo's Google Photos map pin (or its original's
-EXIF)::
+The order of sources is ``track``'s: the GPX track at the photo's capture time,
+else a voice note's time, else the Google route here, else the day's county. Notes
+are never a source of where a photo is. Google GPS comes ONLY from Google Photos
+full-original downloads, the folder named by ``--gps-originals`` (it may be the
+photos folder itself): a photo's EXIF GPS counts when the file is one of them (same
+sha256), or when an original of the same file name and capture time carries it.
+Coordinates in any other copy (an email attachment, whose location Android removes;
+a Drive or Media Bridge upload) are ignored, whatever they say. The fallback is
+``gps-sidecar.json``: one entry per photo, written by whoever read the photo's
+Google Photos map pin (or its original's EXIF)::
 
     {"schema": "gms.gps_sidecar/v1",
      "photos": [{"file": "PXL_0001.jpg", "sha256": "<64 hex>", "lat": 0.0, "lon": 0.0,
@@ -21,11 +21,12 @@ Coordinates of (0, 0) are missing, never a place; with the day's route bounds kn
 a fix outside them is not used either. EXIF wins over the sidecar.
 
 What was used for each photo, and from where, is written to ``gps.json`` in the
-day's artifacts, so place naming knows how sure it is: a camera fix (``exif``) or a
-map pin a person read (``google-photos-pin``). A photo with neither has source
-``none`` and keeps its notes-and-time place; ``build`` says so for every such photo
-that goes out, before the Approve ("no GPS for N photo(s): time order and county
-used").
+day's artifacts, so place naming knows how sure it is: a track fix (``gpx-track``),
+a voice note's (``voice-note``, flagged as possibly lagging), a camera fix
+(``exif``) or a map pin a person read (``google-photos-pin``). A photo with none
+has source ``none`` and takes the day's county; ``build`` says so for every such
+photo that goes out, before the Approve ("no GPS for N photo(s): time order and
+county used").
 """
 
 from __future__ import annotations
@@ -283,9 +284,10 @@ def record_doc(records: dict, sidecar: Path | None, originals: Path | None = Non
 def missing_note(names: list[str]) -> str:
     """The detail of the pre-Approve alert for photos that go out with no GPS."""
     return (
-        f"{', '.join(names)}: no GPS from a Google Photos full original (or it is zeroed) "
-        f"and no {SIDECAR_NAME} entry, so they keep their place from the notes and capture "
-        "order; to refine them, download the full originals from Google Photos "
-        f"(--gps-originals) or add their map pins to {SIDECAR_NAME}, and run again before "
-        "the Approve"
+        f"{', '.join(names)}: no GPX track point within the match window, no voice note, "
+        f"no GPS from a Google Photos full original (or it is zeroed) and no {SIDECAR_NAME} "
+        "entry, so they take the day's county; to place them, add the day's GPSLogger "
+        "files (--gpx-dir or --gpx-drive-folder), download the full originals from Google "
+        f"Photos (--gps-originals) or add their map pins to {SIDECAR_NAME}, and run again "
+        "before the Approve"
     )

@@ -44,7 +44,7 @@ from gomoveshift import run_origin
 from gomoveshift._process_group import popen_kwargs, signal_group_of
 from gomoveshift.console.jobs import ALLOWED_SUBCOMMANDS
 from gomoveshift.console.settings import load_registry
-from gomoveshift.pipeline.orchestrator_lock import gpu_lock_path
+from gomoveshift.pipeline.orchestrator_lock import gpu_lock_path, nvidia_smi
 
 from .launch import proc_start
 
@@ -75,7 +75,7 @@ class HostWorkerError(RuntimeError):
 def check_nvidia_smi() -> None:
     """Raise unless a GPU is visible (``nvidia-smi`` runs and exits 0)."""
     try:
-        res = subprocess.run(["nvidia-smi", "-L"], capture_output=True, timeout=30, check=False)
+        res = subprocess.run([nvidia_smi(), "-L"], capture_output=True, timeout=30, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         raise HostWorkerError(f"nvidia-smi failed: {exc}") from exc
     if res.returncode != 0:

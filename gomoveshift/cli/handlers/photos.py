@@ -2041,7 +2041,6 @@ def cmd_photos(args, config):
             return 1
 
     from ...config import ConfigError
-    from ...pipeline.photos import face_filter
     from ...pipeline.photos.orchestrator import (
         PhotoOrchestrator,
         describe_scheduler_export,
@@ -2049,10 +2048,6 @@ def cmd_photos(args, config):
     from ...publishing.photo_run_hooks import photo_run_hooks
 
     configure_logging()
-
-    # Blur is ON by default; apply the per-run opt-out before any selection or
-    # resize, so no published copy can be written under a stale setting.
-    face_filter.set_blur_enabled(not getattr(args, "skip_blur", False))
 
     # Ingest runs before the orchestrator: it feeds the photo pool rather than
     # consuming it, so it must not require a populated journey/selector.

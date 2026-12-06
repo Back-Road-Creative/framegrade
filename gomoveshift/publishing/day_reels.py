@@ -1,7 +1,7 @@
-"""Day reels from Drive: an owner's phone reel, privacy-blurred, into the queue.
+"""Day reels from Drive: an owner's phone reel into the queue.
 
-Privacy is never self-attested: a reel is queued only when every required class's
-detector resolved, the blur render (cabin check included) finished, and the output
+Blur is disabled by owner 2026-12-05: the render does not detect, mask or blur, and
+no reel is held for an unverified privacy class. A reel is queued only when its output
 has no location tags. Nor is a reel queued before its journal day is live: the
 website day goes up first and the post links to it, so a reel with no link is held.
 Nor before its day's photo post went live: the reel is booked about three hours after
@@ -12,6 +12,7 @@ it, at a brand calendar slot (``day_reel_schedule``), never "now". See
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 import logging
@@ -26,7 +27,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,7 +39,6 @@ from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, rel
 from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
 from . import day_reel_gate, day_reel_schedule, queue_time
 from .asset_plan import build_asset_sidecar, write_asset_bundle
-from .dispatch import PRIVACY_REQUIRED_CLASSES, PRIVACY_VERIFIED
 from .enqueue_from_plan import (
     DeliveryPlanConflictError,
     PublishPlanSidecarError,
@@ -398,8 +398,20 @@ def youtube_description(caption: str, journal_url: str) -> str:
     without a link: every day reel leads to its journal day."""
     if not journal_url or not journal_url.strip():
         raise ValueError("a day reel's description needs its journal day link")
+    return _short_description(caption, f"Read the full day: {journal_url.strip()}")
+
+
+def youtube_short_description(caption: str) -> str:
+    """:func:`youtube_description` for a Short with no journal day (a media
+    bridge Picker reel, ``youtube_short_delivery``): the caption verbatim and
+    ``#Shorts``, the same rules, without the journal line."""
+    return _short_description(caption, None)
+
+
+def _short_description(caption: str, link_line: Optional[str]) -> str:
     parts = [caption.strip().replace("<", "").replace(">", "")]
-    parts.append(f"Read the full day: {journal_url.strip()}")
+    if link_line:
+        parts.append(link_line)
     if "#shorts" not in caption.lower():
         parts.append("#Shorts")
     return "\n\n".join(parts)
@@ -640,14 +652,22 @@ def _short_platforms(request: DayReelRequest, media) -> Tuple[Tuple[str, ...], s
     lists. Returns ``(platforms, refusal)``: a render YouTube would not take
     as a Short (landscape, or over ``MAX_SHORT_SECONDS``) is refused whole,
     never queued to fewer than the three (owner, 2026-11-30)."""
-    if media.width > media.height:
-        return (), "not queued: a landscape reel can't go to YouTube Shorts; render it vertical"
-    if float(media.duration_seconds) > MAX_SHORT_SECONDS:
-        return (), (
-            f"not queued: a reel over {int(MAX_SHORT_SECONDS)}s can't go to YouTube Shorts; "
-            "cut it shorter"
-        )
+    problem = short_problem(media)
+    if problem:
+        return (), f"not queued: {problem}"
     return FEED_PLATFORMS + (YOUTUBE,), ""
+
+
+def short_problem(media) -> str:
+    """Why YouTube would not take ``media`` (``width``, ``height``,
+    ``duration_seconds``) as a Short, or ``""``: landscape, or over
+    :data:`MAX_SHORT_SECONDS`. Day reels and the media bridge's Picker reels
+    (``youtube_short_delivery``) share it."""
+    if media.width > media.height:
+        return "a landscape reel can't go to YouTube Shorts; render it vertical"
+    if float(media.duration_seconds) > MAX_SHORT_SECONDS:
+        return f"a reel over {int(MAX_SHORT_SECONDS)}s can't go to YouTube Shorts; cut it shorter"
+    return ""
 
 
 def parse_authorize_output(stdout: str) -> str:
@@ -754,6 +774,60 @@ class RcloneDrive:
         if "/" in name:
             raise DriveReadError(f"request name {name!r} is not a top-level file")
         return self._run("cat", f"{REMOTE}:{name}", *READ_FLAGS)
+
+    def list_entries(self, suffix: str) -> list:
+        """``[{"name", "mod_time"}]`` of the folder's top-level files ending in
+        ``suffix`` (any case), by name. Read-only, like everything here."""
+        try:
+            entries = json.loads(
+                self._run("lsjson", f"{REMOTE}:", "--files-only", "--max-depth", "1", *READ_FLAGS)
+            )
+        except ValueError:
+            raise DriveReadError("rclone lsjson returned no JSON") from None
+        return sorted(
+            (
+                {"name": str(entry["Name"]), "mod_time": str(entry.get("ModTime") or "")}
+                for entry in entries
+                if not entry.get("IsDir")
+                and str(entry.get("Name", "")).lower().endswith(suffix.lower())
+            ),
+            key=lambda e: e["name"],
+        )
+
+    def list_tree(self, suffixes, max_depth: int = 3) -> list:
+        """``[{"name", "path", "id", "mod_time", "size"}]`` of the files under the
+        folder, ``max_depth`` levels down, whose names end in one of ``suffixes``
+        (any case), by path. Read-only, like everything here."""
+        ends = tuple(s.lower() for s in suffixes)
+        try:
+            entries = json.loads(
+                self._run(
+                    "lsjson",
+                    f"{REMOTE}:",
+                    "-R",
+                    "--files-only",
+                    "--max-depth",
+                    str(int(max_depth)),
+                    *READ_FLAGS,
+                )  # fmt: skip
+            )
+        except ValueError:
+            raise DriveReadError("rclone lsjson returned no JSON") from None
+        found = []
+        for entry in entries:
+            name = str(entry.get("Name", ""))
+            if entry.get("IsDir") or not name.lower().endswith(ends):
+                continue
+            found.append(
+                {
+                    "name": name,
+                    "path": str(entry.get("Path") or name),
+                    "id": str(entry.get("ID") or ""),
+                    "mod_time": str(entry.get("ModTime") or ""),
+                    "size": int(entry.get("Size") or 0),
+                }
+            )
+        return sorted(found, key=lambda e: e["path"])
 
     def download(self, file_id: str, dest_dir: Path) -> Path:
         dest_dir = Path(dest_dir)
@@ -979,28 +1053,32 @@ def shared_gpu_lock(wait_s: float = 0.0) -> Iterator[None]:
     """The host's shared GPU lock, tried once by default; raises ``GpuLockBusyError`` while it
     is held (the request stays pending, ``held``, for the next run). Never waits: a render holds
     the lock for hours, and day-reels runs ahead of dispatch-queue in the same cron tick, so a
-    wait here only delayed social posting."""
-    fd, path = acquire_gpu_lock(wait_s=wait_s)
+    wait here only delayed social posting. A day reel posts today, so it ranks as posting now:
+    it never yields to a waiting render whose video posts later."""
+    fd, path = acquire_gpu_lock(
+        wait_s=wait_s, post_at=datetime.now(timezone.utc).isoformat(), label="day reel"
+    )
     try:
         yield
     finally:
         release_gpu_lock(fd, path)
 
 
-def _default_privacy_reporter(*, blur: bool) -> dict:
+def _default_privacy_reporter() -> dict:
     from ..pipeline.photos.face_filter import attestable_privacy_classes
 
-    return attestable_privacy_classes(blur=blur)
+    return attestable_privacy_classes()
 
 
 #: The site, burned small at the bottom right of every day reel for its whole length.
 SITE_TEXT = WEBSITE_TEXT
-#: Platform safe zone for burned text: ``reel_safe_zone.ZONE``, the stricter of
-#: YouTube's published sheet (1080x1920: top 288, bottom 672, left 48, right 192 px)
-#: and Meta's Reels guide (top 14%, bottom 35%, sides 6%; its icon column 21% wide
-#: up to 40% from the bottom). At 1080x1920 that is x 65..888, y 288..1248, and
-#: x up to 853 below y 1152. Every burned element (title card, flag, place, site,
-#: quote) is placed from it and checked by :func:`check_text_boxes`, and the whole
+#: Platform safe zone for burned text: ``reel_safe_zone.ZONE``, what the interfaces
+#: of Facebook, Instagram and YouTube (a day reel posts to all three) cover on an
+#: organic reel: top 13 %, bottom 22.9 %, sides 6 %, and the button column as steps
+#: down the right. At 1080x1920 that is x 65..1015, y 250..1480, and nothing right of
+#: x 936 below y 499, of x 880 below y 1040, of x 850 below y 1130. Every burned
+#: element (title card, flag, place, site, quote) is placed from it and checked by
+#: :func:`check_text_boxes`, and the whole
 #: filter graph by ``reel_safe_zone.check_filter_graph``, before any encode.
 #: Place and site lines: same size (the site is never smaller than the place line),
 #: each on the quote's black backing box, the site on the zone's bottom edge with
@@ -1071,6 +1149,22 @@ _QUOTE_SCAN_ROWS = 192
 #: 118, the mountain ridge 204 and the breaking surf 184. 140 sits between the
 #: sky/sand and the ridge/surf.
 _QUOTE_MAX_DETAIL = 140
+#: What a reel is of: the COCO classes the subject detector looks for (person, and
+#: the animals 14-23, bird to giraffe), read from the privacy blur's own COCO model
+#: (``drive.person_model_*``). No burned text ever covers one: the place and site
+#: stack, the title card and the quote each move off every box it finds while they
+#: are shown (:func:`plan_text_layout`).
+_SUBJECT_CLASSES = frozenset({0, *range(14, 24)})
+_SUBJECT_CONF = 0.25
+_SUBJECT_IOU = 0.45
+_SUBJECT_INFER = 640
+#: Frames read a second for the detector: dense enough that, with the samples either
+#: side of a line's seconds included (``reel_subject.hull``), a sheep walking through a
+#: gap between two samples is still inside the box (owner, 2026-12-05).
+_SUBJECT_FPS = 5
+_SUBJECT_SCAN_W = 540  # frames are read this wide for the detector
+#: Clearance kept round each subject box, as a share of the frame's side.
+_SUBJECT_MARGIN = 0.01
 _DAY_ANCHOR = re.compile(r"#day-([1-9][0-9]{0,2})$")
 
 
@@ -1256,16 +1350,95 @@ def _ink_box(x, y, text_w, size, frame, outline) -> Tuple[int, int, int, int]:
     )
 
 
+@dataclass(frozen=True)
+class TextLayout:
+    """Where each burned element sits on one reel, chosen from its footage by
+    :func:`plan_text_layout` so no text covers the subject (owner, 2026-12-05: the
+    place line and the title sat over the sheep). The defaults are the old fixed
+    places: the flag and title at :data:`_FLAG_TOP`, centred; the place line over the
+    site on the zone's bottom edge, right-aligned; the quote centred where the flag sat.
+
+    ``title_top`` is the flag's top (the title's with no flag), in pixels; ``stack_lift``
+    raises the place-over-site stack that many pixels off the zone's bottom edge.
+    ``title_lines``/``place_lines`` empty: the element's own lines (one line for a title,
+    :func:`place_lines` for a place). ``title_beside`` puts the flag left of the title
+    instead of over it, so the card is one row high. ``quote_width`` is the share of the
+    frame width a quote line may fill (narrower wraps it to more lines)."""
+
+    title_top: Optional[int] = None
+    title_lines: Tuple[str, ...] = ()
+    title_align: str = "centre"
+    title_beside: bool = False
+    stack_lift: int = 0
+    stack_align: str = "right"
+    place_lines: Tuple[str, ...] = ()
+    quote_top: Optional[int] = None
+    quote_width: float = _QUOTE_MAX_WIDTH
+    quote_align: str = "centre"
+
+
+def _lay(layout: Optional["TextLayout"], lift: int = 0, **more) -> "TextLayout":
+    """``layout`` (default: the usual places), with the stack raised ``lift`` pixels
+    and ``more`` fields set when given: the callers that pass a bare ``lift`` or
+    ``title_top`` (:func:`choose_stack_lift`, :func:`choose_title_top`) and those that
+    pass a whole :class:`TextLayout` share one geometry."""
+    layout = layout or TextLayout()
+    if lift:
+        layout = replace(layout, stack_lift=int(lift))
+    more = {k: v for k, v in more.items() if v is not None}
+    return replace(layout, **more) if more else layout
+
+
+#: Alignments a block may take, its usual one first.
+_TITLE_ALIGNS = ("centre", "left", "right")
+_STACK_ALIGNS = ("right", "left", "centre")
+_QUOTE_ALIGNS = ("centre", "left", "right")
+#: Line widths a quote may wrap to (share of the frame width), widest first: a
+#: narrower quote fits beside a subject. Its size never changes.
+_QUOTE_WIDTHS = (_QUOTE_MAX_WIDTH, 0.5, 0.4)
+#: A block moved less than this share of the height from its usual place counts as
+#: staying put, so its usual alignment and line count win among those nearby.
+_BAND_NEAR = 0.05
+
+
 def title_font_size(title: str, frame: Tuple[int, int] = (1080, 1920)) -> float:
     """The title's font size as a share of ``min(w, h)``: :data:`_TITLE_FONT_SIZE`,
-    shrunk for a long title so it stays within the safe zone's width. Raises
+    shrunk for a long title so it stays within the safe zone's width where the card
+    usually sits (centred, beside the top of the button column). Raises
     ``ValueError`` when that would be under ``reel_safe_zone.TEXT_MIN`` (unreadable)."""
+    return _title_geometry(title, frame, None, TextLayout())["size"]
+
+
+def title_lines_size(
+    lines: Tuple[str, ...],
+    frame: Tuple[int, int] = (1080, 1920),
+    beside: int = 0,
+    span: Optional[int] = None,
+) -> float:
+    """The size every line of a title on ``lines`` is drawn at: :func:`title_font_size`'s
+    rule, the longest line deciding, in ``span`` pixels (default: the zone's width)
+    less ``beside`` pixels (a flag beside the title)."""
     area = reel_safe_zone.zone(*frame)
-    room = area.inner_width - 2 * _margin(_TITLE_FONT_SIZE, frame, _TITLE_OUTLINE)[1]
-    size = _fit(title, _TITLE_FONT_SIZE, room, frame)
+    span = area.inner_width if span is None else span
+    room = span - 2 * _margin(_TITLE_FONT_SIZE, frame, _TITLE_OUTLINE)[1] - beside
+    size = min(_fit(line, _TITLE_FONT_SIZE, room, frame) for line in lines)
     if not _readable(size, frame):
-        raise ValueError(f"title card {title!r} is too long to read on the reel; shorten it")
+        raise ValueError(
+            f"title card {' '.join(lines)!r} is too long to read on the reel; shorten it"
+        )
     return size
+
+
+def title_split(title: str) -> Tuple[str, ...]:
+    """``title`` on two lines split at the word that balances them (one word: one line)."""
+    words = title.split()
+    if len(words) < 2:
+        return (title,)
+    cut = min(
+        range(1, len(words)),
+        key=lambda c: max(len(" ".join(words[:c])), len(" ".join(words[c:]))),
+    )
+    return (" ".join(words[:cut]), " ".join(words[cut:]))
 
 
 def _title_x(title: str, frame: Tuple[int, int]) -> int:
@@ -1275,15 +1448,128 @@ def _title_x(title: str, frame: Tuple[int, int]) -> int:
     return round(area.left + (area.inner_width - width) / 2)
 
 
+def _row_pitch(size: float, frame: Tuple[int, int], outline: Tuple[int, int]) -> int:
+    """Pixels from one line's top to the next's, their boxes edge to edge."""
+    pad, _ = _margin(size, frame, outline)
+    return math.ceil(_text_height(min(frame) * size) + 2 * (pad + outline[0]) + outline[1])
+
+
+def _block_x(text_w: float, align: str, frame: Tuple[int, int], ink: int, right: int) -> int:
+    """A line's left edge: on the zone's left edge, ending at ``right`` (both inside
+    its ``ink``), or centred between them (``right``: the zone's right edge, or left
+    of the button column on a row beside it)."""
+    area = reel_safe_zone.zone(*frame)
+    if align == "left":
+        return area.left + ink
+    if align == "right":
+        return math.floor(right - ink - text_w)
+    return round((area.left + right - text_w) / 2)
+
+
+def _title_geometry(
+    title: str,
+    frame: Tuple[int, int],
+    flag: Optional[Tuple[int, int]],
+    layout: "TextLayout",
+) -> dict:
+    """``{"size", "lines": [(line, x, y, text_w)], "flag": (x, y, w, h) | None}`` of the
+    title card on ``layout`` (``flag``: the flag's drawn ``(w, h)``)."""
+    width, height = frame
+    lines = layout.title_lines or (title,)
+    area = reel_safe_zone.zone(*frame)
+    top = round(height * _FLAG_TOP) if layout.title_top is None else layout.title_top
+    if flag is not None and layout.title_beside:
+        return _title_beside_flag(lines, frame, flag, layout.title_align, top)
+    below_flag = 0 if flag is None else flag[1] + round(height * 0.025)
+    # The card stays left of the button column at its own height (measured at its
+    # largest size, so a smaller one stays clear too).
+    most = _row_pitch(_TITLE_FONT_SIZE, frame, _TITLE_OUTLINE) * len(lines)
+    right = area.right_at(
+        top + below_flag + most + _margin(_TITLE_FONT_SIZE, frame, _TITLE_OUTLINE)[1]
+    )
+    size = title_lines_size(lines, frame, span=right - area.left)
+    px = min(frame) * size
+    ink = _margin(size, frame, _TITLE_OUTLINE)[1]
+    pitch = _row_pitch(size, frame, _TITLE_OUTLINE)
+    flag_box = None
+    if flag is not None:
+        if layout.title_align == "left":
+            fx = area.left
+        elif layout.title_align == "right":
+            fx = right - flag[0]
+        else:  # over the title's centre
+            fx = (area.left + right - flag[0]) // 2
+        flag_box = (fx, top, flag[0], flag[1])
+        top += below_flag
+    rows = []
+    for i, line in enumerate(lines):
+        text_w = _text_width(line, px)
+        x = _block_x(text_w, layout.title_align, frame, ink, right)
+        rows.append((line, x, top + i * pitch, text_w))
+    return {"size": size, "lines": rows, "flag": flag_box}
+
+
+def _title_beside_flag(lines, frame, flag, align: str, top: int) -> dict:
+    """:func:`_title_geometry` with the flag left of the title lines, the row aligned
+    in the safe zone and the lines centred down the flag's height."""
+    area = reel_safe_zone.zone(*frame)
+    gap = round(frame[0] * 0.02)
+    most = _row_pitch(_TITLE_FONT_SIZE, frame, _TITLE_OUTLINE) * len(lines)
+    low = top + max(flag[1], most) + _margin(_TITLE_FONT_SIZE, frame, _TITLE_OUTLINE)[1]
+    right = area.right_at(low)  # left of the button column at the row's height
+    size = title_lines_size(lines, frame, flag[0] + gap, right - area.left)
+    px = min(frame) * size
+    ink = _margin(size, frame, _TITLE_OUTLINE)[1]
+    widths = [_text_width(line, px) for line in lines]
+    row_w = flag[0] + gap + 2 * ink + max(widths)
+    pitch = _row_pitch(size, frame, _TITLE_OUTLINE)
+    if align == "left":
+        fx = area.left
+    elif align == "right":
+        fx = math.floor(right - row_w)
+    else:
+        fx = round((area.left + right - row_w) / 2)
+    first = top + max(0, (flag[1] - pitch * (len(lines) - 1) - round(_text_height(px))) // 2)
+    x = fx + flag[0] + gap + ink
+    rows = [(line, x, first + i * pitch, w) for i, (line, w) in enumerate(zip(lines, widths))]
+    return {"size": size, "lines": rows, "flag": (fx, top, flag[0], flag[1])}
+
+
+def _title_boxes(title, frame, flag, layout) -> dict:
+    """``{"flag": box, "title": box}`` (``(x, y, w, h)``) the title card covers."""
+    geo = _title_geometry(title, frame, flag, layout)
+    boxes = [_ink_box(x, y, w, geo["size"], frame, _TITLE_OUTLINE) for _, x, y, w in geo["lines"]]
+    out = {"title": _union(boxes)}
+    if geo["flag"] is not None:
+        out["flag"] = geo["flag"]
+    return out
+
+
+def _union(boxes) -> Tuple[int, int, int, int]:
+    """The ``(x, y, w, h)`` round several ``(x, y, w, h)`` boxes."""
+    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    x1, y1 = max(b[0] + b[2] for b in boxes), max(b[1] + b[3] for b in boxes)
+    return x0, y0, x1 - x0, y1 - y0
+
+
 def title_card_filter(
-    title: str, flag: Optional[Path] = None, frame: Tuple[int, int] = (1080, 1920)
+    title: str,
+    flag: Optional[Path] = None,
+    frame: Tuple[int, int] = (1080, 1920),
+    top: Optional[int] = None,
+    layout: Optional["TextLayout"] = None,
 ) -> str:
     """The filters that show ``flag`` (a :func:`draw_flag` image; none when ``None``) and
-    ``title`` for :data:`TITLE_CARD_SECONDS`, centred in the upper third, clear of both
-    platforms' top bars. With a flag the chain starts from the video's ``[in]`` pad."""
+    ``title`` for :data:`TITLE_CARD_SECONDS`, where ``layout`` puts them (default:
+    centred in the upper third, clear of both platforms' top bars). With a flag the
+    chain starts from the video's ``[in]`` pad. ``top`` moves the card's top edge
+    there (:func:`choose_title_top`)."""
+    layout = _lay(layout, title_top=None if top is None else int(top))
     on = f"enable='lt(t,{TITLE_CARD_SECONDS:g})'"
+    usual = layout.title_top is None and not layout.title_lines and layout.title_align == "centre"
+    usual = usual and not layout.title_beside
     parts = []
-    title_y = f"h*{_FLAG_TOP:g}"  # no flag: the title takes its place
+    flag_size = None
     if flag is not None:
         if not _SAFE_FILTER_PATH.fullmatch(str(flag)):
             raise ValueError(f"flag image path {flag} is not safe in a filter")
@@ -1292,60 +1578,79 @@ def title_card_filter(
         with Image.open(flag) as image:
             aspect = image.height / image.width
         flag_w = max(2, round(frame[0] * _FLAG_W / 2) * 2)
-        flag_h = max(2, round(flag_w * aspect))
+        flag_size = (flag_w, max(2, round(flag_w * aspect)))
+    geo = _title_geometry(title, frame, flag_size, layout)
+    if flag is not None:
+        fx, fy, fw, fh = geo["flag"]
+        x, y = (str(fx), f"'H*{_FLAG_TOP:g}'") if usual else (str(fx), str(fy))
         parts.append(
-            f"movie='{flag}',scale={flag_w}:{flag_h}[gmsflag];"
-            f"[in][gmsflag]overlay=x='(W-w)/2':y='H*{_FLAG_TOP:g}':{on}"
+            f"movie='{flag}',scale={fw}:{fh}[gmsflag];[in][gmsflag]overlay=x={x}:y={y}:{on}"
         )
-        title_y = f"h*{_FLAG_TOP:g}+{flag_h}+h*0.025"
-    size = title_font_size(title, frame)
-    parts.append(
-        f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(title)}'"
-        f":fontsize='min(w,h)*{size}':fontcolor=white"
-        + _backing(size, frame, _TITLE_OUTLINE)
-        + f":x='{_title_x(title, frame)}':y='{title_y}':{on}"
-    )
+    size = geo["size"]
+    for line, x, y, _ in geo["lines"]:
+        if usual:  # the old expressions, so an unmoved card burns exactly as before
+            y = f"h*{_FLAG_TOP:g}" + (f"+{flag_size[1]}+h*0.025" if flag_size else "")
+        parts.append(
+            f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(line)}'"
+            f":fontsize='min(w,h)*{size}':fontcolor=white"
+            + _backing(size, frame, _TITLE_OUTLINE)
+            + f":x='{x}':y='{y}':{on}"
+        )
     return ",".join(parts)
 
 
 def _low_right(frame: Tuple[int, int]) -> int:
-    """The right edge of the low lines (place, site): left of the button column
-    and of Meta's bottom-right icon column, which they sit beside."""
+    """The right edge of the low lines (place, site): left of every step of the
+    platforms' button column, which they sit beside."""
+    return reel_safe_zone.zone(*frame).corner_left
+
+
+def _place_fit(lines: Tuple[str, ...], frame: Tuple[int, int]) -> float:
     area = reel_safe_zone.zone(*frame)
-    return min(area.right, area.corner_left)
+    room = _low_right(frame) - area.left - 2 * _margin(_PLACE_FONT_SIZE, frame, _PLACE_OUTLINE)[1]
+    return min(_fit(line, _PLACE_FONT_SIZE, room, frame) for line in lines)
+
+
+def place_split(place: str, frame: Tuple[int, int] = (1080, 1920)) -> Tuple[str, ...]:
+    """``place`` on two lines split at the word that keeps them largest (after a comma
+    when one is near as large: a site, its county); one word: one line."""
+    place = " ".join(place.split())
+    words = place.split(" ")
+    if len(words) < 2:
+        return (place,)
+    splits = [(" ".join(words[:cut]), " ".join(words[cut:])) for cut in range(1, len(words))]
+    # A comma break reads as two names (a site, its county): preferred at a near size.
+    return max(splits, key=lambda s: _place_fit(s, frame) + (0.002 if s[0].endswith(",") else 0))
 
 
 def place_lines(place: str, frame: Tuple[int, int] = (1080, 1920)) -> Tuple[float, Tuple[str, ...]]:
     """``(size, lines)`` the place is drawn with: one line at up to
     :data:`_PLACE_FONT_SIZE` (share of ``min(w, h)``), or two split at a word
-    (after a comma when there is one) when one line would be under
-    :data:`_PLACE_ONE_LINE_MIN`. Raises ``ValueError`` when even two lines would
+    (:func:`place_split`) when one line would be under :data:`_PLACE_ONE_LINE_MIN`.
+    Raises ``ValueError`` when even two lines would
     be under ``reel_safe_zone.TEXT_MIN`` or measure under ``reel_safe_zone.LINE_MIN``:
     the reel is never burned unreadable, and a name is never cut (only split at a
     space). :func:`fit_place_label` picks what is shown instead."""
-    area = reel_safe_zone.zone(*frame)
-    room = _low_right(frame) - area.left - 2 * _margin(_PLACE_FONT_SIZE, frame, _PLACE_OUTLINE)[1]
     place = " ".join(place.split())
+    lines: Tuple[str, ...] = (place,)
+    one = _place_fit(lines, frame)
+    if one < _PLACE_ONE_LINE_MIN:
+        two = place_split(place, frame)
+        bonus = 0.002 if len(two) == 2 and two[0].endswith(",") else 0
+        if len(two) == 2 and _place_fit(two, frame) + bonus > one:
+            lines = two
+    return _place_size(lines, frame), lines
 
-    def fit(lines: Tuple[str, ...]) -> float:
-        return min(_fit(line, _PLACE_FONT_SIZE, room, frame) for line in lines)
 
-    best = (fit((place,)), (place,))
-    if best[0] < _PLACE_ONE_LINE_MIN:
-        words = place.split(" ")
-        for cut in range(1, len(words)):
-            lines = (" ".join(words[:cut]), " ".join(words[cut:]))
-            # A comma break reads as two names (a site, its county): preferred at a near size.
-            score = fit(lines) + (0.002 if lines[0].endswith(",") else 0)
-            if score > best[0]:
-                best = (score, lines)
-    size, lines = min(fit(best[1]), _PLACE_FONT_SIZE), best[1]
+def _place_size(lines: Tuple[str, ...], frame: Tuple[int, int]) -> float:
+    """The size ``lines`` of a place are drawn at; ``ValueError`` when unreadable."""
+    size = min(_place_fit(lines, frame), _PLACE_FONT_SIZE)
     if not _readable(size, frame):
         raise ValueError(
-            f"place {place!r} is too long to read on the reel, even on two lines "
+            f"place {' '.join(lines)!r} is too long to read on the reel, even on two lines "
             f"(lines at least {reel_safe_zone.min_line_px(*frame):.0f} px on {frame[0]}x{frame[1]})"
         )
-    return size, lines
+    return size
 
 
 def fit_place_label(
@@ -1401,65 +1706,109 @@ def check_text_boxes(
         if not area.contains((x, y, x + w, y + h)):
             raise ValueError(
                 f"{name} box x {x}..{x + w}, y {y}..{y + h} crosses the safe zone "
-                f"x {left}..{right}, y {top}..{bottom} (x up to {area.corner_left} "
-                f"below y {area.corner_top})"
+                f"x {left}..{right}, y {top}..{bottom} (and left of the button column: "
+                + ", ".join(f"x {rx} below y {ry}" for rx, ry in area.rails)
+                + ")"
             )
 
 
-def _site_xy(frame: Tuple[int, int]) -> Tuple[int, int]:
-    """Where the site's text box ends (right, bottom): its ink on the zone's edges."""
+def _low_line(text_w: float, ink: int, frame: Tuple[int, int], align: str) -> Tuple[int, str]:
+    """``(left edge, drawtext x)`` of a low line (place, site) ``text_w`` wide: ending at
+    :func:`_low_right`, starting on the zone's left edge, or centred between them."""
+    area = reel_safe_zone.zone(*frame)
+    if align == "left":
+        return area.left + ink, f"{area.left + ink}"
+    if align == "centre":
+        centre = (area.left + _low_right(frame)) // 2
+        return math.floor(centre - text_w / 2), f"{centre}-text_w/2"
+    right = _low_right(frame) - ink
+    return math.floor(right - text_w), f"{right}-text_w"
+
+
+def _site_xy(frame: Tuple[int, int], layout: Optional["TextLayout"] = None) -> Tuple[int, str, int]:
+    """``(left edge, drawtext x, bottom)`` of the site's text box: its ink on the zone's
+    bottom edge (raised by ``layout.stack_lift``), aligned as the stack is."""
+    layout = layout or TextLayout()
     ink = _margin(_SITE_FONT_SIZE, frame, _SITE_OUTLINE)[1]
-    return _low_right(frame) - ink, reel_safe_zone.zone(*frame).bottom - ink
+    width = _text_width(SITE_TEXT, min(frame) * _SITE_FONT_SIZE)
+    left, x = _low_line(width, ink, frame, layout.stack_align)
+    return left, x, reel_safe_zone.zone(*frame).bottom - ink - layout.stack_lift
 
 
-def site_box(frame: Tuple[int, int] = (1080, 1920)) -> Tuple[int, int, int, int]:
+def site_box(
+    frame: Tuple[int, int] = (1080, 1920), lift: int = 0, layout: Optional["TextLayout"] = None
+) -> Tuple[int, int, int, int]:
     """``(x, y, w, h)`` the site line covers (box, outline, shadow): on the zone's
-    bottom edge, left of the icon column."""
-    right, bottom = _site_xy(frame)
+    bottom edge (``lift`` pixels above it), left of the icon column (where ``layout``
+    puts the stack)."""
+    left, _, bottom = _site_xy(frame, _lay(layout, lift))
     px = min(frame) * _SITE_FONT_SIZE
     width = _text_width(SITE_TEXT, px)
-    return _ink_box(right - width, bottom - _text_height(px), width, _SITE_FONT_SIZE, frame,
-                    _SITE_OUTLINE)  # fmt: skip
+    return _ink_box(left, bottom - _text_height(px), width, _SITE_FONT_SIZE, frame, _SITE_OUTLINE)
 
 
-def _place_rows(place: str, frame: Tuple[int, int]) -> list:
-    """``[(line, right, bottom)]`` of each place line's text box, top line first."""
-    size, lines = place_lines(place, frame)
+def _place_rows(place: str, frame: Tuple[int, int], layout: Optional["TextLayout"] = None) -> list:
+    """``[(line, left, drawtext x, bottom, text_w)]`` of each place line's text box,
+    top line first, stacked just above the site's box."""
+    layout = layout or TextLayout()
+    lines = layout.place_lines or place_lines(place, frame)[1]
+    size = _place_size(lines, frame)
     px = min(frame) * size
-    pad, ink = _margin(size, frame, _PLACE_OUTLINE)
-    pitch = math.ceil(_text_height(px) + 2 * (pad + _PLACE_OUTLINE[0]) + _PLACE_OUTLINE[1])
-    bottom = site_box(frame)[1] - round(frame[1] * _STACK_GAP_PX) - ink
-    right = _low_right(frame) - ink
-    rows = [(line, right, bottom - row * pitch) for row, line in enumerate(reversed(lines))]
+    _, ink = _margin(size, frame, _PLACE_OUTLINE)
+    pitch = _row_pitch(size, frame, _PLACE_OUTLINE)
+    bottom = site_box(frame, layout=layout)[1] - round(frame[1] * _STACK_GAP_PX) - ink
+    rows = []
+    for row, line in enumerate(reversed(lines)):
+        text_w = _text_width(line, px)
+        left, x = _low_line(text_w, ink, frame, layout.stack_align)
+        rows.append((line, left, x, bottom - row * pitch, text_w))
     return list(reversed(rows))
 
 
-def place_box(place: str, frame: Tuple[int, int] = (1080, 1920)) -> Tuple[int, int, int, int]:
+def place_box(
+    place: str,
+    frame: Tuple[int, int] = (1080, 1920),
+    lift: int = 0,
+    layout: Optional["TextLayout"] = None,
+) -> Tuple[int, int, int, int]:
     """``(x, y, w, h)`` the place lines cover together: just above the site's box."""
-    size = place_font_size(place, frame)
+    layout = _lay(layout, lift)
+    size = _place_size(layout.place_lines or place_lines(place, frame)[1], frame)
     px = min(frame) * size
-    boxes = [
-        _ink_box(right - _text_width(line, px), bottom - _text_height(px),
-                 _text_width(line, px), size, frame, _PLACE_OUTLINE)
-        for line, right, bottom in _place_rows(place, frame)
-    ]  # fmt: skip
-    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
-    x1, y1 = max(b[0] + b[2] for b in boxes), max(b[1] + b[3] for b in boxes)
-    return x0, y0, x1 - x0, y1 - y0
+    return _union(
+        [
+            _ink_box(left, bottom - _text_height(px), w, size, frame, _PLACE_OUTLINE)
+            for _, left, _, bottom, w in _place_rows(place, frame, layout)
+        ]
+    )
 
 
-def place_filter(place: str, frame: Tuple[int, int] = (1080, 1920)) -> str:
+def place_filter(
+    place: str,
+    frame: Tuple[int, int] = (1080, 1920),
+    lift: int = 0,
+    layout: Optional["TextLayout"] = None,
+) -> str:
     """The drawtext filter(s) that burn the request's ``place`` for the whole reel:
     one line (two for a long name, :func:`place_lines`) stacked above the site, on
-    the quote's black backing box, right edge shared with the site's."""
-    size = place_font_size(place, frame)
+    the quote's black backing box, aligned with the site's."""
+    layout = _lay(layout, lift)
+    size = _place_size(layout.place_lines or place_lines(place, frame)[1], frame)
     return ",".join(
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(line)}'"
         f":fontsize='min(w,h)*{size}':fontcolor=white"
         + _backing(size, frame, _PLACE_OUTLINE)
-        + f":x='{right}-text_w':y='{bottom}-text_h'"
-        for line, right, bottom in _place_rows(place, frame)
+        + f":x='{x}':y='{bottom}-text_h'"
+        for line, _, x, bottom, _ in _place_rows(place, frame, layout)
     )
+
+
+def _stack_rows(place: str, frame: Tuple[int, int], layout: "TextLayout") -> Tuple[int, int]:
+    """``(top, bottom)`` pixels of the place-over-site stack (no place: a one-line one,
+    so the quote keeps its usual room)."""
+    site = site_box(frame, layout=layout)
+    top = place_box(place or "x", frame, layout=layout)[1]
+    return min(top, site[1]), site[1] + site[3]
 
 
 def text_boxes(
@@ -1469,41 +1818,42 @@ def text_boxes(
     quote: str = "",
     quote_top: Optional[int] = None,
     flag: Optional[Tuple[int, int]] = None,
+    lift: int = 0,
+    title_top: Optional[int] = None,
+    layout: Optional["TextLayout"] = None,
 ) -> dict:
     """Every burned element's ``(x, y, w, h)`` box on a ``frame`` (``flag`` is the
-    flag's drawn ``(w, h)``): the one place the layout is computed and checked."""
+    flag's drawn ``(w, h)``; ``lift`` raises the place and site stack, ``title_top``
+    moves the title card) where ``layout`` puts them: the one place the layout is
+    computed and checked."""
+    layout = _lay(layout, lift, title_top=title_top, quote_top=quote_top)
     width, height = frame
-    boxes = {"site": site_box(frame)}
+    boxes = {"site": site_box(frame, layout=layout)}
     if place:
-        boxes["place"] = place_box(place, frame)
+        boxes["place"] = place_box(place, frame, layout=layout)
     if title:
-        size = title_font_size(title, frame)
-        px = min(frame) * size
-        top = round(height * _FLAG_TOP)
-        if flag is not None:
-            boxes["flag"] = ((width - flag[0]) // 2, top, flag[0], flag[1])
-            top += flag[1] + round(height * 0.025)
-        boxes["title"] = _ink_box(
-            _title_x(title, frame), top, _text_width(title, px), size, frame, _TITLE_OUTLINE
-        )
+        boxes.update(_title_boxes(title, frame, flag, layout))
     if quote:
-        w, h, x, y = quote_region(width, height, len(quote_lines(quote)), quote_top)
-        boxes["quote"] = (x, y, w, h)
+        lines = len(quote_lines(quote, layout.quote_width))
+        w, h, x, y = quote_region(
+            width, height, lines, layout.quote_top, layout.quote_width, layout.quote_align
+        )
+        boxes["quote"] = _union([(x, y, w, h), *_quote_line_boxes(quote, frame, layout)])
     return boxes
 
 
-def _quote_line_chars() -> int:
+def _quote_line_chars(max_width: float = _QUOTE_MAX_WIDTH) -> int:
     """Most characters a quote line may hold at the minimum size."""
-    return int(_QUOTE_MAX_WIDTH / (_QUOTE_MIN_FONT_SIZE * _PLACE_EM_WIDTH))
+    return int(max_width / (_QUOTE_MIN_FONT_SIZE * _PLACE_EM_WIDTH))
 
 
-def quote_lines(quote: str) -> Tuple[str, ...]:
+def quote_lines(quote: str, max_width: float = _QUOTE_MAX_WIDTH) -> Tuple[str, ...]:
     """``quote`` wrapped into as few, evenly filled lines as keep every line
-    within :data:`_QUOTE_MAX_WIDTH` at the minimum size. Raises ``ValueError``
+    within ``max_width`` of the frame at the minimum size. Raises ``ValueError``
     (quote refused) when a word is wider than a line or it needs more than
     :data:`_QUOTE_MAX_LINES` lines: it is never shrunk to fit."""
     words = quote.split()
-    limit = _quote_line_chars()
+    limit = _quote_line_chars(max_width)
     if any(len(word) > limit for word in words):
         raise ValueError(f"quote has a word too long to fit a line ({limit} characters)")
 
@@ -1574,38 +1924,125 @@ def scrim_opacity(
 
 
 def quote_region(
-    width: int, height: int, lines: int, top: Optional[int] = None
+    width: int,
+    height: int,
+    lines: int,
+    top: Optional[int] = None,
+    max_width: float = _QUOTE_MAX_WIDTH,
+    align: str = "centre",
 ) -> Tuple[int, int, int, int]:
     """``(w, h, x, y)`` in pixels of the box the quote's lines and scrim cover,
-    its top edge at ``top`` (default: where the title card's flag sat)."""
-    pad = quote_style_px(width, height)["pad"]
+    its top edge at ``top`` (default: where the title card's flag sat), lines up to
+    ``max_width`` of the frame wide, centred or on the zone's left or right edge."""
+    px = quote_style_px(width, height)
+    pad = px["pad"]
     size = min(width, height) * _QUOTE_MIN_FONT_SIZE
-    region_w = min(width, round(width * _QUOTE_MAX_WIDTH + 2 * pad))
+    region_w = min(width, round(width * max_width + 2 * pad))
     region_h = min(height, round(size * _QUOTE_LINE_PITCH * lines + 2 * pad))
     if top is None:
         top = round(height * _FLAG_TOP - pad)
     top = max(0, top)
-    return region_w, min(region_h, height - top), (width - region_w) // 2, top
+    area = reel_safe_zone.zone(width, height)
+    if align == "left":
+        x = area.left + px["border"]
+    elif align == "right":  # left of the button column at the box's own height
+        right = area.right_at(top + region_h + px["border"] + px["shadow"])
+        x = right - px["border"] - px["shadow"] - region_w
+    else:
+        x = (width - region_w) // 2
+    return region_w, min(region_h, height - top), x, top
 
 
-def _quote_safe_zone(width: int, height: int, place: str = "x") -> Tuple[int, int]:
+def _quote_rows(quote: str, frame: Tuple[int, int], layout: "TextLayout") -> list:
+    """``[(line, left, drawtext x, y, text_w)]`` of each quote line on ``layout``."""
+    width, height = frame
+    lines = quote_lines(quote, layout.quote_width)
+    size = _QUOTE_MIN_FONT_SIZE
+    px = quote_style_px(width, height)
+    rw, _, rx, ry = quote_region(
+        width, height, len(lines), layout.quote_top, layout.quote_width, layout.quote_align
+    )
+    first = ry + px["pad"]
+    rows = []
+    for i, line in enumerate(lines):
+        text_w = _text_width(line, min(frame) * size)
+        y = str(first) + (f"+min(w,h)*{size * _QUOTE_LINE_PITCH * i:.4f}" if i else "")
+        y_px = first + min(frame) * size * _QUOTE_LINE_PITCH * i
+        if layout.quote_align == "left":
+            left, x = rx + px["pad"], f"{rx + px['pad']}"
+        elif layout.quote_align == "right":
+            right = rx + rw - px["pad"]
+            left, x = math.floor(right - text_w), f"{right}-text_w"
+        else:
+            left, x = math.floor((width - text_w) / 2), "(w-text_w)/2"
+        rows.append((line, left, x, y, y_px, text_w))
+    return rows
+
+
+def _quote_line_boxes(quote: str, frame: Tuple[int, int], layout: "TextLayout") -> list:
+    """Each quote line's ``(x, y, w, h)`` as the guard measures it (box, outline, shadow)."""
+    px = quote_style_px(*frame)
+    grow = px["border"] + px["pad"]
+    h = _text_height(min(frame) * _QUOTE_MIN_FONT_SIZE)
+    return [
+        (
+            math.floor(left - grow),
+            math.floor(y_px - grow),
+            math.ceil(w + 2 * grow + px["shadow"]),
+            math.ceil(h + 2 * grow + px["shadow"]),
+        )
+        for _, left, _, _, y_px, w in _quote_rows(quote, frame, layout)
+    ]
+
+
+def _quote_spans(
+    width: int, height: int, place: str = "x", layout: Optional["TextLayout"] = None
+) -> list:
+    """``[(top, bottom)]`` pixel bands the quote's box may sit in: below the platforms'
+    top bars, above the bottom band and any step of the button column its width
+    reaches (a right-aligned quote moves left of it instead), and above or below the
+    place-over-site stack where ``layout`` puts it (its outline and shadow inside too)."""
+    layout = layout or TextLayout()
+    frame = (width, height)
+    px = quote_style_px(width, height)
+    area = reel_safe_zone.zone(width, height)
+    gap = round(height * _STACK_GAP_PX)
+    stack_top, stack_bottom = _stack_rows(place, frame, layout)
+    floor = area.bottom
+    if layout.quote_align != "right":
+        w, _, x, _ = quote_region(width, height, 1, 0, layout.quote_width, layout.quote_align)
+        floor = area.floor_at(x + w + px["border"] + px["shadow"])
+    lowest = min(stack_top - gap, floor)
+    spans = [(area.top + px["border"], int(lowest) - px["border"] - px["shadow"])]
+    below = (stack_bottom + gap + px["border"], floor - px["border"] - px["shadow"])
+    if below[1] > below[0]:
+        spans.append(below)
+    return spans
+
+
+def _quote_safe_zone(width: int, height: int, place: str = "x", lift: int = 0) -> Tuple[int, int]:
     """``(top, bottom)`` in pixels the quote's box must stay inside: below the
     platforms' top bars, above the place line and the site (which sit above the
-    caption band and the progress bar)."""
-    px = quote_style_px(width, height)
-    lowest = place_box(place or "x", (width, height))[1] - round(height * _STACK_GAP_PX)
-    lowest = min(lowest, reel_safe_zone.zone(width, height).corner_top)
-    # The outline and shadow drawn round the box stay inside the zone too.
-    top = reel_safe_zone.zone(width, height).top + px["border"]
-    return top, int(lowest) - px["border"] - px["shadow"]
+    caption band and the progress bar, raised ``lift`` pixels off the subject)."""
+    return _quote_spans(width, height, place, _lay(None, lift))[0]
 
 
-def quote_candidate_tops(width: int, height: int, lines: int, place: str = "x") -> Tuple[int, ...]:
-    """Every box top (pixels) a quote of ``lines`` lines may take inside the safe zone."""
-    low, high = _quote_safe_zone(width, height, place)
+def quote_candidate_tops(
+    width: int,
+    height: int,
+    lines: int,
+    place: str = "x",
+    lift: int = 0,
+    layout: Optional["TextLayout"] = None,
+) -> Tuple[int, ...]:
+    """Every box top (pixels) a quote of ``lines`` lines may take inside the safe zone,
+    clear of the place and site stack (raised ``lift``, or where ``layout`` puts it)."""
     block = quote_region(width, height, lines, 0)[1]
     step = max(1, round(height * _QUOTE_TOP_STEP))
-    return tuple(range(low, high - block + 1, step))
+    tops: list = []
+    for low, high in _quote_spans(width, height, place, _lay(layout, lift)):
+        tops.extend(range(low, high - block + 1, step))
+    return tuple(tops)
 
 
 def choose_quote_top(
@@ -1614,17 +2051,32 @@ def choose_quote_top(
     frame: Tuple[int, int],
     limit: float = _QUOTE_MAX_DETAIL,
     place: str = "x",
+    lift: int = 0,
+    avoid: Iterable[Tuple[int, int, int, int]] = (),
+    layout: Optional["TextLayout"] = None,
 ) -> int:
     """The box top (pixels) with the least scene detail. ``scores`` maps a
     candidate top to its detail score; a candidate outside the platform safe
     zone for a ``block_height`` box in ``frame`` is ignored. Scores are compared
     to whole numbers and a tie goes to the higher band (sky first). Raises
     ``ValueError`` when no candidate is at or under ``limit``: the quote would
-    cover the scene, so it is never placed."""
-    low, high = _quote_safe_zone(*frame, place)
-    usable = {t: round(v) for t, v in scores.items() if low <= t and t + block_height <= high}
+    cover the scene, so it is never placed. A band whose box meets a subject box in
+    ``avoid`` (``(x0, y0, x1, y1)`` pixels, :func:`find_subjects`) is never taken."""
+    layout = _lay(layout, lift)
+    spans = _quote_spans(*frame, place, layout)
+    usable = {
+        t: round(v)
+        for t, v in scores.items()
+        if any(low <= t and t + block_height <= high for low, high in spans)
+    }
     if not usable:
         raise ValueError("quote would cover the scene: no band inside the safe zone was scored")
+    avoid = tuple(avoid)
+    if avoid:
+        w, _, x, _ = quote_region(*frame, 1, 0, layout.quote_width, layout.quote_align)
+        usable = {t: v for t, v in usable.items() if _clear((x, t, w, block_height), avoid)}
+        if not usable:
+            raise ValueError("quote would cover the subject: every band meets a person or animal")
     top = min(usable, key=lambda t: (usable[t], t))
     if usable[top] > limit:
         raise ValueError(
@@ -1652,14 +2104,20 @@ def measure_quote_detail(
     start: float,
     duration: float,
     place: str = "x",
+    lift: int = 0,
+    layout: Optional["TextLayout"] = None,
 ) -> dict:
     """Scene detail under each candidate box top (see :func:`quote_candidate_tops`)
     over the quote's time window: frames sampled at :data:`_QUOTE_LUMA_FPS`, edges
     found with Sobel, a row's detail is its mean edge strength across the box
-    width, a box's is its busiest row (so a thin horizon or ridge counts in
-    full), and the worst sampled frame is kept. Raises ``RuntimeError``."""
-    cols, rows = _QUOTE_SCAN_COLS, _QUOTE_SCAN_ROWS
-    rw, _, rx, _ = quote_region(width, height, lines, 0)
+    width (``layout``'s quote width and alignment), a box's is its busiest row (so a
+    thin horizon or ridge counts in full), and the worst sampled frame is kept.
+    Raises ``RuntimeError``."""
+    layout = _lay(layout, lift)
+    rows = _QUOTE_SCAN_ROWS
+    rw, _, rx, _ = quote_region(width, height, lines, 0, layout.quote_width, layout.quote_align)
+    usual = quote_region(width, height, lines, 0)[0]
+    cols = max(8, round(_QUOTE_SCAN_COLS * rw / usual))  # the same scale for every width
     vf = (
         f"fps={_QUOTE_LUMA_FPS},crop={rw}:{height}:{rx}:0,scale={cols}:{rows}:flags=area,"
         "format=gray,sobel=planes=1"
@@ -1667,11 +2125,12 @@ def measure_quote_detail(
     raw = _run_ffmpeg_raw(source, start, duration, vf, "quote background detail")
     frame_bytes = cols * rows
     block = quote_region(width, height, lines, 0)[1]
+    tops = quote_candidate_tops(width, height, lines, place, layout=layout)
     worst: dict = {}
     for offset in range(0, len(raw) - frame_bytes + 1, frame_bytes):
         frame = raw[offset : offset + frame_bytes]
         row = [sum(frame[r * cols : (r + 1) * cols]) / cols for r in range(rows)]
-        for top in quote_candidate_tops(width, height, lines, place):
+        for top in tops:
             first = top * rows // height
             last = min(rows, -(-(top + block) * rows // height))
             worst[top] = max(worst.get(top, 0.0), max(row[first:last]))
@@ -1686,11 +2145,14 @@ def measure_quote_luma(
     start: float,
     duration: float,
     top: Optional[int] = None,
+    layout: Optional["TextLayout"] = None,
 ) -> float:
     """Luma (0-1) at the :data:`_QUOTE_LUMA_PERCENTILE`th percentile of the
-    quote's screen region (its box at ``top``) over its time window, from frames
-    sampled at :data:`_QUOTE_LUMA_FPS`. Raises ``RuntimeError`` when it cannot be read."""
-    rw, rh, rx, ry = quote_region(width, height, lines, top)
+    quote's screen region (its box at ``top``, ``layout``'s width and alignment) over
+    its time window, from frames sampled at :data:`_QUOTE_LUMA_FPS`. Raises
+    ``RuntimeError`` when it cannot be read."""
+    layout = layout or TextLayout()
+    rw, rh, rx, ry = quote_region(width, height, lines, top, layout.quote_width, layout.quote_align)
     vf = (
         f"fps={_QUOTE_LUMA_FPS},crop={rw}:{rh}:{rx}:{ry},"
         "scale=96:-2:in_range=auto:out_range=full,format=gray"
@@ -1732,32 +2194,33 @@ def quote_filter(
     height: int = 1920,
     opacity: float = _QUOTE_SCRIM_FLOOR,
     top: Optional[int] = None,
+    layout: Optional["TextLayout"] = None,
 ) -> str:
     """Drawtext filters that fade ``quote`` in :data:`QUOTE_GAP_SECONDS` after
     ``after`` (the title card's end; 0 with no card), hold it, and fade it out
-    :data:`QUOTE_SECONDS` later. Centred, its box starting ``top`` pixels down
-    (:func:`choose_quote_top`; default where the title card's flag sat). Each line
-    sits on a black box at ``opacity`` that fades with it; outline, shadow and
-    box padding are in pixels for a ``width`` x ``height`` frame."""
+    :data:`QUOTE_SECONDS` later. Centred (or where ``layout`` aligns it), its box
+    starting ``top`` pixels down (:func:`choose_quote_top`; default where the title
+    card's flag sat). Each line sits on a black box at ``opacity`` that fades with
+    it; outline, shadow and box padding are in pixels for a ``width`` x ``height``
+    frame."""
+    layout = layout or TextLayout(quote_top=top)
     start, end = quote_window(after)
     fade = _QUOTE_FADE_SECONDS
     alpha = (
         f"if(lt(t,{start + fade:g}),(t-{start:g})/{fade:g},"
         f"if(gt(t,{end - fade:g}),({end:g}-t)/{fade:g},1))"
     )
-    size = quote_font_size(quote)
+    size = _QUOTE_MIN_FONT_SIZE
     px = quote_style_px(width, height)
-    first = quote_region(width, height, len(quote_lines(quote)), top)[3] + px["pad"]
     parts = []
-    for i, line in enumerate(quote_lines(quote)):
-        y = str(first) + (f"+min(w,h)*{size * _QUOTE_LINE_PITCH * i:.4f}" if i else "")
+    for line, _, x, y, _, _ in _quote_rows(quote, (width, height), layout):
         parts.append(
             f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(line)}'"
             f":fontsize='min(w,h)*{size}':fontcolor=white"
             f":borderw={px['border']}:bordercolor=black@0.7"
             f":shadowcolor=black@0.5:shadowx={px['shadow']}:shadowy={px['shadow']}"
             f":box=1:boxcolor=black@{opacity:g}:boxborderw={px['pad']}"
-            f":x='(w-text_w)/2':y='{y}'"
+            f":x='{x}':y='{y}'"
             f":alpha='{alpha}':enable='between(t,{start:g},{end:g})'"
         )
     return ",".join(parts)
@@ -1771,19 +2234,24 @@ def site_text_filter(
     quote_opacity: float = _QUOTE_SCRIM_FLOOR,
     frame: Tuple[int, int] = (1080, 1920),
     quote_top: Optional[int] = None,
+    lift: int = 0,
+    title_top: Optional[int] = None,
+    layout: Optional["TextLayout"] = None,
 ) -> str:
     """The drawtext filter that burns :data:`SITE_TEXT` for the whole reel:
     semi-transparent white with a dark edge, so it reads on sky and on grass.
     With a ``title``, the opening title card (:func:`title_card_filter`, with
     ``flag`` over it when given) first;
     with a ``quote``, its lines (:func:`quote_filter`) after the card; with a
-    ``place``, its line (:func:`place_filter`) before the site."""
-    right, bottom = _site_xy(frame)
+    ``place``, its line (:func:`place_filter`) before the site. Each where
+    ``layout`` (:func:`plan_text_layout`) puts it; with none, in its usual place."""
+    layout = _lay(layout, lift, title_top=title_top, quote_top=quote_top)
+    _, x, bottom = _site_xy(frame, layout)
     site = (
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(SITE_TEXT)}'"
         f":fontsize='min(w,h)*{_SITE_FONT_SIZE}':fontcolor=white"
         + _backing(_SITE_FONT_SIZE, frame, _SITE_OUTLINE)
-        + f":x='{right}-text_w':y='{bottom}-text_h'"
+        + f":x='{x}':y='{bottom}-text_h'"
     )
     flag_size = None
     if flag is not None:
@@ -1792,14 +2260,445 @@ def site_text_filter(
         with Image.open(flag) as image:
             flag_w = max(2, round(frame[0] * _FLAG_W / 2) * 2)
             flag_size = (flag_w, max(2, round(flag_w * image.height / image.width)))
-    check_text_boxes(text_boxes(frame, title, place, quote, quote_top, flag_size), frame)
-    parts = [title_card_filter(title, flag, frame)] if title else []
+    check_text_boxes(text_boxes(frame, title, place, quote, None, flag_size, layout=layout), frame)
+    parts = [title_card_filter(title, flag, frame, layout=layout)] if title else []
     if quote:
         after = TITLE_CARD_SECONDS if title else 0
-        parts.append(quote_filter(quote, after, frame[0], frame[1], quote_opacity, quote_top))
+        parts.append(quote_filter(quote, after, frame[0], frame[1], quote_opacity, layout=layout))
     if place:
-        parts.append(place_filter(place, frame))
+        parts.append(place_filter(place, frame, layout=layout))
     return ",".join([*parts, site])
+
+
+# --- keeping text off the subject --------------------------------------------------------
+
+
+Subject = Tuple[float, Tuple[int, int, int, int]]
+
+
+def _subject_model() -> Optional[Path]:
+    """The COCO model the privacy blur reads people with (``drive.person_model_*``)."""
+    from ..analysis import resolve_person_model
+    from ..config import get_config
+
+    return resolve_person_model(get_config().drive)
+
+
+def find_subjects(source: Path, frame: Tuple[int, int], detector=None) -> Tuple[Subject, ...]:
+    """Every person or animal (:data:`_SUBJECT_CLASSES`) in ``source``: ``(t, (x0, y0,
+    x1, y1))`` with ``t`` the sample's second and the box in ``frame`` pixels, grown by
+    :data:`_SUBJECT_MARGIN`. Frames are read :data:`_SUBJECT_SCAN_W` wide at
+    :data:`_SUBJECT_FPS`. Raises ``RuntimeError`` when the model does not resolve or
+    the clip cannot be read: text is never placed on a guess."""
+    if detector is None:
+        model = _subject_model()
+        if model is None:
+            raise RuntimeError(
+                "the reel's subject cannot be found: the COCO model did not resolve "
+                "(drive.person_model_*), so no text can be placed clear of it"
+            )
+        from redactcam.detect import YoloDetector
+
+        detector = YoloDetector(
+            model, _SUBJECT_INFER, _SUBJECT_IOU, 0.0, class_filter=_SUBJECT_CLASSES
+        )
+    import numpy as np
+
+    width, height = frame
+    scan_w = _SUBJECT_SCAN_W
+    scan_h = round(scan_w * height / width / 2) * 2
+    vf = f"fps={_SUBJECT_FPS},scale={scan_w}:{scan_h},format=bgr24"
+    raw = _run_ffmpeg_raw(source, 0, 1e5, vf, "reel's subject")
+    size = scan_w * scan_h * 3
+    kx, ky = width / scan_w, height / scan_h
+    pad = round(min(frame) * _SUBJECT_MARGIN)
+    found = []
+    for i in range(len(raw) // size):
+        image = np.frombuffer(raw[i * size : (i + 1) * size], np.uint8).reshape(scan_h, scan_w, 3)
+        for x, y, w, h in detector.detect(image, _SUBJECT_CONF):
+            box = (
+                max(0, round(x * kx) - pad),
+                max(0, round(y * ky) - pad),
+                min(width, round((x + w) * kx) + pad),
+                min(height, round((y + h) * ky) + pad),
+            )
+            found.append((i / _SUBJECT_FPS, box))
+    return tuple(found)
+
+
+def _clear(box: Tuple[int, int, int, int], others: Iterable[Tuple[int, int, int, int]]) -> bool:
+    """Whether an ``(x, y, w, h)`` box meets none of ``others`` (``(x0, y0, x1, y1)``)."""
+    x, y, w, h = box
+    return all(not (x < x1 and x0 < x + w and y < y1 and y0 < y + h) for x0, y0, x1, y1 in others)
+
+
+def subjects_between(subjects: Iterable[Subject], start: float, end: float) -> tuple:
+    """The boxes of ``subjects`` on screen at any moment of ``[start, end)``."""
+    span = 1 / _SUBJECT_FPS
+    return tuple(box for t, box in subjects if t < end and t + span > start)
+
+
+def choose_stack_lift(frame: Tuple[int, int], place: str, subjects: Iterable[Subject]) -> int:
+    """How many pixels the place and site stack rises from the zone's bottom so it
+    meets no subject box at any moment: the least that clears them all (0 when the
+    clip has none in the way). Raises ``ValueError`` when no height inside the safe
+    zone is clear."""
+    boxes = subjects_between(subjects, 0, math.inf)
+    area = reel_safe_zone.zone(*frame)
+    step = max(1, round(frame[1] * _QUOTE_TOP_STEP))
+    for lift in range(0, area.bottom - area.top, step):
+        stack = [site_box(frame, lift)] + ([place_box(place, frame, lift)] if place else [])
+        if not all(area.contains((x, y, x + w, y + h)) for x, y, w, h in stack):
+            break
+        if all(_clear(b, boxes) for b in stack):
+            return lift
+    raise ValueError("place and site would cover the subject: no clear height in the safe zone")
+
+
+def choose_title_top(
+    frame: Tuple[int, int],
+    title: str,
+    flag: Optional[Tuple[int, int]],
+    subjects: Iterable[Subject],
+    lift: int = 0,
+    place: str = "",
+) -> Optional[int]:
+    """The title card's top (pixels): ``None`` (its usual place) when that meets no
+    subject box while the card shows and no part of the place and site stack;
+    otherwise the clear top nearest it, the higher on a tie. Raises ``ValueError``
+    when no top inside the safe zone is clear."""
+    avoid = list(subjects_between(subjects, 0, TITLE_CARD_SECONDS))
+    for x, y, w, h in [site_box(frame, lift)] + ([place_box(place, frame, lift)] if place else []):
+        gap = round(frame[1] * _STACK_GAP_PX)
+        avoid.append((x, y - gap, x + w, y + h))
+    area = reel_safe_zone.zone(*frame)
+
+    def fits(top: int) -> bool:
+        boxes = text_boxes(frame, title, flag=flag, title_top=top)
+        card = [boxes[k] for k in ("flag", "title") if k in boxes]
+        return all(area.contains((x, y, x + w, y + h)) and _clear((x, y, w, h), avoid)
+                   for x, y, w, h in card)  # fmt: skip
+
+    usual = round(frame[1] * _FLAG_TOP)
+    if fits(usual):
+        return None
+    step = max(1, round(frame[1] * _QUOTE_TOP_STEP))
+    tops = [t for t in range(area.top, area.bottom, step) if fits(t)]
+    if not tops:
+        raise ValueError("title card would cover the subject: no clear top in the safe zone")
+    return min(tops, key=lambda t: (abs(t - usual), t))
+
+
+class SubjectCoveredError(RuntimeError):
+    """Burned text would touch the clip's subject: the reel is refused, never posted.
+    ``layout`` is the render receipt's ``text_layout`` record, saying why."""
+
+    def __init__(self, message: str, layout: Optional[dict] = None) -> None:
+        super().__init__(message)
+        self.layout = layout or {}
+
+
+def _as_xyxy(rect) -> Tuple[int, int, int, int]:
+    from .. import reel_subject
+
+    return reel_subject.as_box(rect)
+
+
+def _subject_hull(samples, start: float, end: Optional[float]):
+    """:func:`reel_subject.hull` with one detector sampling step either side."""
+    from .. import reel_subject
+
+    return reel_subject.hull(samples, start, end, 1 / _SUBJECT_FPS)
+
+
+def _cost(rect, subject) -> int:
+    """Pixels of ``rect`` (``(x, y, w, h)``, grown a pixel so edge contact counts) on
+    the ``subject`` box."""
+    from .. import reel_subject
+
+    x0, y0, x1, y1 = _as_xyxy(rect)
+    return reel_subject.overlap((x0 - 1, y0 - 1, x1 + 1, y1 + 1), subject)
+
+
+def _inside(rects, frame: Tuple[int, int]) -> bool:
+    area = reel_safe_zone.zone(*frame)
+    return all(area.contains((x, y, x + w, y + h)) for x, y, w, h in rects)
+
+
+def _rows_clear(rects, rows: Tuple[int, int], gap: int) -> bool:
+    """True when no ``rect`` shares a pixel row with ``rows`` (``gap`` either side)."""
+    return all(y + h <= rows[0] - gap or y >= rows[1] + gap for _, y, _, h in rects)
+
+
+def _choose(candidates, subject) -> Tuple[Any, int]:
+    """``(layout, cost)`` of the candidate (``(rank, layout, rects)``) with the least
+    subject under it, then the lowest rank (its usual place first)."""
+    best = min(candidates, key=lambda c: (sum(_cost(r, subject) for r in c[2]), c[0]))
+    return best[1], sum(_cost(r, subject) for r in best[2])
+
+
+def _tops(frame: Tuple[int, int], usual: int) -> list:
+    """Block tops to try: down the safe zone in :data:`_QUOTE_TOP_STEP` steps, and ``usual``."""
+    area = reel_safe_zone.zone(*frame)
+    step = max(1, round(frame[1] * _QUOTE_TOP_STEP))
+    return sorted({usual, *range(area.top, area.bottom, step)})
+
+
+def _near(moved: int, frame: Tuple[int, int]) -> int:
+    return abs(moved) // max(1, round(frame[1] * _BAND_NEAR))
+
+
+def _plan_stack(place: str, frame: Tuple[int, int], subject) -> Tuple["TextLayout", int]:
+    """The place-over-site stack's lift, alignment and place lines with the least of
+    the whole reel's ``subject`` under it (in its usual place when nothing is)."""
+    variants = [()]
+    if place:
+        usual = place_lines(place, frame)[1]
+        split = place_split(place, frame)
+        if len(usual) == 1 and len(split) == 2:
+            try:
+                _place_size(split, frame)
+                variants.append(split)
+            except ValueError:
+                pass
+    candidates = []
+    area = reel_safe_zone.zone(*frame)
+    for wrap, lines in enumerate(variants):
+        for a, align in enumerate(_STACK_ALIGNS):
+            base = TextLayout(stack_align=align, place_lines=lines)
+            rects = [site_box(frame, layout=base)] + (
+                [place_box(place, frame, layout=base)] if place else []
+            )
+            for lift in range(0, area.bottom - area.top, max(1, round(frame[1] * _QUOTE_TOP_STEP))):
+                moved = [(x, y - lift, w, h) for x, y, w, h in rects]
+                if _inside(moved, frame):
+                    layout = TextLayout(stack_lift=lift, stack_align=align, place_lines=lines)
+                    candidates.append(((_near(lift, frame), wrap, a, lift), layout, moved))
+    return _choose(candidates, subject)
+
+
+def _plan_title(title, frame, flag, stack: "TextLayout", place: str, subject):
+    """The title card's top, alignment and lines with the least of its seconds'
+    ``subject`` under it, clear of the stack's rows."""
+    usual_top = round(frame[1] * _FLAG_TOP)
+    gap = round(frame[1] * _STACK_GAP_PX)
+    rows = _stack_rows(place, frame, stack)
+    split = title_split(title)
+    # Over the flag on one line, then on two; then beside the flag (one row high).
+    variants = [((), False), (split, False)] if len(split) == 2 else [((), False)]
+    if flag is not None:
+        variants += [(lines, True) for lines, _ in variants]
+    candidates = []
+    for wrap, (lines, beside) in enumerate(variants):
+        for a, align in enumerate(_TITLE_ALIGNS):
+            shape = replace(stack, title_lines=lines, title_align=align, title_beside=beside)
+            for top in _tops(frame, usual_top):
+                try:  # laid out at each height: beside the button column it is narrower
+                    boxes = _title_boxes(title, frame, flag, replace(shape, title_top=top))
+                except ValueError:  # too small to read in that shape there
+                    continue
+                moved = list(boxes.values())
+                if _inside(moved, frame) and _rows_clear(moved, rows, gap):
+                    layout = replace(shape, title_top=top)
+                    rank = (_near(top - usual_top, frame), wrap, a, abs(top - usual_top))
+                    candidates.append((rank, layout, moved))
+    if not candidates:
+        raise ValueError(f"title card {title!r} has no room clear of the place and site")
+    return _choose(candidates, subject)
+
+
+def _plan_quote(quote, frame, base: "TextLayout", place: str, subject, detail) -> Tuple:
+    """The quote's top, width and alignment: of the bands clear of its seconds'
+    ``subject``, the quietest (:func:`choose_quote_top`) at the widest width and usual
+    alignment that has one; with none clear, the least subject then the least detail.
+    ``detail(layout)`` gives :func:`measure_quote_detail`'s scores for a layout.
+    Raises ``ValueError`` when the bands clear of the subject are all too busy."""
+    width, height = frame
+    seen = []
+    clear_but_busy = None
+    for w, max_width in enumerate(_QUOTE_WIDTHS):
+        try:
+            lines = len(quote_lines(quote, max_width))
+        except ValueError:
+            continue
+        block = quote_region(width, height, lines, 0)[1]
+        for a, align in enumerate(_QUOTE_ALIGNS):
+            layout = replace(base, quote_width=max_width, quote_align=align)
+            scores = detail(layout)
+            x, y0, bw, bh = text_boxes(frame, quote=quote, layout=replace(layout, quote_top=0))[
+                "quote"
+            ]
+            costs = {}
+            for top in scores:
+                rect = (x, y0 + top, bw, bh)
+                if _inside([rect], frame):
+                    costs[top] = _cost(rect, subject)
+                    seen.append(
+                        (
+                            (costs[top], round(scores[top]), w, a, top),
+                            replace(layout, quote_top=top),
+                        )
+                    )
+            clear = {t: v for t, v in scores.items() if costs.get(t) == 0}
+            if not clear:
+                continue
+            try:
+                top = choose_quote_top(clear, block, frame, place=place, layout=layout)
+            except ValueError as exc:
+                clear_but_busy = clear_but_busy or exc
+                continue
+            return replace(layout, quote_top=top), 0, scores[top]
+    if clear_but_busy is not None:
+        raise clear_but_busy
+    if not seen:
+        raise ValueError("quote would cover the scene: no band inside the safe zone was scored")
+    (cost, score, *_), layout = min(seen, key=lambda s: s[0])
+    return layout, cost, score
+
+
+def _even_detail(quote: str, frame: Tuple[int, int], place: str) -> Callable:
+    """Quote band scores with no footage to read: every band equally quiet."""
+
+    def detail(layout: "TextLayout") -> dict:
+        lines = len(quote_lines(quote, layout.quote_width))
+        return dict.fromkeys(quote_candidate_tops(*frame, lines, place, layout=layout), 0.0)
+
+    return detail
+
+
+def plan_text_layout(
+    frame: Tuple[int, int],
+    samples,
+    *,
+    title: str = "",
+    place: str = "",
+    quote: str = "",
+    flag: Optional[Tuple[int, int]] = None,
+    detail: Optional[Callable[["TextLayout"], Mapping[int, float]]] = None,
+) -> Tuple["TextLayout", dict]:
+    """``(layout, record)``: where each line goes so it misses the clip's subject.
+
+    ``samples`` are ``reel_subject.Sample``s, one per box :func:`find_subjects` saw. Each is
+    checked against the :func:`reel_subject.hull` of the subject over the seconds it
+    is on screen: the place-over-site stack the whole reel, the title card its
+    :data:`TITLE_CARD_SECONDS`, the quote its :func:`quote_window`. The stack goes
+    first (it is up the longest), then the title and the quote in the rows it leaves.
+    Each tries its usual place first, then other alignments, wrapped lines (a title on
+    two lines, a place on two, a quote narrower) and other heights inside the
+    platforms' safe zone, all at its usual readable size, and takes one the subject
+    is clear of; with none, the one with the least subject under it, which the burn's
+    gate (:func:`_check_subject_clear`) then refuses. ``record`` (the receipt's
+    ``text_layout``) gives each window's subject box, each element's chosen box and
+    the subject pixels under it. ``detail(layout)`` scores the quote's bands
+    (:func:`measure_quote_detail`); ``ValueError`` when no quiet band is clear."""
+
+    whole = _subject_hull(samples, 0, None)
+    record: dict = {
+        "scan_fps": _SUBJECT_FPS,
+        "boxes_seen": len(samples),
+        "subject": {"whole_reel": list(whole) if whole else None},
+        "bands": {},
+    }
+    layout, cost = _plan_stack(place, frame, whole)
+    record["bands"]["site"] = {
+        "box": list(site_box(frame, layout=layout)),
+        "align": layout.stack_align,
+    }
+    if place:
+        record["bands"]["place"] = {
+            "box": list(place_box(place, frame, layout=layout)),
+            "lines": len(layout.place_lines or place_lines(place, frame)[1]),
+            "align": layout.stack_align,
+        }
+    record["bands"]["stack_subject_px"] = cost
+    if title:
+        seconds = _subject_hull(samples, 0, TITLE_CARD_SECONDS)
+        record["subject"]["title"] = list(seconds) if seconds else None
+        layout, cost = _plan_title(title, frame, flag, layout, place, seconds)
+        boxes = _title_boxes(title, frame, flag, layout)
+        record["bands"]["title"] = {
+            "box": list(boxes["title"]),
+            "lines": len(layout.title_lines or (title,)),
+            "align": layout.title_align,
+            "flag_beside": layout.title_beside,
+            "subject_px": cost,
+        }
+        if "flag" in boxes:
+            record["bands"]["flag"] = {"box": list(boxes["flag"])}
+    if quote:
+        start, end = quote_window(TITLE_CARD_SECONDS if title else 0)
+        seconds = _subject_hull(samples, start, end)
+        record["subject"]["quote"] = list(seconds) if seconds else None
+        layout, cost, score = _plan_quote(
+            quote, frame, layout, place, seconds, detail or _even_detail(quote, frame, place)
+        )
+        record["bands"]["quote"] = {
+            "box": list(text_boxes(frame, quote=quote, layout=layout)["quote"]),
+            "lines": len(quote_lines(quote, layout.quote_width)),
+            "width": layout.quote_width,
+            "align": layout.quote_align,
+            "detail": round(score),
+            "subject_px": cost,
+        }
+    return layout, record
+
+
+def _window(filter_args: str, end: Optional[float]) -> Tuple[float, Optional[float]]:
+    """``(start, end)`` seconds a filter's ``enable`` shows it (none: the whole reel)."""
+    found = re.search(r"enable='([^']*)'", filter_args)
+    if found:
+        expr = found.group(1).replace(" ", "")
+        lt = re.fullmatch(r"lt\(t,([0-9.]+)\)", expr)
+        if lt:
+            return 0.0, float(lt.group(1))
+        between = re.fullmatch(r"between\(t,([0-9.]+),([0-9.]+)\)", expr)
+        if between:
+            return float(between.group(1)), float(between.group(2))
+    return 0.0, end
+
+
+def _check_subject_clear(boxes, samples, record: dict) -> None:
+    """The gate: raise :class:`SubjectCoveredError` when any burned rectangle the guard
+    measured (``reel_safe_zone.check_filter_graph``'s boxes, whoever drew them) touches
+    the subject's box over the seconds it is shown. Nothing that touches it is posted."""
+    from .. import reel_subject
+
+    touching = []
+    for item in boxes:
+        start, end = _window(item.filter, None)
+        subject = _subject_hull(samples, start, end)
+        box = _as_xyxy((item.box[0], item.box[1], item.box[2] - item.box[0],
+                        item.box[3] - item.box[1]))  # fmt: skip
+        if reel_subject.touches(box, subject):
+            touching.append(f"{item.label} {list(box)} touches the subject {list(subject)}")
+    record["subject_clear"] = not touching
+    if touching:
+        record["touching"] = touching
+        raise SubjectCoveredError(
+            "text would cover the clip's subject, so the reel is not posted: "
+            + "; ".join(touching),
+            record,
+        )
+
+
+def required_text_problems(*, title: str, place: str, flag: bool, vf: Optional[str] = None) -> list:
+    """What a day reel lacks that every one must carry: the Day N title card, a place
+    line, the country flag over the card and (when the filter graph ``vf`` is given)
+    :data:`SITE_TEXT` in it. One sentence per missing item, ``[]`` when all are there.
+    The pre-render gate: :func:`_process_one` runs it before any download is rendered,
+    and :func:`burn_site_text` (``require_complete``) before the encode. Text on the
+    subject or inside the platforms' interface is refused by the same burn
+    (:func:`_check_subject_clear`, ``reel_safe_zone.check_filter_graph``)."""
+    problems = []
+    if not title:
+        problems.append("no title card")
+    if not place:
+        problems.append("no place line (no county was found to show)")
+    if not flag:
+        problems.append("no country flag")
+    if vf is not None and escape_ffmpeg_text(SITE_TEXT) not in vf:
+        problems.append(f"no site text ({SITE_TEXT})")
+    return problems
 
 
 def burn_site_text(
@@ -1811,6 +2710,7 @@ def burn_site_text(
     country: Optional[str] = None,
     quote: str = "",
     report: Optional[dict] = None,
+    require_complete: bool = False,
 ) -> Path:
     """Re-encode ``source`` with the site (and the title card, given a
     ``title``) burned in and all metadata stripped again. The sound is copied,
@@ -1819,10 +2719,103 @@ def burn_site_text(
     ``output``. ``country``'s flag (:func:`draw_flag`) goes over the title; one it
     has that this host cannot draw raises :class:`FlagUnavailableError`. A
     ``place`` that cannot be read on the real frame (:func:`fit_place_label`) is
-    not burned, and why is put in ``report["place_note"]``."""
+    not burned, and why is put in ``report["place_note"]``. Every line goes where
+    the clip's subject is not (:func:`plan_text_layout`), recorded in
+    ``report["text_layout"]``; text that would still touch it raises
+    :class:`SubjectCoveredError` before anything is encoded. With ``require_complete``
+    (every day-reel render, :func:`_default_renderer`) a plan with no title card, place
+    line, flag or site text is refused the same way (:func:`required_text_problems`)."""
     with tempfile.TemporaryDirectory(prefix="day-reel-flag-") as flags:
         flag = draw_flag(country, Path(flags)) if title else None
-        return _burn_site_text(source, output, title, audio_filter, place, flag, quote, report)
+        return _burn_site_text(
+            source, output, title, audio_filter, place, flag, quote, report, require_complete
+        )
+
+
+def _flag_size(flag: Optional[Path], frame: Tuple[int, int]) -> Optional[Tuple[int, int]]:
+    if flag is None:
+        return None
+    from PIL import Image
+
+    with Image.open(flag) as image:
+        flag_w = max(2, round(frame[0] * _FLAG_W / 2) * 2)
+        return flag_w, max(2, round(flag_w * image.height / image.width))
+
+
+@dataclass
+class BurnPlan:
+    """Everything the burn decided before it encodes: the frame, the place shown, the
+    subject's samples, the layout and its record, the quote's scrim, the filter graph
+    and the guard's boxes for every line in it."""
+
+    frame: Tuple[int, int]
+    place: str
+    samples: list
+    layout: "TextLayout"
+    record: dict
+    opacity: float
+    vf: str
+    boxes: list
+
+
+def plan_burn(
+    source: Path,
+    title: str = "",
+    place: str = "",
+    flag: Optional[Path] = None,
+    quote: str = "",
+    report: Optional[dict] = None,
+) -> BurnPlan:
+    """Read ``source`` and lay out its text (:func:`plan_text_layout`) without encoding:
+    what :func:`burn_site_text` burns, and what ``day_reel_text_check`` prints for a
+    clip. Raises ``RuntimeError`` (``site text burn refused: ...``) for text that cannot
+    be placed or read; it does not run the subject gate (:func:`_check_subject_clear`)."""
+    from .. import reel_subject
+
+    opacity = _QUOTE_SCRIM_FLOOR
+    report = report if report is not None else {}
+    frame = _frame_size(source)  # every box is placed in pixels on the real frame
+    if place:
+        # The place was fitted on a 9:16 frame when it was checked; on the real
+        # frame it is read again, and never burned under the readable floor.
+        place, note = fit_place_label(place, "", frame)
+        if note:
+            logger.warning("day reel place: %s", note)
+            report["place_note"] = note
+    # Where the subject is, frame by frame, before any line is placed (owner,
+    # 2026-12-05: "find the focus of the reel deterministically and avoid those spots").
+    # Every person or animal the COCO detector finds, sampled _SUBJECT_FPS a second.
+    samples = [reel_subject.Sample(t, box) for t, box in find_subjects(source, frame)]
+    start, end = quote_window(TITLE_CARD_SECONDS if title else 0)
+
+    def detail(layout: TextLayout) -> dict:
+        lines = len(quote_lines(quote, layout.quote_width))
+        return measure_quote_detail(source, *frame, lines, start, end - start, place, layout=layout)
+
+    try:
+        # All checked against the real footage before anything is encoded: each line
+        # goes where the subject is not; the quote, of those bands, where the scene has
+        # the least detail, then the scrim is the weakest that makes it readable there.
+        layout, record = plan_text_layout(
+            frame, samples, title=title, place=place, quote=quote,
+            flag=_flag_size(flag, frame), detail=detail,
+        )  # fmt: skip
+        report["text_layout"] = record
+        if quote:
+            lines = len(quote_lines(quote, layout.quote_width))
+            luma = measure_quote_luma(
+                source, *frame, lines, start, end - start, layout.quote_top, layout
+            )
+            opacity = scrim_opacity(luma)
+        vf = site_text_filter(
+            title, place, flag, quote, quote_opacity=opacity, frame=frame, layout=layout
+        )
+        # The guard: every drawtext and overlay in the graph, whoever added it, sits
+        # inside the safe zone on a dark backing box at a readable size.
+        boxes = reel_safe_zone.check_filter_graph(vf, *frame)
+    except ValueError as exc:  # refused before any encode (SafeZoneError is a ValueError)
+        raise RuntimeError(f"site text burn refused: {exc}") from None
+    return BurnPlan(frame, place, samples, layout, record, opacity, vf, boxes)
 
 
 def _burn_site_text(
@@ -1834,42 +2827,21 @@ def _burn_site_text(
     flag: Optional[Path],
     quote: str,
     report: Optional[dict] = None,
+    require_complete: bool = False,
 ) -> Path:
-    opacity, top = _QUOTE_SCRIM_FLOOR, None
-    frame = _frame_size(source)  # every box is placed in pixels on the real frame
-    if place:
-        # The place was fitted on a 9:16 frame when it was checked; on the real
-        # frame it is read again, and never burned under the readable floor.
-        place, note = fit_place_label(place, "", frame)
-        if note:
-            logger.warning("day reel place: %s", note)
-            if report is not None:
-                report["place_note"] = note
-    if quote:
-        # All checked against the real footage before anything is encoded: the
-        # quote goes where the scene has the least detail (never over the
-        # subject), then the scrim is the weakest that makes it readable there.
-        start, end = quote_window(TITLE_CARD_SECONDS if title else 0)
-        lines = len(quote_lines(quote))
-        try:
-            # Above the place line(s) actually burned (two for a long name).
-            scores = measure_quote_detail(source, *frame, lines, start, end - start, place)
-            block = quote_region(*frame, lines, 0)[1]
-            top = choose_quote_top(scores, block, frame, place=place)
-            luma = measure_quote_luma(source, *frame, lines, start, end - start, top)
-            opacity = scrim_opacity(luma)
-        except ValueError as exc:
-            raise RuntimeError(f"site text burn refused: {exc}") from None
+    plan = plan_burn(source, title, place, flag, quote, report)
+    if require_complete:
+        bands = plan.record.get("bands", {})
+        problems = required_text_problems(
+            title="title" in bands and title, place="place" in bands and plan.place,
+            flag="flag" in bands, vf=plan.vf,
+        )  # fmt: skip
+        if problems:
+            raise RuntimeError("site text burn refused: " + "; ".join(problems))
+    # The gate: none of it touches the subject, or nothing is encoded.
+    _check_subject_clear(plan.boxes, plan.samples, plan.record)
+    vf = plan.vf
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(source)]
-    try:
-        vf = site_text_filter(
-            title, place, flag, quote, quote_opacity=opacity, frame=frame, quote_top=top
-        )
-        # The guard: every drawtext and overlay in the graph, whoever added it, sits
-        # inside the safe zone on a dark backing box at a readable size.
-        reel_safe_zone.check_filter_graph(vf, *frame)
-    except ValueError as exc:  # refused before any encode (SafeZoneError is a ValueError)
-        raise RuntimeError(f"site text burn refused: {exc}") from None
     cmd += ["-vf", vf, "-map", "0:v:0", "-map", "0:a?"]
     if audio_filter:
         cmd += ["-af", audio_filter, "-c:a", "aac", "-b:a", REEL_AUDIO_BITRATE, "-ar", "48000"]
@@ -1897,7 +2869,8 @@ def _default_renderer(
     every route that renders a day reel -- the Drive requests and any direct
     enqueue -- gets them. The same encode checks and fixes the sound
     (``reel_audio.plan_reel_audio``): rumble cut and one linear gain toward
-    -14 LUFS; what it found is the evidence's ``audio``."""
+    -14 LUFS; what it found is the evidence's ``audio``. Where each line went and the
+    subject it keeps clear of is the evidence's ``text_layout`` (:func:`plan_text_layout`)."""
     from ..pipeline.photos.night_private_video import _render_private_video
     from ..pipeline.reel_audio import plan_reel_audio
 
@@ -1909,7 +2882,7 @@ def _default_renderer(
         audio = plan_reel_audio(blurred)
         burn_site_text(
             blurred, output, title, audio.audio_filter, place=place, country=country,
-            quote=quote, report=report,
+            quote=quote, report=report, require_complete=True,
         )  # fmt: skip
     finally:
         blurred.unlink(missing_ok=True)
@@ -1919,6 +2892,8 @@ def _default_renderer(
         shown = {"place": place} if place else {}
     if quote:
         shown["quote"] = quote
+    if report.get("text_layout"):  # where each line went, and the subject it keeps clear of
+        shown["text_layout"] = report["text_layout"]
     return {
         **evidence,
         "site_text": SITE_TEXT,
@@ -1929,10 +2904,10 @@ def _default_renderer(
 
 
 def stabilise_phone_clip(source: Path, work: Path) -> Tuple[Path, dict]:
-    """The one function that stabilises a phone clip: the vidstab two-pass, kept only
-    when it measurably steadied the clip (``stabilize.stabilise_clip``). Raises
-    ``StabilizeUnavailableError`` on an ffmpeg without libvidstab, which
-    :func:`prepare_phone_clip` turns into the clip as shot."""
+    """The one function that stabilises a phone clip: OpenCV feature tracking and a
+    smoothed camera path (no libvidstab), kept only when it measurably steadied the
+    clip (``stabilize.stabilise_clip``). Raises ``RuntimeError`` on a clip it cannot
+    read or encode, which :func:`prepare_phone_clip` turns into the clip as shot."""
     from ..pipeline.stabilize import stabilise_clip
 
     return stabilise_clip(source, work)
@@ -1955,7 +2930,7 @@ def prepare_phone_clip(source: Path, work: Path) -> Tuple[Path, dict]:
     photo reel never comes here: its stills were graded when the day was built.
 
     Both steps are enhancements, so both fail open: a step that cannot run here (an
-    ffmpeg without libvidstab) or that fails passes the clip on as it got it, with
+    ffmpeg without lut3d) or that fails passes the clip on as it got it, with
     ``applied: False`` and the reason in its record (:func:`picture_note` puts it on
     the outcome line). A reel is never held or refused for its picture."""
     work = Path(work)
@@ -2050,6 +3025,8 @@ def render_on_cpu(source: Path, output: Path, mask: Path, **shown) -> dict:
         return {**answer["evidence"], "render_device": "cpu"}
     Path(output).unlink(missing_ok=True)
     if proc.returncode == CPU_RENDER_FAILED and answer.get("error"):
+        if isinstance(answer.get("text_layout"), dict):  # text on the subject: the same refusal
+            raise SubjectCoveredError(f"{answer['error']} (CPU route)", answer["text_layout"])
         raise RuntimeError(f"{answer['error']} (CPU route)")
     tail = (proc.stderr or "").strip().splitlines()[-1:] or ["no output"]
     raise CpuRouteError(
@@ -2067,6 +3044,52 @@ def _county_at(lat: float, lon: float) -> dict:
     return geocoder.reverse_geocode_detailed(lat, lon) or {}
 
 
+#: A GPX point stands for a clip's place only within this many seconds of its recording
+#: time (owner, 2026-12-05); the nearest point further off is no evidence of where it was.
+GPX_MATCH_MAX_S = 120
+
+
+class PlaceNotFoundError(RuntimeError):
+    """A phone clip has no GPS and the day's GPX does not place it: the reel is refused
+    before any render, never given a guessed or typed county."""
+
+
+def _gpx_fix(
+    source: Path,
+    gpx_dir: Optional[Path],
+    clip_time: Optional[Callable[[Path], Optional[datetime]]],
+) -> Tuple[Tuple[float, float], str]:
+    """``((lat, lon), how)`` from the day's GPX at the clip's recording time (its
+    container ``creation_time``), the GPX the journal-day photo placement reads
+    (``photos.gpx_dir``, :mod:`journal_day.track`). Raises :class:`PlaceNotFoundError`
+    naming what was missing."""
+    from ..journal_day import track as tk
+
+    lacks = "the clip has no GPS"
+    if gpx_dir is None:
+        raise PlaceNotFoundError(f"{lacks} and no GPX folder is set (photos.gpx_dir) to place it")
+
+    def recorded(path: Path) -> Optional[datetime]:
+        try:
+            return tk.parse_time(tk.probe_creation_time(path))
+        except (ValueError, RuntimeError):
+            return None
+
+    when = (clip_time or recorded)(Path(source))
+    if when is None:
+        raise PlaceNotFoundError(f"{lacks} and no recording time to look up in the GPX")
+    points, _warnings = tk.load_track(tk.gpx_files(Path(gpx_dir)))
+    if not points:
+        raise PlaceNotFoundError(f"{lacks} and no GPX points were found in {gpx_dir}")
+    match = points.match(when)
+    if match is None or match.gap_s > GPX_MATCH_MAX_S:
+        raise PlaceNotFoundError(
+            f"{lacks} and no GPX point is within {GPX_MATCH_MAX_S} s of its recording "
+            f"time {when.isoformat()}"
+        )
+    return (match.lat, match.lon), f"GPX {match.gap_s:.0f}s from {when.isoformat()}"
+
+
 def checked_place(
     source: Path,
     place: str,
@@ -2075,14 +3098,19 @@ def checked_place(
     county_of: Optional[Callable[[float, float], dict]] = None,
     places_fn: Optional[Callable[[str], list]] = None,
     fixes: Optional[list] = None,
+    gpx_dir: Optional[Path] = None,
+    clip_time: Optional[Callable[[Path], Optional[datetime]]] = None,
 ) -> Tuple[str, str]:
-    """``(place to burn, note)`` for a reel, from the clip's own GPS (R6), by the
+    """``(place to burn, note)`` for a reel, from the clip's own GPS (R6), else the
+    day's GPX at the clip's recording time (:func:`_gpx_fix`, the note says how:
+    ``GPX 0s from <time>``), else :class:`PlaceNotFoundError` (the reel is refused),
+    by the
     rule the Shorts' place gate uses (``gps_enrichment.settlement_trace_problem``,
     #730/#733): a named town stands only within ``SHORT_PLACE_KM`` of the clip's
     fix; a county the fix is in stands; a bare country never does. Anything else,
-    or no place named, burns the clip's county. With no GPS or no county found,
-    nothing is burned, except that with no GPS fix a named county or broader area
-    stands (:func:`_place_without_gps`; a town still needs the fix). What is chosen
+    or no place named, burns the clip's county. With no county found, nothing is
+    burned (and the pre-render gate, :func:`required_text_problems`, refuses the reel).
+    What is chosen
     must also be readable (:func:`fit_place_label`): a place too long for two lines
     at the floor gives way to the county, and a county too long is not burned. The
     note (``""`` when the named place stands on the fix) says what changed and why;
@@ -2093,8 +3121,9 @@ def checked_place(
 
     named = f"place {place!r}" if place else "no place named"
     fix = (locate or extract_location_coords)(Path(source))
+    found_by = ""
     if fix is None:
-        return _place_without_gps(place, named, places_fn)
+        fix, found_by = _gpx_fix(source, gpx_dir, clip_time)
     lat, lon = float(fix[0]), float(fix[1])
     try:
         where = (county_of or _county_at)(lat, lon) or {}
@@ -2107,7 +3136,8 @@ def checked_place(
 
     def readable(label: str, note: str) -> Tuple[str, str]:
         shown, fit_note = fit_place_label(label, county)
-        return shown, "; ".join(n for n in (note, fit_note) if n)
+        how = f"place found by {found_by}" if found_by else ""
+        return shown, "; ".join(n for n in (how, note, fit_note) if n)
 
     if not place:
         return readable(county, f"{named}; {instead}")
@@ -2253,14 +3283,6 @@ def _write_json(path: Path, payload: dict) -> None:
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
-
-
-def _unverified(privacy: dict) -> list:
-    return [
-        name
-        for name in PRIVACY_REQUIRED_CLASSES
-        if (privacy.get(name) or {}).get("state") != PRIVACY_VERIFIED
-    ]
 
 
 def _default_register_tracking(project: str, index: int, file: str, duration_sec: float) -> None:
@@ -2438,8 +3460,10 @@ def process_requests(
     stills_place_check: Callable[[list, str], Tuple[str, str]] = None,
     meta_photo_post: Optional[Callable[[str], Optional[datetime]]] = None,
     picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
+    gpx_dir: Optional[Path] = None,
 ) -> list:
-    """Handle every request in the folder once. Returns one :class:`Outcome`
+    """Handle every request in the folder once. ``gpx_dir`` (``photos.gpx_dir``) is the
+    day's GPX a phone clip with no GPS is placed from (:func:`checked_place`). Returns one :class:`Outcome`
     per request. A dry run (``apply=False``) reads and validates requests
     only: no download, no render, no file written. ``journal_link`` returns the
     reel's journal day link, or None or ``JournalLinkMissingError`` (saying why) to hold it.
@@ -2504,14 +3528,8 @@ def process_requests(
             )
             continue
 
-        if privacy is None:
-            privacy = privacy_reporter(blur=True)
-        missing = _unverified(privacy)
-        if missing:
-            outcomes.append(
-                Outcome(name, "held", "privacy models not verified for: " + ", ".join(missing))
-            )
-            continue
+        if privacy is None:  # recorded only: blur is disabled by owner 2026-12-05, nothing holds
+            privacy = privacy_reporter()
         # Before the download and render, so a held reel costs one small GET an hour.
         try:
             link = request.journal_url or journal_link(request.recording_date)
@@ -2564,6 +3582,7 @@ def process_requests(
             },
             day_public=day_public,
             picture_steps=picture_steps,
+            gpx_dir=gpx_dir,
         )
         try:
             with gpu_lock():
@@ -2707,7 +3726,7 @@ def _file_sha256(path: Path) -> str:
 
 #: The burn's version: bump it when the same inputs would burn differently (layout,
 #: font, how a label is fitted), so an approval never carries across that change.
-RENDER_VERSION = "day-reel-burn/1"
+RENDER_VERSION = "day-reel-burn/2"
 #: The render's own record (its evidence) of the text it actually burned.
 BURNED_KEYS = ("title_card", "place", "quote", "site_text")
 
@@ -2789,9 +3808,9 @@ def _trip_country_or_none(lookup: Callable, request: DayReelRequest, link: str) 
         return None
 
 
-def _refuse(ledger: Path, request: DayReelRequest, reason: str) -> Outcome:
+def _refuse(ledger: Path, request: DayReelRequest, reason: str, **extra) -> Outcome:
     record = {"name": request.name, "state": "refused", "reason": reason}
-    _write_json(ledger, {**record, "video_file_id": request.video_file_id})
+    _write_json(ledger, {**record, "video_file_id": request.video_file_id, **extra})
     return Outcome(request.name, "refused", reason)
 
 
@@ -2899,6 +3918,7 @@ def _process_one(
     stills_place_check: Optional[Callable[[list, str], Tuple[str, str]]] = None,
     day_public: Optional[Callable[[str], bool]] = None,
     picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
+    gpx_dir: Optional[Path] = None,
 ) -> Outcome:
     """One reel: download, place check, privacy render, queue at ``scheduled_at_utc``
     (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
@@ -2914,7 +3934,7 @@ def _process_one(
     A phone clip is stabilised and graded (``picture_steps``, :func:`prepare_phone_clip`)
     between its place check and its privacy render; what they did is the evidence's
     ``picture``. Both fail open: a clip that can't be stabilised or graded here (an
-    ffmpeg without libvidstab) is rendered as it is, and the outcome line says why."""
+    ffmpeg without lut3d) is rendered as it is, and the outcome line says why."""
     notes = [n for n in (route, slot_note) if n]
     picture = None
     if work.exists():
@@ -2946,7 +3966,17 @@ def _process_one(
                 source = drive.download(request.video_file_id, incoming)
             except DriveReadError as exc:
                 return Outcome(request.name, "held", str(exc))
-            place, place_note = (place_check or checked_place)(source, request.place)
+            try:
+                place, place_note = (
+                    place_check or functools.partial(checked_place, gpx_dir=gpx_dir)
+                )(source, request.place)
+            except PlaceNotFoundError as exc:  # no GPS, no GPX: never a guessed county
+                return _refuse(ledger, request, f"place not found, not rendered: {exc}")
+        missing = required_text_problems(
+            title=title_card_text(request, link), place=place, flag=country is not None
+        )  # the pre-render gate: before the stabilise, the privacy pass and the encode
+        if missing:
+            return _refuse(ledger, request, "not rendered: " + "; ".join(missing))
         source_sha = _file_sha256(source)
         if place_note:
             notes.append(place_note)
@@ -2967,6 +3997,8 @@ def _process_one(
             evidence = renderer(source, output, mask, **shown)
         except CpuRouteError as exc:  # the CPU route itself did not run: retried next hour
             return Outcome(request.name, "held", str(exc))
+        except SubjectCoveredError as exc:  # never posted; the ledger says where it all went
+            return _refuse(ledger, request, f"privacy render failed: {exc}", text_layout=exc.layout)
         except Exception as exc:  # any failed privacy pass refuses; nothing is queued
             return _refuse(ledger, request, f"privacy render failed: {exc}")
     finally:
@@ -3157,8 +4189,9 @@ def render_standalone_clip(
     the same way a day reel's clip is: place checked on the clip's own GPS
     (:func:`checked_place`, the county when none is named), stabilised and graded
     (:func:`prepare_phone_clip`, failing open: a clip that can't be is used as
-    shot and the receipt's ``notes`` say why), privacy-blurred with the site and sound fix
-    burned over it (``renderer``; on the CPU while a backlog render holds the GPU),
+    shot and the receipt's ``notes`` say why), rendered with the site and sound fix
+    burned over it (``renderer``; on the CPU while a backlog render holds the GPU; blur
+    is disabled by owner 2026-12-05, so nothing is masked or held for privacy),
     location metadata checked gone, and vertical within a Short's length.
 
     ``title`` opens the reel as its title card, with ``country``'s flag over it
@@ -3178,10 +4211,7 @@ def render_standalone_clip(
         raise StandaloneRenderError(f"no clip at {source}")
     title, quote = " ".join((title or "").split()), " ".join((quote or "").split())
     _check_standalone_text(title, country, quote)
-    privacy = privacy_reporter(blur=True)
-    missing = _unverified(privacy)
-    if missing:
-        raise StandaloneRenderError("privacy models not verified for: " + ", ".join(missing))
+    privacy = privacy_reporter()  # recorded only: blur is disabled by owner 2026-12-05
     out_dir.mkdir(parents=True, exist_ok=True)
     output = out_dir / RENDER_NAME
     receipt_path = out_dir / f"{output.stem}.receipt.json"

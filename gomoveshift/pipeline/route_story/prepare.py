@@ -57,14 +57,17 @@ from .sources import (
     ARCGIS_EXPORT_GRID_VERSION,
     COPERNICUS_PROVENANCE_NAME,
     DEM_3DEP_PROVENANCE_NAME,
+    EOX_S2CLOUDLESS_PROVENANCE_NAME,
     NAIP_PROVENANCE_NAME,
     OSM_PROVENANCE_NAME,
     GeoRaster,
     SourceCoverageError,
     SourceFetchError,
     SourceProvenance,
+    bbox_in_us_coverage,
     fetch_3dep_dem,
     fetch_copernicus_dem,
+    fetch_eox_s2cloudless_imagery,
     fetch_gibs_blue_marble,
     fetch_gibs_reference_features,
     fetch_naip_imagery,
@@ -224,19 +227,46 @@ def _route_geojson(selection: GpxDaySelection) -> dict[str, Any]:
 
 
 def _fetch_terrain(
-    session: Any, bbox: tuple[float, float, float, float], *, metres_per_px: float = 10.0
+    session: Any,
+    bbox: tuple[float, float, float, float],
+    *,
+    metres_per_px: float = 10.0,
+    us: bool = True,
 ) -> tuple[GeoRaster, bool]:
     """Fetch USGS 3DEP, falling back to Copernicus only on a coverage error.
+
+    ``us`` is whether the trip's route bbox lies inside 3DEP coverage
+    (``sources.bbox_in_us_coverage``). Outside it 3DEP is never contacted:
+    Copernicus is the chosen source, so that is not a fallback.
 
     Used independently for the focal and regional terrain bands — each has
     its own DEM, and either can fall back to Copernicus without the other
     doing so (3DEP might cover a small focal box but not a much wider
     regional one).
     """
+    if not us:
+        return fetch_copernicus_dem(session, bbox), False
     try:
         return fetch_3dep_dem(session, bbox, metres_per_px=metres_per_px), False
     except SourceCoverageError:
         return fetch_copernicus_dem(session, bbox), True
+
+
+def _fetch_imagery(
+    session: Any,
+    bbox: tuple[float, float, float, float],
+    *,
+    metres_per_px: float,
+    us: bool,
+) -> GeoRaster:
+    """NAIP inside the United States, EOX Sentinel-2 cloudless 2016 elsewhere."""
+    if us:
+        return fetch_naip_imagery(session, bbox, metres_per_px=metres_per_px)
+    return fetch_eox_s2cloudless_imagery(session, bbox, metres_per_px=metres_per_px)
+
+
+def _imagery_name(us: bool) -> str:
+    return NAIP_PROVENANCE_NAME if us else EOX_S2CLOUDLESS_PROVENANCE_NAME
 
 
 def _gnis_provenance() -> SourceProvenance:
@@ -506,6 +536,7 @@ def _report_from_existing(
     terrain_fallback_used: bool,
     imagery_zooms: Sequence[int],
     terrain_zooms: Sequence[int],
+    imagery_source: str = NAIP_PROVENANCE_NAME,
 ) -> PrepareReport:
     manifest = json.loads((bundle_root / "manifest.json").read_text(encoding="utf-8"))
     labels = json.loads((bundle_root / "labels.geojson").read_text(encoding="utf-8"))
@@ -515,7 +546,7 @@ def _report_from_existing(
     return PrepareReport(
         bundle_dir=bundle_root,
         footprint=footprint,
-        imagery_source=NAIP_PROVENANCE_NAME,
+        imagery_source=imagery_source,
         terrain_source=terrain_source,
         terrain_fallback_used=terrain_fallback_used,
         imagery_zooms=tuple(sorted(set(imagery_zooms))),
@@ -544,6 +575,7 @@ def _band_source_versions(
     terrain_focal_name: str,
     terrain_regional_name: str,
     regional_margin_km: float,
+    imagery_name: str = NAIP_PROVENANCE_NAME,
 ) -> dict[str, str]:
     """The per-source cache-key fields, given what a fetch has (or might) resolve to.
 
@@ -562,10 +594,10 @@ def _band_source_versions(
     return {
         "imagery_blue_marble": BLUE_MARBLE_CACHE_VERSION,
         "imagery_gibs": f"gibs-{gibs_chosen}-{recorded_on.isoformat()}",
-        "imagery_naip_coarse": NAIP_PROVENANCE_NAME,
-        "imagery_naip_mid": NAIP_PROVENANCE_NAME,
-        "imagery_naip_fine": NAIP_PROVENANCE_NAME,
-        "imagery_naip": NAIP_PROVENANCE_NAME,
+        "imagery_naip_coarse": imagery_name,
+        "imagery_naip_mid": imagery_name,
+        "imagery_naip_fine": imagery_name,
+        "imagery_naip": imagery_name,
         "terrain": terrain_focal_name,
         "terrain_regional": terrain_regional_name,
         "regional_margin_km": repr(regional_margin_km),
@@ -662,14 +694,16 @@ def _find_cached_bundle(
     plan input, not a fetch outcome, so it is passed straight through into
     the cache key.
     """
-    for terrain_focal_name, focal_fallback in (
-        (DEM_3DEP_PROVENANCE_NAME, False),
-        (COPERNICUS_PROVENANCE_NAME, True),
-    ):
-        for terrain_regional_name, regional_fallback in (
-            (DEM_3DEP_PROVENANCE_NAME, False),
-            (COPERNICUS_PROVENANCE_NAME, True),
-        ):
+    us = bbox_in_us_coverage(_bbox(footprint))
+    imagery_name = _imagery_name(us)
+    # Outside 3DEP coverage Copernicus is the only terrain a fetch can resolve to.
+    terrain_choices = (
+        ((DEM_3DEP_PROVENANCE_NAME, False), (COPERNICUS_PROVENANCE_NAME, True))
+        if us
+        else ((COPERNICUS_PROVENANCE_NAME, False),)
+    )
+    for terrain_focal_name, focal_fallback in terrain_choices:
+        for terrain_regional_name, regional_fallback in terrain_choices:
             gibs_choices = ("daily", "blue_marble") if trip_date_imagery else ("blue_marble",)
             for gibs_chosen in gibs_choices:
                 source_versions = _band_source_versions(
@@ -678,6 +712,7 @@ def _find_cached_bundle(
                     terrain_focal_name=terrain_focal_name,
                     terrain_regional_name=terrain_regional_name,
                     regional_margin_km=regional_margin_km,
+                    imagery_name=imagery_name,
                 )
                 candidate = bundle_dir_for(
                     footprint,
@@ -694,6 +729,7 @@ def _find_cached_bundle(
                         focal_fallback or regional_fallback,
                         imagery_zooms,
                         terrain_zooms,
+                        imagery_name,
                     )
     return None
 
@@ -1202,9 +1238,17 @@ def prepare_bundle(
     terrain_regional_band = next(b for b in terrain_bands if b.source == "terrain_regional")
     terrain_focal_band = next(b for b in terrain_bands if b.source == "terrain_focal")
 
-    terrain_focal_raster, terrain_focal_fallback = _fetch_terrain(session, terrain_focal_band.bbox)
+    # One decision for the whole trip, from its route bbox: US tracks use 3DEP
+    # + NAIP, everything else Copernicus GLO-30 + EOX Sentinel-2 cloudless.
+    us = bbox_in_us_coverage(bbox)
+    terrain_focal_raster, terrain_focal_fallback = _fetch_terrain(
+        session, terrain_focal_band.bbox, us=us
+    )
     terrain_regional_raster, terrain_regional_fallback = _fetch_terrain(
-        session, terrain_regional_band.bbox, metres_per_px=terrain_regional_band.target_m_per_px
+        session,
+        terrain_regional_band.bbox,
+        metres_per_px=terrain_regional_band.target_m_per_px,
+        us=us,
     )
     terrain_fallback_used = terrain_focal_fallback or terrain_regional_fallback
 
@@ -1218,17 +1262,17 @@ def prepare_bundle(
     gibs_raster, gibs_decision, gibs_borders_provenance = _gibs_band_raster(
         session, gibs_band, recorded_on, trip_date_imagery=trip_date_imagery
     )
-    naip_coarse_raster = fetch_naip_imagery(
-        session, naip_coarse_band.bbox, metres_per_px=naip_coarse_band.target_m_per_px
+    naip_coarse_raster = _fetch_imagery(
+        session, naip_coarse_band.bbox, metres_per_px=naip_coarse_band.target_m_per_px, us=us
     )
-    naip_mid_raster = fetch_naip_imagery(
-        session, naip_mid_band.bbox, metres_per_px=naip_mid_band.target_m_per_px
+    naip_mid_raster = _fetch_imagery(
+        session, naip_mid_band.bbox, metres_per_px=naip_mid_band.target_m_per_px, us=us
     )
-    naip_fine_raster = fetch_naip_imagery(
-        session, naip_fine_band.bbox, metres_per_px=naip_fine_band.target_m_per_px
+    naip_fine_raster = _fetch_imagery(
+        session, naip_fine_band.bbox, metres_per_px=naip_fine_band.target_m_per_px, us=us
     )
-    imagery_raster = fetch_naip_imagery(
-        session, naip_band.bbox, metres_per_px=imagery_metres_per_px
+    imagery_raster = _fetch_imagery(
+        session, naip_band.bbox, metres_per_px=imagery_metres_per_px, us=us
     )
     label_features, label_provenances, labels_degraded, label_problems = _fetch_labels(
         session,
@@ -1250,6 +1294,7 @@ def prepare_bundle(
             terrain_focal_name=terrain_focal_raster.provenance.name,
             terrain_regional_name=terrain_regional_raster.provenance.name,
             regional_margin_km=regional_margin_km,
+            imagery_name=imagery_raster.provenance.name,
         ),
     }
     bundle_root = bundle_dir_for(

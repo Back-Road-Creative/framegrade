@@ -407,8 +407,16 @@ def renderer_identity() -> dict:
     }
 
 
+#: Blur is off for every video (owner decision, 2026-12-05): no render detects, masks or
+#: blurs, and no gate waits for a mask. The detection, mask and proof code below stays, so a
+#: drive rendered while blur still ran can be checked; tests re-arm it with a monkeypatch.
+_BLUR_ARMED = False
+
+
 def blur_required(config) -> bool:
-    """True when this run must produce a blurred master."""
+    """True when this run must produce a blurred master. Always False while blur is off."""
+    if not _BLUR_ARMED:
+        return False
     drive = config.drive
     return bool(getattr(drive, "blur_enabled", False)) and not bool(
         getattr(drive, "skip_blur", False)
@@ -993,6 +1001,17 @@ def mark_applied(final_output: Path, config=None) -> None:
     if config is not None:
         text += f"{_INPUTS_PREFIX}{blur_inputs(config)}\n"
     _marker_path(final_output).write_text(text)
+
+
+def record_encode(final_output: Path, config) -> None:
+    """Record how ``final_output`` was just encoded: stamp the marker after a
+    blur-required encode, and drop any marker an earlier run left after one without
+    blur. A rebuilt-without-blur file that kept the old marker would pass
+    ``require_master_blurred`` on a later blur-required run (Galley 2026-12-06)."""
+    if blur_required(config):
+        mark_applied(final_output, config)
+    else:
+        _marker_path(final_output).unlink(missing_ok=True)
 
 
 def marked_blur_inputs(final_output: Path) -> Optional[str]:
