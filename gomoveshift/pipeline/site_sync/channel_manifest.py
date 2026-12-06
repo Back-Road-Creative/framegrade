@@ -230,6 +230,7 @@ def build_channel_manifest(
             "published_at": snippet.get("publishedAt", ""),
             "duration_seconds": 0,
             "privacy_status": "",
+            "recording_date": "",
         }
         for video_id, snippet in enumerate_uploads(service, known_ids=known_ids).items()
     }
@@ -240,7 +241,7 @@ def build_channel_manifest(
         batch = ids[start : start + 50]
         response = (
             service.videos()
-            .list(part="contentDetails,status,snippet", id=",".join(batch))
+            .list(part="contentDetails,status,snippet,recordingDetails", id=",".join(batch))
             .execute(num_retries=_API_RETRIES)
         )
         for video in response.get("items", []):
@@ -250,6 +251,10 @@ def build_channel_manifest(
             duration = video.get("contentDetails", {}).get("duration", "")
             entry["duration_seconds"] = parse_iso8601_duration(duration)
             entry["privacy_status"] = video.get("status", {}).get("privacyStatus", "")
+            # The measured filmed-on day the uploader sent (``recordingDetails``);
+            # the trip playlist layer reads it. "" when the video carries none.
+            recorded = (video.get("recordingDetails") or {}).get("recordingDate") or ""
+            entry["recording_date"] = str(recorded)[:10]
 
     counts = {"total": 0, "short": 0, "stream": 0, "real_lf": 0, "held": 0}
     videos = []

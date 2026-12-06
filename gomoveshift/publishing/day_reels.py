@@ -36,6 +36,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, T
 from .. import reel_safe_zone
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
+from ..pipeline.text_format import cap_hashtags
 from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
 from . import day_reel_gate, day_reel_schedule, queue_time
 from .asset_plan import build_asset_sidecar, write_asset_bundle
@@ -346,7 +347,7 @@ def reel_caption(caption: str) -> str:
     is cut (at a word, with an ellipsis); the hashtags it ends with, the bio line
     and anything after it are kept whole. Raises ``ValueError`` when even those
     do not fit. Facebook and YouTube get :func:`without_bio`."""
-    text = caption.strip()
+    text = cap_hashtags(caption.strip())
     at = text.find(BIO_LINE)
     if at < 0:
         body, tail = text, BIO_LINE

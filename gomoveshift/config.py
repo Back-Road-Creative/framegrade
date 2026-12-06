@@ -1356,6 +1356,19 @@ class PlaylistReconcilerConfig(BaseModel):
     # Optional path to a manual videoId -> {region, state} JSON, consulted
     # only when the title yields no region signal. "" = none configured.
     overrides_path: str = ""
+    # Trip and county playlists (``pipeline/playlist_registry.py``). Off until
+    # the owner approves a dry run (``reconcile-playlists --registry``): while
+    # off, no upload or nightly run creates, renames or fills one.
+    registry_enabled: bool = False
+    # The site checkout whose ``content/journeys/*.md`` define the trips;
+    # "" falls back to ``GMS_SITE_PATH``.
+    site_path: str = ""
+    # An Irish county gets its own playlist once the channel has this many
+    # public long-forms from it.
+    county_min_long_forms: int = 3
+    # Per-run insert cap for the trip/county layer (50 quota units each),
+    # separate from the country layer's ``max_inserts_per_run``.
+    registry_max_inserts_per_run: int = 150
 
 
 class EndscreenConfig(BaseModel):

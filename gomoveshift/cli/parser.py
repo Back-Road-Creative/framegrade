@@ -3219,6 +3219,21 @@ def _add_reconcile_playlists_parser(subparsers: argparse._SubParsersAction) -> N
         action="store_true",
         help="Read-only: print one 'RECONCILE_AUDIT <key>=<count>' line per check.",
     )
+    mode.add_argument(
+        "--registry",
+        action="store_true",
+        help="The trip and county playlist layer only. Dry-run writes a per-video CSV "
+        "report (--report) of each video's trip verdict and planned playlists; with "
+        "--apply it creates/renames those playlists and fills them, and is refused "
+        "until config playlist_reconciler.registry_enabled is true.",
+    )
+    p.add_argument(
+        "--report",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="With --registry: report CSV path (default: under the GMS output dir).",
+    )
 
 
 def _photo_count(raw: str) -> int:

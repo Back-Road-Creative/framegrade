@@ -983,7 +983,25 @@ class YouTubeUploader:
         playlist_id = self._get_or_create_playlist(playlist_name)
         self._add_video_to_playlist(video_id, playlist_id)
         logger.info("Added %s to playlist %r (id=%s)", video_id, playlist_name, playlist_id)
+        self._file_registry_playlists(video_id, metadata=metadata, config=config)
         return playlist_id
+
+    def _file_registry_playlists(self, video_id: str, *, metadata: dict, config: Any) -> None:
+        """Trip and county playlists (``playlist_registry``) after the country/format
+        one. A failure here never undoes the upload or its primary playlist: it is
+        logged and the nightly reconciler, which diffs the same registry, files it."""
+        from .. import playlist_registry
+
+        if not playlist_registry.enabled(config):
+            return
+        try:
+            playlist_registry.file_upload(self._build_service(), video_id, metadata, config)
+        except Exception as exc:  # noqa: BLE001 -- the nightly reconciler is the second layer
+            logger.error(
+                "playlist registry: filing %s failed (%s); the nightly reconciler retries it",
+                video_id,
+                exc,
+            )
 
     def upload_video_with_playlist(
         self,
@@ -1016,9 +1034,11 @@ class YouTubeUploader:
         ``upload_video`` + ``assign_video_to_resolved_playlist`` pair
         directly.
         """
+        from .. import playlist_registry
         from ..title_decision import require_title_decision
 
         require_title_decision(title, metadata)
+        playlist_registry.preflight(metadata, config)
         video_id = self.upload_video(
             video_path,
             title=title,
@@ -1120,6 +1140,11 @@ class YouTubeUploader:
         ft_review = metadata.get("final_text_review") if ft_context else None
 
         if playlist_expected:
+            # Trip contradictions (two journeys, or a trip in another country)
+            # are refused BEFORE the irreversible insert.
+            from .. import playlist_registry
+
+            playlist_registry.preflight(metadata, config)
             # Split upload from playlist assignment so we can
             # persist ``video_id`` BEFORE attempting the playlist insert.
             # If the playlist insert then fails, resume sees video_id

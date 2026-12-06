@@ -48,6 +48,9 @@ def run_reconcile_playlists(
     max_deletes: int = 150,
     include_nonpublic: bool | None = None,
     ledger: Path | None = None,
+    registry: bool = False,
+    report: Path | None = None,
+    site_url: str = "",
 ) -> int:
     """Returns the CLI exit code. ``service`` and ``now`` are injectable so the
     happy path is unit-testable without live credentials."""
@@ -77,6 +80,12 @@ def run_reconcile_playlists(
             return 2
 
     from ...pipeline import playlist_reconciler
+
+    if registry:
+        return _run_registry(
+            service, reconciler_config, apply=apply, now=now, site_url=site_url,
+            report=report or default_report_path(), out=out, err=err,
+        )  # fmt: skip
 
     if undo:
         result = playlist_reconciler.undo_deletes(service, Path(undo))
@@ -129,7 +138,64 @@ def run_reconcile_playlists(
         print(f"Prune: {counts}", file=out)
     elif not apply:
         print("(dry-run; pass --apply to execute the planned inserts)", file=out)
-    return 1 if prune and summary["prune"]["errors"] else 0
+    code = 1 if prune and summary["prune"]["errors"] else 0
+    # The nightly run (``--apply``, no mode) fills the trip/county layer too once
+    # the owner has turned it on; a failure there never hides the line above.
+    if (
+        apply
+        and not (prune or audit)
+        and getattr(reconciler_config, "registry_enabled", False) is True
+    ):
+        code = max(
+            code,
+            _run_registry(
+                service, reconciler_config, apply=True, now=now, site_url=site_url,
+                report=None, out=out, err=err,
+            ),
+        )  # fmt: skip
+    return code
+
+
+def default_report_path() -> Path:
+    stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+    return gms_output_dir() / "reconcile-playlists" / f"{stamp}-registry-plan.csv"
+
+
+def _run_registry(service, reconciler_config, *, apply, now, site_url, report, out, err) -> int:
+    """The trip and county layer: dry-run report, or (only when enabled) apply."""
+    from ...pipeline import playlist_reconciler
+
+    if apply and getattr(reconciler_config, "registry_enabled", False) is not True:
+        print(
+            "Registry: refused -- playlist_reconciler.registry_enabled is false; "
+            "run without --apply for the dry-run report",
+            file=err,
+        )
+        return 2
+    try:
+        summary = playlist_reconciler.reconcile_registry(
+            service, reconciler_config, apply=apply, now=now, site_url=site_url, report=report
+        )
+    except RuntimeError as exc:
+        print(f"Registry: refused -- {exc}", file=err)
+        return 2
+    for action in summary["playlists"]:
+        was = f" (was {action['from']!r})" if action.get("from") else ""
+        print(
+            f"REGISTRY_PLAYLIST {action['action']} {action['key']} {action['title']!r}{was}",
+            file=out,
+        )
+    for verdict, count in summary["verdicts"].items():
+        print(f"REGISTRY_VERDICT {verdict}={count}", file=out)
+    if summary.get("report"):
+        print(f"(report {summary['report']})", file=out)
+    print(
+        f"Registry: planned={summary['planned']} of {summary['planned_total']} "
+        f"applied={summary['applied']} skipped={summary['skipped']} "
+        f"playlists={len(summary['playlists'])}" + ("" if apply else " (dry-run)"),
+        file=out,
+    )
+    return 0
 
 
 def cmd_reconcile_playlists(args, config):
@@ -144,4 +210,7 @@ def cmd_reconcile_playlists(args, config):
         max_deletes=int(getattr(args, "max_deletes", 150)),
         include_nonpublic=getattr(args, "include_nonpublic", None),
         ledger=getattr(args, "ledger", None),
+        registry=bool(getattr(args, "registry", False)),
+        report=getattr(args, "report", None),
+        site_url=getattr(getattr(config, "drive", None), "site_url", "") or "",
     )
