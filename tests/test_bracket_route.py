@@ -157,10 +157,11 @@ def test_different_states_in_one_country_name_the_leg():
         br.common_region(FRANKLIN_PA, MONTGOMERY_VA, ("country",))
 
 
-def test_different_counties_with_no_state_are_refused_not_named_the_country():
+def test_different_counties_with_no_state_name_the_leg_not_the_country():
     # Was ("country", "Ireland") until 2026-12-01: a Kerry drive titled "Ireland".
-    with pytest.raises(br.BracketRouteRefusedError, match="--per-lf-location"):
-        br.common_region(KERRY, CORK)
+    assert br.common_region(KERRY, CORK) == ("counties", "County Kerry to County Cork")
+    with pytest.raises(br.BracketRouteRefusedError, match="no common region"):
+        br.common_region(KERRY, CORK, ("county", "state"))
 
 
 def test_no_common_region_is_refused():
@@ -231,6 +232,7 @@ def test_the_gap_caps_are_per_level():
         "county": 36.0,
         "state": 36.0,
         "states": 36.0,
+        "counties": 48.0,
         "country": 48.0,
     }
     assert br.BRACKET_MAX_GAP_H == 48.0
@@ -263,12 +265,13 @@ def test_a_county_past_its_cap_is_refused_not_named_the_country(tmp_path):
 
 
 def test_a_state_past_its_cap_is_refused_not_named_the_country(tmp_path):
+    # Same state, same county on both ends, 40 h: no county or state proof, no leg.
     before, after = _pair(tmp_path, after_start=T0 + timedelta(hours=40))
     with pytest.raises(br.BracketRouteRefusedError, match="only on the country 'United States'"):
         br.resolve_bracket_route(
             before,
             after,
-            geocode_fn=_geocoder(FRANKLIN_PA, ADAMS_PA),
+            geocode_fn=_geocoder(FRANKLIN_PA, FRANKLIN_PA),
             footage_dates=["2025-09-16"],
         )
 

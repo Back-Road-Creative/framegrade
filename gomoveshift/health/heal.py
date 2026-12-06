@@ -664,6 +664,13 @@ def run_heal(
                 continue
             last_launch_any[rp] = max(when, last_launch_any.get(rp, when))
             launches.setdefault(rp, []).append((when, a))
+    # (recipe, fingerprint) a place-unknown refusal was already said for, on any row of it
+    place_said = {
+        (r.get("resume_recipe"), a.get("fp_hash"))
+        for r in rows
+        for a in r.get("resume_attempts") or []
+        if a.get("action") == "refused" and a.get("failure_class") == retry_policy.PLACE_UNKNOWN
+    }
     for row in rows:
         if row.get("resolved_at"):
             continue
@@ -674,9 +681,12 @@ def run_heal(
         }  # fmt: skip
         recipe_path = row.get("resume_recipe")
         klass = retry_policy.classify_failure(row.get("error"), row.get("phase"), row.get("gate"))
-        fp = retry_policy.fingerprint(
-            versions=versions, manifest_sha=manifest_sha_fn(row), config_sha=config_sha,
-            phase=row.get("phase"),
+        fp = retry_policy.for_class(
+            retry_policy.fingerprint(
+                versions=versions, manifest_sha=manifest_sha_fn(row), config_sha=config_sha,
+                phase=row.get("phase"),
+            ),
+            klass,
         )  # fmt: skip
         fph = retry_policy.fingerprint_hash(fp)
         att.update(failure_class=klass, fp_hash=fph, fingerprint=fp)
@@ -810,6 +820,16 @@ def run_heal(
         attempts.append(att)
         if att["action"] == "refused" and refused:
             logger.info("heal %s: refused: %s", row["key"], att["reason"])
+            if klass == retry_policy.PLACE_UNKNOWN and (recipe_path, fph) not in place_said:
+                # Said once per drive and place data (a repeat refusal is not appended
+                # above), then heal moves on: no hourly relaunch of a drive no release names.
+                place_said.add((recipe_path, fph))
+                notify_fn(
+                    "health_heal_place_unknown",
+                    {"incident": row["key"], "reason": str(row.get("error") or "")[:500]},
+                    f"{row['drive']}: no county-or-finer place, so it is not re-rendered "
+                    "until the place data or resolver changes. Other drives go on.",
+                )
         write_row(incidents_dir, row)
         out["attempts"].append({"key": row["key"], **att})
         if att["action"] == "launched":
