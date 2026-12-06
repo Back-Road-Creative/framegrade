@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from gomoveshift import heavy_jobs
 from gomoveshift._process_group import popen_kwargs, terminate_group
 from gomoveshift.pipeline.orchestrator_lock import (
     GpuLockBusyError,
@@ -65,7 +66,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     jobs = Path(spool) / "jobs"
     spec = json.loads((jobs / f"{job_id}.launch.json").read_text())
     me = {"pid": os.getpid(), "start": proc_start(os.getpid()), "child_pid": None}
-    me["waiting_gpu"] = bool(spec.get("take_lock"))
+    side_job = bool(spec.get("side_job"))
+    me["waiting_gpu"] = bool(spec.get("take_lock")) or side_job
     _atomic_json(jobs / f"{job_id}.proc.json", me)
     child: list[subprocess.Popen] = []
 
@@ -93,6 +95,17 @@ def main(argv: Optional[list[str]] = None) -> int:
             except OSError as exc:
                 error = f"GPU lock unavailable: {exc}"
                 return 0
+        env = spec["env"]
+        stop_record = jobs / f"{job_id}.heavy.json"
+        if side_job:
+            # A heavy side job waits out a render as a GPU-lock wait does, then runs under
+            # the heavy-job gate (note 199); its stop record says if it was refused or stopped.
+            stop_record.unlink(missing_ok=True)
+            held = heavy_jobs.wait_until_clear(float(spec.get("lock_wait_s") or 0))
+            if held is not None:
+                waiting = f"heavy side job held for a render: {held}"
+                return 0
+            env = {**env, heavy_jobs.STOP_RECORD_ENV: str(stop_record)}
         with open(spec["log"], "ab") as logf:
             child.append(
                 subprocess.Popen(
@@ -100,7 +113,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     stdin=subprocess.DEVNULL,
                     stdout=logf,
                     stderr=subprocess.STDOUT,
-                    env=spec["env"],
+                    env=env,
                     **popen_kwargs(),
                 )
             )
@@ -108,6 +121,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         me.update(child_pid=pid, child_start=proc_start(pid), waiting_gpu=False)
         _atomic_json(jobs / f"{job_id}.proc.json", me)
         rc = child[0].wait()
+        stopped = heavy_jobs.read_retry_stop(stop_record) if side_job else None
+        if stopped is not None:  # refused or stopped for a render: back to pending
+            waiting, rc = f"heavy side job {stopped['status']}: {stopped.get('reason')}", None
     except OSError as exc:
         error = f"could not start: {exc}"
     except SystemExit:

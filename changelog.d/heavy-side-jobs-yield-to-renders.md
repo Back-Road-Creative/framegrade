@@ -1,0 +1,3 @@
+### Fixed
+
+- A heavy side job no longer runs beside a render. On 2026-12-06 a render failed with "Cannot allocate memory" while a side job held about 11 GB after checking memory once at its start. Side jobs (photo develops and sorts, astro stacks, model downloads, video scans, proof renders, and any job run as `python -m gomoveshift.heavy_jobs run --label NAME -- CMD`) now take one gate: refused while a render runs or free memory is under 4096 MiB, checked every 2 s while running, and stopped (SIGTERM, then SIGKILL after 10 s) when a render starts or memory runs low. A starting render stops a side job itself and never waits longer than the grace. Every CLI command is classified, and a test fails an unclassified command, entry point or heavy-library module (note 199).

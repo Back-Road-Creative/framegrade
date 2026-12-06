@@ -61,8 +61,18 @@ _PROGRESS = re.compile(rb"^GMS_PROGRESS\s+([0-9.]+)\s*(.*)$", re.MULTILINE)
 _DRIVE_MEDIA_SUFFIXES = frozenset({".mp4", ".mov", ".mkv", ".avi", ".m4v", ".mxf"})
 
 
-#: never taken from a request: the worker's own spool and the shared GPU lock
-_PROTECTED_ENV = frozenset({SPOOL_ENV, "GMS_GPU_LOCK_PATH"})
+#: never taken from a request: the worker's own spool, the shared GPU lock and the
+#: heavy-job gate's settings (a request must not loosen what stops it for a render)
+_PROTECTED_ENV = frozenset(
+    {
+        SPOOL_ENV,
+        "GMS_GPU_LOCK_PATH",
+        "GMS_HEAVY_JOB_LOCK_PATH",
+        "GMS_HEAVY_JOB_MIN_FREE_MIB",
+        "GMS_HEAVY_JOB_POLL_S",
+        "GMS_HEAVY_JOB_GRACE_S",
+    }
+)
 
 #: a job's answer when it goes back to pending to wait for the GPU lock (note 191)
 _WAITING = object()
@@ -96,6 +106,13 @@ def _validate_argv(argv: object) -> list[str]:
     # The console builds argv[0] from its container's interpreter, which does not exist on
     # the host: run the checked request under the worker's own interpreter instead.
     return [sys.executable, *argv[1:]]  # type: ignore[index]
+
+
+def _is_side_job(argv: list[str]) -> bool:
+    """Whether a checked request's command is a heavy side job (``heavy_jobs``)."""
+    from gomoveshift import heavy_jobs
+
+    return heavy_jobs.argv_kind(argv[3:]) == "side"
 
 
 def _request_env(raw: object) -> dict[str, str]:
@@ -326,12 +343,23 @@ class HostWorker:
         # Drive takes the lock itself after its run locks, queueing behind another render
         # (taking it in the launcher would make the child wait on its own parent); the
         # launcher takes it for everything else.
-        if not self._launch(job_id, argv, env, take_lock=argv[3] != "drive"):
+        # A heavy side job (note 199) takes the heavy-job gate instead: it waits out a render
+        # like a GPU-lock wait and goes back to pending when one starts while it runs.
+        side = _is_side_job(argv)
+        if not self._launch(
+            job_id, argv, env, take_lock=argv[3] != "drive" and not side, side_job=side
+        ):
             return True
         return self._watch(job_id)
 
     def _launch(
-        self, job_id: str, argv: list[str], env: dict[str, str], *, take_lock: bool
+        self,
+        job_id: str,
+        argv: list[str],
+        env: dict[str, str],
+        *,
+        take_lock: bool,
+        side_job: bool = False,
     ) -> bool:
         jobs = self.spool / "jobs"
         for suffix in ("proc", "exit"):
@@ -342,6 +370,7 @@ class HostWorker:
             "log": str(self.spool / "logs" / f"{job_id}.log"),
             "lock_path": str(self.lock_path),
             "take_lock": take_lock,
+            "side_job": side_job,
             "lock_wait_s": self.lock_wait_s,
             "launched_at": time.time(),
         }
