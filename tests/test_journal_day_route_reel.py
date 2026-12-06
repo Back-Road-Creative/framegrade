@@ -119,9 +119,8 @@ def test_the_social_preset_limit_and_day_reels_limit_allow_it():
     assert (PRESETS[rr.PRESET].width, PRESETS[rr.PRESET].height) == (rr.WIDTH, rr.HEIGHT)
 
 
-def test_no_stay_zone_in_the_config_refuses_the_reel():
-    with pytest.raises(rr.RouteReelError, match="photos.route_reel_privacy_zones"):
-        rr.privacy_zones([])
+def test_privacy_zones_are_optional_but_checked():
+    assert rr.privacy_zones([]) == [] and rr.privacy_zones(None) == []
     with pytest.raises(rr.RouteReelError, match="LAT,LON,RADIUS_M"):
         rr.privacy_zones(["54.84,-8.45"])
     with pytest.raises(rr.RouteReelError, match="out of range"):
@@ -154,6 +153,10 @@ def test_the_plan_renders_9_16_with_the_configured_zone_and_the_days_photos(tmp_
     assert _flag(argv, "--target-seconds") == ["90.0"] and plan.seconds == 90.0
     # The config's zone replaces whatever the profile held; nothing hardcoded.
     assert _flag(argv, "--privacy-zone") == ZONES
+    # Nothing is trimmed off the ends: a late-started walk keeps every metre.
+    assert _flag(argv, "--trim-start-m") == _flag(argv, "--trim-end-m") == []
+    assert "--fast-driving" in argv and "--every-photo" in argv
+    assert _flag(argv, "--privacy-road") == []
     assert _flag(argv, "--recorded-on") == ["2026-12-05"]
     assert _flag(argv, "--photos-dir") == [str(tmp_path / "out" / rr.DIR_NAME / "photos")]
     assert _flag(argv, "--national-raster") == [str(tmp_path / "world.jpg")]
@@ -162,7 +165,7 @@ def test_the_plan_renders_9_16_with_the_configured_zone_and_the_days_photos(tmp_
     # Only the photo with its own offset, taken while the track ran, is staged.
     assert plan.photos == ["walk.jpg"]
     assert any("bare.jpg (no OffsetTimeOriginal)" in w for w in plan.warnings)
-    assert any("late.jpg (taken outside the track)" in w for w in plan.warnings)
+    assert any("late.jpg (taken more than 6 h outside the track)" in w for w in plan.warnings)
     assert "route reel: 120 s clamped to 90 s" in plan.warnings
     written, _ = tk.load_track([plan.gpx])
     assert len(written.points) == 80
@@ -212,18 +215,60 @@ def test_the_route_reel_is_off_unless_asked():
     assert args.route_reel is False and args.gpx_dir is None and args.time_zone is None
 
 
-def test_the_cli_refuses_a_route_reel_before_the_build_without_a_stay_zone(tmp_path):
+def test_the_cli_refuses_a_route_reel_before_the_build_without_profile_or_gazetteer(tmp_path):
     from gomoveshift.cli.handlers import journal_day as jd
 
     args = _cli_args(tmp_path, "--route-reel", "--gpx-dir", str(FIXTURE.parent))
-    config = SimpleNamespace(photos=SimpleNamespace(route_reel_privacy_zones=[], gpx_dir=""))
+    config = SimpleNamespace(
+        photos=SimpleNamespace(route_reel_privacy_zones=[], gpx_dir="", route_reel_profile="")
+    )
     jd._track_inputs(args, config, tmp_path / "out")
-    with pytest.raises(rr.RouteReelError, match="no stay location"):
-        jd._route_reel_inputs(args, config)
-    config.photos.route_reel_privacy_zones = ZONES
-    config.photos.route_reel_profile = ""
     with pytest.raises(rr.RouteReelError, match="missing raster for"):
         jd._route_reel_inputs(args, config)
+    config.photos.route_reel_profile = str(_profile(tmp_path))
+    with pytest.raises(ValueError, match="photos.gazetteer"):
+        jd._route_reel_inputs(args, config)
+    args.gazetteer = _gazetteer(tmp_path)
+    jd._route_reel_inputs(args, config)  # no zone needed: the day's ends are trimmed
+    assert args.route_reel_zones == []
+
+
+def test_the_gazetteer_comes_from_the_config_when_not_given(tmp_path, capsys):
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    gaz = _gazetteer(tmp_path)
+    args = _cli_args(tmp_path)
+    jd._gazetteer_input(args, SimpleNamespace(photos=SimpleNamespace(gazetteer=str(gaz))))
+    assert args.gazetteer == gaz and "(photos.gazetteer)" in capsys.readouterr().out
+    given = _cli_args(tmp_path, "--gazetteer", str(gaz))
+    jd._gazetteer_input(given, SimpleNamespace(photos=SimpleNamespace(gazetteer="/no/such.txt")))
+    assert given.gazetteer == gaz
+    missing = _cli_args(tmp_path)
+    with pytest.raises(ValueError, match="not a file"):
+        jd._gazetteer_input(missing, SimpleNamespace(photos=SimpleNamespace(gazetteer="/no.txt")))
+
+
+def test_a_profile_folder_gives_the_day_the_smallest_profile_covering_its_track(
+    tmp_path, day_track
+):
+    folder = tmp_path / "profiles"
+    folder.mkdir()
+    _profile(folder, bounds=(-11.0, 51.0, -5.0, 55.5)).rename(folder / "ireland.yaml")
+    _profile(folder, bounds=(-9.9, 51.5, -9.4, 51.8)).rename(folder / "cork.yaml")
+    _profile(folder, bounds=(-8.6, 54.7, -8.3, 54.9))  # donegal.yaml
+    (folder / "README.md").write_text("not a profile", encoding="utf-8")
+    photos = _photos(tmp_path)
+    plan = _plan(tmp_path, day_track, profile_path=folder, photos=photos, allow_photo_skip=SKIP)
+    i = plan.argv.index("--local-bounds")
+    assert plan.argv[i + 1 : i + 5] == ["-8.6", "54.7", "-8.3", "54.9"]
+    (folder / "donegal.yaml").unlink()
+    (folder / "ireland.yaml").unlink()
+    with pytest.raises(rr.RouteReelError, match=r"missing raster for .*no profile in"):
+        _plan(tmp_path, day_track, profile_path=folder, photos=photos, allow_photo_skip=SKIP)
+    empty = tmp_path / "none"
+    empty.mkdir()
+    with pytest.raises(rr.RouteReelError, match="no .yaml profile"):
+        rr.profile_files(empty)
 
 
 def test_the_gpx_folder_comes_from_the_config_when_not_given(tmp_path, capsys):
@@ -291,7 +336,7 @@ def test_every_photo_pinned_or_refused(tmp_path, day_track):
         _plan(tmp_path, day_track)
     msg = str(err.value)
     assert "bare.jpg (no OffsetTimeOriginal)" in msg
-    assert "late.jpg (taken outside the track)" in msg
+    assert "late.jpg (taken more than 6 h outside the track)" in msg
     assert "walk.jpg" not in msg and "--allow-photo-skip" in msg
 
 
@@ -425,3 +470,71 @@ def test_a_refused_automatic_route_reel_keeps_the_day_and_fails_the_run(
     out = capsys.readouterr().out
     assert "blocked: the route reel only; the day goes on" in out
     assert args.route_reel is (where == "render")
+
+
+def _road(tmp_path, points, name="road.geojson") -> Path:
+    """A GeoJSON road through ``points`` ((lat, lon) pairs), as privacy-road writes."""
+    path = tmp_path / name
+    path.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {},
+                        "geometry": {
+                            "type": "LineString",
+                            "coordinates": [[lon, lat] for lat, lon in points],
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_a_privacy_road_reaches_the_film_and_keeps_place_names_off_it(tmp_path, day_track):
+    start = day_track.points[0]
+    road = _road(tmp_path, [(start.lat, start.lon - 0.01), (start.lat, start.lon + 0.01)])
+    plan = _plan(tmp_path, day_track, allow_photo_skip=SKIP, roads_config=[f"{road},400"])
+    assert _flag(plan.argv, "--privacy-road") == [f"{road},400"]
+    shown = rr.outside_zones(day_track.points, [], [f"{road},400"])
+    assert start not in shown and 0 < len(shown) < len(day_track.points)
+    assert rr.outside_zones(day_track.points, [], []) == list(day_track.points)
+
+
+def test_a_missing_or_empty_privacy_road_file_refuses_the_reel(tmp_path, day_track):
+    with pytest.raises(rr.RouteReelError, match="privacy road file"):
+        rr.privacy_roads([str(tmp_path / "nowhere.geojson")])
+    empty = tmp_path / "empty.geojson"
+    empty.write_text('{"type": "FeatureCollection", "features": []}', encoding="utf-8")
+    with pytest.raises(rr.RouteReelError, match="no road geometry"):
+        rr.privacy_roads([str(empty)])
+    assert rr.privacy_roads([]) == []
+
+
+def test_a_track_wholly_inside_a_privacy_road_is_refused(tmp_path, day_track):
+    points = [(p.lat, p.lon) for p in day_track.points]
+    road = _road(tmp_path, points)
+    with pytest.raises(rr.RouteReelError, match="whole track is inside a privacy zone"):
+        _plan(tmp_path, day_track, allow_photo_skip=SKIP, roads_config=[str(road)])
+
+
+def test_a_photo_taken_within_6_h_of_the_track_plays_as_a_bookend(tmp_path, day_track):
+    """Every photo: one taken after the track ended is staged (the film plays it
+    as "After the trail"), not refused, and is not pinned or captioned."""
+    photos = _photos(tmp_path)
+    folder = tmp_path / "photos"
+    after = save_photo(folder / "after.jpg", 4, datetime(2026, 12, 5, 13, 0), "+00:00")
+    pixels = tmp_path / "enhanced" / "after.abc123.jpg"
+    Image.new("RGB", (40, 30), (200, 180, 90)).save(pixels)
+    photos.append(ph.measure(after, enhanced=pixels))
+    plan = _plan(tmp_path, day_track, photos=photos, allow_photo_skip=SKIP)
+    assert plan.photos == ["walk.jpg", "after.jpg"]
+    captions = json.loads(
+        (tmp_path / "out" / rr.DIR_NAME / rr.CAPTIONS_NAME).read_text(encoding="utf-8")
+    )
+    assert set(captions) == {"walk.jpg"}

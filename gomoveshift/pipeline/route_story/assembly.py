@@ -127,6 +127,7 @@ def _append_map_leg(
     watermark: str | None = None,
     dissolve_from: Image.Image | None = None,
     fps: int | None = None,
+    clock: RouteClock | None = None,
 ) -> tuple[int, Image.Image | None]:
     """Returns ``(next_frame_number, last_rendered_image)``.
 
@@ -142,10 +143,19 @@ def _append_map_leg(
     """
     if dissolve_from is not None and fps is None:
         raise ValueError("a map leg dissolve needs the film's fps")
-    times = [
-        start_time + (end_time - start_time) * (index + 1) / frame_count
-        for index in range(frame_count)
-    ]
+    if clock is not None and clock.spans:
+        # Frames spread evenly on the warped clock: a driving stretch inside
+        # the leg flies past, the walk keeps its pace (``plan_map_pacing``).
+        w_start, w_end = clock.warped(start_time), clock.warped(end_time)
+        times = [
+            clock.unwarp(w_start + (w_end - w_start) * (index + 1) / frame_count)
+            for index in range(frame_count)
+        ]
+    else:
+        times = [
+            start_time + (end_time - start_time) * (index + 1) / frame_count
+            for index in range(frame_count)
+        ]
     started = time.monotonic()
     last_image: Image.Image | None = None
     for done, image in enumerate(renderer.render_leg(segments, times, width, height), start=1):
@@ -287,11 +297,131 @@ def map_leg_seconds(
     return min(maximum, max(minimum, scaled))
 
 
+#: Film seconds one driving stretch gets under ``--fast-driving`` (a drive to the
+#: trailhead plays in a few seconds, however long it was).
+DRIVE_SPAN_FILM_SECONDS = 3.0
+#: Driving never takes more than this share of the map's film seconds.
+DRIVE_MAX_FILM_SHARE = 0.25
+
+
+@dataclass(frozen=True)
+class RouteClock:
+    """A warp of the route clock: inside each ``(start, end, rate)`` span a route
+    second counts as ``rate`` (< 1 plays it faster); elsewhere one for one.
+
+    ``warped`` maps a route time onto the warped axis, ``unwarp`` back; a map
+    leg spreads its frames evenly on the warped axis, so a driving stretch
+    flies past while a walk keeps its honest, globally proportional pace.
+    """
+
+    spans: tuple[tuple[float, float, float], ...] = ()
+
+    def warped(self, at_time: float) -> float:
+        value = at_time
+        for start, end, rate in self.spans:
+            covered = max(0.0, min(at_time, end) - start)
+            value -= (1.0 - rate) * covered
+        return value
+
+    def unwarp(self, value: float) -> float:
+        at_time = value
+        for start, end, rate in self.spans:  # spans are sorted and disjoint
+            w_start = self.warped(start)
+            if value <= w_start:
+                break
+            w_end = self.warped(end)
+            if value <= w_end:
+                return start + (value - w_start) / rate
+            at_time = end + (value - w_end)
+        return at_time
+
+    def seconds(self, start: float, end: float) -> float:
+        return max(0.0, self.warped(end) - self.warped(start))
+
+
+@dataclass(frozen=True)
+class MapPacing:
+    """``plan_map_pacing``'s answer: the walking time-compression factor, each
+    leg's frame count, the clock the legs spread their frames on, and each
+    driving stretch's film seconds (empty without ``--fast-driving``)."""
+
+    factor: float
+    frame_counts: list[int]
+    clock: RouteClock
+    drive_film_seconds: tuple[float, ...] = ()
+
+
+def plan_map_pacing(
+    leg_bounds: Sequence[tuple[float, float]],
+    fps: int,
+    *,
+    map_seconds: float | None = None,
+    drive_spans: Sequence[tuple[float, float]] = (),
+) -> MapPacing:
+    """``plan_map_legs`` with driving stretches played fast.
+
+    With no ``drive_spans`` this is exactly ``plan_map_legs`` (identity clock).
+    Otherwise each driving stretch gets ``DRIVE_SPAN_FILM_SECONDS`` (never more
+    than its own walking-pace seconds, and all of them together never more than
+    ``DRIVE_MAX_FILM_SHARE`` of the map), and the walk shares the rest under one
+    honest compression factor -- the factor reported is the walk's.
+    """
+    if fps <= 0:
+        raise ValueError("fps must be positive")
+    if map_seconds is not None and map_seconds <= 0:
+        raise ValueError("map_seconds override must be positive")
+    route_seconds = [max(0.0, end - start) for start, end in leg_bounds]
+    total_route_seconds = sum(route_seconds)
+    if map_seconds is not None:
+        total_film_seconds = map_seconds
+    else:
+        total_film_seconds = sum(map_leg_seconds(start, end) for start, end in leg_bounds)
+    clock = RouteClock()
+    drive_film: list[float] = []
+    if leg_bounds and drive_spans and total_route_seconds > 0:
+        first, last = min(b[0] for b in leg_bounds), max(b[1] for b in leg_bounds)
+        drives = sorted(
+            (max(first, start), min(last, end))
+            for start, end in drive_spans
+            if min(last, end) > max(first, start)
+        )
+        driven = sum(end - start for start, end in drives)
+        walked = total_route_seconds - driven
+        if drives and walked > 0:
+            budget = min(
+                DRIVE_SPAN_FILM_SECONDS * len(drives), DRIVE_MAX_FILM_SHARE * total_film_seconds
+            )
+            film = [budget / len(drives)] * len(drives)
+            for _ in range(len(drives) + 1):
+                factor = walked / max(1e-9, total_film_seconds - sum(film))
+                # A drive short enough to take less than its share at walking
+                # pace just plays at walking pace.
+                film = [
+                    min(share, (end - start) / factor) for share, (start, end) in zip(film, drives)
+                ]
+            factor = walked / max(1e-9, total_film_seconds - sum(film))
+            clock = RouteClock(
+                tuple(
+                    (start, end, min(1.0, seconds * factor / (end - start)))
+                    for seconds, (start, end) in zip(film, drives)
+                )
+            )
+            drive_film = film
+    warped_seconds = [clock.seconds(start, end) for start, end in leg_bounds]
+    total_warped = sum(warped_seconds)
+    factor = total_warped / total_film_seconds if total_warped > 0 else 1.0
+    frame_counts = [
+        max(1, round(route / factor * fps)) if route > 0 else 1 for route in warped_seconds
+    ]
+    return MapPacing(factor, frame_counts, clock, tuple(drive_film))
+
+
 def plan_map_legs(
     leg_bounds: Sequence[tuple[float, float]],
     fps: int,
     *,
     map_seconds: float | None = None,
+    drive_spans: Sequence[tuple[float, float]] = (),
 ) -> tuple[float, list[int]]:
     """Plan one global route-clock time-compression factor for every map leg.
 
@@ -308,21 +438,8 @@ def plan_map_legs(
     count for ``leg_bounds[i]``, each at least 1. A zero-length leg
     (``start == end``) always gets exactly 1 frame and never divides by zero.
     """
-    if fps <= 0:
-        raise ValueError("fps must be positive")
-    if map_seconds is not None and map_seconds <= 0:
-        raise ValueError("map_seconds override must be positive")
-    route_seconds = [max(0.0, end - start) for start, end in leg_bounds]
-    total_route_seconds = sum(route_seconds)
-    if map_seconds is not None:
-        total_film_seconds = map_seconds
-    else:
-        total_film_seconds = sum(map_leg_seconds(start, end) for start, end in leg_bounds)
-    factor = total_route_seconds / total_film_seconds if total_route_seconds > 0 else 1.0
-    frame_counts = [
-        max(1, round(route / factor * fps)) if route > 0 else 1 for route in route_seconds
-    ]
-    return factor, frame_counts
+    pacing = plan_map_pacing(leg_bounds, fps, map_seconds=map_seconds, drive_spans=drive_spans)
+    return pacing.factor, pacing.frame_counts
 
 
 def _save_frame(
