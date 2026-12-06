@@ -35,6 +35,7 @@ from __future__ import annotations
 import html
 import json
 import re
+import subprocess
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -49,6 +50,7 @@ from . import gps as gp
 from . import photos as ph
 from . import preview as pv
 from . import regions as rg
+from . import research as rs
 from . import track as tk
 from . import used_media as um
 from . import walks as wk
@@ -65,6 +67,7 @@ WALKS_NAME = "walks.json"
 WALKS_SCHEMA = "gms.day_walks/v1"
 SITE = "https://gomoveshift.com"
 REVIEW_PAGE = "review.html"
+RESEARCH_NAME = "research-facts.md"
 PREVIEW_PAGE = pv.PREVIEW_PAGE
 
 
@@ -133,6 +136,21 @@ def captions(draft: ai.Draft, trip: str, day: int, numbering: dict | None = None
         "place": place_payload(draft),
         "alts": alts,
     }
+
+
+def _research(result, notes, measured, note_places, runner, use):
+    """Research the day before the draft: ``(facts, run.json record)``. A failure is a
+    warning and no facts; it never blocks the run."""
+    points = [p.gps for p in measured if p.gps]
+    names = [pl.name for pl in note_places]
+    try:
+        with spend.run_scope(use):
+            facts = rs.research(notes, points, names, **({"run": runner} if runner else {}))
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        result.warnings.append(f"research skipped: {exc}")
+        return [], {"facts": [], "error": str(exc)}
+    (result.out / RESEARCH_NAME).write_text(rs.markdown(facts), encoding="utf-8")
+    return facts, {"facts": [f.as_dict() for f in facts], "error": ""}
 
 
 def _placed_points(draft: ai.Draft, candidates) -> list:
@@ -582,6 +600,8 @@ def run(
     gpx_files=(),
     voice_notes: Path | None = None,
     time_zone: str = "",
+    research: bool = False,
+    research_run=None,
 ) -> Result:
     out.mkdir(parents=True, exist_ok=True)
     result = Result(out=out)
@@ -661,6 +681,15 @@ def run(
     # photo's coordinates place it (the nearest place the notes name within 4 km), and
     # a photo with none takes the day's county.
     note_places = places.places_in_notes(gazetteer, notes) if gazetteer else []
+    researched, research_record = [], None
+    if research and backend != "none":
+        researched, research_record = _research(
+            result, notes, measured, note_places, research_run, use
+        )
+        note_places = note_places + rs.note_places(researched)
+        if researched:
+            extra = rs.facts_text(researched)
+            facts = f"{facts}\n\n{extra}" if facts.strip() else extra
     places.assign(measured, note_places)
     for p in measured:
         if not p.place and not p.place_source:
@@ -898,6 +927,7 @@ def run(
         "preview": PREVIEW_PAGE,
         "usage": cost,
         "facts_file": facts_file,
+        "research": research_record,
         "errors": result.errors,
         "warnings": result.warnings,
         "place_notes": result.place_notes,
