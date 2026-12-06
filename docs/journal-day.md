@@ -345,9 +345,14 @@ The reply also carries:
   YouTube Shorts) with the day link.
   `--reel-quote "..."` adds the one-line quote the reel shows after its
   title card (also with `--reel-video`); a quote `day-reels` would refuse is
-  an error here and no request is written. A quote that names a place other
-  than the reel's place line, county or country (an Irish county or a name in
-  the gazetteer) is refused before any model call, and again at the hand-over.
+  an error here and no request is written.
+  `--reel-sights "Assaranca Waterfall and Granny's Pass"` puts the day's sights
+  on the opening card over the flag in place of `Day N` and leads the reel's
+  title and descriptions with them; one that says another time ("coming up"),
+  names another county or cannot be read is refused. `--reel-shots shots.json`
+  (a mixed reel's shots, `[{start, end, label}]`) makes the card name the shot
+  under it, and `--reel-quote-shot "<label>"` puts the quote centred over that
+  shot, never across a cut; all checked before anything is sent.
   `--reel-place "County Donegal"` sets the reel's place line (checked against
   the clip's GPS, else the day's GPX at the clip's time (120 s), else the reel is refused; a
   photo reel's stills with no GPS show it only when it is a county or broader area). `--reel-at` sets the earliest

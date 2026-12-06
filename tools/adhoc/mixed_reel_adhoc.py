@@ -8,6 +8,8 @@ Three steps, each run on the PC with the installed gomoveshift's Python:
   plan    measure clips (ffprobe), enhance + score photos, pick one per spot, plan each
           photo group's moves, measure the named clip's speed; writes plan.json and
           prints the picks and the total length. Nothing is rendered.
+  shots   label each planned segment with what it shows: shots.json, the reel's shots
+          for day-reels' card and quote gates (journal-day --reel-shots).
   render  render ONLY from plan.json (no re-planning): photo groups, clips (HDR to SDR,
           9:16, slowed where planned), joined; the frame count is checked against the plan.
 
@@ -93,6 +95,7 @@ def measure_speed(path: Path, info: dict) -> float:
         ],
         stdout=subprocess.PIPE,
     )  # fmt: skip
+    assert proc.stdout is not None  # noqa: S101 -- stdout=PIPE above
     size, prev, index, mags = width * height, None, 0, []
     while True:
         buf = proc.stdout.read(size)
@@ -100,7 +103,9 @@ def measure_speed(path: Path, info: dict) -> float:
             break
         frame = np.frombuffer(buf, np.uint8).reshape(height, width)
         if prev is not None and index % 15 == 1:
-            flow = cv2.calcOpticalFlowFarneback(prev, frame, None, 0.5, 3, 15, 3, 5, 1.2, 0)
+            flow = cv2.calcOpticalFlowFarneback(  # type: ignore[call-overload]  # flow=None is valid
+                prev, frame, None, 0.5, 3, 15, 3, 5, 1.2, 0
+            )
             grad = np.hypot(cv2.Sobel(prev, cv2.CV_32F, 1, 0), cv2.Sobel(prev, cv2.CV_32F, 0, 1))
             textured = grad > np.percentile(grad, 50)  # flat areas carry no motion signal
             local = float(np.percentile(np.hypot(flow[..., 0], flow[..., 1])[textured], 75))
@@ -171,7 +176,8 @@ def _plan_group(photos, keep_dir: Path):
     from gomoveshift.pipeline.photos.reel import ReelError
     from gomoveshift.pipeline.photos.reel_plan import make_plan
 
-    photos, dropped = list(photos), []
+    photos = list(photos)
+    dropped: list = []
     while photos:
         try:
             doc = make_plan(
@@ -247,7 +253,8 @@ def cmd_plan(args) -> int:
     groups, segments, not_used, refused = [], [], [], []
     for k in range(len(clips) + 1):
         members = gaps.get(k, [])
-        spots, last = [], None
+        spots: list = []
+        last = None
         for p in members:
             t = stamp(p.path)
             if last is None or (t - last).total_seconds() > SPOT_GAP_S:
@@ -397,6 +404,42 @@ def cmd_render(args) -> int:
     return 0
 
 
+def cmd_shots(args) -> int:
+    """shots.json for day-reels (journal-day --reel-shots): each segment of plan.json
+    with its start and end in the rendered reel and what it shows. Every segment needs
+    a label (--label INDEX=WORDS), so the card and quote gates check real words."""
+    out = Path(args.out)
+    plan = json.loads((out / "plan.json").read_text())
+    labels = {}
+    for item in args.label:
+        index, _, words = item.partition("=")
+        if not index.isdigit() or not words.strip():
+            print(f"ERROR: --label {item!r}: write INDEX=WORDS")
+            return 2
+        labels[int(index)] = " ".join(words.split())
+    missing = [i for i in range(len(plan["segments"])) if i not in labels]
+    if missing:
+        print(f"ERROR: no --label for segment(s) {missing}")
+        return 2
+    shots, frame = [], 0
+    for i, seg in enumerate(plan["segments"]):
+        if seg["kind"] == "clip":
+            frames = next(c for c in plan["clips"] if c["file"] == seg["file"])["frames"]
+        else:
+            frames = next(g for g in plan["groups"] if g["dir"] == seg["group"])["frames"]
+        shots.append({"start": round(frame / FPS, 3), "end": round((frame + frames) / FPS, 3),
+                      "label": labels[i]})  # fmt: skip
+        frame += frames
+    if frame != plan["total_frames"]:
+        print(f"ERROR: segments add to {frame} frames, the plan says {plan['total_frames']}")
+        return 4
+    (out / "shots.json").write_text(json.dumps(shots, indent=2))
+    for shot in shots:
+        print(f"  {shot['start']:6.2f}-{shot['end']:6.2f} s  {shot['label']}")
+    print(f"shots: {out / 'shots.json'}")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="step", required=True)
@@ -412,8 +455,12 @@ def main(argv=None) -> int:
     )
     r = sub.add_parser("render")
     r.add_argument("--out", required=True)
+    sh = sub.add_parser("shots")
+    sh.add_argument("--out", required=True)
+    sh.add_argument("--label", action="append", default=[], help="INDEX=WORDS, one per segment")
     args = parser.parse_args(argv)
-    return {"fetch": cmd_fetch, "plan": cmd_plan, "render": cmd_render}[args.step](args)
+    steps = {"fetch": cmd_fetch, "plan": cmd_plan, "render": cmd_render, "shots": cmd_shots}
+    return steps[args.step](args)
 
 
 if __name__ == "__main__":

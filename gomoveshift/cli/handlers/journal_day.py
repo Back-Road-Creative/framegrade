@@ -18,6 +18,7 @@ link as the first comment. See ``docs/journal-day.md``.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -181,7 +182,7 @@ def cmd_journal_day(args, config=None) -> int:
     route_failed = False
     try:
         _gazetteer_input(args, config)
-        _quote_place_precheck(args)
+        _sights_precheck(args)
         _track_inputs(args, config, out)
         args.route_reel_auto = _route_reel_auto(args, config)
         if args.route_reel_auto:
@@ -349,21 +350,57 @@ def _gazetteer_input(args, config) -> None:
         raise ValueError(f"gazetteer {args.gazetteer}: not a file")
 
 
-def _quote_place_precheck(args) -> None:
-    """``--reel-quote`` naming a place other than ``--reel-place`` (or the trip's
-    country) is refused before any model call or render (owner, 2026-12-06). With no
-    ``--reel-place`` the hand-over checks it against the place the reel gets."""
-    quote = getattr(args, "reel_quote", None) or ""
-    place = getattr(args, "reel_place", None) or ""
-    if not (quote.strip() and place.strip()):
-        return
-    from ...publishing import quote_places
+def _reel_shots(args) -> list:
+    """``--reel-shots``: the JSON list of the reel's shots (start, end, label), checked
+    (``reel_sights.parse_shots``); ``[]`` with none."""
+    path = getattr(args, "reel_shots", None)
+    if not path:
+        return []
+    from ...publishing import reel_sights
 
-    gazetteer = getattr(args, "gazetteer", None)
-    problems = quote_places.quote_place_problems(
-        quote, place=place, country=getattr(args, "country", None) or None,
-        gazetteer=Path(gazetteer) if gazetteer else None,
-    )  # fmt: skip
+    try:
+        rows = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"--reel-shots {path}: {exc}") from None
+    reel_sights.parse_shots(rows, name="--reel-shots")
+    return rows
+
+
+def _sights_precheck(args) -> None:
+    """The reel's card words and shots, checked before any model call or render (owner,
+    2026-12-06): ``--reel-sights`` never says another time ("coming up") nor names a
+    county other than ``--reel-place``'s; with ``--reel-shots`` the card names the shot
+    under it and ``--reel-quote-shot`` is a shot the quote fits inside. With no
+    ``--reel-place`` the hand-over checks the county against the place the reel gets."""
+    from ...publishing import day_reels, reel_sights
+
+    sights = " ".join((getattr(args, "reel_sights", None) or "").split())
+    place = getattr(args, "reel_place", None) or ""
+    problems = reel_sights.time_word_problems(sights)
+    if sights and place.strip():
+        problems += reel_sights.sights_place_problems(sights, place=place)
+    shots = reel_sights.parse_shots(_reel_shots(args)) if getattr(args, "reel_shots", None) else ()
+    if shots and sights:
+        problems += reel_sights.card_shot_problems(sights, shots, day_reels.TITLE_CARD_SECONDS)
+    if shots:
+        problems += day_reels.story_length_problems(shots[-1].end)
+    quote_shot = getattr(args, "reel_quote_shot", None) or ""
+    quote = getattr(args, "reel_quote", None) or ""
+    if shots and quote and not quote_shot:
+        problems.append(
+            "a reel with --reel-shots names the shot its quote goes over (--reel-quote-shot)"
+        )
+    if quote_shot:
+        if not (shots and quote):
+            problems.append("--reel-quote-shot needs --reel-quote and --reel-shots")
+        else:
+            try:
+                reel_sights.quote_start_for(
+                    quote_shot, shots, card_seconds=day_reels.TITLE_CARD_SECONDS,
+                    gap=day_reels.QUOTE_GAP_SECONDS, seconds=day_reels.QUOTE_SECONDS,
+                )  # fmt: skip
+            except ValueError as exc:
+                problems.append(str(exc))
     if problems:
         raise ValueError("; ".join(problems))
 
@@ -779,20 +816,19 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
         title_card=args.reel_title,
         country=country,
         quote=getattr(args, "reel_quote", None) or "",
+        sights=getattr(args, "reel_sights", None) or "",
+        shots=_reel_shots(args) or None,
+        quote_shot=getattr(args, "reel_quote_shot", None) or "",
         place=place,
         at=getattr(args, "reel_at", None),
         photo_post_at=getattr(args, "reel_photo_post_at", None),
         approved_in_chat=getattr(args, "reel_approved_in_chat", None),
     )
-    from ...publishing import quote_places
+    from ...publishing import reel_sights
 
-    gazetteer = getattr(args, "gazetteer", None)
-    quote_problems = quote_places.quote_place_problems(
-        common["quote"], place=place, country=country,
-        gazetteer=Path(gazetteer) if gazetteer else None,
-    )  # fmt: skip
-    if quote_problems:  # refused here, before the Approve, not at render time
-        for problem in quote_problems:
+    sights_problems = reel_sights.sights_place_problems(common["sights"], place=place)
+    if sights_problems:  # refused here, before the Approve, not at render time
+        for problem in sights_problems:
             print(f"ERROR: reel not handed over: {problem}")
         return 4
     if not args.reel_video:

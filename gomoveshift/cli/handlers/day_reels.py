@@ -309,8 +309,6 @@ def cmd_day_reels(args, config) -> int:
 
     configured = getattr(getattr(config, "photos", None), "gpx_dir", "") or ""
     gpx_dir = Path(configured) if configured else None  # a GPS-less phone clip is placed by it
-    gazetteer_cfg = getattr(getattr(config, "photos", None), "gazetteer", "") or ""
-    gazetteer = Path(gazetteer_cfg) if gazetteer_cfg else None  # a quote's place names
 
     def run(source) -> None:
         outcomes.extend(
@@ -322,7 +320,6 @@ def cmd_day_reels(args, config) -> int:
                 now_utc=now,
                 meta_photo_post=meta_photo_post,
                 gpx_dir=gpx_dir,
-                gazetteer=gazetteer,
             )
         )
 

@@ -1335,6 +1335,7 @@ def _reel_story_contents(conn, load_plan):
     reported and left out; the others are still listed."""
     from ...publishing import meta_surfaces
     from ...publishing.post_receipt import PHOTO_UPLOAD_KINDS
+    from ...publishing.story_variant import story_video
 
     rows = conn.execute(
         "SELECT project_name, short_index, platform, platform_post_id, published_at, "
@@ -1381,6 +1382,16 @@ def _reel_story_contents(conn, load_plan):
         for payload, attr in ((payloads.facebook, "description"), (payloads.instagram, "caption")):
             if payload is not None and getattr(payload, attr):
                 texts.append(getattr(payload, attr))
+        try:
+            # Owner, 2026-12-06: the feeds keep the full reel; a story of a reel past
+            # 60 s gets the same reel sped up (story_variant), never cut or skipped.
+            story_path, story_seconds = story_video(
+                Path(record.media.path), float(record.media.duration_seconds)
+            )
+        except Exception as exc:  # noqa: BLE001 -- one reel's story never stops the others'
+            print(f"  error: stories: {project}#{index} story version not made "
+                  f"({exc.__class__.__name__}: {exc})")  # fmt: skip
+            continue
         contents.append(
             meta_surfaces.Content(
                 key=key,
@@ -1388,8 +1399,8 @@ def _reel_story_contents(conn, load_plan):
                 feed=entry["feed"],
                 hand_closed=tuple(entry["hand_closed"]),
                 match_texts=tuple(texts),
-                video_path=Path(record.media.path),
-                video_seconds=float(record.media.duration_seconds),
+                video_path=story_path,
+                video_seconds=story_seconds,
             )
         )
     return contents

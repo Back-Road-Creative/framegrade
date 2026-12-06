@@ -229,6 +229,12 @@ def test_a_day_reel_request_whose_caption_opens_with_a_place_alone_is_refused():
         "r.json", _request("Cows at the gate, County Donegal\n\nThey came down.")
     )
     assert ok.caption.startswith("Cows")
+    # the day's sights lead the caption as it is sent, so they are the feature
+    led = day_reels.parse_request(
+        "r.json",
+        _request("County Donegal\n\nCows.", place="County Donegal", sights="Assaranca Waterfall"),
+    )
+    assert led.sights == "Assaranca Waterfall"
 
 
 # --- the queue: refused at enqueue, held at the drain ---------------------------------
