@@ -106,13 +106,13 @@ def test_preflight_photo_run_skips_blur_provider_when_disabled(tmp_path, monkeyp
     mock_check.assert_not_called()
 
 
-def test_preflight_photo_run_resolves_blur_enabled_from_face_filter_when_unset(
+def test_preflight_photo_run_resolves_blur_enabled_off_from_face_filter_when_unset(
     tmp_path, monkeypatch
 ):
     _plenty(monkeypatch)
     mock_check = MagicMock()
     monkeypatch.setattr(photo_preflight, "check_blur_inference_provider", mock_check)
-    monkeypatch.setattr(face_filter, "_blur_enabled", False)
+    assert face_filter.blur_enabled() is False  # owner decision 2026-12-05: always off
     preflight_photo_run(tmp_path)  # blur_enabled not passed -> resolves via face_filter
     mock_check.assert_not_called()
 

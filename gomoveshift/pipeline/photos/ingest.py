@@ -37,7 +37,7 @@ from .exif_gps import (
     extract_exif_capture_date,
     extract_exif_capture_metadata,
 )
-from .face_filter import FaceBlurError, attestable_privacy_classes, blur_faces_for_publish
+from .face_filter import attestable_privacy_classes
 from .preflight import preflight_photo_ingest
 from .selector import IMAGES_BASE
 
@@ -385,11 +385,9 @@ def ingest(
     grades verbatim, byte-identical to before this option existed; ``style`` is
     ignored on the injected-``develop_fn`` test seam, which owns its grading.
 
-    Faces, plates and vehicle occupants are blurred on each developed frame
-    BEFORE its gallery JPEG is written — the gallery dir is rendered by the
-    public site, so a frame whose privacy regions cannot be proven blurred
-    raises before any write. ``skip_blur=True`` is the operator escape and is
-    recorded on the report.
+    Nothing is blurred: blur is disabled by owner 2026-12-05. Every export is
+    the developed frame and every photo is recorded as ``skipped``. ``skip_blur``
+    is accepted for old callers and changes nothing.
 
     Only files whose EXIF capture date matches ``day_date`` ingest: a card is
     rarely wiped daily, and an out-of-day file would register under the wrong
@@ -475,7 +473,7 @@ def _ingest_locked(
     # decodes and writes nothing, so the gate is skipped.
     if not dry_run:
         try:
-            preflight_photo_ingest(gallery_dir, blur_enabled=not skip_blur)
+            preflight_photo_ingest(gallery_dir, blur_enabled=False)
         except RuntimeError as exc:
             raise PhotoIngestError(f"preflight: {exc}") from exc
 
@@ -483,7 +481,7 @@ def _ingest_locked(
     day = _find_day(doc, day_date)
     registered = _registered_hashes(doc)
 
-    report = IngestReport(blur_skipped=skip_blur, dry_run=dry_run)
+    report = IngestReport(blur_skipped=True, dry_run=dry_run)
     sources, paired = _dedupe_raw_pairs(discover(card_dir))
     report.skipped.extend(paired)
     # Date partition after pair dedupe (a paired JPEG keeps its pair reason,
@@ -544,7 +542,7 @@ def _ingest_locked(
     # What this run can actually attest is a fact about config/detectors, not
     # any one photo — computed once and applied to every newly-ingested name
     # below, never per-photo, never gating (report only).
-    privacy_classes = attestable_privacy_classes(blur=not skip_blur) if plan else {}
+    privacy_classes = attestable_privacy_classes() if plan else {}
     unattested_this_run = sorted(
         cls for cls, info in privacy_classes.items() if info["state"] != PRIVACY_VERIFIED
     )
@@ -569,25 +567,10 @@ def _ingest_locked(
                 developed = develop_fn(source)
         except Exception as exc:  # decode/grade is a file-format boundary
             raise PhotoIngestError(f"{source}: could not be developed: {exc}") from exc
-        # Blur BEFORE the write: the gallery dir is the public website surface,
-        # so an export that can't be proven blurred must never land in it. The
-        # grade has already quantized to uint8, so blurring the export-bound
-        # array leaves the 16-bit develop untouched upstream.
-        try:
-            frame, regions = blur_faces_for_publish(developed.rgb, source.name, blur=not skip_blur)
-        except FaceBlurError as exc:
-            raise PhotoIngestError(f"{source}: {exc}") from exc
-        # The per-photo fact this run just proved (or deliberately skipped
-        # proving) — recorded so it outlives this function call. skip_blur
-        # is checked directly, not ``regions``: a skipped photo never ran
-        # detection at all, so 0 regions there means "not asked", never
-        # "asked and found none".
-        if skip_blur:
-            blur_state = BLUR_SKIPPED
-        elif regions:
-            blur_state = BLUR_REGIONS_FOUND
-        else:
-            blur_state = BLUR_NO_REGIONS
+        # No blur: disabled by owner 2026-12-05. The export is the developed frame, and
+        # every photo is recorded as "skipped" (never asked), not "asked and found none".
+        frame = developed.rgb
+        blur_state = BLUR_SKIPPED
         # An OSError here (missing/readonly gallery dir, disk pulled) must not
         # escape as a raw traceback — the CLI catches PhotoIngestError only.
         try:
@@ -611,8 +594,6 @@ def _ingest_locked(
             blur_states[name] = blur_state
             privacy_unattested_states[name] = unattested_this_run
             report.ingested.append(name)
-        if regions:
-            report.blurred += 1
 
     if cull_results:
         cull_bad = [(n, r, sc) for n, r, sc, keep in cull_results if not keep]

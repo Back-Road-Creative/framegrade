@@ -241,6 +241,10 @@ def _resolve_passed(incidents_dir: Path, drive: str, failing: set, stages_dir: P
             write_row(incidents_dir, prior)
 
 
+#: Off while blur is disabled by owner (2026-12-05); a test flips it to exercise the checks below.
+_BLUR_MASK_GATE_ARMED = False
+
+
 def mask_frame_refusal(
     stages_dir: Path,
     *,
@@ -250,7 +254,12 @@ def mask_frame_refusal(
     findings_fn: Callable[[Path], List[Dict[str, Any]]] = day_findings,
 ) -> Optional[str]:
     """None when every day's mask matches its source, else the blocking reason (one line per
-    day). ``record`` writes the ``mask_index_mismatch`` incidents (a dry run passes False)."""
+    day). ``record`` writes the ``mask_index_mismatch`` incidents (a dry run passes False).
+
+    Always ``None``: blur disabled by owner 2026-12-05. No render writes a blur mask or a
+    ``day_<date>_blur_regions.json`` sidecar any more, so a day with none is not held."""
+    if not _BLUR_MASK_GATE_ARMED:
+        return None
     findings = findings_fn(Path(stages_dir))
     if record:
         inc = incidents_dir or default_incidents_dir(default_data_root())

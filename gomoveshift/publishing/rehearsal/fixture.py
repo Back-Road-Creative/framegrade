@@ -11,13 +11,21 @@ from __future__ import annotations
 import json
 import subprocess
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 FIXTURE_SLUG = "rehearsal-trip"
 FIXTURE_DAY = 3
 FIXTURE_VIDEO_ID = "1-RehearsalDayReelClip0001"
 FIXTURE_CAPTION = "A rehearsal day on the trail. #Rehearsal #DayReel"
+#: The synthetic clip has no GPS tag, so its place comes (as a real GPS-less clip's does)
+#: from a GPX track: one point at the clip's stated recording time, in County Donegal.
+FIXTURE_CLIP_TIME = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+FIXTURE_GPX = (
+    '<gpx version="1.1" creator="rehearsal" xmlns="http://www.topografix.com/GPX/1/1">'
+    '<trk><trkseg><trkpt lat="54.95" lon="-8.36"><time>2026-01-01T12:00:00Z</time></trkpt>'
+    "</trkseg></trk></gpx>\n"
+)
 
 
 @dataclass(frozen=True)
@@ -61,6 +69,8 @@ def build_fixture_day(root: Path, *, today: date, tz_name: str) -> FixtureDay:
     }
     (inbox / f"{FIXTURE_VIDEO_ID}.json").write_text(json.dumps(request, indent=2), encoding="utf-8")
     _clip(inbox / f"{FIXTURE_VIDEO_ID}.mp4")
+    (root / "gpx").mkdir(parents=True, exist_ok=True)
+    (root / "gpx" / "rehearsal.gpx").write_text(FIXTURE_GPX, encoding="utf-8")
 
     render_dir = root / "render"
     render = render_dir / "short_01.mp4"
@@ -94,6 +104,7 @@ def build_fixture_day(root: Path, *, today: date, tz_name: str) -> FixtureDay:
             {
                 "slug": FIXTURE_SLUG,
                 "title": "Rehearsal trip",
+                "country": "Ireland",
                 "start": start.isoformat(),
                 "days": 30,
                 "timezone": tz_name,

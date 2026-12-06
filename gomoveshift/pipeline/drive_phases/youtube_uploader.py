@@ -278,9 +278,14 @@ def _build_credentials_obj(creds_dict: dict) -> Credentials:
 class YouTubeUploader:
     """Upload long-form videos to YouTube via the Data API v3."""
 
-    def __init__(self, credentials_dir: Optional[Path] = None):
+    def __init__(
+        self, credentials_dir: Optional[Path] = None, *, credentials: Optional[dict] = None
+    ):
+        """``credentials``: an already-decrypted token dict, held in memory only
+        (the media bridge decrypts its own configured token); without it the
+        token is read from ``credentials_dir`` on first use."""
         self.credentials_dir = credentials_dir or DEFAULT_CREDENTIALS_DIR
-        self._creds_dict: Optional[dict] = None
+        self._creds_dict: Optional[dict] = dict(credentials) if credentials is not None else None
         self._credentials: Optional[Credentials] = None
         self._service: Any = None
         # Per-run cache: playlist title → playlist id. Populated on first

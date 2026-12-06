@@ -21,6 +21,13 @@ from tests.test_publish_command import CAD, NOW, Rig
 DATE = "2025-09-16"
 
 
+@pytest.fixture(autouse=True)
+def _arm_mask_gate(monkeypatch):
+    """Blur is off by owner decision (2026-12-05), so the gate ships disarmed; these tests
+    exercise its checks, which stay for a drive rendered while blur still ran."""
+    monkeypatch.setattr(gate, "_BLUR_MASK_GATE_ARMED", True)
+
+
 @pytest.fixture
 def incidents():
     """The conftest-isolated incidents dir (``GMS_HEALTH_INCIDENTS_DIR``)."""

@@ -31,6 +31,7 @@ _NAIP_URL = (
 )
 _GIBS_URL = "https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi"
 _COPERNICUS_BUCKET = "https://copernicus-dem-30m.s3.amazonaws.com"
+_EOX_WMS_URL = "https://tiles.maps.eox.at/wms"
 _OSM_USER_AGENT = "gomoveshift-route-story/1 (+https://gomoveshift.com)"
 
 _OSM_FILTERS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -64,6 +65,10 @@ DEM_3DEP_PROVENANCE_NAME = "USGS 3DEP DEM"
 ARCGIS_EXPORT_GRID_VERSION = "square-degree-1"
 NAIP_PROVENANCE_NAME = "NAIP imagery"
 COPERNICUS_PROVENANCE_NAME = "Copernicus GLO-30 DEM"
+# The 2016 layer only: EOX licenses Sentinel-2 cloudless 2016 under CC BY 4.0,
+# while the 2018 and later layers are non-commercial.
+EOX_S2CLOUDLESS_PROVENANCE_NAME = "Sentinel-2 cloudless 2016 (EOX)"
+EOX_S2CLOUDLESS_LAYER = "s2cloudless"
 OSM_PROVENANCE_NAME = "OpenStreetMap Overpass"
 
 
@@ -76,7 +81,7 @@ class SourceCoverageError(ValueError):
 # added without the allowlist doc-sync test noticing.
 SOURCE_HOSTS: frozenset[str] = frozenset(
     urlsplit(url).hostname or ""
-    for url in (_DEM_URL, _NAIP_URL, _GIBS_URL, _COPERNICUS_BUCKET, MAPLIBRE_URL)
+    for url in (_DEM_URL, _NAIP_URL, _GIBS_URL, _COPERNICUS_BUCKET, _EOX_WMS_URL, MAPLIBRE_URL)
 ) | {"prd-tnm.s3.amazonaws.com"}  # gnis.py's GNIS_HOST
 
 
@@ -101,6 +106,29 @@ class GeoRaster:
     east: float
     north: float
     provenance: SourceProvenance
+
+
+# Rough rectangles around the areas USGS 3DEP and NAIP serve: the contiguous
+# states, Alaska, Hawaii and Puerto Rico / the US Virgin Islands. A bbox must
+# sit wholly inside one; anything else is treated as outside coverage.
+_US_COVERAGE_BOXES: tuple[tuple[float, float, float, float], ...] = (
+    (-125.0, 24.0, -66.5, 49.5),  # contiguous United States
+    (-170.0, 51.0, -129.0, 72.0),  # Alaska
+    (-161.0, 18.5, -154.5, 22.5),  # Hawaii
+    (-68.0, 17.5, -64.0, 18.8),  # Puerto Rico, US Virgin Islands
+)
+
+
+def bbox_in_us_coverage(bbox: tuple[float, float, float, float]) -> bool:
+    """True when ``bbox`` (west, south, east, north) lies wholly inside 3DEP/NAIP coverage.
+
+    Decided from the box alone, so a track outside the United States never
+    reaches the USGS servers (and never depends on how they fail).
+    """
+    west, south, east, north = bbox
+    return any(
+        w <= west and s <= south and east <= e and north <= n for w, s, e, n in _US_COVERAGE_BOXES
+    )
 
 
 def _validate_bbox(bbox: tuple[float, float, float, float]) -> None:
@@ -315,6 +343,66 @@ def fetch_naip_imagery(
         licence="Public domain (USDA NAIP via USGS)",
         attribution="USDA NAIP via USGS",
         acquired="unknown",
+    )
+    return GeoRaster(
+        array=array, west=west, south=south, east=east, north=north, provenance=provenance
+    )
+
+
+# EOX's s2cloudless is a ~10 m/px mosaic; asking for finer only upscales.
+EOX_NATIVE_METRES_PER_PX = 10.0
+EOX_MAX_TILE_PX = 2048
+
+
+def fetch_eox_s2cloudless_imagery(
+    session: Any,
+    bbox: tuple[float, float, float, float],
+    *,
+    metres_per_px: float = 10.0,
+    max_px: int = EOX_MAX_TILE_PX,
+) -> GeoRaster:
+    """Fetch EOX Sentinel-2 cloudless 2016 imagery (worldwide) covering bbox.
+
+    The stand-in for NAIP outside the United States. WMS 1.3.0 with
+    ``CRS=EPSG:4326`` orders the bbox ``south,west,north,east``. Tiled and
+    stitched like :func:`fetch_naip_imagery`, with the same blank-area check.
+    """
+    _validate_bbox(bbox)
+    west, south, east, north = bbox
+    tiles, _, _ = _grid_plan(
+        bbox, metres_per_px=max(metres_per_px, EOX_NATIVE_METRES_PER_PX), max_px=max_px
+    )
+    rows = []
+    for row in tiles:
+        cols = []
+        for tile_west, tile_south, tile_east, tile_north, tw, th in row:
+            params = {
+                "SERVICE": "WMS",
+                "VERSION": "1.3.0",
+                "REQUEST": "GetMap",
+                "LAYERS": EOX_S2CLOUDLESS_LAYER,
+                "STYLES": "",
+                "CRS": "EPSG:4326",
+                "BBOX": f"{tile_south},{tile_west},{tile_north},{tile_east}",
+                "WIDTH": tw,
+                "HEIGHT": th,
+                "FORMAT": "image/jpeg",
+            }
+            content = _request(session, "EOX Sentinel-2 cloudless", _EOX_WMS_URL, params)
+            cols.append(_decode_image_rgb(content))
+        rows.append(np.concatenate(cols, axis=1))
+    array = np.concatenate(rows, axis=0)
+    if _blank_fraction(array) > 0.02:
+        raise SourceCoverageError("EOX Sentinel-2 cloudless: >2% of the requested area is blank")
+    provenance = SourceProvenance(
+        name=EOX_S2CLOUDLESS_PROVENANCE_NAME,
+        url=_EOX_WMS_URL,
+        licence="CC BY 4.0",
+        attribution=(
+            "Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH "
+            "(Contains modified Copernicus Sentinel data 2016)"
+        ),
+        acquired="2016",
     )
     return GeoRaster(
         array=array, west=west, south=south, east=east, north=north, provenance=provenance

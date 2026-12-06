@@ -31,9 +31,11 @@ Every host `gomoveshift/**/*.py` names, and what it is for. See `docs/pipeline/8
 | `push.rehearsal.invalid` | Never contacted: a reserved .invalid name (RFC 6761, it never resolves) that the rehearsal sandbox gives the phone-push URL, so a push during a rehearsal is recorded as an alert and any real send fails | `gomoveshift rehearse` / `gomoveshift drill` sandbox | GET-only | opt-in |
 | `registry.npmjs.org` | Pinned MapLibre tarball, SHA512 SRI-verified | Route Story scene rendering | GET-only | default |
 | `rupload.facebook.com` | Meta Reels video-bytes upload target | Meta (Facebook/Instagram) Reels publishing | media/data out | opt-in |
+| `s2maps.eu` | Attribution link text in the Sentinel-2 cloudless credit (not fetched by this service) | Route Story offline map bundle | GET-only | default |
 | `services-eu1.arcgis.com` | First redirect of the pinned Tailte county download (ArcGIS replica cache) | Retained-route boundary proof (Ireland) | GET-only | default |
 | `stg-arcgisazurecdataprodeu1.az.arcgis.com` | Second redirect of the pinned Tailte county download (ArcGIS export CDN) | Retained-route boundary proof (Ireland) | GET-only | default |
 | `studio.youtube.com` | Endscreen setup hint text printed to the operator (not fetched) | YouTube endscreen sidecar | GET-only | default |
+| `tiles.maps.eox.at` | EOX Sentinel-2 cloudless 2016 imagery (CC BY 4.0) for tracks outside the United States | Route Story offline map bundle | GET-only | default |
 | `upload.us.tiktokapis.com` | TikTok Direct Post video upload target | TikTok publishing | media/data out | opt-in |
 | `www.facebook.com` | Web origin used to build a clickable permalink from Graph's relative `permalink_url` (not fetched) | Meta (Facebook/Instagram) Reels publishing | GET-only | opt-in |
 | `www.googleapis.com` | YouTube Data API (upload, metadata, playlists) and Drive API calls | YouTube upload / metrics | media/data out | default |
