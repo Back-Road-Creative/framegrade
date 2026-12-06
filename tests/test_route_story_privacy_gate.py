@@ -55,9 +55,8 @@ def _photo_with_gps(tmp_path: Path, name: str = "a.jpg") -> PhotoMoment:
 
 
 def test_default_run_attestation_clears_the_publisher_hold(tmp_path, monkeypatch):
-    """Blur on (default): every required class resolves verified, and the
+    """A default run's attestation names every required class, and the
     publisher's own hold gate reads it as clear -- no translation needed."""
-    monkeypatch.setattr(face_filter, "_get_detectors", lambda: (_EmptyFinder(), _EmptyFinder()))
     monkeypatch.setattr(
         face_filter, "resolve_face_model", lambda d: tmp_path / "face.onnx", raising=False
     )
@@ -83,7 +82,6 @@ def test_default_run_attestation_clears_the_publisher_hold(tmp_path, monkeypatch
 def test_skip_blur_every_class_inconclusive_and_not_held(tmp_path, monkeypatch):
     """``--skip-blur`` means nothing was asked -- every class inconclusive. Blur
     is off (owner, 2026-12-05), so the publisher hold gate holds nothing."""
-    monkeypatch.setattr(face_filter, "_get_detectors", lambda: (_EmptyFinder(), _EmptyFinder()))
 
     photo = _photo_with_gps(tmp_path)
     result = apply_privacy_gate([photo], blur=False, work_dir=tmp_path / "work")
@@ -94,7 +92,6 @@ def test_skip_blur_every_class_inconclusive_and_not_held(tmp_path, monkeypatch):
 
 
 def test_working_copy_has_no_gps_while_source_still_does(tmp_path, monkeypatch):
-    monkeypatch.setattr(face_filter, "_get_detectors", lambda: (_EmptyFinder(), _EmptyFinder()))
 
     photo = _photo_with_gps(tmp_path)
     result = apply_privacy_gate([photo], blur=None, work_dir=tmp_path / "work")
@@ -111,7 +108,6 @@ def test_working_copy_has_no_gps_while_source_still_does(tmp_path, monkeypatch):
 def test_gated_photo_path_is_under_work_dir_never_the_original(tmp_path, monkeypatch):
     """The film must composite the WORKING copy -- never re-read the
     caller's original photo path."""
-    monkeypatch.setattr(face_filter, "_get_detectors", lambda: (_EmptyFinder(), _EmptyFinder()))
     work_dir = tmp_path / "work"
 
     photo = _photo_with_gps(tmp_path)
@@ -122,11 +118,15 @@ def test_gated_photo_path_is_under_work_dir_never_the_original(tmp_path, monkeyp
     assert not gated_path.samefile(photo.source)
 
 
-def test_detector_failure_without_skip_blur_raises_before_any_render(tmp_path, monkeypatch):
-    """A default run whose detector cannot run must hard-fail -- never a
-    silent unblurred film."""
-    monkeypatch.setattr(face_filter, "_get_detectors", lambda: (_Broken(), None))
+def test_blur_off_asks_no_detector_and_still_strips_gps(tmp_path, monkeypatch):
+    """Blur is off (owner, 2026-12-05): a default run asks no detector, so a
+    broken one cannot stop the film, and the working copy still loses its GPS."""
+    asked = []
+    monkeypatch.setattr(face_filter, "_get_detectors", lambda: asked.append(1), raising=False)
 
     photo = _photo_with_gps(tmp_path)
-    with pytest.raises(FaceBlurError, match="--skip-blur"):
-        apply_privacy_gate([photo], blur=None, work_dir=tmp_path / "work")
+    result = apply_privacy_gate([photo], blur=None, work_dir=tmp_path / "work")
+
+    assert asked == []
+    with Image.open(result.photos[0].source) as out_img:
+        assert GPS_IFD_TAG not in out_img.getexif()
