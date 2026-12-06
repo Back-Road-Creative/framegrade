@@ -5,6 +5,24 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.246] - 2026-12-06
+
+### Added
+
+- Sights card (owner, 2026-12-06): a day reel request's `sights` (`journal-day --reel-sights "Assaranca Waterfall and Granny's Pass"`) is the opening card's words over the flag in place of `Day N`, on one line or two, never shrunk under the readable floor. The card may not point to another time ("coming up", "next", "later": `reel_sights.time_word_problems`) nor name another county. The sights lead the YouTube title (`Day N: <sights>, <place>`) and the Facebook, Instagram and YouTube texts.
+- Shots (`journal-day --reel-shots shots.json`, a mixed reel's `[{start, end, label}]`): the card must name the shot under it (`reel_sights.card_shot_problems`), and a reel with shots and a quote names the shot the quote goes over (`--reel-quote-shot`): the quote is centred there, never across a cut and never under the card (`reel_sights.quote_start_for`). All refused before any render.
+- Story version (`publishing/story_variant.py`): the feeds and YouTube keep the full reel; a Facebook or Instagram story of a reel past 59 s posts the same reel sped up evenly (pitch kept), made once beside the reel and remade when the reel changes. A reel that would need more than 2x is refused before render.
+- `tools/adhoc/mixed_reel_adhoc.py`: the Day 21 one-off (clips whole, best photo per spot between them, the named clip slowed); its `shots` step writes the shots file from the approved plan.
+- A drive's title is checked before Phase A: a `--per-lf-location` / `--placeless-label` label or a checkpointed bracket route that is only a country ("Ireland"), or that duplicates a live channel title, stops the run as a `title` pre-flight blocker (naming the clashing video) instead of after the scoring pass. A stale country-level bracket record earns no label.
+
+### Changed
+
+- A day reel's YouTube title is never only a place name (owner, 2026-12-06): it opens with `Day N`, then the sights, else the caption's first line or first sentence after the place line (`day_reels.day_reel_title`); a title that would still be only a place falls back to `Day N, <place>, GoMoveShift`.
+
+### Fixed
+
+- `gomoveshift enqueue-asset --apply` no longer prints `enqueued=0 already_present=0` and exits 0 when the plan was refused (for example `duplicate_content:youtube title matches delivery 427`). It prints each refusal reason and exits 3 when nothing was enqueued because of a refusal.
+
 ## [0.3.245] - 2026-12-06
 
 ### Added
@@ -2884,7 +2902,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.245...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.246...HEAD
+[0.3.246]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.245...v0.3.246
 [0.3.245]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.244...v0.3.245
 [0.3.244]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.243...v0.3.244
 [0.3.243]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.242...v0.3.243
