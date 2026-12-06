@@ -5,6 +5,20 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.234] - 2026-12-05
+
+### Added
+
+- The Route Story film plays every phone clip of the day, not just one. `--source-video` can be
+  repeated (`--source-video a.mp4 --source-video b.mp4`); each clip plays at the point on the
+  route where it was shot, in route order. The receipt lists them under `source_videos`
+  (`source_video` is still written when there is exactly one clip). One clip behaves exactly as
+  before.
+
+### Fixed
+
+- `route-story-prepare` no longer fails for a track outside the United States. A bbox outside 3DEP/NAIP coverage now uses Copernicus GLO-30 for terrain and EOX Sentinel-2 cloudless 2016 (CC BY 4.0) for imagery; United States tracks are unchanged.
+
 ## [0.3.233] - 2026-12-05
 
 ### Fixed
@@ -2714,7 +2728,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.233...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.234...HEAD
+[0.3.234]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.233...v0.3.234
 [0.3.233]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.232...v0.3.233
 [0.3.232]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.231...v0.3.232
 [0.3.231]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.230...v0.3.231
