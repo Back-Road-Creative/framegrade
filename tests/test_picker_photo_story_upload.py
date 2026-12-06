@@ -196,17 +196,26 @@ def test_a_failed_byte_upload_is_never_asked_again_in_the_same_pass(tmp_path, fa
     _no_feed_write(session)
 
 
-def test_a_story_publish_with_no_answer_is_only_read_back(tmp_path):
+def test_a_story_publish_with_no_answer_is_read_back_and_posted_again_once(tmp_path):
+    """The publish call's answer is lost: nothing is sent again until the account
+    is read after ``VERIFY_WINDOW``; it shows no story from that attempt, so the
+    story is posted once more, and never again (owner, 2026-12-06)."""
     db, alerts = open_queue_db(tmp_path), []
     lost = requests.exceptions.ReadTimeout("read timed out")
-    session = _session(stories=8, story=(lost,))
+    session = _session(
+        stories=8, photos=({"id": "5150"}, {"id": "5151"}),
+        story=(lost, {"success": True, "post_id": "8081"}),
+    )  # fmt: skip
     _pass(db, _photo(tmp_path), session, alerts)
     assert ms.recorded(db, "media-bridge-p1", "facebook_story")["state"] == ms.UNCONFIRMED
-    posts = len(session.posts())
+    assert len(session.posts()) == 2
+    _pass(db, _photo(tmp_path), session, alerts)  # too soon to judge: only read
+    assert len(session.posts()) == 2, "not sent again before the account is read"
     later = lambda: _utc() + ms.VERIFY_WINDOW  # noqa: E731
     _pass(db, _photo(tmp_path), session, alerts, now=later)
     _pass(db, _photo(tmp_path), session, alerts, now=later)
-    assert len(session.posts()) == posts == 2, "never sent again, only read"
+    assert len(session.posts()) == 4, "posted again exactly once"
+    assert ms.recorded(db, "media-bridge-p1", "facebook_story")["post_id"] == "8081"
     assert len(alerts) == 1 and "answer was lost" in alerts[0]
     _no_feed_write(session)
 

@@ -56,7 +56,12 @@ from typing import Any, Dict, Optional, Tuple
 import requests
 
 from gomoveshift.publishing.meta_auth import graph_error_tag
-from gomoveshift.publishing.meta_graph import graph_base_url, graph_get, graph_post
+from gomoveshift.publishing.meta_graph import (
+    META_THROTTLE_CODES,
+    graph_base_url,
+    graph_get,
+    graph_post,
+)
 from gomoveshift.publishing.photo_adapter import (
     PhotoAuthBlockedError,
     PhotoPermanentError,
@@ -67,7 +72,7 @@ from gomoveshift.publishing.photo_image_url import verify_image_url
 
 _AUTH_ERROR_CODES = frozenset({190})
 _AUTH_ERROR_SUBCODES = frozenset({458, 459, 460, 463, 467})
-_RATE_LIMIT_CODES = frozenset({4, 17, 32, 613})
+_RATE_LIMIT_CODES = META_THROTTLE_CODES
 
 
 class PhotoPublishingLimitError(PhotoRetryableError):

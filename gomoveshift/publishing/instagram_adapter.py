@@ -25,7 +25,13 @@ from gomoveshift.publishing.first_comment import (
 )
 from gomoveshift.publishing.instagram_reels_spec import ReelsSpecError, make_in_spec_bytes
 from gomoveshift.publishing.meta_auth import graph_error_tag
-from gomoveshift.publishing.meta_graph import GRAPH_TIMEOUT, graph_base_url, graph_post
+from gomoveshift.publishing.meta_graph import (
+    GRAPH_TIMEOUT,
+    META_THROTTLE_CODES,
+    graph_base_url,
+    graph_post,
+    raise_graph_error,
+)
 from gomoveshift.publishing.models import InstagramPayload, ShortPublishRecord
 from gomoveshift.publishing.queue import PUBLISHED_AT_PLATFORM_CONFIRMED as PLATFORM_CONFIRMED
 from gomoveshift.publishing.queue import (
@@ -43,7 +49,7 @@ ALLOWED_UPLOAD_HOSTS = frozenset({"rupload.facebook.com", "graph.facebook.com"})
 CONTAINER_EXPIRY = timedelta(hours=24)
 _AUTH_ERROR_CODES = frozenset({190})
 _AUTH_ERROR_SUBCODES = frozenset({458, 459, 460, 463, 467})
-_RATE_LIMIT_CODES = frozenset({4, 17, 32, 613})
+_RATE_LIMIT_CODES = META_THROTTLE_CODES
 #: "The media is not ready for publishing, please wait" (HTTP 400, code 9007,
 #: subcode 2207027): the container is still processing, so it is retryable.
 _MEDIA_NOT_READY = (9007, 2207027)
@@ -104,10 +110,15 @@ class InstagramPublishingLimitError(InstagramRetryableError):
     quota and when the quota reading itself is malformed/missing (fail
     closed rather than assume quota is fine)."""
 
+    throttle = True
+
 
 class InstagramRateLimitedError(InstagramRetryableError):
-    """Meta's rate limit (codes 4, 17, 32, 613): the app or account must wait; the
-    post is fine. The handler turns it into a throttle that charges no attempt."""
+    """Meta's rate limit (``meta_graph.META_THROTTLE_CODES``): the app or account
+    must wait; the post is fine. The handler turns it into a throttle that charges
+    no attempt. ``retry_after_s``, when set, is Meta's own wait (``meta_graph.throttle_wait``)."""
+
+    throttle = True
 
 
 class InstagramContainerPendingError(InstagramRetryableError):
@@ -255,9 +266,10 @@ class InstagramReelsAdapter:
             raw = getattr(response, "text", None)
             if not isinstance(raw, str) and body:
                 raw = json.dumps(body, default=str)
-            _raise_for_graph_error(
-                response.status_code, body, op=op, raw_text=raw, secrets=(self._access_token,)
-            )
+            raise_graph_error(
+                response, body, _raise_for_graph_error,
+                op=op, raw_text=raw, secrets=(self._access_token,),
+            )  # fmt: skip
         return body
 
     def _post(self, url: str, op: str | None = None, **kwargs) -> dict:
