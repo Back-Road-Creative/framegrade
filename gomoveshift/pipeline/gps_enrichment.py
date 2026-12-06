@@ -565,6 +565,7 @@ def _enrich_per_lf_gps(
         # for the ladder evidence, the OST system review and the provenance sidecar.
         from pathlib import Path as _Path
 
+        from ..places import bracket_geocode_fn
         from .bracket_route import resolve_bracket_route
 
         if geocoder is None:
@@ -578,7 +579,7 @@ def _enrich_per_lf_gps(
         _route = resolve_bracket_route(
             _bracket[0],
             _bracket[1],
-            geocode_fn=geocoder.reverse_geocode_detailed,
+            geocode_fn=bracket_geocode_fn(geocoder),
             footage_dates=getattr(state, "episode_dates", None) or [],
             workdir=_Path(str(_stages)) / "bracket_gpx",
             dated_country=bool(getattr(state, "bracket_dated_country", None)),
