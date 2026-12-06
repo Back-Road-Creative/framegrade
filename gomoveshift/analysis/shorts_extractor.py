@@ -965,6 +965,10 @@ if __name__ == "__main__":
     video_path = sys.argv[1]
     num_shorts = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 5
     render = "--render" in sys.argv
+    if render:
+        from gomoveshift import release_guard  # no render on an install behind main
+
+        release_guard.exit_if_refused("render")
 
     print(f"Extracting {num_shorts} shorts from: {video_path}")
     print(f"Render clips: {render}")

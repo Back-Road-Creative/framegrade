@@ -2785,4 +2785,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # A render entry point of its own: refused on an install behind main, as cli.main
+    # refuses route-story-film. Not inside main(), which drive and journal-day call
+    # mid-render under their own gate.
+    from gomoveshift import release_guard
+
+    release_guard.exit_if_refused("render")
     raise SystemExit(main())
