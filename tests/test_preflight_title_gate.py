@@ -80,9 +80,10 @@ def test_unique_county_label_passes():
 
 
 def test_stale_country_level_bracket_record_is_refused():
-    """The kerry-to-cork checkpoint holds a country-level record ('Ireland') and the same
-    label as its LF override; today's rules earn it no label, so refuse it up front."""
-    record = _bracket(KERRY, CORK, "country", "Ireland", gap_h=41.562)
+    """A checkpointed country-level record ('Ireland') whose fixes agree only on the
+    country (one end has no county) earns no label under today's rules: refuse it up front."""
+    no_county = {"county": None, "state": None, "country": "Ireland"}
+    record = _bracket(KERRY, no_county, "country", "Ireland", gap_h=41.562)
     state = _state(
         per_lf_overrides={1: "Ireland"}, bracket_gpx=["a.gpx", "b.gpx"], bracket_route=record
     )
@@ -92,6 +93,22 @@ def test_stale_country_level_bracket_record_is_refused():
     assert len(blockers) == 1
     assert blockers[0][0] == "title"
     assert "bracket" in blockers[0][1]
+
+
+def test_stale_kerry_to_cork_record_is_relabelled_as_the_county_leg():
+    """The kerry-to-cork checkpoint holds a country-level record ('Ireland'); today's rules
+    re-judge it as the two-county leg, so the gate checks that label, never the stale one."""
+    record = _bracket(KERRY, CORK, "country", "Ireland", gap_h=41.562)
+    state = _state(
+        per_lf_overrides={1: "Ireland"}, bracket_gpx=["a.gpx", "b.gpx"], bracket_route=record
+    )
+
+    assert op.title_gate_blockers(state, live_titles=_live("Ireland"), title_kit=KIT) == []
+    clash = op.title_gate_blockers(
+        state, live_titles=_live("County Kerry to County Cork"), title_kit=KIT
+    )
+    assert len(clash) == 1
+    assert "County Kerry to County Cork" in clash[0][1]
 
 
 def test_bracket_record_label_is_checked_not_the_stale_override():

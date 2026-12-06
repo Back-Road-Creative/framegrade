@@ -76,6 +76,36 @@ _HASHTAG_RE = re.compile(r"(?<!\w)#[^\W\d_]\w*")
 _TRAILING_HASHTAGS_RE = re.compile(r"(?:(?:^|\s+)#[^\W\d_]\w*)+\s*$")
 
 
+#: Instagram refuses more than five hashtags on a post (since December 2025).
+#: Every Instagram caption generator caps at this; the IG client never trims
+#: (its duplicate check compares the live caption with the one it sent).
+INSTAGRAM_MAX_HASHTAGS = 5
+
+
+def cap_hashtags(text: str, limit: int = INSTAGRAM_MAX_HASHTAGS) -> str:
+    """``text`` with at most ``limit`` distinct hashtags: the first ``limit``
+    (case-insensitive) stay wherever they stand, every later one is removed
+    with the space before it; blank lines it leaves collapse to one."""
+    kept: "set[str]" = set()
+    pieces: "list[str]" = []
+    pos = 0
+    for match in _HASHTAG_RE.finditer(text):
+        tag = match.group(0).lower()
+        if tag in kept or len(kept) < limit:
+            kept.add(tag)
+            continue
+        start = match.start()
+        while start > pos and text[start - 1] in " \t":
+            start -= 1
+        pieces.append(text[pos:start])
+        pos = match.end()
+    if not pieces:
+        return text
+    pieces.append(text[pos:])
+    out = "\n".join(line.rstrip() for line in "".join(pieces).split("\n"))
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
+
+
 def split_trailing_hashtags(text: str) -> "tuple[str, str]":
     """``(body, hashtags)``: the caption's closing run of hashtags,
     space-joined, and the right-stripped text before it. ``hashtags`` is ""

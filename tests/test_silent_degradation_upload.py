@@ -63,7 +63,10 @@ class TestPreflightCredentialRefreshWarns:
 
         # Stub everything after the pre-flight refresh so the test is
         # isolated to the refresh-swallow block.
-        uploader._get_client = MagicMock(return_value=MagicMock())
+        # An empty folder listing: the same-name upload gate passes.
+        drive = MagicMock()
+        drive.files.return_value.list.return_value.execute.return_value = {"files": []}
+        uploader._get_client = MagicMock(return_value=drive)
         uploader.drive_folder = "root"
         uploader._get_or_create_folder_path = MagicMock(return_value="folder-id")
         uploader._build_drive_service = MagicMock(return_value=MagicMock())

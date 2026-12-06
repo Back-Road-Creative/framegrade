@@ -1642,6 +1642,19 @@ def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("--description", default=None, help="Post description/caption body.")
     p.add_argument("--tag", action="append", default=None, help="A tag/keyword (repeatable).")
     p.add_argument(
+        "--caption",
+        default=None,
+        help="The whole post text for Instagram and Facebook, byte for byte, instead of "
+        "title + description (a phone reel's one owner-written caption). Covered by the "
+        "review hash.",
+    )
+    p.add_argument(
+        "--facebook-caption",
+        default=None,
+        help="Facebook's text instead of --caption (an Instagram caption's bio line stays "
+        "off Facebook). Covered by the review hash.",
+    )
+    p.add_argument(
         "--receipt",
         type=Path,
         default=None,
@@ -1704,7 +1717,15 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "action",
         nargs="?",
-        choices=("run", "authorize", "pending", "discard", "already-posted", "record-approval"),
+        choices=(
+            "run",
+            "authorize",
+            "pending",
+            "discard",
+            "already-posted",
+            "record-approval",
+            "render-clip",
+        ),
         default="run",
         help="run (default): handle new requests. authorize: one-time Google sign-in. "
         "pending: the reels waiting for the owner (--json for the day page). discard: "
@@ -1713,7 +1734,11 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         "never posted there again. record-approval: after the media bridge verified the "
         "owner's signed Approve on the day page, or for an approval the owner gave in a chat "
         "(--project --sha256 --evidence); or the day's own Approve for every reel of that day "
-        "(--from-day-approval).",
+        "(--from-day-approval). render-clip: one phone clip made into a standalone reel "
+        "(no journal day, no Day N card) for the owner to watch: stabilised, graded, "
+        "with a receipt for enqueue-asset (--source --out [--place] "
+        "[--title --country --quote] [--as-shot]); "
+        "nothing is queued.",
     )
     p.add_argument(
         "--apply",
@@ -1726,6 +1751,34 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         help="With authorize: the Drive folder id that holds the request files.",
     )
     p.add_argument("--json", action="store_true", help="With pending: print JSON.")
+    p.add_argument("--source", type=Path, default=None, help="With render-clip: the phone clip.")
+    p.add_argument(
+        "--out", type=Path, default=None,
+        help="With render-clip: the folder for short_01.mp4 and short_01.receipt.json.",
+    )  # fmt: skip
+    p.add_argument(
+        "--place", default="",
+        help="With render-clip: the place line; checked on the clip's GPS, the county when "
+        "omitted or when it is not where the clip was shot.",
+    )  # fmt: skip
+    p.add_argument(
+        "--title", default="",
+        help="With render-clip: the opening title card (one line, at most 40 characters).",
+    )  # fmt: skip
+    p.add_argument(
+        "--country", default=None,
+        help="With render-clip: the country whose flag goes over the title card (needs --title).",
+    )  # fmt: skip
+    p.add_argument(
+        "--quote", default="",
+        help="With render-clip: a quote faded in after the title card, with its speaker "
+        "written into it (\"... - Name\"); at most 90 characters.",
+    )  # fmt: skip
+    p.add_argument(
+        "--as-shot", action="store_true",
+        help="With render-clip: skip stabilise and grade (the clip is already stabilised "
+        "and enhanced).",
+    )  # fmt: skip
     p.add_argument("--project", default=None, help="The reel's queue project (day-reel-<id>).")
     p.add_argument(
         "--platform", choices=("facebook", "instagram", "youtube"), default=None,
@@ -1805,7 +1858,7 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         type=Path,
         default=None,
         help="GeoNames country file (e.g. US.txt, IE.txt) for GPS place matching, the "
-        "country and the region.",
+        "country and the region. Default: photos.gazetteer in the config.",
     )
     p.add_argument(
         "--heading", default=None, help="Heading when the notes have no '# ' first line."
@@ -2009,22 +2062,31 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--route-reel",
         action="store_true",
-        help="Also render a 9:16 Route Story map reel of the day's GPX track and picked "
-        "photos (opt-in); with --apply it goes to day-reels like the other reels.",
+        help="Render the 9:16 Route Story map reel of the day's GPX track and picked "
+        "photos; with --apply it goes to day-reels like the other reels. It also runs "
+        "without this flag whenever photos.route_reel_profile is set and the day has a "
+        "GPX track (then a refusal blocks only the route reel, not the day).",
+    )
+    p.add_argument(
+        "--no-route-reel",
+        action="store_true",
+        help="Skip the route reel even when photos.route_reel_profile is set.",
     )
     p.add_argument(
         "--route-reel-profile",
         type=Path,
         default=None,
-        metavar="YAML",
+        metavar="YAML_OR_DIR",
         help="Route Story launch profile naming the credited map rasters for the day's "
-        "area. Default: photos.route_reel_profile in the config.",
+        "area, or a folder of them (the day takes the smallest whose local bounds cover "
+        "its track). Default: photos.route_reel_profile in the config.",
     )
     p.add_argument(
         "--route-reel-seconds",
         type=float,
         default=None,
-        help="Route reel length (default 60; clamped to 15..90 s).",
+        help="Route reel length, clamped to 15..90 s (default: as long as the day's "
+        "photos, clip and map need, up to 90 s).",
     )
     p.add_argument(
         "--route-reel-clip",
@@ -2943,6 +3005,49 @@ def _add_sync_site_parser(subparsers: argparse._SubParsersAction) -> None:
     )
 
 
+def _lat_lon(text: str) -> tuple[float, float]:
+    try:
+        lat_text, lon_text = text.split(",")
+        return float(lat_text), float(lon_text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected LAT,LON, e.g. 35.18,-83.38") from None
+
+
+def _add_privacy_road_parser(subparsers: argparse._SubParsersAction) -> None:
+    from ..pipeline.route_story.road_geometry import DEFAULT_REGION_LEVEL, DEFAULT_WITHIN_M
+
+    p = subparsers.add_parser(
+        "privacy-road",
+        help="Fetch a road's whole geometry from OpenStreetMap once and store it "
+        "as the trail film's privacy zone",
+        description="Asks OpenStreetMap's public Overpass server, once, for every "
+        "way with the road's name near a point or a town, and writes the lines "
+        "(with no name) to a local GeoJSON file for photos.route_reel_privacy_roads. "
+        "Keep the file local.",
+    )
+    p.add_argument("--road", required=True, help="The road's name as OpenStreetMap has it")
+    p.add_argument("--out", type=Path, required=True, help="GeoJSON file to write")
+    where = p.add_mutually_exclusive_group(required=True)
+    where.add_argument(
+        "--near", type=_lat_lon, metavar="LAT,LON", help="A point on or near the road"
+    )
+    where.add_argument("--town", help="The town the road is in or near")
+    p.add_argument("--region", help="The state, county or region holding --town")
+    p.add_argument(
+        "--region-level",
+        type=int,
+        default=DEFAULT_REGION_LEVEL,
+        help=f"OpenStreetMap admin_level of --region (default {DEFAULT_REGION_LEVEL}, "
+        "a US state; an Irish county is 6)",
+    )
+    p.add_argument(
+        "--within-m",
+        type=float,
+        default=DEFAULT_WITHIN_M,
+        help=f"Search radius around the point or town (default {DEFAULT_WITHIN_M:.0f} m)",
+    )
+
+
 def _add_route_story_prepare_parser(subparsers: argparse._SubParsersAction) -> None:
     from ..pipeline.route_story.prepare import (
         DEFAULT_EXAGGERATION,
@@ -3166,6 +3271,21 @@ def _add_reconcile_playlists_parser(subparsers: argparse._SubParsersAction) -> N
         "--audit",
         action="store_true",
         help="Read-only: print one 'RECONCILE_AUDIT <key>=<count>' line per check.",
+    )
+    mode.add_argument(
+        "--registry",
+        action="store_true",
+        help="The trip and county playlist layer only. Dry-run writes a per-video CSV "
+        "report (--report) of each video's trip verdict and planned playlists; with "
+        "--apply it creates/renames those playlists and fills them, and is refused "
+        "until config playlist_reconciler.registry_enabled is true.",
+    )
+    p.add_argument(
+        "--report",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="With --registry: report CSV path (default: under the GMS output dir).",
     )
 
 
@@ -4751,7 +4871,8 @@ command groups (run `gomoveshift <command> --help` for any of them):
   process a drive    drive, pipeline, batch, ingest, upload, cleanup, find-stops
   review and console server, console, doctor, health, status, library-hygiene
   analyze a video    analyze, process, scan, review-set
-  route story        route-story-prepare, route-story-proof, route-story-verify, route-story-film
+  route story        route-story-prepare, route-story-proof, route-story-verify, route-story-film,
+                     privacy-road
   publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, journal-captions, journal-secret, used-media, reel-audio, dispatch-queue, queue, publishing-status,
                      rehearse, drill, publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
@@ -4889,5 +5010,6 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_route_story_proof_parser(subparsers)
     _add_route_story_verify_parser(subparsers)
     _add_route_story_film_parser(subparsers)
+    _add_privacy_road_parser(subparsers)
 
     return parser

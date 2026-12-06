@@ -131,8 +131,8 @@ def test_surfaces_default_photo_is_four_pipeline_and_reel_facebook_story_is_auto
 
 
 def test_a_type_can_be_a_list_and_a_left_out_type_keeps_its_default():
-    got = ms.parse_surfaces({"photo": ["facebook_feed", "instagram_feed"]})
-    assert got["photo"] == {"facebook_feed": ms.PIPELINE, "instagram_feed": ms.PIPELINE}
+    got = ms.parse_surfaces({"photo": ["facebook_feed", "facebook_story"]})
+    assert got["photo"] == {"facebook_feed": ms.PIPELINE, "facebook_story": ms.PIPELINE}
     assert got["reel"] == ms.DEFAULT_SURFACES["reel"]
 
 
@@ -148,6 +148,16 @@ def test_a_type_can_be_a_list_and_a_left_out_type_keeps_its_default():
         {"reel": {"facebook_feed": "pipeline", "facebook_story": "sometimes"}},
         {"carousel": ["facebook_feed"]},
         "all",
+        # Owner, 2026-12-06: every post and reel gets its story on each platform it posts to.
+        {"photo": ["facebook_feed", "instagram_feed"]},
+        {"reel": ["facebook_feed", "instagram_feed", "facebook_story"]},
+        {
+            "reel": {
+                "facebook_feed": "pipeline",
+                "instagram_feed": "pipeline",
+                "instagram_story": "pipeline",
+            }
+        },
     ],
 )
 def test_surfaces_refuse_a_typo_an_empty_list_an_auto_feed_or_a_story_without_its_feed(raw):
@@ -168,6 +178,14 @@ def test_brand_surfaces_reads_the_brand_yaml(tmp_path):
 
 def test_the_shipped_brand_keeps_the_defaults():
     assert ms.brand_surfaces() == ms.parse_surfaces(None)
+
+
+@pytest.mark.parametrize("kind", ms.CONTENT_TYPES)
+def test_every_post_and_reel_gets_a_facebook_and_an_instagram_story(kind):
+    """Owner, 2026-12-06: both stories for every post, every time. ``auto`` counts:
+    when Meta's own card does not come, the pipeline posts the story itself."""
+    for surfaces in (ms.DEFAULT_SURFACES, ms.brand_surfaces()):
+        assert {"facebook_story", "instagram_story"} <= set(surfaces[kind]), kind
 
 
 # --- one of each ------------------------------------------------------------
@@ -195,9 +213,9 @@ def test_a_story_is_never_posted_before_its_feed_post_is_live(conn):
     assert fb.calls.count("publish_story") == 1 and ig.calls == []
 
 
-def test_a_surface_the_brand_does_not_list_is_never_asked(conn):
+def test_a_platform_the_brand_does_not_post_to_is_never_asked(conn):
     fb, ig = StrictClient("facebook"), StrictClient("instagram")
-    surfaces = ms.parse_surfaces({"reel": ["facebook_feed", "instagram_feed", "facebook_story"]})
+    surfaces = ms.parse_surfaces({"reel": ["facebook_feed", "facebook_story"]})
     run(conn, [content()], {"facebook": fb, "instagram": ig}, surfaces=surfaces)
     assert ig.calls == []
 

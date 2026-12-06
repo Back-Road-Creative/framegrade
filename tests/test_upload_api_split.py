@@ -29,6 +29,14 @@ def _make_uploader(tmp_path):
     return PipelineUploader(credentials_path=creds, token_path=token)
 
 
+def _empty_drive():
+    """A Drive stand-in whose folder listing is empty, so the same-name upload gate
+    (``_refuse_ambiguous_names``) passes and the test reaches what it checks."""
+    drive = MagicMock()
+    drive.files.return_value.list.return_value.execute.return_value = {"files": []}
+    return drive
+
+
 class TestUploadShortsByPaths:
     """Tests for the list-based upload_shorts_by_paths method."""
 
@@ -38,7 +46,7 @@ class TestUploadShortsByPaths:
         video = tmp_path / "short.mp4"
         video.write_bytes(b"fake video")
 
-        mock_drive = MagicMock()
+        mock_drive = _empty_drive()
         upload_calls = []
 
         original_upload = uploader._upload_file
@@ -69,7 +77,7 @@ class TestUploadShortsByPaths:
         v1.write_bytes(b"x")
         v2.write_bytes(b"x")
 
-        mock_drive = MagicMock()
+        mock_drive = _empty_drive()
 
         def mock_upload(drive, file_path, folder_id, make_shareable=True):
             return f"https://drive.google.com/file/d/{Path(file_path).stem}/view"
@@ -88,7 +96,7 @@ class TestUploadShortsByPaths:
         video = tmp_path / "short.mp4"
         video.write_bytes(b"data")
 
-        mock_drive = MagicMock()
+        mock_drive = _empty_drive()
         call_count = {"n": 0}
 
         def mock_upload(drive, file_path, folder_id, make_shareable=True):

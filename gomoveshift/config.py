@@ -810,15 +810,26 @@ class PhotosConfig(BaseModel):
     # ``*.gpx`` files become a position index (built by ``sun_track.load_track_index``) so a
     # capture time can take a (lat, lon). "" = off — no track lookup at all.
     gpx_dir: str = ""
-    # ``journal-day --route-reel`` (opt-in): the Route Story launch profile YAML that
-    # names the credited map rasters (national-raster/-credit, local-raster/-credit/
-    # -bounds, optional regional triples) for the area the day is in. "" = none: a
-    # route reel is refused with "missing raster for <area>", never skipped.
+    # The journal day's route reel (trail film): the Route Story launch profile YAML,
+    # or a folder of them (the day takes the one covering its track), that names the
+    # credited map rasters (national-raster/-credit, local-raster/
+    # -credit/-bounds, optional regional triples) for the area the day is in. Set,
+    # every ``journal-day`` with a GPX track renders the route reel (``--no-route-
+    # reel`` skips it). "" = none: no route reel unless ``--route-reel`` asks, and
+    # then it is refused with "missing raster for <area>".
     route_reel_profile: str = ""
-    # The stay location(s) hidden from every route reel, as "LAT,LON,RADIUS_M"
-    # (``route_privacy.PrivacyZone``). Empty refuses a route reel: the zone comes
-    # from here, never from code.
+    # Circles hidden from every route reel, as "LAT,LON,RADIUS_M"
+    # (``route_privacy.PrivacyZone``). Nothing is trimmed off a track's ends.
     route_reel_privacy_zones: list[str] = Field(default_factory=list)
+    # Roads hidden from every route reel, as "FILE" or "FILE,BUFFER_M": a GeoJSON of
+    # the road's whole geometry (``gomoveshift privacy-road`` writes it once) and the
+    # buffer around it (default 1000 m), side roads and driveways included
+    # (``route_privacy.RoadZone``). Keep the files on this machine only.
+    route_reel_privacy_roads: list[str] = Field(default_factory=list)
+    # The trip's GeoNames country file (e.g. IE.txt, US.txt; CC BY 4.0) that
+    # ``journal-day`` uses when no ``--gazetteer`` is given: GPS place matching, the
+    # region, and the route reel's place names (which refuse without one). "" = none.
+    gazetteer: str = ""
     # ``photos develop`` (style variants into a LOCAL working dir, never the
     # public site tree): "" → --out required / auto-select per SceneProfile.
     developed_output_dir: str = ""
@@ -1345,6 +1356,19 @@ class PlaylistReconcilerConfig(BaseModel):
     # Optional path to a manual videoId -> {region, state} JSON, consulted
     # only when the title yields no region signal. "" = none configured.
     overrides_path: str = ""
+    # Trip and county playlists (``pipeline/playlist_registry.py``). Off until
+    # the owner approves a dry run (``reconcile-playlists --registry``): while
+    # off, no upload or nightly run creates, renames or fills one.
+    registry_enabled: bool = False
+    # The site checkout whose ``content/journeys/*.md`` define the trips;
+    # "" falls back to ``GMS_SITE_PATH``.
+    site_path: str = ""
+    # An Irish county gets its own playlist once the channel has this many
+    # public long-forms from it.
+    county_min_long_forms: int = 3
+    # Per-run insert cap for the trip/county layer (50 quota units each),
+    # separate from the country layer's ``max_inserts_per_run``.
+    registry_max_inserts_per_run: int = 150
 
 
 class EndscreenConfig(BaseModel):

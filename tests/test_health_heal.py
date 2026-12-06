@@ -1102,6 +1102,11 @@ def test_the_classifier_table(tmp_path):
         "DriveUploadError: EOF": "publish_only",
         "ValueError: nobody knows": "unknown",
         "": "unknown",
+        "BracketRouteRefusedError: bracket fixes agree only on the country 'Ireland' at "
+        "['country', 'county']": "place_unknown",
+        "bracket fixes share no common region at ['county']: before geocodes to x": "place_unknown",
+        "bracket fix 51.84000,-10.16000 (a.gpx) did not geocode": "place_unknown",
+        "PlaceUnknown at 53.00000,-13.50000: no county-or-finer place": "place_unknown",
     }
     for text, want in cases.items():
         assert retry_policy.classify_failure(text) == want, text
@@ -1461,3 +1466,48 @@ def test_a_recipe_that_already_carries_post_at_keeps_its_own(tmp_path):
     argv, _cwd = rig.launches[0]
     assert argv.count("--post-at") == 1
     assert argv[argv.index("--post-at") + 1] == "2026-02-02T09:00:00+00:00"
+
+
+KERRY_ERROR = (
+    "BracketRouteRefusedError: bracket fixes agree only on the country 'Ireland' at "
+    "['country', 'county', 'state'] (before geocodes to {'county': 'County Kerry'}, after to "
+    "{'county': None}); a bare country is never a place label"
+)
+
+
+def test_a_place_unknown_drive_is_tried_once_then_said_once_and_not_retried_each_release(
+    tmp_path, monkeypatch
+):
+    # The Kerry fix-up job relaunched every hour: each release changed the package version in
+    # its fingerprint, and no release could name a county the place data did not hold.
+    identity = {"v": "places-v1|IE.txt:100"}
+    monkeypatch.setattr(retry_policy, "place_versions", lambda: {"place_resolver": identity["v"]})
+    rig = Rig(tmp_path, error=KERRY_ERROR, legacy=True)
+    rig.run(now=_at(0))
+    assert len(rig.launches) == 1  # a legacy row gets its one try under the place data
+    _fail(rig, 1, error=KERRY_ERROR)
+    for i, version in enumerate(("0.3.201", "0.3.202", "0.3.203"), start=1):
+        rig.installed = version  # hourly releases
+        rig.run(now=_at(i * 90000))
+    assert len(rig.launches) == 1, "a release that does not change the place data is no retry"
+    refused = [a for a in rig.row()["resume_attempts"] if a["action"] == "refused"]
+    assert len(refused) == 1 and refused[0]["failure_class"] == "place_unknown"
+    assert "no county-or-finer place" in refused[0]["reason"]
+    assert [e for e, _ in rig.pushes].count("health_heal_place_unknown") == 1  # said once
+    identity["v"] = "places-v1|IE.txt:100|tailte.geojson:abc"  # the county map arrived
+    rig.run(now=_at(9 * 90000))
+    assert len(rig.launches) == 2
+
+
+def test_the_place_fingerprint_drops_package_versions_only_for_place_unknown(monkeypatch):
+    monkeypatch.setattr(retry_policy, "place_versions", lambda: {"place_resolver": "p1"})
+    fp = {"versions": {"gomoveshift": "0.3.1"}, "manifest_sha": "m", "config_sha": "c"}
+    assert retry_policy.for_class(fp, "place_unknown")["versions"] == {"place_resolver": "p1"}
+    assert retry_policy.for_class(fp, "place_unknown")["manifest_sha"] == "m"
+    assert retry_policy.for_class(fp, "deterministic") == fp
+    monkeypatch.undo()
+    assert set(retry_policy.place_versions()) == {"place_resolver"}
+    import gomoveshift.places.resolver as resolver_mod
+
+    monkeypatch.setattr(resolver_mod, "data_identity", lambda: 1 / 0)
+    assert retry_policy.place_versions() == {"place_resolver": None}

@@ -375,6 +375,22 @@ def _run_refusal_rerun(conn) -> None:
         print(f"REFUSAL_RERUN skipped ({exc.__class__.__name__}: {exc})")
 
 
+def _run_drive_cadence(conn, *, apply: bool) -> None:
+    """The owner's drive cap (``publishing/drive_cadence.py``): each queued long-form drive
+    Short over the cap rolls forward to the first day it fits; on a platform that takes no
+    drive Shorts it is cancelled. One ``DRIVE_CADENCE`` line per move. Never fatal; the
+    dispatch gate (``drive_cadence.gate``) holds any row a failed move left behind.
+    Without ``apply`` the moves are printed and nothing is written."""
+    from ...publishing import drive_cadence
+
+    try:
+        now = datetime.now(timezone.utc).isoformat()
+        for move in drive_cadence.apply(conn, now, write=apply):
+            print(move.line() if apply else f"(dry run) {move.line()}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"DRIVE_CADENCE skipped ({exc.__class__.__name__}: {exc})")
+
+
 def _run_slot_refill(conn, config, repairs, *, apply: bool) -> None:
     """After the repair: a queued Short still refused inside the lead hands its slot to the
     next ready Short, and a failed review refusal that now passes is requeued
@@ -512,6 +528,7 @@ def _dispatch_queue(args, config) -> int:
             print(f"shadow (never published): {shadow_count}")
 
         if not args.apply:
+            _run_drive_cadence(conn, apply=False)
             if "youtube" in routed:
                 _run_queue_repair(conn, config, apply=False)
             print("\nDRY RUN - no platform API was called and nothing was published.")
@@ -558,6 +575,11 @@ def _dispatch_queue(args, config) -> int:
         # release has not judged yet runs once more through its normal path, so one this
         # release queues (or heals) is drained, repaired and slotted like any other.
         _run_refusal_rerun(conn)
+
+        # Before the repair and the loader: every queued long-form drive Short moves to a
+        # slot inside the owner's drive cap (publishing/drive_cadence.py), plan and row
+        # together, so the loader reads the moved plan and nothing over the cap goes late.
+        _run_drive_cadence(conn, apply=True)
 
         # Before the loader below caches any sidecar: a repaired sidecar must be the one
         # the drain reads.

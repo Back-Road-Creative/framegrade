@@ -1,6 +1,6 @@
 [project]
 name = "gomoveshift-video"
-version = "0.3.238"
+version = "0.3.243"
 description = "A media engine that grades video and photos, checks each finished file and builds route films from GPS tracks"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -78,7 +78,7 @@ dependencies = [
     # falls back to CPU). Preflight refuses
     # to start a blur run without ``CUDAExecutionProvider``
     # (``preflight.check_blur_inference_provider``).
-    "onnxruntime-gpu[cuda,cudnn]==1.31.0",
+    "onnxruntime-gpu[cuda,cudnn]==1.32.0",
     "deface>=1.5.0",
     # Waypost (distribution name seo-manager) and gps-journey — former workspace
     # siblings, now public repos and the source of truth for that code. Pinned to
@@ -277,6 +277,7 @@ ignore = ["E501"]  # Line length handled separately
 "test_*.py" = ["S101", "S311", "E402", "I001", "S603", "S607", "S108", "S110", "N802", "N806", "F401", "F841"]
 # tree-cleanliness checkers: fixed git argv, no shell, no user-controlled arguments
 "tools/check_public_tree.py" = ["S603", "S607"]
+"tools/check_changelog_fragment.py" = ["S603", "S607"]
 "tools/check_cleanliness_ci.py" = ["S603", "S607"]
 # secret scanner: exception class name shared with the sibling projects (N818);
 # fixed git argv, no shell, no user-controlled arguments (S603, S607)

@@ -48,6 +48,7 @@ from .content_validator import ContentValidationError, ContentValidator
 from .final_text_record import reviewable_short_tags
 from .geo_constants import US_STATE_ABBREVS
 from .owner_lines import load_owner_lines, owner_lines_path, with_owner_sentence
+from .text_format import INSTAGRAM_MAX_HASHTAGS
 from .title_decision import decide_title, shipped_title_snapshot, short_place_facts
 from .weather import WeatherCondition, WeatherResult
 
@@ -1827,7 +1828,9 @@ class SocialGenerator:
         # place and region tags are never cut.
         ig_caption = self._fit_hashtag_caption(
             ig_base,
-            self._platform_hashtags("instagram", short_index, interactive, limit=8),
+            self._platform_hashtags(
+                "instagram", short_index, interactive, limit=INSTAGRAM_MAX_HASHTAGS
+            ),
             mandatory,
             limit=280,
         )
@@ -2323,7 +2326,7 @@ class SocialGenerator:
                 # weather claim on a ContentValidator-unseen hashtag surface.
                 hashtags.extend(["#SunnyDay"])
 
-        hashtag_line = " ".join(hashtags[:15])  # Instagram best practice: 15 max
+        hashtag_line = " ".join(hashtags[:INSTAGRAM_MAX_HASHTAGS])  # Instagram refuses more
         if interactive:
             return f"📍 {self.social_location_full}\n\n{hashtag_line}"
         return hashtag_line

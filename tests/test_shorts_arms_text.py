@@ -224,7 +224,8 @@ def test_no_arm_renders_byte_identical_to_origin_main():
     Short 1's titles are its measured place, not the stamp (fact titles), and every
     caption is a measured-fact shape with no filler tail (fact captions). The YouTube
     descriptions changed too: a Short with a title place opens with it, a stamped one with a
-    facts-only lead (fact descriptions)."""
+    facts-only lead (fact descriptions). The Instagram first comment carries at most
+    ``INSTAGRAM_MAX_HASHTAGS`` hashtags (Instagram's limit since December 2025)."""
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
     places = {key.split("|")[0] for key in golden}
     assert len(places) == 3 and any("Llanfair" in p for p in places)

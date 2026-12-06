@@ -147,6 +147,11 @@ def _parse_type(name: str, raw: Any) -> Dict[str, str]:
             raise SurfaceConfigError(
                 f"surfaces.{name}: {story} needs {FEED[platform]} (a story follows its feed post)"
             )
+        if FEED[platform] in raw and story not in raw:
+            # Owner, 2026-12-06: every post and reel gets its story on each platform.
+            raise SurfaceConfigError(
+                f"surfaces.{name}: {FEED[platform]} needs {story} (every post gets its story)"
+            )
     return {s: raw[s] for s in SURFACES if s in raw}
 
 
@@ -155,7 +160,7 @@ def parse_surfaces(raw: Any) -> Dict[str, Dict[str, str]]:
     each a list of surfaces the pipeline posts, or ``surface: pipeline|auto``. A
     type left out keeps its default (:data:`DEFAULT_SURFACES`); absent altogether
     means the defaults. An unknown type, surface or mode, an empty list, a repeat,
-    an auto feed or a story without its own feed is refused: a typo must never
+    an auto feed, a story without its own feed or a feed without its story is refused: a typo must never
     quietly drop or add a surface."""
     parsed = {t: dict(v) for t, v in DEFAULT_SURFACES.items()}
     if raw is None:

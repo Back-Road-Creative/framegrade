@@ -453,6 +453,35 @@ platform it does not name — never to `NULL`, which `_select_due` reads as "due
 entry is refused, not dropped. An older sidecar loads with an empty map. The map only carries
 a platform's hour to its row; it decides nothing.
 
+## Long-form drive Shorts have one total cap (`publishing/drive_cadence.py`)
+
+Owner decision, 2026-12-06: the Shorts cut from the old long-form drives (project name
+`<project>_lfNN`) earn far less than the current trip posts on Facebook and YouTube, so
+however many long-forms are queued, in total:
+
+| Platform | Drive Shorts allowed |
+|---|---|
+| Instagram | 1 a day |
+| YouTube | 1 every other day |
+| Facebook | none |
+
+Trip posts (day reels, `asset:` rows, the media bridge's photo posts) are never held.
+
+* **Before every drain** (`dispatch-queue`, also printed by a dry run) each queued drive row
+  over the cap moves to the first day it fits, at its own time of day (later by the hour while it would sit
+  within 2 h of another post on that platform), through `plan_title_sync.move_delivery_slot` (publish
+  plan and row together). One `DRIVE_CADENCE` line per move. Nothing is dropped: the slot
+  only moves later. Published, uploaded or leased rows never move and count against the cap.
+* **Facebook** takes no drive Shorts: queued ones are cancelled (re-enqueueable) and
+  `enqueue-plan` skips the Facebook route of a drive record.
+* **The gate** in `_select_due` refuses any drive row that would break the cap now, so a
+  slot written by any other path still cannot post over it.
+
+Days are UTC days, as `platform_daily_caps`. `trip_gap_hours` and `skip_at_trip_posts`
+(no drive Short within N hours of a trip post; none on a day with N trip posts) exist and
+are off: across 48 trip posts the data showed no effect of either. Turned on, they read
+the photo-post spool (`GMS_PHOTO_POST_QUEUE_DB`) and hold drive rows while it can't be read.
+
 ## The queue must be the same database `enqueue-plan` wrote to
 
 `seo.storage_path` defaults to the cwd-relative `./data/seo`, and the project `config.yaml` that
@@ -1074,6 +1103,23 @@ publisher (Metricool is retired); it is then spooled via
 The console's Publishing tab has a matching "Enqueue a standalone asset" form
 (`POST /publishing/enqueue-asset`), containment-checked like `/publishing/enqueue`.
 
+**A standalone phone reel** (a clip the owner wants out on its own, not as a day's reel) is
+rendered with `gomoveshift day-reels render-clip --source <clip> --out <folder> [--place ...]
+[--title ... --country ...] [--quote ...] [--as-shot]` (`day_reels.render_standalone_clip`): the day reel's
+own steps (place check on the clip's GPS, stabilise and grade, render (no blur: disabled by owner 2026-12-05) on the GPU or the
+CPU while a backlog render holds it, location check, vertical Short) with no Day N card, and
+nothing queued. `--title` is its opening title card, with `--country`'s flag over it (a day
+reel's card and flag, any words); `--quote` fades in after it, its speaker written into it
+(`"..." —Name`). Both are refused before any render when a day reel request would refuse them.
+`--as-shot` skips the stabilise and grade for a clip the owner has already stabilised and enhanced. The owner watches
+`short_01.mp4`; on the owner's OK it goes through this door with its receipt:
+`enqueue-asset <folder>/short_01.mp4 --platform facebook --platform instagram --platform youtube
+--at <slot> --title <YouTube title> --description <YouTube text> --caption <Instagram caption>
+--facebook-caption <Facebook text> --receipt <folder>/short_01.receipt.json
+--approved-in-chat '<evidence>'`. `--caption`/`--facebook-caption` are covered by the
+`--confirm` hash. Once published on Facebook and Instagram it gets its stories from the
+recurring story pass, as every `enqueue-asset` reel does.
+
 ## Day reels from Drive
 
 `gomoveshift day-reels --apply` (`publishing/day_reels.py`) queues an owner's phone reel for
@@ -1085,7 +1131,10 @@ waits for its slot), an optional `"journal_url"` (must end in `#day-N`), an opti
 `"title_card"`, an optional `"place"`, an optional `"country"`, an optional `"quote"` and an
 optional `"photo_post_at"` (below).
 A `"platforms"` list is no longer needed and is ignored if present (every reel goes to all
-three). Unknown fields or bad values refuse it.
+three). Unknown fields or bad values refuse it. A request name that more than one file in the
+folder answers to (the same name twice, a case variant, or a Drive `name (1).json` copy) is held
+unread, every copy of it, with one `day_reel_ambiguous_name` health incident naming them; no
+ledger is written, so it goes once the extra copy is removed (`gomoveshift/drive_names.py`).
 
 **When it posts (owner rules R11, R2).** About 3 h after its day's photo post went live, at a
 brand calendar slot, never "now" (`publishing/day_reel_schedule.py`). The photo post is published
