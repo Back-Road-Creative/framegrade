@@ -40,6 +40,7 @@ from pathlib import Path
 from PIL import Image
 
 from .. import spend
+from ..pipeline.text_format import cap_hashtags
 from . import ai, checks, places
 from . import enhance as en
 from . import gps as gp
@@ -121,7 +122,9 @@ def captions(draft: ai.Draft, trip: str, day: int, numbering: dict | None = None
             "caption": f"{body}\n\n{tags}",
             "first_comment": f"Day {day} in full: {journal_url(trip, day)}",
         },
-        "instagram": {"caption": f"{body}\n\nFull story at the link in our bio.\n\n{tags}"},
+        "instagram": {
+            "caption": cap_hashtags(f"{body}\n\nFull story at the link in our bio.\n\n{tags}")
+        },
         "journal_url": journal_url(trip, day),
         "place": place_payload(draft),
         "alts": alts,

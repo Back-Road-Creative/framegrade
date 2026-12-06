@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from seo_manager.analytics.final_text_surfaces import compose_description
 
 from ..operator_hold import PublishHeldError
+from ..pipeline import playlist_registry
 from ..pipeline.drive_phases import youtube_uploader as youtube_uploader_module
 from ..pipeline.drive_phases.youtube_uploader import YouTubeUploader, youtube_auth_refused
 from ..pipeline.exceptions import YouTubeQuotaError
@@ -436,6 +437,18 @@ def live_publish_time(item: Dict[str, Any]) -> Optional[str]:
     return parsed.astimezone(timezone.utc).isoformat()
 
 
+def short_playlist_metadata(record: ShortPublishRecord, country: str) -> dict:
+    """What the playlist layers read for a Short: format, country, its place
+    labels (county) and the measured filmed-on day (trip)."""
+    metadata: dict = {"format": "shorts", "region": country}
+    if record.sampled_regions:
+        metadata["location"] = record.sampled_regions[0]
+        metadata["places"] = list(record.sampled_regions)
+    if (record.recording_date or "").strip():
+        metadata["recording_date"] = record.recording_date.strip()
+    return metadata
+
+
 def upload_schedule(
     slot: Optional[datetime], now: Optional[datetime] = None
 ) -> tuple[Optional[datetime], str]:
@@ -767,6 +780,11 @@ class YouTubeShortsAdapter:
                 description = compose_description(ft_review["surfaces"])
             if self._held_as_near_duplicate(conn, delivery_id, record, description):
                 return ShortsPublishResult(video_id="", playlist_id=None, held=True)
+            # Trip contradictions are refused before the lease and the insert.
+            playlist_registry.preflight(
+                short_playlist_metadata(record, short_region(record.sampled_regions)),
+                self._config,
+            )
             lease_expires = (datetime.now(timezone.utc) + timedelta(seconds=LEASE_SEC)).isoformat()
             if not acquire_lease(conn, delivery_id, self._worker_id, lease_expires):
                 raise RuntimeError(
@@ -1047,9 +1065,7 @@ class YouTubeShortsAdapter:
         country = short_region(record.sampled_regions)
         if not country:
             return None
-        metadata = {"format": "shorts", "region": country}
-        if record.sampled_regions:
-            metadata["location"] = record.sampled_regions[0]
+        metadata = short_playlist_metadata(record, country)
         if resolve_playlist(metadata, self._config) == self._config.drive.youtube_playlists.default:
             return None
         return self._uploader.assign_video_to_resolved_playlist(
