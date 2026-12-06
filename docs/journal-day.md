@@ -247,6 +247,7 @@ and receipts.
 | Tidy notes, place photos | One model call (below), at most 16 candidate photos | one call or none |
 | `--keep-photos` | For photos the owner already chose (the worker's GMS cleanup passes his journal-page day): every photo in file-name order, with no ledger skip, look-alike drop, re-pick or re-sort. Each keeps the paragraph the model gave it where that holds the order, else moves up to the next photo's. Places and time order still come from each photo's own time; the checks (faces, at most 10) still apply | free |
 | `--reel-only` | With `--apply` and `--reel-stills`: hands over only the day's photo reel, for the day an earlier `--apply` saved from the same folder (its `captions.json` and `run.json`). No model call, no website save, no captions. The stills get their GPS as the full run gives it (the GPX track and voice notes over the Google fixes, with the same `--gpx-dir`, `--gpx-drive-folder`, `--voice-notes` and `--time-zone`). A reel already in the local inbox for the day is left as it is (exit 0), so the worker's GMS reel step can re-run without a second reel. A blocked reel plan exits 2 | free |
+| Licence plates | Each photo's enhanced file has its licence plates blurred before anything reads it, so every post photo, Instagram crop and reel still is blurred. Plates only, with the video pipeline's YOLO plate model; no face, person or vehicle blur (off since 2026-12-05). Each blurred photo is a warning on the review page. No plate model: the photo is an error, never published unblurred | free (local model) |
 | Checks | Refuse added numbers, names or brochure words; both units; photo labels; faces the model saw; caption layout. Warn on every content word the notes and facts don't have | free |
 
 `--ai` picks the one call (default `claude-cli`):
@@ -304,6 +305,14 @@ The reply also carries:
   Each is held to the text's rules (no added numbers, names or brochure words,
   and the place-name rule); a failing one is replaced with the photo's place
   label, or dropped when the photo has no place, with a warning.
+
+**Pictures he says he took.** A voice note saying "I got a picture of it" (got,
+took, grabbed or snapped a picture, photo, pic, shot or snap) names the photo taken
+nearest before that note starts (up to 15 minutes before, or 2 minutes into it).
+The brief lists those photos and the model must place each one; a reply that
+leaves one out (and saw no recognisable face in it) is sent back once with the
+labels, and one still left out is a warning. A face means one close enough to
+recognise: a small, distant figure, such as a farmer down the road, is not one.
 
 ## What it writes (`--out`, default `journal-day-N` beside the photos)
 
@@ -461,8 +470,9 @@ One command then does the rest, with nothing posted by hand:
    and its posts carry words built from the website entry.
 2. **Reel, Facebook, Instagram and YouTube Shorts.** With
    `--reel-video <file>`, `--apply` leaves the reel in the day-reels local inbox
-   (`$GMS_DATA_HOME/day_reels/inbox`). The next hourly `day-reels --apply` blurs
-   faces and plates, burns the site name and a 3 s `Day N` title card
+   (`$GMS_DATA_HOME/day_reels/inbox`). The next hourly `day-reels --apply` burns the
+   site name (it blurs nothing in the video, since 2026-12-05; plates in journal
+   photos are blurred by journal-day itself) and a 3 s `Day N` title card
    (`--reel-title "Day 15 Recap"` changes the words, which must name the day;
    the card can't be turned off), and queues it for all three with the day link
    as the Facebook and YouTube first comment. No route can queue a reel to fewer

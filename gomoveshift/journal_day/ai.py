@@ -65,8 +65,8 @@ Rules, all of them hard:
 1. NOTES are free-flow dictation, not a script: interpret them, don't transcribe them. Write a polished first-person journal entry in his voice, confident and well-travelled, in the past tense and the register of a written desk piece. Never narrate as dictation (\"I'm here now\", \"now I'm headed to\", \"I got a picture of it\"); say what happened, as a writer looking back would. Keep every place, event and detail he gives and what he meant by it; rebuild sentences, merge and reorder freely so the day flows. Drop what he said to the assistant rather than to readers (what to do with photos or reels, "you'll have to look that up", "so those are my notes"), hedges ("I'm not sure", "I forget"), repeats and filler. No brochure words (stunning, breathtaking, nestled, hidden gem, must-see, iconic).
 2. Add nothing he did not write: no history, facts, dates, numbers, names or claims that are not in NOTES. You may use a fact or spelling from FACTS where it fits what NOTES say. If NOTES say "the bay" and PLACES or FACTS name it, you may use that name; otherwise keep his wording. When NOTES ask a question or say he must find out what something is or why ("we'll have to figure out what that is"), answer it in the entry in a sentence or two from FACTS, stated only as FACTS state it; if FACTS do not answer it, leave the question out, and never write that it is unknown or that nobody could say.
 3. Every distance, height or temperature appears in both units, metric first: "2 km (about 1.2 miles)", "470 m (about 1,540 feet)", "9°C (48°F)". Convert only numbers that are in NOTES or FACTS.
-4. Photos: each label (P1, P2, ...) at most once, at most 10, each listed under the paragraph whose words describe what that photo shows. Leave out photos that fit no paragraph, are soft, or repeat another.
-5. Never place a photo that shows a person's face. List every label where you see a face in "faces".
+4. Photos: every photo under PICTURES HE SAYS HE TOOK is placed, under the paragraph about what it shows. Each label (P1, P2, ...) at most once, at most 10, each listed under the paragraph whose words describe what that photo shows. Leave out photos that fit no paragraph, are soft, or repeat another.
+5. Never place a photo that shows a face close enough to recognise; a small, distant figure (a farmer down the road) is not a face. List every label where you see a recognisable face in "faces".
 6. "social_text": 1 to 3 sentences for Facebook and Instagram, taken from his words, no hashtags, no links. It summarises the whole day's main moments in order; skip none of them.
 7. "place_line": where the day was, using only place names NOTES name, e.g. "Dooneen and the Reen headland, Sheep's Head".
 8. "country": the country from NOTES, PLACES or FACTS, or "". "region": the region (county, state or province) from NOTES, PLACES or FACTS, e.g. "Cork" or "North Carolina", or "". "area": the area, park or peninsula NOTES name, or "".
@@ -249,6 +249,9 @@ def brief(notes: str, candidates, facts: str = "", hints: dict | None = None) ->
         if p.place:
             bits.append(f"near {p.place}")
         rows.append(" | ".join(bits))
+    said = checks.said_photos(notes, candidates)
+    ids = labels(candidates)
+    said_rows = [f'{lab} (he said: "{said[pid]}")' for lab, pid in ids.items() if pid in said]
     hint_lines = [f"{k}: {v}" for k, v in (hints or {}).items() if v]
     parts = [
         "NOTES:\n" + notes.strip(),
@@ -256,6 +259,8 @@ def brief(notes: str, candidates, facts: str = "", hints: dict | None = None) ->
         "PLACES named in the notes near the photos: "
         + (", ".join(sorted({p.place for p in candidates if p.place})) or "none found"),
     ]
+    if said_rows:
+        parts.append("PICTURES HE SAYS HE TOOK (place each one):\n" + "\n".join(said_rows))
     if facts.strip():
         parts.append(
             "FACTS (settled spellings and facts for this journey; use one only where it "
@@ -334,6 +339,34 @@ def _prose_note(sentences: list[str]) -> str:
     )
 
 
+def _missing_said(data: dict, candidates, notes: str) -> list[str]:
+    """Labels of pictures he says he took that the reply neither placed nor saw a
+    recognisable face in."""
+    ids = labels(candidates)
+    seen = {
+        ids.get(str(x).strip().upper())
+        for x in [*(data.get("faces") or []),
+                  *(x for para in data.get("paragraphs") or [] for x in para.get("photos") or [])]
+    }  # fmt: skip
+    said = checks.said_photos(notes, candidates)
+    return [lab for lab, pid in ids.items() if pid in said and pid not in seen]
+
+
+def _said_note(missing: list[str]) -> str:
+    return (
+        "Your previous answer left out photos he says he took: "
+        + ", ".join(missing)
+        + ". Place each one under the paragraph about what it shows. "
+        "Answer again with the whole JSON object, following every rule."
+    )
+
+
+def _redo_note(flagged: list[str], missing: list[str]) -> str:
+    return " ".join(
+        ([_prose_note(flagged)] if flagged else []) + ([_said_note(missing)] if missing else [])
+    )
+
+
 def _kept_warning(sentences: list[str]) -> str:
     return "still reads as dictation after one rewrite (rewrite by hand): " + " | ".join(
         sentences[:10]
@@ -402,9 +435,10 @@ def via_api(notes, candidates, facts="", hints=None, client=None, model=None) ->
         note = _retry_note(problems) if data is None else ""
         if data is not None:
             flagged = checks.transcribed(data["paragraphs"], notes)
-            if not flagged:
+            missing = _missing_said(data, candidates, notes)
+            if not flagged and not missing:
                 return _draft_from(data, candidates, "api", usage)
-            kept, note = (data, flagged), _prose_note(flagged)
+            kept, note = (data, flagged), _redo_note(flagged, missing)
         if attempt == 0:
             content = [*content, {"type": "text", "text": note}]
     if kept:
@@ -442,9 +476,10 @@ def via_cli(
         retry = _retry_note(problems) if data is None else ""
         if data is not None:
             flagged = checks.transcribed(data["paragraphs"], notes)
-            if not flagged:
+            missing = _missing_said(data, candidates, notes)
+            if not flagged and not missing:
                 return _draft_from(data, candidates, "claude-cli", usage)
-            kept, retry = (data, flagged), _prose_note(flagged)
+            kept, retry = (data, flagged), _redo_note(flagged, missing)
     if kept:
         return _kept_draft(kept, candidates, "claude-cli", usage)
     raise RuntimeError(
@@ -457,7 +492,8 @@ def _kept_draft(kept, candidates, backend: str, usage: dict) -> Draft:
     """The last draft that fit the shape, kept (not blocked) with a warning."""
     data, flagged = kept
     draft = _draft_from(data, candidates, backend, usage)
-    draft.warnings.append(_kept_warning(flagged))
+    if flagged:  # a said photo still left out is warned by checks.check
+        draft.warnings.append(_kept_warning(flagged))
     return draft
 
 

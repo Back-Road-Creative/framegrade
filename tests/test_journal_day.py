@@ -2033,6 +2033,67 @@ def test_the_prompt_answers_a_question_the_notes_ask_from_facts():
     assert "never write that it is unknown" in rule.lower()
 
 
+# Day 21: the voice note said "I got a picture of it" about the farmer's sheep, but
+# the sheep photo was left out of the post.
+SAID_NOTES = (
+    "Voice note 13:50\nI'm out here at the waterfall.\n\n"
+    "Voice note 13:57\nThe local farmer was moving his sheep.\n"
+    "I got a picture of it so yeah, now I'm headed to The Pass."
+)
+
+
+def _timed(*hm):
+    return [
+        ph.Photo(path=Path(f"T{h:02d}{m:02d}.jpg"), taken=datetime(2026, 12, 6, h, m))
+        for h, m in hm
+    ]
+
+
+def test_a_picture_the_notes_say_he_took_is_the_photo_just_before_the_note():
+    cands = _timed((13, 48), (13, 54), (14, 5))
+    assert checks.said_photos(SAID_NOTES, cands) == {
+        "T1354.jpg": "I got a picture of it so yeah, now I'm headed to The Pass."
+    }
+
+
+def test_notes_that_mention_no_picture_name_no_photo():
+    cands = _timed((13, 48), (13, 54))
+    assert checks.said_photos("Voice note 13:57\nThe farmer was moving sheep.", cands) == {}
+
+
+def test_a_picture_too_long_before_the_note_is_not_matched():
+    assert checks.said_photos(SAID_NOTES, _timed((13, 30))) == {}
+
+
+def test_the_brief_asks_for_each_picture_he_says_he_took():
+    text = ai.brief(SAID_NOTES, _timed((13, 48), (13, 54)))
+    assert "PICTURES HE SAYS HE TOOK" in text and "P2" in text
+
+
+def test_a_said_picture_left_out_of_the_post_is_a_warning():
+    cands = _timed((13, 48), (13, 54))
+    got = checks.unplaced_said(["T1348.jpg"], [], SAID_NOTES, cands)
+    assert got and "T1354.jpg" in got[0] and "I got a picture of it" in got[0]
+    assert checks.unplaced_said(["T1354.jpg"], [], SAID_NOTES, cands) == []
+
+
+def test_a_draft_leaving_out_a_said_picture_is_retried_with_it(day, monkeypatch):
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    first, second = _model_json(), _model_json()
+    first["faces"] = second["faces"] = []
+    second["paragraphs"][1]["photos"] = ["P3", "P4"]
+    monkeypatch.setattr(checks, "said_photos", lambda notes, c: {c[3].id: "I got a picture of it"})
+    runner = _cli(first, second)
+    draft = ai.via_cli(NOTES, cands, run=runner)
+    assert len(runner.calls) == 2 and cands[3].id in draft.paragraphs[1]["photos"]
+    assert "I got a picture of it" in runner.calls[1][2]
+
+
+def test_the_face_rule_is_about_a_recognisable_face_not_a_distant_figure():
+    rule = next(line for line in ai.SYSTEM.splitlines() if line.startswith("5."))
+    assert "recognise" in rule and "distant" in rule
+
+
 def test_a_photo_label_that_is_a_named_place_is_checked_whole(tmp_path):
     # Day 21: "Assaranca Waterfall" lost its first word and "Waterfall" matched a
     # townland 320 km away, so the label was dropped.

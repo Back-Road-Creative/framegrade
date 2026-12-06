@@ -264,3 +264,49 @@ def test_a_photo_recorded_after_enhancement_is_found_too(tmp_path):
         assert ledger.record_folder(posted, "journal:ireland-2026-11/day-5")[0] == 1
         later = _measured(src, tmp_path / "c3", far)
         assert um.mark_used([later], ledger) == 1, "the posted enhanced copy is matched"
+
+
+# --- licence plates -----------------------------------------------------------
+# Day 21: the sheep photo showed a parked jeep's readable plate. Plates are blurred
+# in the enhanced file, so every post photo, crop and reel still is made blurred.
+
+
+def test_blurring_a_box_changes_it_and_nothing_else():
+    rgb = np.random.default_rng(0).integers(0, 255, (120, 200, 3), dtype=np.uint8)
+    out = en.blur_boxes(rgb, [(60, 40, 40, 12)]).astype(int)
+    assert np.abs(out[44:50, 70:90] - rgb[44:50, 70:90].astype(int)).mean() > 20
+    assert (out[100:] == rgb[100:]).all() and (out[:, :30] == rgb[:, :30]).all()
+
+
+def test_a_plate_in_the_photo_is_blurred_in_the_enhanced_file(tmp_path, monkeypatch):
+    src = _save(tmp_path / "IMG_9.jpg", _scene(9))
+    monkeypatch.setattr(en, "plate_boxes", lambda rgb, detector: [(20, 20, 80, 24)])
+    keep = lambda path: ("keep", lambda: np.asarray(ph.open_upright(Path(path))))  # noqa: E731
+    enhanced = en.enhance(src, tmp_path / "cache", enhancer=keep)
+    raw = np.asarray(ph.open_upright(src)).astype(int)
+    got = np.asarray(Image.open(enhanced)).astype(int)
+    assert (
+        np.abs(got[26:40, 30:90] - raw[26:40, 30:90]).mean()
+        > np.abs(got[200:, 200:] - raw[200:, 200:]).mean() + 5
+    )
+    assert en.plates_blurred(enhanced) == 1
+    en.prune(tmp_path / "cache", [enhanced])
+    assert en.plates_blurred(enhanced) == 1  # the count survives the cache prune
+
+
+def test_a_blurred_plate_is_a_day_warning(day, tmp_path, monkeypatch):  # noqa: F811 (the imported fixture)
+    monkeypatch.setattr(en, "plate_boxes", lambda rgb, detector: [(5, 5, 40, 12)])
+    result = build.run(
+        day.folder, NOTES, 12, tmp_path / "out", "ireland-2026-11", gazetteer=day.gaz,
+        hints={"place": "Kilcrohane, Sheep's Head", "country": "Ireland", "county": "Cork"},
+    )  # fmt: skip
+    assert result.errors == [], result.errors
+    assert any("licence plates blurred (1)" in w for w in result.warnings)
+
+
+def test_no_plate_model_means_no_enhanced_file(tmp_path, monkeypatch):
+    src = _save(tmp_path / "IMG_3.jpg", _scene(3))
+    monkeypatch.setattr(en, "plate_detector", lambda: None)
+    with pytest.raises(en.EnhanceError, match="IMG_3.jpg.*licence-plate model"):
+        en.enhance(src, tmp_path / "cache")
+    assert not list((tmp_path / "cache").glob("*.jpg"))
