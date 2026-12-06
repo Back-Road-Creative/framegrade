@@ -124,7 +124,8 @@ def _run(output_base: Path, master_path: Path, location: str):
 def _seed_master(output_base: Path) -> Path:
     master_path = output_base / "day_2026-02-20" / "day_2026-02-20_master.mp4"
     master_path.parent.mkdir(parents=True, exist_ok=True)
-    master_path.write_bytes(b"master")
+    if not master_path.is_file():  # a resume keeps the master; rewriting it is a rebuild
+        master_path.write_bytes(b"master")
     return master_path
 
 

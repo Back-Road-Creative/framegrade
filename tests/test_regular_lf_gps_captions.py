@@ -68,8 +68,10 @@ def _probe_for(wm_duration: float):
 def _run(tmp_path, captions: str, *, with_route: bool = True, cfg=None, wm_duration=315.0):
     ep = tmp_path / "ep.mp4"
     ep.write_bytes(b"\x00")
-    for n in ("master", "seg", "wm"):
+    for n in ("seg", "wm"):
         (tmp_path / f"{n}.mp4").write_bytes(b"\x00")
+    if not (tmp_path / "master.mp4").is_file():  # a resume keeps the master
+        (tmp_path / "master.mp4").write_bytes(b"\x00")
     lf_plan = SimpleNamespace(
         index=1,
         segments=[SimpleNamespace(source_file_index=0, start=0.0, end=60.0)],
