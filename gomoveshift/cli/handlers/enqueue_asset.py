@@ -190,7 +190,13 @@ def cmd_enqueue_asset(args, config) -> int:
     )
     for project_name, short_index, platform, delivery_id in result.enqueued:
         print(f"  id={delivery_id} platform={platform}")
+    for project_name, short_index, reason in result.refused:
+        print(f"  refused: {project_name} short {short_index}: {reason}")
     print_checks(result.checks)
+    # A refusal wrote no row; exiting 0 would read as success to a script or the console.
+    if result.refused and not result.enqueued:
+        print("Error: nothing was enqueued -- the plan was refused (reason above).")
+        return 3
     return 0
 
 

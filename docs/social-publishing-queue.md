@@ -1073,6 +1073,11 @@ prints that hash and writes nothing; `--apply --confirm <hash>` proceeds only wh
 value matches the hash recomputed from the CURRENT content, else refuses with "content changed
 since review" (exit 2).
 
+**A refused plan is an error, not an empty success.** When `enqueue_from_plan_sidecar` refuses the
+record (final-text review, or `duplicate_content:` -- another live row already holds the title or
+file) and enqueues nothing, the command prints one `refused: <project> short <n>: <reason>` line per
+refusal and exits 3. It used to print `enqueued=0 already_present=0` and exit 0.
+
 **Blur disabled by owner 2026-12-05.** No render detects, masks or blurs, so the publish gate
 does not hold for privacy: `dispatch.privacy_hold_reason` always returns `None` (a missing,
 `inconclusive` or `failed` attestation is not a hold), and `queue_time._privacy_problem` likewise.
