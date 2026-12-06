@@ -462,6 +462,13 @@ _NO_TOKEN_CATCH = {
     "publishing/instagram_photo_client.py:_token_refused": "decodes a response already received",
     "publishing/instagram_photo_delivery.py:_authorized": "the local approval callback",
     "publishing/instagram_reel_delivery.py:_authorized": "the local approval callback",
+    "publishing/youtube_short_delivery.py:_authorized": "the local approval callback",
+    "publishing/youtube_short_delivery.py:_gate": (
+        "a local ffprobe of the approved file; an unreadable one is not sent"
+    ),
+    "publishing/youtube_short_delivery.py:_preflight": (
+        "the uploader's local config (its admitted file names); nothing sent"
+    ),
     "publishing/meta_comments.py:drain_meta_first_comments": (
         "run_corrections routes each refusal itself; this keeps a broken pass from stopping posts"
     ),
