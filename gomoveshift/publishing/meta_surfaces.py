@@ -1239,16 +1239,18 @@ def _feed_story_step(
         contents, clients = [content], {platform: client}
         if copy is not None:
             other, other_client, build_copy = copy
-            try:
-                copied = build_copy(row, request, {platform: FeedPost(post_id, live)})
-                enroll_photo_copy(conn, copied, other, clock())
-            except Exception as exc:  # noqa: BLE001 -- this platform's story still goes
-                alert(
+            copied = _enroll_copy(
+                conn,
+                lambda: build_copy(row, request, {platform: FeedPost(post_id, live)}),
+                other,
+                clock(),
+                lambda exc: alert(
                     f"{FAILED_PREFIX}: {content.key} {STORY[other]}: the {what} was not "
                     f"recorded for its {other} story ({type(exc).__name__}: {exc}); "
                     "no story posted"
-                )
-            else:
+                ),
+            )
+            if copied is not None:
                 contents.append(copied)
                 clients[other] = other_client
         return post_stories(
@@ -1284,6 +1286,24 @@ def enroll_photo(conn: sqlite3.Connection, content: Content, platform: str, now:
             (content.key, platform, feed.post_id, _iso(feed.live_at), content.image_url,
              caption, _iso(now), path, content.image_sha256),
         )  # fmt: skip
+
+
+def _enroll_copy(
+    conn: sqlite3.Connection,
+    build: Callable[[], Content],
+    platform: str,
+    now: datetime,
+    failed: Callable[[Exception], Any],
+) -> Optional[Content]:
+    """Name and record a copy story in the local ledger; ``None`` (after
+    ``failed``) when that fails, so the feed platform's own story still goes."""
+    try:
+        copied = build()
+        enroll_photo_copy(conn, copied, platform, now)
+    except Exception as exc:  # noqa: BLE001 -- this platform's story still goes
+        failed(exc)
+        return None
+    return copied
 
 
 def enroll_photo_copy(
