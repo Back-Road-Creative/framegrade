@@ -1,13 +1,10 @@
-"""Privacy gate for route-story stills: blur privacy regions and strip EXIF
-into a working copy BEFORE any still is composited or exported into the film.
+"""Privacy gate for route-story stills: strip EXIF (blur is off, owner
+2026-12-05) into a working copy BEFORE any still is composited or exported into the film.
 The film composites/exports the WORKING COPIES only -- the original photo
 path is never read past this gate.
 
-Reuses the photos privacy contract verbatim (never a second copy of it):
-blur detection/compositing from ``photos.face_filter``, the GPS-survival
-check from ``photos.resizer``. Fail-closed: a default run (blur on) whose
-detector cannot run raises before any frame is rendered -- ``--skip-blur``
-is the named diagnostic escape, never a silent unblurred film.
+Reuses the GPS-survival check from ``photos.resizer``. Nothing is detected
+or blurred; the film composites the photos as shot.
 """
 
 from __future__ import annotations
@@ -24,7 +21,6 @@ from ..photos.face_filter import (
     FaceBlurError,
     attestable_privacy_classes,
     blur_enabled,
-    blur_faces_for_publish,
     should_withhold_photo,
 )
 from ..photos.resizer import _assert_no_gps
@@ -70,18 +66,9 @@ def _gate_one(photo: Any, *, blur: Optional[bool], gated_dir: Path) -> Optional[
     img = cv2.imread(str(src))
     if img is None:
         raise FaceBlurError(f"unreadable photo, cannot privacy-gate: {src}")
-    rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-    try:
-        out_rgb, _ = blur_faces_for_publish(rgb, str(src), blur=blur)
-    except FaceBlurError as e:
-        raise FaceBlurError(
-            f"{e} -- privacy detection is required before compositing "
-            f"{src.name}; --skip-blur is the diagnostic escape (ships with "
-            "unproven privacy, never a silent default)"
-        ) from e
-
+    # No blur: disabled by owner 2026-12-05. The working copy is the photo, EXIF-stripped.
     dest = gated_dir / src.name
-    cv2.imwrite(str(dest), cv2.cvtColor(out_rgb, cv2.COLOR_RGB2BGR))
+    cv2.imwrite(str(dest), img)
     _strip_gps(dest)
     return dest
 
@@ -89,7 +76,7 @@ def _gate_one(photo: Any, *, blur: Optional[bool], gated_dir: Path) -> Optional[
 def apply_privacy_gate(
     photos: Sequence[Any], *, blur: Optional[bool], work_dir: Path
 ) -> PrivacyResult:
-    """Blur + EXIF-strip every still into ``work_dir`` before compositing.
+    """EXIF-strip every still (blur is off: owner 2026-12-05) into ``work_dir`` before compositing.
 
     Every downstream composite/export must read the returned ``photos[i]``
     (the working copy) -- never the caller's original list."""

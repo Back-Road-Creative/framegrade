@@ -441,6 +441,26 @@ class InstagramReelsAdapter:
         permalink = self._fetch_permalink(media_id) if media_id else None
         return {"media_id": media_id, "permalink": permalink}
 
+    def check_publishing_limit(self) -> None:
+        """The live publishing-limit read alone, for a caller that checkpoints
+        between it and ``media_publish`` (``instagram_reel_delivery``): raises
+        ``InstagramPublishingLimitError`` when none is left, before anything is sent."""
+        self._check_publishing_limit()
+
+    def publish_media(self, container_id: str) -> str:
+        """``media_publish`` alone, once the caller read the limit
+        (:meth:`check_publishing_limit`) and checkpointed this one public write.
+        Returns the new media id; reads nothing after it."""
+        body = self._post(
+            f"{self._base}/{self._ig_user_id}/media_publish",
+            op="publish_container",
+            data={"creation_id": container_id, "access_token": self._access_token},
+        )
+        media_id = body.get("id")
+        if not media_id:
+            raise InstagramRetryableError("media_publish answered without a media id")
+        return str(media_id)
+
     def list_recent_media(
         self,
         limit: int = 50,

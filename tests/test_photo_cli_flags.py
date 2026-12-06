@@ -334,20 +334,21 @@ def test_publish_batch_start_date_overrides_week_start(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "argv,expected",
+    "argv",
     [
-        ("photos generate --skip-blur", False),
-        ("photos generate", True),
-        ("photos batch --start 2026-08-01 --end 2026-08-07 --skip-blur", False),
-        ("photos publish --captions c.yaml --skip-blur", False),
+        "photos generate --skip-blur",
+        "photos generate",
+        "photos batch --start 2026-08-01 --end 2026-08-07 --skip-blur",
+        "photos publish --captions c.yaml --skip-blur",
     ],
 )
-def test_skip_blur_flag_reaches_the_blur_setting(argv, expected, monkeypatch):
-    """--skip-blur is the operator opt-out; blur stays ENABLED without it."""
+def test_skip_blur_flag_is_accepted_and_blur_stays_off(argv):
+    """Blur is off for every run (owner decision, 2026-12-05): --skip-blur is still parsed so
+    old command lines keep working, and nothing switches blur on."""
     from gomoveshift.pipeline.photos import face_filter
 
-    monkeypatch.setattr(face_filter, "_blur_enabled", not expected)
     _run_handler(_parse(argv), MagicMock())
+    assert face_filter.blur_enabled() is False
 
 
 @pytest.mark.parametrize("argv, expected", [("", False), (" --lens-correct", True)])

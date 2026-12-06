@@ -2019,6 +2019,14 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         help="A clip of the day placed on the route in the route reel (optional).",
     )
     p.add_argument(
+        "--allow-photo-skip",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Route reel: leave this photo (by file name) out of the map on purpose "
+        "instead of refusing the reel; repeat per photo.",
+    )
+    p.add_argument(
         "--recording-date",
         default=None,
         help="Reel recording date YYYY-MM-DD (default: first photo's date).",

@@ -407,8 +407,16 @@ def renderer_identity() -> dict:
     }
 
 
+#: Blur is off for every video (owner decision, 2026-12-05): no render detects, masks or
+#: blurs, and no gate waits for a mask. The detection, mask and proof code below stays, so a
+#: drive rendered while blur still ran can be checked; tests re-arm it with a monkeypatch.
+_BLUR_ARMED = False
+
+
 def blur_required(config) -> bool:
-    """True when this run must produce a blurred master."""
+    """True when this run must produce a blurred master. Always False while blur is off."""
+    if not _BLUR_ARMED:
+        return False
     drive = config.drive
     return bool(getattr(drive, "blur_enabled", False)) and not bool(
         getattr(drive, "skip_blur", False)

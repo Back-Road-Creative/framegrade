@@ -284,9 +284,11 @@ def test_every_blur_call_site_passes_plate_vehicle_conf_from_config():
     root = Path(__file__).resolve().parents[1] / "gomoveshift" / "pipeline"
     sites = [
         root / "day_master_encoder.py",
-        root / "photos" / "night_private_video.py",
         root / "stages" / "blur_detection.py",
     ]
+    # The night-private video blurs nothing now (owner, 2026-12-05), so it is no call site.
+    night = (root / "photos" / "night_private_video.py").read_text()
+    assert "detect_and_track" not in night
     for site in sites:
         text = site.read_text()
         assert "detect_and_track" in text, site
