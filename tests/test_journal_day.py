@@ -2025,6 +2025,14 @@ def test_the_prompt_asks_for_a_label_and_forbids_listing_what_is_seen():
     assert "literal description" not in rule
 
 
+def test_the_prompt_answers_a_question_the_notes_ask_from_facts():
+    # Day 21: the notes said "We'll have to figure out what that is" about a carved
+    # post; FACTS named the sculptor and the coin custom, but the draft left both out.
+    rule = next(line for line in ai.SYSTEM.splitlines() if line.startswith("2."))
+    assert "answer it" in rule and "FACTS" in rule
+    assert "never write that it is unknown" in rule.lower()
+
+
 def test_a_photo_label_that_is_a_named_place_is_checked_whole(tmp_path):
     # Day 21: "Assaranca Waterfall" lost its first word and "Waterfall" matched a
     # townland 320 km away, so the label was dropped.

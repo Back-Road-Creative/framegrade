@@ -44,7 +44,10 @@ run stops. One plain notes file alone is read as before.
 - **Facts.** `--facts` names the verified-facts file. Left out, the run uses
   `verified-facts.md` beside the (first) `--notes` path, or inside it when it
   is a folder, when there is one. The file used (or
-  none) is printed and recorded as `facts_file` in `run.json`.
+  none) is printed and recorded as `facts_file` in `run.json`. A question the
+  notes ask ("we'll have to figure out what that is") is answered in the entry
+  from these facts and the research; with no answer there, the question is left
+  out, never written up as unknown.
 - **Country and region.** `--country` (`Ireland`, `United States`, ...) and
   `--region` (an Irish county, a US state, a province; `--county` still works)
   set them by hand. Otherwise the country is the gazetteer's for the photos'
