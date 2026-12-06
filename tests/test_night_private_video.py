@@ -48,19 +48,16 @@ def _row(tmp_path):
     return row, source, receipt
 
 
-def test_private_video_blurs_copy_strips_location_and_reuses_receipt(tmp_path, monkeypatch):
+def test_private_video_copies_without_blur_strips_location_and_reuses_receipt(
+    tmp_path, monkeypatch
+):
     row, source, receipt = _row(tmp_path)
     calls = []
 
     def render(actual_source, output, mask):
         calls.append((actual_source, mask))
-        output.write_bytes(b"blurred-video")
-        return {
-            "masked_frames": 2,
-            "decoded_frames": 10,
-            "cabin_coverage_verified": True,
-            "cabin_vehicle_frames": 3,
-        }
+        output.write_bytes(b"copied-video")
+        return {}
 
     monkeypatch.setattr(
         module,
@@ -81,36 +78,38 @@ def test_private_video_blurs_copy_strips_location_and_reuses_receipt(tmp_path, m
     assert first == second
     assert len(calls) == 1 and calls[0][0] == source
     assert first["media_type"] == "video"
-    assert first["masked_frames"] == 2
-    assert first["cabin_coverage_verified"] is True
+    assert first["privacy_regions"] == 0  # blur is off (owner decision, 2026-12-05)
+    assert "cabin_coverage_verified" not in first
     assert first["location_metadata_absent"] is True
     assert first["publishable"] is False
     assert "night_private_video.py" in first["export_build"]
-    assert "redactcam" in first["export_runtime"]["packages"]
     output = tmp_path / row["id"] / first["path"]
     assert module.validate_private_video(row, first, tmp_path) == output
     output.write_bytes(b"tampered")
     assert module.validate_private_video(row, first, tmp_path) is None
 
 
-def test_private_video_refuses_unattested_class_before_render(tmp_path, monkeypatch):
+def test_private_video_does_not_refuse_an_unattested_class(tmp_path, monkeypatch):
+    """Blur is off (owner decision, 2026-12-05): the classes are recorded, never required."""
     row, _source, receipt = _row(tmp_path)
     privacy = _privacy()
     privacy["vehicle_occupants"] = {"state": "inconclusive", "reason": "model disabled"}
-    render = Mock()
     monkeypatch.setattr(module, "_validated_video", lambda *_args: True)
 
-    with pytest.raises(ValueError, match="vehicle_occupants"):
-        module.prepare_private_video(
-            row,
-            0,
-            tmp_path,
-            receipt_validator=lambda *_args: receipt,
-            privacy_reporter=lambda **_kwargs: privacy,
-            renderer=render,
-        )
+    def render(actual_source, output, mask):
+        output.write_bytes(b"copied-video")
+        return {}
 
-    render.assert_not_called()
+    result = module.prepare_private_video(
+        row,
+        0,
+        tmp_path,
+        receipt_validator=lambda *_args: receipt,
+        privacy_reporter=lambda **_kwargs: privacy,
+        renderer=render,
+    )
+
+    assert result["privacy_classes"]["vehicle_occupants"]["state"] == "inconclusive"
 
 
 @pytest.mark.parametrize(
@@ -130,26 +129,6 @@ def test_location_metadata_probe_fails_closed(monkeypatch, tmp_path, payload, ex
     )
 
     assert module._location_metadata_absent(tmp_path / "keeper.mp4") is expected
-
-
-def test_cabin_coverage_refuses_an_exposed_vehicle_occupant(monkeypatch, tmp_path):
-    drive = SimpleNamespace(
-        blur_vehicle_cabin_frac=0.6,
-        blur_vehicle_conf=0.5,
-        blur_vehicle_min_height_frac=0.07,
-        blur_vehicle_ignore_bottom_frac=0.12,
-        blur_plate_max_area_frac=0.006,
-    )
-    leak = SimpleNamespace(frame=5, coverage=0.0)
-    report = SimpleNamespace(ok=False, leaks=[leak], vehicle_frames=3)
-    monkeypatch.setattr(
-        "gomoveshift.analysis.verify_cabin_coverage", lambda *_args, **_kwargs: report
-    )
-
-    with pytest.raises(ValueError, match="1 of 3"):
-        module._verify_cabin_mask(
-            tmp_path / "source.mp4", tmp_path / "mask.mkv", drive, tmp_path / "vehicle", None
-        )
 
 
 @pytest.mark.parametrize(

@@ -70,17 +70,8 @@ def test_resized_output_is_not_blurred(tmp_path):
 
 def test_there_is_no_detector_to_resolve():
     """Nothing in the still path builds, resolves or runs a detector any more."""
-    for name in ("_get_detectors", "_detect_regions", "_blur_enabled"):
+    for name in ("_get_detectors", "_detect_regions", "_blur_enabled", "blur_faces_for_publish"):
         assert not hasattr(face_filter, name), name
-
-
-def test_the_publish_copy_is_the_frame_as_it_is():
-    """Blur is off: the still the callers publish is the frame they passed in."""
-    import numpy as np
-
-    rgb = np.zeros((4, 4, 3), dtype=np.uint8)
-    out, regions = face_filter.blur_faces_for_publish(rgb, "a.jpg", blur=True)
-    assert out is rgb and regions == 0
 
 
 class TestShouldWithholdPhoto:
