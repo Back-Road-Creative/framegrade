@@ -103,7 +103,9 @@ def measure_speed(path: Path, info: dict) -> float:
             break
         frame = np.frombuffer(buf, np.uint8).reshape(height, width)
         if prev is not None and index % 15 == 1:
-            flow = cv2.calcOpticalFlowFarneback(prev, frame, None, 0.5, 3, 15, 3, 5, 1.2, 0)
+            flow = cv2.calcOpticalFlowFarneback(  # type: ignore[call-overload]  # flow=None is valid
+                prev, frame, None, 0.5, 3, 15, 3, 5, 1.2, 0
+            )
             grad = np.hypot(cv2.Sobel(prev, cv2.CV_32F, 1, 0), cv2.Sobel(prev, cv2.CV_32F, 0, 1))
             textured = grad > np.percentile(grad, 50)  # flat areas carry no motion signal
             local = float(np.percentile(np.hypot(flow[..., 0], flow[..., 1])[textured], 75))
