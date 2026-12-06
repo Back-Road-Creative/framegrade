@@ -15,6 +15,7 @@ import functools
 import io
 import logging
 import math
+import os
 import re
 import sys
 from dataclasses import dataclass, replace
@@ -1034,7 +1035,33 @@ def still_card_frame(still: Image.Image, width: int, height: int, progress: floa
     return _photo_frame(foreground, background, width, height)
 
 
-STILL_SOURCES = ("developed", "camera")
+STILL_SOURCES = ("developed", "camera", "pregraded")
+#: ``--still-source pregraded``: the folder holding each photo's already-graded
+#: pixels (a journal day's enhanced file), set by ``film.main`` from
+#: ``--pixels-dir`` for the run. An environment variable, not module state, so the
+#: spawned still-loading workers (``still_selection.load_stills``) see it too.
+PIXELS_DIR_ENV = "GMS_ROUTE_STORY_PIXELS_DIR"
+
+
+def pregraded_pixels(path: Path, pixels_dir: Path | None = None) -> Path:
+    """The graded pixels for the photo ``path``: the one file in the pixels folder
+    named ``<photo name>.<ext>``. Refuses a missing folder or file, or two
+    candidates -- a pregraded still never falls back to grading the original."""
+    import glob
+
+    folder = pixels_dir
+    if folder is None:
+        raw = os.environ.get(PIXELS_DIR_ENV, "")
+        if not raw:
+            raise ValueError(f"{path.name}: --still-source pregraded needs --pixels-dir")
+        folder = Path(raw)
+    found = sorted(Path(folder).glob(glob.escape(Path(path).name) + ".*"))
+    if len(found) != 1:
+        state = "no graded pixels" if not found else f"{len(found)} graded files"
+        raise ValueError(f"{Path(path).name}: {state} in {folder}")
+    return found[0]
+
+
 # A camera preview narrower than this is a thumbnail, not a picture to hold on screen.
 CAMERA_PREVIEW_MIN_WIDTH = 1920
 # Every inserted still is graded (haze removal, exposure, vibrance, lens-corner
@@ -1050,6 +1077,9 @@ def _load_still(path: Path, *, source: str = "developed") -> Image.Image:
     once to choose between look-alikes, once for its beat."""
     if source not in STILL_SOURCES:
         raise ValueError(f"unknown still source {source!r}; expected one of {STILL_SOURCES}")
+    if source == "pregraded":
+        # Graded once upstream (journal_day.enhance): read as is, never again.
+        return _load_pregraded_still(pregraded_pixels(path))
     cached_path = graded_cache.cache_path(
         path,
         f"still:{source}:{_GRADE_STILLS}",

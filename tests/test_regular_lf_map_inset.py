@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -26,6 +27,8 @@ from gomoveshift.pipeline.route_claims import RouteClaimRefusedError
 from gomoveshift.pipeline.route_story.route_privacy import PrivacyZone, RouteTrim
 
 DATE = "2026-02-20"
+#: One fixed master mtime, so two runs in different folders share a fingerprint.
+MASTER_MTIME_NS = 1_700_000_000_000_000_000
 FRAME = (1920, 1080)
 RECT = (38, 800, 384, 288)
 
@@ -161,8 +164,12 @@ def _run(
     tmp_path.mkdir(parents=True, exist_ok=True)
     ep = tmp_path / "ep.mp4"
     ep.write_bytes(b"\x00")
-    for n in ("master", "seg", "wm"):
+    for n in ("seg", "wm"):
         (tmp_path / f"{n}.mp4").write_bytes(b"\x00")
+    master = tmp_path / "master.mp4"
+    if not master.is_file():  # a test that rebuilds the master writes its own
+        master.write_bytes(b"\x00")
+        os.utime(master, ns=(MASTER_MTIME_NS, MASTER_MTIME_NS))
     lf_plan = SimpleNamespace(
         index=1,
         segments=[SimpleNamespace(source_file_index=0, start=0.0, end=60.0)],
@@ -615,3 +622,25 @@ def test_rendered_clip_composites_through_apply_ost_at_ten_bits(tmp_path, monkey
         capture_output=True, text=True, check=True,
     ).stdout.strip()  # fmt: skip
     assert pix == "yuv420p10le"
+
+
+# -- a rebuilt master re-burns the final --------------------------------------------------
+
+
+def test_unchanged_master_reuses_the_final(tmp_path):
+    first = _run(tmp_path, _drive())
+    again = _run(tmp_path, _drive())
+    assert first.error is None and again.error is None
+    assert len(first.apply_calls) == 1
+    assert again.apply_calls == []
+
+
+def test_rebuilt_master_reburns_the_final(tmp_path):
+    """Galley 2026-12-06: the blur-off rerun rebuilt the day master, but both
+    long-forms were the blurred finals, byte for byte."""
+    _run(tmp_path, _drive())
+    (tmp_path / "master.mp4").write_bytes(b"rebuilt, no blur")
+    os.utime(tmp_path / "master.mp4", ns=(MASTER_MTIME_NS + 1, MASTER_MTIME_NS + 1))
+    again = _run(tmp_path, _drive())
+    assert again.error is None
+    assert len(again.apply_calls) == 1
