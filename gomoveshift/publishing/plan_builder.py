@@ -9,6 +9,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
+from gomoveshift.instagram_hashtags import trim_instagram_caption
 from gomoveshift.pipeline.encoding_constants import PAYLOAD_LIMITS
 from gomoveshift.pipeline.schedule_constants import EST
 from gomoveshift.pipeline.text_format import (
@@ -92,6 +93,21 @@ def _title_with_hashtags(title: str, description: str, regions: Sequence[str] = 
         title = f"{title} {tag}"
         have.add(tag.lower())
     return title
+
+
+def _instagram_caption(text: str, regions: Sequence[str] = ()) -> str:
+    """``text`` with its hashtags cut to Instagram's cap (``INSTAGRAM_MAX_HASHTAGS``).
+    The Short's own place and region tags survive first (each region label's
+    first and last component, then the rest), so a social_posts.json written
+    before the cap still keeps the region tag the plan gates look for."""
+    from gomoveshift.pipeline.social_generator import _location_hashtags
+
+    keep: list = []
+    for region in regions:
+        tags = _location_hashtags(region)
+        if tags:
+            keep += [tags[0], tags[-1], *tags]
+    return trim_instagram_caption(text, keep_first=keep)
 
 
 def _repair_short_tags(payloads: PlatformPayloads, regions, roads) -> PlatformPayloads:
@@ -228,7 +244,12 @@ def build_short_payloads(
             tags=tags,
             category=getattr(post, "youtube_category", "") or "",
         ),
-        instagram=InstagramPayload(caption=_platform_caption("instagram", True)),
+        instagram=InstagramPayload(
+            caption=_instagram_caption(
+                _platform_caption("instagram", True),
+                tuple(getattr(post, "sampled_regions", None) or ()),
+            )
+        ),
         facebook=FacebookPayload(description=_platform_caption("facebook", True)),
         tiktok=TikTokPayload(
             title=getattr(post, "tiktok_title", "") or "",

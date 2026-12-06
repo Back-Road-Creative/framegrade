@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
+from _quote_helpers import quote_record, quote_source
 from PIL import Image
 
 from gomoveshift.journal_day import ai, build, checks, places, site
@@ -1782,7 +1783,7 @@ def test_picks_folder_carries_the_phone_review(day, tmp_path):
     assert any(w.startswith("words not in your notes") for w in review["warnings"])
 
 
-def _quote_day(day, tmp_path, quote):
+def _quote_day(day, tmp_path, quote, source=None):
     out = tmp_path / "out"
     result = build.run(
         day.folder,
@@ -1794,15 +1795,25 @@ def _quote_day(day, tmp_path, quote):
         hints={"place": "Kilcrohane", "country": "Ireland", "county": "Cork"},
         reel_video_id="1AbCdEfGhIjK",
         reel_quote=quote,
+        reel_quote_source=source,
     )
     return out, result
 
 
 def test_a_reel_quote_goes_into_the_day_reel_request(day, tmp_path):
-    out, result = _quote_day(day, tmp_path, "  There's hope   with the sea.  ")
+    # Intentionally changed (Irish quote gate, Dec 6 2026): a quote carries its source.
+    source = quote_source()
+    out, result = _quote_day(day, tmp_path, "  There's hope   with the sea.  ", source)
     assert result.errors == [], result.errors
     reel = json.loads((out / "day-reel-request.json").read_text())
     assert reel["quote"] == "There's hope with the sea."
+    assert reel["quote_source"] == source
+
+
+def test_a_reel_quote_without_its_source_is_an_error_not_a_request(day, tmp_path):
+    out, result = _quote_day(day, tmp_path, "There's hope with the sea.")
+    assert any("day-reel request not written" in e and "no source" in e for e in result.errors)
+    assert not (out / "day-reel-request.json").exists()
 
 
 def test_a_reel_quote_day_reels_would_refuse_is_an_error_not_a_request(day, tmp_path):
@@ -1860,18 +1871,43 @@ def test_a_handed_over_reel_carries_its_quote(tmp_path, monkeypatch):
     video.write_bytes(b"reel")
     inbox = tmp_path / "inbox"
     monkeypatch.setattr(dr_cli, "local_inbox_dir", lambda: inbox)
+    record = tmp_path / "quote.json"
+    record.write_text(json.dumps(quote_record("There's hope with the sea.")))
     args = SimpleNamespace(
         trip="ireland-2026-11",
         day=19,
         reel_video=video,
         reel_title=None,
         reel_quote="There's hope with the sea.",
+        reel_quote_source=record,
         recording_date="2026-12-04",
         no_used_ledger=True,
     )
     assert jd._hand_over_reel(build, args, out) == 0
     doc = json.loads((inbox / "ireland-2026-11-day19.json").read_text())
     assert doc["quote"] == "There's hope with the sea."
+    assert doc["quote_source"]["author"] == "Test Songwriter"
+
+
+def test_a_handed_over_quote_without_its_record_is_refused(tmp_path, monkeypatch, capsys):
+    from gomoveshift.cli.handlers import day_reels as dr_cli
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "captions.json").write_text(json.dumps({"instagram": {"caption": "Day 19."}}))
+    video = tmp_path / "reel.mp4"
+    video.write_bytes(b"reel")
+    inbox = tmp_path / "inbox"
+    monkeypatch.setattr(dr_cli, "local_inbox_dir", lambda: inbox)
+    args = SimpleNamespace(
+        trip="ireland-2026-11", day=19, reel_video=video, reel_title=None,
+        reel_quote="There's hope with the sea.", recording_date="2026-12-04",
+        no_used_ledger=True,
+    )  # fmt: skip
+    assert jd._hand_over_reel(build, args, out) == 4
+    assert "--reel-quote-source" in capsys.readouterr().out
+    assert not inbox.exists() or not list(inbox.iterdir())
 
 
 def test_parser_accepts_a_reel_quote(tmp_path):
@@ -1897,3 +1933,20 @@ def test_the_cleanup_prompt_interprets_dictated_notes_rather_than_transcribing_t
     # The guard rails stay: nothing invented, no brochure words.
     assert "Add nothing he did not write" in ai.SYSTEM
     assert "No brochure words" in rule
+
+
+def test_parser_accepts_a_reel_quote_source(tmp_path):
+    from gomoveshift.cli.parser import _build_parser
+
+    a = _build_parser().parse_args(
+        ["journal-day", str(tmp_path), "--notes", "n.txt", "--reel-quote-source", "q.json"]
+    )
+    assert a.reel_quote_source == Path("q.json")
+
+
+def test_a_reel_quote_without_its_record_stops_the_run_before_any_work():
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    args = SimpleNamespace(reel_quote="There's hope with the sea.")
+    with pytest.raises(ValueError, match="--reel-quote-source"):
+        jd._build_options(args)

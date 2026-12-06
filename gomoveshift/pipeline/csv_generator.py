@@ -47,6 +47,12 @@ from gomoveshift.publishing.plan_gates import (
     assert_shorts_not_scheduled_before_publish as _assert_shorts_not_scheduled_before_publish,
 )
 
+from ..instagram_hashtags import (
+    INSTAGRAM_MAX_HASHTAGS,
+    assert_instagram_hashtags_within_cap,
+    count_instagram_hashtags,
+    trim_instagram_caption,
+)
 from ..video_types import VideoType
 from .longform_metadata import HIGHLIGHTS_TRIM_THRESHOLD
 from .scheduler import ReleaseSchedule, ScheduledSlot
@@ -164,6 +170,39 @@ def _assert_metricool_rows_have_schedule(rows: "List[Dict[str, str]]") -> None:
             f"immediate post, not on its planned drop. Every short must have a "
             f"schedule slot before the CSV is written. Blank rows (0-based): "
             f"{blank[:10]}{'…' if len(blank) > 10 else ''}"
+        )
+
+
+def instagram_csv_cells(
+    text: str, first_comment: str, *, instagram: bool, keep_first=()
+) -> "tuple[str, str]":
+    """``(Text, First Comment Text)`` for a Metricool row: when the row posts to
+    Instagram, its hashtags across both cells cut to ``INSTAGRAM_MAX_HASHTAGS``,
+    the caption's (``keep_first`` first) before any the first comment carries.
+    The builder's trim; the write itself refuses an over-cap row
+    (:func:`_assert_metricool_rows_within_instagram_hashtag_cap`)."""
+    if not instagram:
+        return text, first_comment
+    text = trim_instagram_caption(text, keep_first=keep_first)
+    room = max(INSTAGRAM_MAX_HASHTAGS - count_instagram_hashtags(text), 0)
+    if first_comment:
+        first_comment = trim_instagram_caption(first_comment, limit=room)
+    return text, first_comment
+
+
+def _assert_metricool_rows_within_instagram_hashtag_cap(rows: "List[Dict[str, str]]") -> None:
+    """Runtime gate: a row Metricool posts to Instagram carries at most
+    ``INSTAGRAM_MAX_HASHTAGS`` hashtags across ``Text`` and ``First Comment Text``
+    (Instagram counts the caption and first comment together). Refuses, never
+    trims: the builders trim (``instagram_hashtags.trim_instagram_caption``), so an
+    over-cap row here is a builder bug and no CSV is written."""
+    for i, row in enumerate(rows):
+        if str(row.get("Instagram", "")).upper() != "TRUE":
+            continue
+        assert_instagram_hashtags_within_cap(
+            row.get("Text", ""),
+            row.get("First Comment Text", ""),
+            where=f"METRICOOL-CSV-IG-HASHTAGS row {i}",
         )
 
 
@@ -458,6 +497,11 @@ def build_consolidated_shorts_csv(
                 row["First Comment Text"] = f"{lead} https://youtu.be/{parent_id}"
             else:
                 row["First Comment Text"] = _escape_csv_cell(getattr(post, "first_comment", ""))
+            row["Text"], row["First Comment Text"] = instagram_csv_cells(
+                row["Text"],
+                row["First Comment Text"],
+                instagram=str(plat.get("Instagram", "")).upper() == "TRUE",
+            )
             rows.append(row)
 
     # Parent-video-ID gate: raise upstream of the write when the caller
@@ -492,6 +536,8 @@ def build_consolidated_shorts_csv(
     # Unconditional — a slotless row is always a bug (the schedule is computed
     # regardless of upload), so this fires even on a skip-upload audit.
     _assert_metricool_rows_have_schedule(rows)
+    # Instagram hashtag gate: caption + first comment within Instagram's cap.
+    _assert_metricool_rows_within_instagram_hashtag_cap(rows)
     # Media gate: a shorts CSV with blank ``Picture Url 1`` cells
     # is a dead Metricool deliverable. Default-on; the Phase D caller passes
     # ``require_media=False`` only on a deliberate skip-upload audit (and itself
@@ -892,8 +938,15 @@ class CSVGenerator:
         # Pinterest
         row["Pinterest Board"] = post.pinterest_board
 
-        # First comment (Instagram hashtag overflow)
+        # First comment: no hashtags (Instagram counts the caption's and the
+        # first comment's together; the caption carries them all). An older
+        # post's overflow comment is cut to what room the caption leaves.
         row["First Comment Text"] = _escape_csv_cell(post.first_comment)
+        row["Text"], row["First Comment Text"] = instagram_csv_cells(
+            row["Text"],
+            row["First Comment Text"],
+            instagram=str(row.get("Instagram", "")).upper() == "TRUE",
+        )
 
         return row
 
@@ -1025,6 +1078,7 @@ class CSVGenerator:
         # (``validate=bool(manifest.files)``). With links present the media gate
         # hard-fails on any blank row before the write.
         _assert_metricool_rows_have_schedule(rows)
+        _assert_metricool_rows_within_instagram_hashtag_cap(rows)
         if not manifest.files:
             logger.warning(
                 "Deferring Metricool CSV %s: the manifest has no Drive links yet "

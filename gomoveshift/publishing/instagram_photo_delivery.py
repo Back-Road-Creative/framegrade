@@ -23,6 +23,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
+from ..instagram_hashtags import assert_instagram_hashtags_within_cap
 from .instagram_photo_client import (
     CAPTION_LIMIT,
     CAROUSEL_MAX,
@@ -400,6 +401,11 @@ class InstagramPhotoDelivery:
             if row["upload_kind"] is not None or row["status"] != "queued":
                 raise InstagramAuthorizationError("Delivery cannot start a new Instagram post")
             approved = self._authorized(row)
+            # Refused before any lease or checkpoint, never trimmed (the
+            # builders trim): an over-cap caption never reaches Instagram.
+            assert_instagram_hashtags_within_cap(
+                approved.caption, where=f"instagram photo delivery {row['id']}"
+            )
             now = self._now()
             if not acquire_lease(
                 self._conn,

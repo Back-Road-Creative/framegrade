@@ -335,3 +335,30 @@ def test_reel_only_needs_reel_stills_and_apply(tmp_path):
     (folder / "notes.txt").write_text("x")
     assert jd.cmd_journal_day(_reel_only_args(folder, reel_stills=[])) == 2
     assert jd.cmd_journal_day(_reel_only_args(folder, apply=False)) == 2
+
+
+def test_a_photo_reels_plan_holds_the_quote_with_its_attribution(tmp_path):
+    """The plan fixes what is burned (the words, then the attribution) before the
+    Approve; a request whose words and source do not give that is refused."""
+    from _quote_helpers import quote_source
+
+    from gomoveshift.publishing import reel_quote
+
+    words, source = "Go on down to the sea", quote_source()
+    out = tmp_path / "day"
+    doc = rp.make_plan(
+        _stills(tmp_path / "originals", n=1), out / "reel-stills", seconds=0.4, fps=10,
+        quote=reel_quote.shown_text(words, source), allow_low_quality=True,
+    )  # fmt: skip
+    plan = rp.write_plan(doc, out / rp.PLAN_NAME)
+    common = dict(
+        reel_id=REEL_ID, caption=CAPTION, recording_date="2026-11-25", journal_url=DAY_10,
+        quote=words,
+    )  # fmt: skip
+    with pytest.raises(ValueError, match="is not the plan's"):
+        day_reels.drop_local_photo_reel(tmp_path / "inbox", plan, out / "reel-stills", **common)
+    request = day_reels.drop_local_photo_reel(
+        tmp_path / "inbox", plan, out / "reel-stills", quote_source=source, **common
+    )
+    sent = json.loads(request.read_text())
+    assert sent["quote"] == words and sent["quote_source"] == source

@@ -32,6 +32,11 @@ from typing import Iterable, List, Mapping, Optional, Sequence
 
 import yaml
 
+from ..instagram_hashtags import (
+    INSTAGRAM_MAX_HASHTAGS,
+    cap_instagram_hashtags,
+    trim_instagram_caption,
+)
 from ..models import ResolvedLocation
 from ..publishing.experiments import (
     SHORTS_ARMS,
@@ -48,7 +53,6 @@ from .content_validator import ContentValidationError, ContentValidator
 from .final_text_record import reviewable_short_tags
 from .geo_constants import US_STATE_ABBREVS
 from .owner_lines import load_owner_lines, owner_lines_path, with_owner_sentence
-from .text_format import INSTAGRAM_MAX_HASHTAGS
 from .title_decision import decide_title, shipped_title_snapshot, short_place_facts
 from .weather import WeatherCondition, WeatherResult
 
@@ -445,7 +449,7 @@ class SocialPost:
     youtube_category: str
     tiktok_title: str
     pinterest_board: str
-    first_comment: str  # Instagram first comment (extra hashtags)
+    first_comment: str  # Instagram first comment: no hashtags (see _build_first_comment)
     youtube_description: str = ""  # Short YT description (max 100 chars, for API upload)
     # This short's OWN resolved region label(s) — the county the clip's footage
     # is in (its burned OST label, region-verified upstream). The CSV region
@@ -1652,6 +1656,16 @@ class SocialGenerator:
                     tags.append(loc_ht)
                     seen_lower.add(loc_ht.lower())
         rng.shuffle(tags)
+        if platform == "instagram":
+            # Instagram takes INSTAGRAM_MAX_HASHTAGS: the most specific tags
+            # survive (place, region, the other location tags, terrain), generic
+            # ones fill what room is left; shuffled so captions still vary.
+            specific = [*mandatory, *([] if interactive else self.location_hashtags), *terrain_ht]
+            chosen = cap_instagram_hashtags(
+                [*mandatory, *tags], keep_first=specific, limit=min(limit, INSTAGRAM_MAX_HASHTAGS)
+            )
+            rng.shuffle(chosen)
+            return chosen
         if not mandatory:
             return tags[:limit]
         # The place and region tags are never cut by the platform limit: they
@@ -1814,8 +1828,9 @@ class SocialGenerator:
             ),
         )
 
-        # Instagram — short line + recording date + up to 8 tags. This is
-        # the legacy shared-column shape (``post.caption`` below).
+        # Instagram — short line + recording date + up to INSTAGRAM_MAX_HASHTAGS
+        # tags (the whole post's hashtags: the first comment carries none). This
+        # is the legacy shared-column shape (``post.caption`` below).
         # No weather or vehicle emoji: the weather is a brightness guess, not a fact.
         ig_base = first_sentence or self._compose_caption(
             "instagram", short_index, fmap, interactive, picked
@@ -1834,7 +1849,11 @@ class SocialGenerator:
             mandatory,
             limit=280,
         )
-        captions["instagram"] = ig_caption
+        # A hand caption or owner line may carry its own hashtags: the post's
+        # total stays within Instagram's cap, place and region tags kept first.
+        captions["instagram"] = trim_instagram_caption(
+            ig_caption, keep_first=[*mandatory, *([] if interactive else self.location_hashtags)]
+        )
 
         # TikTok — <=150 chars, <=4 tags.
         tt_base = first_sentence or self._compose_caption(
@@ -2256,80 +2275,19 @@ class SocialGenerator:
         short_index: int = 1,
         interactive: bool = False,
     ) -> str:
-        """Build Instagram first comment with extra hashtags.
+        """The Instagram first comment: no hashtags.
 
-        Rotates hashtag pools per short so each post has a different
-        set while keeping core hashtags (#POVDriving, location) constant.
-
-        When ``interactive``, the pinned comment is where the place
-        finally gets named — its FIRST line becomes
-        ``"📍 {social_location_full}"``, then the existing hashtags follow
-        unchanged.
+        Instagram counts a post's hashtags across its caption and first comment
+        together, at most ``INSTAGRAM_MAX_HASHTAGS``; the caption already carries
+        them, so the first comment is no longer a hashtag overflow (it carried up
+        to 15 more). Empty for a normal short. When ``interactive``, the pinned
+        comment is where the place finally gets named: ``"📍 {social_location_full}"``.
+        ``weather`` and ``short_index`` are kept for callers; neither changes it.
         """
-        # Core hashtags — always included.
-        # Per-component location hashtags (e.g. #DinglePeninsula
-        # #CountyKerry #Ireland) replace the legacy single smashed
-        # hashtag (#DinglePeninsulaCountyKerryIrelandPart1).
-        core = ["#POVDriving", *self.location_hashtags]
-
-        # Rotating pools — each short picks from a different starting point
-        # (terrain-specific hashtags removed; added dynamically from TERRAIN_HASHTAGS)
-        pool = [
-            "#RoadTrip",
-            "#DashCam",
-            "#Travel",
-            "#Driving",
-            "#POV",
-            "#DriveWithMe",
-            "#Explore",
-            "#Nature",
-            "#RoadTripVibes",
-            "#TravelGram",
-            "#DashcamFootage",
-            "#WanderLust",
-            "#TravelMore",
-            "#OnTheRoad",
-            "#OpenRoad",
-            "#DrivingPOV",
-            "#RoadTripLife",
-            "#ExploreMore",
-            "#DiscoverPlaces",
-            "#AdventureAwaits",
-            "#SlowTravel",
-            "#DrivingASMR",
-            "#RoadTherapy",
-            "#POVCAR",
-            "#DriveLife",
-            "#WindowView",
-            "#WeekendDrive",
-            "#NoTalking",
-            "#RelaxingDrive",
-            "#VirtualTravel",
-            "#LongDrive",
-            "#CarRide",
-        ]
-
-        # Rotate the pool per short so each gets different hashtags
-        offset = ((short_index - 1) * 3) % len(pool)
-        rotated = pool[offset:] + pool[:offset]
-        extras = rotated[:11]  # 11 from pool + 2 core + 2 terrain = 15
-
-        hashtags = core + extras
-        # Add terrain-specific hashtags
-        hashtags.extend(TERRAIN_HASHTAGS.get(self.terrain_type, [])[:2])
-
-        if weather:
-            if weather.condition == WeatherCondition.RAINY:
-                hashtags.extend(["#RainyDay", "#RainDriving"])
-            elif weather.condition == WeatherCondition.SUNNY:
-                # "#PerfectWeather" dropped: subjective
-                # weather claim on a ContentValidator-unseen hashtag surface.
-                hashtags.extend(["#SunnyDay"])
-
-        hashtag_line = " ".join(hashtags[:INSTAGRAM_MAX_HASHTAGS])  # Instagram refuses more
+        del weather, short_index
         if interactive:
-            return f"📍 {self.social_location_full}\n\n{hashtag_line}"
-        return hashtag_line
+            return f"📍 {self.social_location_full}"
+        return ""
 
     def _pick_tiktok_title(
         self,

@@ -12,6 +12,8 @@ Every host `gomoveshift/**/*.py` names, and what it is for. See `docs/pipeline/8
 | `data-osi.opendata.arcgis.com` | Tailte Eireann 2026 statutory county GeoJSON download, SHA-256 verified before caching | Retained-route boundary proof (Ireland) | GET-only | default |
 | `drive.google.com` | Drive share-link parsing and thumbnail/CSV link building | Shorts/thumbnail hosting behind the Metricool CSV | GET-only | default |
 | `elevation.nationalmap.gov` | USGS 3DEP elevation for the trip bounding box | Route Story offline map bundle | GET-only | default |
+| `en.wikipedia.org` | Cited source page of a public-domain day reel quote (reel_quote_pool), read once by `python -m gomoveshift.publishing.reel_quote pick` to verify its words | Day reel quote verification (before the Approve) | GET-only | opt-in |
+| `en.wikisource.org` | Cited source page of a public-domain day reel quote (reel_quote_pool), read once by `python -m gomoveshift.publishing.reel_quote pick` to verify its words | Day reel quote verification (before the Approve) | GET-only | opt-in |
 | `gibs.earthdata.nasa.gov` | NASA GIBS imagery fallback | Route Story offline map bundle | GET-only | default |
 | `github.com` | One-time face-detector model fetch, SHA256-verified | Privacy blur | GET-only | default |
 | `gomoveshift.com` | Confirms a just-published photo URL is live before handing it to Meta | Photo publishing / brand site | GET-only | default |
