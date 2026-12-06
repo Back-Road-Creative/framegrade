@@ -1,5 +1,13 @@
 ## Route Story bundle preparation (`gomoveshift/pipeline/route_story/prepare.py`)
 
+**Coverage is decided from the bbox.** `sources.bbox_in_us_coverage` (rectangles for the contiguous
+states, Alaska, Hawaii and Puerto Rico / USVI) is checked once against the route bbox. Inside it the
+bundle uses 3DEP + NAIP exactly as described below. Outside it 3DEP and NAIP are never contacted:
+terrain is Copernicus GLO-30 (the chosen source, so `terrain_fallback_used` stays `False`) and the
+focal and regional imagery is EOX Sentinel-2 cloudless **2016** (CC BY 4.0, `fetch_eox_s2cloudless_imagery`,
+~10 m/px, same tiling and blank-area check as NAIP). The 2018+ EOX layers are non-commercial and are
+not used. The imagery provenance name is part of the cache key, so a US and a non-US bundle never collide.
+
 `prepare_bundle` orchestrates the sibling modules (DEM, imagery, places, tiles, vendored assets) into one content-addressed bundle: DEM (3DEP, with
 a Copernicus GLO-30 fallback when 3DEP coverage is short), NAIP orthoimagery at ~2 m/px, one
 Overpass query for named places, the tile pyramid, the vendored MapLibre build, then

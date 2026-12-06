@@ -5,6 +5,35 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.234] - 2026-12-05
+
+### Added
+
+- The Route Story film plays every phone clip of the day, not just one. `--source-video` can be
+  repeated (`--source-video a.mp4 --source-video b.mp4`); each clip plays at the point on the
+  route where it was shot, in route order. The receipt lists them under `source_videos`
+  (`source_video` is still written when there is exactly one clip). One clip behaves exactly as
+  before.
+
+### Fixed
+
+- `route-story-prepare` no longer fails for a track outside the United States. A bbox outside 3DEP/NAIP coverage now uses Copernicus GLO-30 for terrain and EOX Sentinel-2 cloudless 2016 (CC BY 4.0) for imagery; United States tracks are unchanged.
+
+## [0.3.233] - 2026-12-05
+
+### Fixed
+
+- Every published Facebook and Instagram video post now gets its stories from the recurring story pass, and `queue share-story` finds it, whatever the project is called: day reels, `queue enqueue-asset` reels (`asset:<sha8>`) and long-form Shorts (`nctopa-*`, `ireland-*`). The pass selects by delivery state, not project name; photo deliveries stay with the photo ledger. A post whose publish plan cannot be read is reported and skipped; it no longer stops the pass for the others.
+- A day reel made from a phone clip with no GPS tag no longer burns no county line.
+  Its place now comes from the clip's GPS, else the day's GPX track (`photos.gpx_dir`)
+  at the clip's recording time (a point within 120 s), else the reel is refused before
+  any render, with the reason. The outcome line and receipt say how the place was found
+  (`GPX 0s from <time>`). The county is never typed in or taken from the trip's region.
+- Every day reel passes one pre-render gate: a reel with no flag, title card, place line
+  or site text is refused before the privacy pass and the encode, naming each missing
+  item. Text on the subject or inside the platforms' interface was already refused by
+  the burn; the real renderer now always runs it with the complete-text check on.
+
 ## [0.3.232] - 2026-12-05
 
 ### Added
@@ -2699,7 +2728,9 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.232...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.234...HEAD
+[0.3.234]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.233...v0.3.234
+[0.3.233]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.232...v0.3.233
 [0.3.232]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.231...v0.3.232
 [0.3.231]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.230...v0.3.231
 [0.3.230]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.229...v0.3.230

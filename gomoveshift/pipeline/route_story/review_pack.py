@@ -419,9 +419,10 @@ def gather_review_inputs(
     points: Sequence[Any],
     photos: Sequence[Any],
     kept_mapped: Sequence[Any],
-    source_video: Path | None,
-    video_placed: bool,
-    video_clock_s: float | None,
+    source_video: Path | None = None,
+    video_placed: bool = False,
+    video_clock_s: float | None = None,
+    videos: Sequence[tuple[Path, bool, float | None]] = (),
     width: int,
     height: int,
     still_source: str = "developed",
@@ -479,24 +480,24 @@ def gather_review_inputs(
             bookend=bookend_of.get(photo.source.name),
         )
         rows.append(PlacementRow(photo.source.name, "photo", status, "—", reason))
+    # ``videos`` is every clip of a multi-clip film as (path, placed, clock);
+    # the single ``source_video`` triple stays for one-clip callers.
+    clips = list(videos)
     if source_video is not None:
-        if video_placed:
+        clips.insert(0, (source_video, video_placed, video_clock_s))
+    for clip, placed, clock_s in clips:
+        if placed:
             rows.append(
-                PlacementRow(
-                    source_video.name,
-                    "video",
-                    "placed on route",
-                    format_route_clock(video_clock_s),
-                )
+                PlacementRow(clip.name, "video", "placed on route", format_route_clock(clock_s))
             )
         else:
             status, reason = classify_placement(
                 is_mapped=False,
-                captured_at_s=video_clock_s,
+                captured_at_s=clock_s,
                 track_start_s=track_start_s,
                 track_end_s=track_end_s,
             )
-            rows.append(PlacementRow(source_video.name, "video", status, "—", reason))
+            rows.append(PlacementRow(clip.name, "video", status, "—", reason))
     placements = placement_table(rows, directory / PLACEMENT_TABLE_NAME)
 
     return {"opening": opening, "stills": stills, "placements": placements}
