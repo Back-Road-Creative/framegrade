@@ -1,0 +1,8 @@
+### Changed
+
+- Instagram captions carry at most 5 hashtags (Instagram, 18 Dec 2025: "Instagram will gradually update the number of hashtags that you can include in a caption for a reel or post to five"; the Graph API reference's 30 is stale). One constant, `gomoveshift/instagram_hashtags.py` `INSTAGRAM_MAX_HASHTAGS = 5`, and one trim (`trim_instagram_caption` / `cap_instagram_hashtags`) that keeps the most specific tags (place, county, country, terrain) before general ones. Every Instagram caption builder uses it: Shorts captions, the Metricool CSVs (Shorts and photos), photo captions and their LLM prompt (was "5-8 hashtags"), journal-day captions, day reels, asset sidecars and the publish plan. Facebook and YouTube are unchanged.
+- The Instagram first comment no longer carries overflow hashtags: caption plus first comment total at most 5. The Shorts first comment was up to 15 hashtags and is now empty (interactive shorts keep their 📍 location line); the photo first comment keeps its journey link without hashtags; a CSV first comment is trimmed to the room the caption leaves.
+
+### Fixed
+
+- The last step before Instagram text leaves refuses more than 5 hashtags instead of trimming: the Metricool CSV write, `validate_payloads`, `enqueue-from-plan`, the reels and photo Graph clients (container, carousel, first comment and its edit), and the reel and photo deliveries. A post queued earlier with 6 or more Instagram hashtags is refused at publish and needs its plan rebuilt. `tests/test_instagram_hashtag_cap_source_gate.py` fails CI when an Instagram caption path skips the shared cap, a publish gate stops refusing, or an Instagram hashtag limit or prompt goes above 5.

@@ -29,6 +29,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Collection, Optional, Tuple, Union
 
+from ..instagram_hashtags import InstagramHashtagCapError, assert_instagram_hashtags_within_cap
 from . import day_reel_gate, queue_time
 from .dynamic_schedule import staggered_by_platform
 from .first_comment import COMMENT_PLATFORMS, full_drive_comment_text, parent_is_public_at
@@ -641,6 +642,9 @@ def _enqueue_records(
             ).fetchone()
 
             platform_at = _platform_scheduled_at(by_platform, platform, scheduled_at, path, context)
+            first_comment = _first_comment_for(record, platform, platform_at, context)
+            if platform == "instagram":
+                _refuse_instagram_over_hashtag_cap(record, first_comment, path, context)
             try:
                 delivery_id = enqueue_row(
                     conn,
@@ -651,7 +655,7 @@ def _enqueue_records(
                     shadow=shadow,
                     sidecar_path=str(path),
                     scheduled_at=platform_at,
-                    first_comment_text=_first_comment_for(record, platform, platform_at, context),
+                    first_comment_text=first_comment,
                     content_sha256=sha,
                     content_title_key=title_key,
                 )
@@ -727,6 +731,23 @@ def _plan_record(path: Path, short_index: int):
         return next(r for r in load_publish_plan(path).shorts if r.short_index == short_index)
     except Exception:  # noqa: BLE001 -- the drain reports an unreadable record its own way
         return None
+
+
+def _refuse_instagram_over_hashtag_cap(
+    record: dict, first_comment: Optional[str], path: Path, context: str
+) -> None:
+    """Refuse the whole plan when the record's Instagram caption plus its Instagram
+    first comment carry more than ``INSTAGRAM_MAX_HASHTAGS`` hashtags. Raised inside
+    the plan's transaction, so nothing of it is written; never trimmed here (the
+    builders trim with ``instagram_hashtags.trim_instagram_caption``)."""
+    payload = (record.get("payloads") or {}).get("instagram")
+    caption = payload.get("caption") if isinstance(payload, dict) else None
+    try:
+        assert_instagram_hashtags_within_cap(
+            caption if isinstance(caption, str) else "", first_comment, where=context
+        )
+    except InstagramHashtagCapError as exc:
+        raise PublishPlanSidecarError(f"publish-plan sidecar {path}: {exc}") from exc
 
 
 def _first_comment_for(

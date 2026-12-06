@@ -40,6 +40,7 @@ from pathlib import Path
 from PIL import Image
 
 from .. import spend
+from ..instagram_hashtags import cap_instagram_hashtags
 from ..publishing.reel_quote import shown_text
 from . import ai, checks, places
 from . import enhance as en
@@ -109,8 +110,18 @@ def place_payload(draft: ai.Draft) -> dict:
     return {k: v for k, v in place.items() if v}
 
 
+def instagram_hashtags(country: str, regions=(), area: str = "") -> str:
+    """:func:`hashtags` within Instagram's cap (``INSTAGRAM_MAX_HASHTAGS``), order kept.
+    The country tag stays (the caption check wants it first), then the area, then the
+    regions in order: the most specific places before the extra regions."""
+    tags = rg.hashtags(country, regions, area)
+    keep = [rg.tag(country), rg.tag(area), *tags]
+    return " ".join(cap_instagram_hashtags(tags, keep_first=[t for t in keep if t]))
+
+
 def captions(draft: ai.Draft, trip: str, day: int, numbering: dict | None = None) -> dict:
     tags = hashtags(draft.country, [draft.region, *draft.more_regions], draft.area)
+    ig_tags = instagram_hashtags(draft.country, [draft.region, *draft.more_regions], draft.area)
     body = f"{draft.place_line}\n\n{draft.social_text}".strip()
     alts = {
         f"{n:02d}.jpg": draft.alts[pid]
@@ -122,7 +133,7 @@ def captions(draft: ai.Draft, trip: str, day: int, numbering: dict | None = None
             "caption": f"{body}\n\n{tags}",
             "first_comment": f"Day {day} in full: {journal_url(trip, day)}",
         },
-        "instagram": {"caption": f"{body}\n\nFull story at the link in our bio.\n\n{tags}"},
+        "instagram": {"caption": f"{body}\n\nFull story at the link in our bio.\n\n{ig_tags}"},
         "journal_url": journal_url(trip, day),
         "place": place_payload(draft),
         "alts": alts,

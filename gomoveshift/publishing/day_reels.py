@@ -34,6 +34,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, Tuple
 
 from .. import reel_safe_zone
+from ..instagram_hashtags import trim_instagram_caption
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
 from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
@@ -369,8 +370,11 @@ def reel_caption(caption: str) -> str:
     when missing) within :data:`MAX_CAPTION_CHARS`. Over the limit, only the prose
     is cut (at a word, with an ellipsis); the hashtags it ends with, the bio line
     and anything after it are kept whole. Raises ``ValueError`` when even those
-    do not fit. Facebook and YouTube get :func:`without_bio`."""
-    text = caption.strip()
+    do not fit. Facebook and YouTube get :func:`without_bio`.
+
+    Its hashtags are first cut to Instagram's cap (``INSTAGRAM_MAX_HASHTAGS``),
+    the first written kept; Facebook's text keeps them all."""
+    text = trim_instagram_caption(caption.strip())
     at = text.find(BIO_LINE)
     if at < 0:
         body, tail = text, BIO_LINE
