@@ -115,6 +115,36 @@ def measure_speed(path: Path, info: dict) -> float:
     return src_widths_per_s / visible
 
 
+def _place_rows(media: Path, rows: list, time_zone: str) -> None:
+    """Each clip's GPX fix at its start (local file-name time in ``time_zone``) and the
+    county there, so the place line is approved on evidence. Never guessed: no fix
+    within the day-reels window, or no geocoder, says so."""
+    from datetime import timedelta
+
+    from gomoveshift.journal_day import track as tk
+
+    zone = tk.zone_named(time_zone)
+    day_track, _ = tk.load_track(tk.gpx_files(media))
+    for row in rows:
+        row["place"] = "no GPX fix"
+        if not day_track or zone is None:
+            continue
+        from datetime import datetime
+
+        start = datetime.fromisoformat(row["start"]).replace(tzinfo=zone)
+        hit = day_track.match(start + timedelta(seconds=row["duration"] / 2))
+        if hit is None or hit.gap_s > 120:
+            continue
+        row["gps"] = {"lat": hit.lat, "lon": hit.lon, "gap_s": round(hit.gap_s, 1)}
+        try:
+            from gomoveshift.publishing.day_reels import _county_at
+
+            found = _county_at(hit.lat, hit.lon)
+            row["place"] = found.get("county") or found.get("state") or "county not found"
+        except Exception as exc:  # the geocoder is evidence, never a guess
+            row["place"] = f"county not read ({exc})"
+
+
 def cmd_fetch(args) -> int:
     from gomoveshift.cli.handlers.journal_day import _readonly_drive
 
@@ -193,6 +223,7 @@ def cmd_plan(args) -> int:
                 problems.append("slow-down needs ffmpeg's framerate filter")
         row["frames"] = int(round(info["duration"] * row["slow"] * FPS))
         clip_rows.append(row)
+    _place_rows(media, clip_rows, args.time_zone)
     missing = set(args.slow) - {c.name for c in clips}
     if missing:
         problems.append(f"--slow names no clip: {', '.join(sorted(missing))}")
@@ -264,6 +295,7 @@ def cmd_plan(args) -> int:
             print(f"  clip   {c['file']}: {c['duration']:.1f} s as shot{extra} -> "
                   f"{c['frames'] / FPS:.1f} s ({c['width']}x{c['height']}, {c['fps']:.0f} fps"
                   f"{', HDR' if c['transfer'] in HDR_TRC else ''})")  # fmt: skip
+            print(f"         place mid-clip: {c['place']} {c.get('gps', '')}")
         else:
             g = next(g for g in groups if g["dir"] == seg["group"])
             names = ", ".join(p["file"] for p in g["photos"])
@@ -374,6 +406,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("plan")
     p.add_argument("--media", required=True)
     p.add_argument("--out", required=True)
+    p.add_argument("--time-zone", required=True, help="the phone's zone, e.g. Europe/Dublin")
     p.add_argument(
         "--slow", nargs="*", default=[], help="clip file names the owner said move too fast"
     )
