@@ -79,6 +79,23 @@ class EnqueueResult:
         return len(self.already_present)
 
 
+def _repair_instagram_hashtags(conn: sqlite3.Connection, path: Path) -> None:
+    """Cut a plan written before Instagram's 5-hashtag cap to it before it is read
+    (``instagram_hashtag_repair``), so its approved posts are queued, not refused. Never
+    raises: whatever stays over the cap is refused by the gates below as before. The
+    summary alert is recorded only outside a caller's open transaction (its own commit
+    must not commit theirs); the change itself is still printed and logged."""
+    from .instagram_hashtag_repair import repair_plan_file
+
+    try:
+        report = repair_plan_file(conn if not conn.in_transaction else None, path)
+    except Exception as exc:  # noqa: BLE001 -- the gates still refuse an over-cap plan
+        logger.warning("IG_HASHTAG_REPAIR skipped for %s (%s: %s)", path, type(exc).__name__, exc)
+        return
+    for line in report.lines():
+        logger.warning(line)
+
+
 def _load_sidecar(path: Path) -> dict:
     try:
         raw = path.read_text(encoding="utf-8")
@@ -469,6 +486,7 @@ def enqueue_from_plan_sidecar(
     Every refusal records the code that judged it (``refusal_rerun``).
     """
     path = Path(sidecar_path)
+    _repair_instagram_hashtags(conn, path)
     payload = _load_sidecar(path)
     if approved_in_chat:
         day_reel_gate.chat_evidence(approved_in_chat)  # a bad line refuses before any write

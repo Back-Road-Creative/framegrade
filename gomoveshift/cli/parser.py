@@ -2383,7 +2383,8 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         "(day_not_public), its photo post time unreadable (photo_post_unknown) or still "
         "not live a day on (photo_post_waiting), released late and moved to its next slot "
         "(reslotted_late), re-rendered after its approval (rerendered_after_approval), "
-        "a red proof receipt of an item that posted (receipt_red). Read-only",
+        "a red proof receipt of an item that posted (receipt_red), Instagram hashtags cut to "
+        "the cap before posting (instagram_hashtags_trimmed). Read-only",
     )
     qa.add_argument("--json", action="store_true", help="One gms.queue_alerts/v1 document.")
     qa.add_argument(
@@ -2399,6 +2400,7 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
             "reslotted_late",
             "rerendered_after_approval",
             "receipt_red",
+            "instagram_hashtags_trimmed",
         ),
         default=None,
         help="Only this kind; repeatable.",

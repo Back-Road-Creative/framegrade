@@ -1554,9 +1554,14 @@ Facebook.
 "alerts": [{kind, project, short_index, day_link, slot_at, reason, cause, at, platforms,
 approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
 `queue_check_failed` / `day_not_public` / `photo_post_unknown` / `photo_post_waiting` / `reslotted_late` /
-`rerendered_after_approval` / `receipt_red`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
+`rerendered_after_approval` / `receipt_red` / `instagram_hashtags_trimmed`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
 `chat` / `plan_review` / null. A `receipt_red` alert (a red proof receipt, one per red platform of an item
-that has posted, `cause` naming the failed field) is about a posted item, so it stays its 7 days.
+that has posted, `cause` naming the failed field) is about a posted item, so it stays its 7 days. An
+`instagram_hashtags_trimmed` alert is one pass's summary of the Instagram hashtag repair
+(`publishing/instagram_hashtag_repair.py`: queued or planned posts written before Instagram's 5-hashtag
+cap, each item with its delivery ids and the tags dropped, then anything it could not repair), filed
+under the project `instagram-hashtag-repair` with the summary's digest as `slot_at`; it is pushed once
+and stays its 7 days.
 `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each
 reel adds `slot_at` (ISO-8601 UTC or null), `hold_reason` (the gate's owner reason now, else the
 drain's last hold, or null), `slot_missed` (bool) and `approval_source`, and the document adds
