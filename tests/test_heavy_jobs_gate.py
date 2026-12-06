@@ -257,7 +257,9 @@ def test_a_side_job_whose_supervisor_was_killed_still_yields_to_a_render(box):
     finally:
         holder = hj.gate_holder(_gate(box))
         if holder and holder.get("child_pid"):
-            os.killpg(holder["child_pid"], 9)
+            from gomoveshift._process_group import signal_group_of
+
+            signal_group_of(holder["child_pid"], 9)
 
 
 def test_watchdog_stops_a_running_job_when_a_render_appears(box):

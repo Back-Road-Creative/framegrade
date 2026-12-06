@@ -48,7 +48,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, Optional, Sequence
 
-from gomoveshift._process_group import kill_group, popen_kwargs, terminate_group
+from gomoveshift._process_group import kill_group, popen_kwargs, signal_group_of, terminate_group
 from gomoveshift.pipeline._file_lock import lock_exclusive, unlock
 
 logger = logging.getLogger(__name__)
@@ -816,10 +816,7 @@ def stop_side_job_for_render(
             if supervised:
                 os.kill(pid, signal.SIGTERM)
             elif isinstance(child, int) and child > 0:  # its supervisor is gone: stop it here
-                if hasattr(os, "killpg"):
-                    os.killpg(child, signal.SIGTERM)
-                else:
-                    os.kill(child, signal.SIGTERM)
+                signal_group_of(child, signal.SIGTERM)
         except (ProcessLookupError, PermissionError, OSError):
             pass
         # the supervisor gives its child the same grace; allow a little more to reap it
@@ -828,8 +825,8 @@ def stop_side_job_for_render(
         for target, sig in ((child, signal.SIGKILL), (pid, signal.SIGKILL)):
             if isinstance(target, int) and target > 0:
                 try:
-                    if target == child and hasattr(os, "killpg"):
-                        os.killpg(target, sig)
+                    if target == child:  # the child leads its own group (popen_kwargs)
+                        signal_group_of(target, sig)
                     else:
                         os.kill(target, sig)
                 except (ProcessLookupError, PermissionError, OSError):

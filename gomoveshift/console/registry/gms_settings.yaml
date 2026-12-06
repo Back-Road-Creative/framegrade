@@ -24,6 +24,10 @@
 - {name: GMS_GPU_LOCK_WAIT_S, default: "120", description: "Wait for a live GPU-lock holder before failing."}
 - {name: GMS_GPU_SHARE_SLOTS, default: "1", description: "How many more pipeline jobs may run beside the render holding the GPU lock, each in its own gpu.lock.share-N slot; 0 keeps the whole-GPU lock alone. A foreign holder is never shared."}
 - {name: GMS_GPU_SHARE_MIN_FREE_MIB, default: "3072", description: "Free VRAM (nvidia-smi) a job needs before it joins a running render; under it, or when nvidia-smi cannot say, the job queues."}
+- {name: GMS_HEAVY_JOB_LOCK_PATH, default: "heavy-job.lock beside the GPU lock", description: "The gate a heavy side job holds (note 199); every process on the render box must name the same file."}
+- {name: GMS_HEAVY_JOB_MIN_FREE_MIB, default: "4096", description: "Free memory (MemAvailable) a heavy side job must leave; under it the job is refused, or stopped while it runs."}
+- {name: GMS_HEAVY_JOB_POLL_S, default: "2", description: "How often a running heavy side job checks for a render and for free memory."}
+- {name: GMS_HEAVY_JOB_GRACE_S, default: "10", description: "SIGTERM-to-SIGKILL grace when a heavy side job is stopped; a render never waits on one longer."}
 - {name: GMS_BASE_TAGS, default: null, description: "Code constant (longform_metadata.py), not an env var."}
 - {name: GMS_OVERPASS_CACHE_DIR, default: "<cache home>/overpass", description: "Overpass response cache; empty means never cache."}
 - {name: GMS_SITE_PATH, default: null, description: "Hugo site checkout root for journal auto-publish."}

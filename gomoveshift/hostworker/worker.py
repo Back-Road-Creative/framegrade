@@ -61,8 +61,18 @@ _PROGRESS = re.compile(rb"^GMS_PROGRESS\s+([0-9.]+)\s*(.*)$", re.MULTILINE)
 _DRIVE_MEDIA_SUFFIXES = frozenset({".mp4", ".mov", ".mkv", ".avi", ".m4v", ".mxf"})
 
 
-#: never taken from a request: the worker's own spool and the shared GPU lock
-_PROTECTED_ENV = frozenset({SPOOL_ENV, "GMS_GPU_LOCK_PATH"})
+#: never taken from a request: the worker's own spool, the shared GPU lock and the
+#: heavy-job gate's settings (a request must not loosen what stops it for a render)
+_PROTECTED_ENV = frozenset(
+    {
+        SPOOL_ENV,
+        "GMS_GPU_LOCK_PATH",
+        "GMS_HEAVY_JOB_LOCK_PATH",
+        "GMS_HEAVY_JOB_MIN_FREE_MIB",
+        "GMS_HEAVY_JOB_POLL_S",
+        "GMS_HEAVY_JOB_GRACE_S",
+    }
+)
 
 #: a job's answer when it goes back to pending to wait for the GPU lock (note 191)
 _WAITING = object()
