@@ -1,4 +1,4 @@
-"""journal-day --route-reel: the opt-in 9:16 Route Story map reel of the day's GPX."""
+"""journal-day --route-reel: the 9:16 Route Story map reel of the day's GPX."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from gomoveshift.journal_day import build, site
 from gomoveshift.journal_day import photos as ph
 from gomoveshift.journal_day import route_reel as rr
 from gomoveshift.journal_day import track as tk
+from tests.test_journal_day import _geonames_row
 from tests.test_journal_day_track import FIXTURE, save_photo
 
 AREA = "County Donegal, Ireland"
@@ -47,13 +48,39 @@ def day_track():
     return track
 
 
-def _photos(tmp_path):
+def _photos(tmp_path, enhanced=True):
     folder = tmp_path / "photos"
     folder.mkdir()
     walk = save_photo(folder / "walk.jpg", 1, datetime(2026, 12, 5, 10, 30), "+00:00")
     bare = save_photo(folder / "bare.jpg", 2, datetime(2026, 12, 5, 10, 31))
     late = save_photo(folder / "late.jpg", 3, datetime(2026, 12, 5, 18, 0), "+00:00")
-    return [ph.measure(p) for p in (walk, bare, late)]
+    made = []
+    for p in (walk, bare, late):
+        pixels = None
+        if enhanced:
+            pixels = tmp_path / "enhanced" / f"{p.stem}.abc123.jpg"
+            pixels.parent.mkdir(exist_ok=True)
+            Image.new("RGB", (40, 30), (200, 180, 90)).save(pixels)
+        made.append(ph.measure(p, enhanced=pixels))
+    return made
+
+
+def _gazetteer(tmp_path) -> Path:
+    """A slice of the IE dump around the fixture track: Ulster / County Donegal, two
+    villages, a strand, a hill, a headland, and a church (not a label kind)."""
+    gaz = tmp_path / "IE.txt"
+    gaz.write_text(
+        _geonames_row(1, "Ulster", 54.9, -7.5, "ADM1", "U", "")
+        + _geonames_row(2, "County Donegal", 54.92, -8.0, "ADM2", "U", "06")
+        + _geonames_row(3, "Ardara", 54.766, -8.41, "PPL", "U", "06")
+        + _geonames_row(4, "Narin", 54.84, -8.45, "PPL", "U", "06")
+        + _geonames_row(5, "Narin Strand", 54.836, -8.465, "BCH", "U", "06")
+        + _geonames_row(6, "Crockuna", 54.79, -8.37, "HLL", "U", "06")
+        + _geonames_row(7, "Dawros Head", 54.82, -8.56, "CAPE", "U", "06")
+        + _geonames_row(8, "Saint Connell's Church", 54.795, -8.41, "CH", "U", "06"),
+        encoding="utf-8",
+    )
+    return gaz
 
 
 def _plan(tmp_path, day_track, **kw):
@@ -61,6 +88,8 @@ def _plan(tmp_path, day_track, **kw):
         kw["profile_path"] = _profile(tmp_path)
     if "photos" not in kw:
         kw["photos"] = _photos(tmp_path)
+    if "gazetteer" not in kw:
+        kw["gazetteer"] = _gazetteer(tmp_path)
     args = dict(
         out=tmp_path / "out", track=day_track, zone=timezone.utc, day=DAY,
         zones_config=ZONES, area=AREA,
@@ -75,7 +104,7 @@ def _flag(argv, flag):
 
 def test_the_length_is_clamped_to_what_every_platform_takes():
     assert rr.MAX_SECONDS == 90.0 and (rr.WIDTH, rr.HEIGHT) == (1080, 1920)
-    assert rr.clamp_seconds(None) == (60.0, "")
+    assert rr.clamp_seconds(None) == (None, "")  # the day's own length, up to 90 s
     assert rr.clamp_seconds(200) == (90.0, "route reel: 200 s clamped to 90 s")
     assert rr.clamp_seconds(5)[0] == rr.MIN_SECONDS
     with pytest.raises(rr.RouteReelError, match="positive"):
@@ -285,3 +314,114 @@ def test_the_cli_flag_repeats():
         ]
     )
     assert args.allow_photo_skip == ["a.jpg", "b.jpg"]
+
+
+# --- every photo, place names, enhanced stills --------------------------------------
+
+
+def test_the_film_shows_every_photo_enhanced_with_place_names(tmp_path, day_track):
+    plan = _plan(tmp_path, day_track, allow_photo_skip=SKIP)
+    argv = plan.argv
+    assert "--every-photo" in argv
+    assert _flag(argv, "--still-source") == ["pregraded"]
+    pixels = Path(_flag(argv, "--pixels-dir")[0])
+    assert [p.name for p in pixels.iterdir()] == ["walk.jpg.jpg"]
+    captions = json.loads(Path(_flag(argv, "--photo-captions-json")[0]).read_text())
+    assert captions == {"walk.jpg": "Near Narin, County Donegal"}  # 0.75 km from Narin
+    labels = json.loads(Path(_flag(argv, "--labels-json")[0]).read_text())
+    kinds = {item["name"]: item["kind"] for item in labels}
+    assert kinds["Narin Strand"] == "beach" and kinds["Crockuna"] == "peak"
+    assert kinds["Dawros Head"] == "headland" and kinds["Ardara"] == "village"
+    assert "Saint Connell's Church" not in kinds and "County Donegal" not in kinds
+
+
+def test_with_no_length_asked_the_day_decides_it_up_to_the_ceiling(tmp_path, day_track):
+    plan = _plan(tmp_path, day_track, allow_photo_skip=SKIP)
+    assert "--target-seconds" not in plan.argv and plan.seconds is None
+
+
+def test_no_gazetteer_refuses_the_reel(tmp_path, day_track):
+    with pytest.raises(rr.RouteReelError, match="--gazetteer"):
+        _plan(tmp_path, day_track, allow_photo_skip=SKIP, gazetteer=None)
+
+
+def test_a_photo_with_no_place_name_refuses_the_reel(tmp_path, day_track):
+    far = tmp_path / "far.txt"
+    far.write_text(_geonames_row(1, "Munster", 52.3, -8.6, "ADM1", "M", ""), encoding="utf-8")
+    with pytest.raises(rr.RouteReelError, match=r"no place name for walk\.jpg"):
+        _plan(tmp_path, day_track, allow_photo_skip=SKIP, gazetteer=far)
+
+
+def test_a_photo_with_no_enhanced_file_refuses_the_reel(tmp_path, day_track):
+    photos = _photos(tmp_path, enhanced=False)
+    with pytest.raises(rr.RouteReelError, match="no enhanced file: walk.jpg"):
+        _plan(tmp_path, day_track, photos=photos, allow_photo_skip=SKIP)
+
+
+def test_stop_captions_name_the_feature_at_near_or_the_county(tmp_path):
+    from gomoveshift.journal_day import route_labels as rl
+
+    gaz = _gazetteer(tmp_path)
+    assert rl.caption_at(gaz, (54.8401, -8.4501), "Ireland") == "Narin, County Donegal"
+    assert rl.caption_at(gaz, (54.80, -8.40), "Ireland") == "Near Crockuna, County Donegal"
+    assert rl.caption_at(gaz, (54.92, -8.20), "Ireland") == "County Donegal"
+    assert rl.caption_at(gaz, (53.35, -6.26), "Ireland") == ""
+
+
+def test_map_labels_are_the_same_every_run(tmp_path, day_track):
+    from gomoveshift.journal_day import route_labels as rl
+
+    gaz = _gazetteer(tmp_path)
+    first = rl.map_labels(gaz, day_track.points)
+    assert first == rl.map_labels(gaz, day_track.points)
+    assert [x["name"] for x in first] == sorted((x["name"] for x in first), key=str.casefold)
+
+
+def test_the_route_reel_runs_by_itself_when_a_raster_profile_is_set(tmp_path):
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    config = SimpleNamespace(photos=SimpleNamespace(route_reel_profile="donegal.yaml"))
+    args = _cli_args(tmp_path, "--gpx-dir", str(FIXTURE.parent))
+    assert jd._route_reel_auto(args, config) is True
+    args = _cli_args(tmp_path, "--gpx-dir", str(FIXTURE.parent), "--no-route-reel")
+    assert jd._route_reel_auto(args, config) is False
+    args = _cli_args(tmp_path)  # no GPX for the day
+    assert jd._route_reel_auto(args, config) is False
+    config.photos.route_reel_profile = ""
+    args = _cli_args(tmp_path, "--gpx-dir", str(FIXTURE.parent))
+    assert jd._route_reel_auto(args, config) is False
+
+
+@pytest.mark.parametrize("where", ["inputs", "render"])
+def test_a_refused_automatic_route_reel_keeps_the_day_and_fails_the_run(
+    tmp_path, monkeypatch, capsys, where
+):
+    from gomoveshift.cli.handlers import journal_day as jd
+    from gomoveshift.journal_day import transcripts
+
+    args = _cli_args(tmp_path, "--out", str(tmp_path / "out"), "--no-used-ledger")
+    built = []
+
+    def refuse(*_a):
+        raise ValueError("route reel: no place name for walk.jpg")
+
+    monkeypatch.setattr(transcripts, "day_notes", lambda _p: ("notes", []))
+    monkeypatch.setattr(jd, "_facts_path", lambda _a: None)
+    monkeypatch.setattr(jd, "_trip_and_day", lambda _s, a: (a.trip, a.day, ""))
+    monkeypatch.setattr(site, "journey_base_region", lambda *_a: ("", "none"))
+    monkeypatch.setattr(jd, "_build_options", lambda _a: None)
+    monkeypatch.setattr(jd, "_track_inputs", lambda *_a: None)
+    monkeypatch.setattr(jd, "_route_reel_auto", lambda *_a: True)
+    monkeypatch.setattr(
+        jd, "_route_reel_inputs", refuse if where == "inputs" else (lambda *_a: None)
+    )
+    monkeypatch.setattr(jd, "_route_reel", lambda *_a: None)
+    result = SimpleNamespace(walks=[], errors=[], draft="draft")
+    monkeypatch.setattr(jd, "_build", lambda *a: built.append(a) or result)
+    monkeypatch.setattr(jd, "_report", lambda *_a: 0)
+
+    assert jd.cmd_journal_day(args, SimpleNamespace(photos=None)) == 4
+    assert built, "the day still builds"
+    out = capsys.readouterr().out
+    assert "blocked: the route reel only; the day goes on" in out
+    assert args.route_reel is (where == "render")

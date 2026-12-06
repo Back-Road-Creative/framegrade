@@ -1003,6 +1003,17 @@ def mark_applied(final_output: Path, config=None) -> None:
     _marker_path(final_output).write_text(text)
 
 
+def record_encode(final_output: Path, config) -> None:
+    """Record how ``final_output`` was just encoded: stamp the marker after a
+    blur-required encode, and drop any marker an earlier run left after one without
+    blur. A rebuilt-without-blur file that kept the old marker would pass
+    ``require_master_blurred`` on a later blur-required run (Galley 2026-12-06)."""
+    if blur_required(config):
+        mark_applied(final_output, config)
+    else:
+        _marker_path(final_output).unlink(missing_ok=True)
+
+
 def marked_blur_inputs(final_output: Path) -> Optional[str]:
     """The blur-inputs fingerprint the marker records, or None (no marker, or one an
     older run wrote before fingerprints)."""

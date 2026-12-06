@@ -398,8 +398,20 @@ def youtube_description(caption: str, journal_url: str) -> str:
     without a link: every day reel leads to its journal day."""
     if not journal_url or not journal_url.strip():
         raise ValueError("a day reel's description needs its journal day link")
+    return _short_description(caption, f"Read the full day: {journal_url.strip()}")
+
+
+def youtube_short_description(caption: str) -> str:
+    """:func:`youtube_description` for a Short with no journal day (a media
+    bridge Picker reel, ``youtube_short_delivery``): the caption verbatim and
+    ``#Shorts``, the same rules, without the journal line."""
+    return _short_description(caption, None)
+
+
+def _short_description(caption: str, link_line: Optional[str]) -> str:
     parts = [caption.strip().replace("<", "").replace(">", "")]
-    parts.append(f"Read the full day: {journal_url.strip()}")
+    if link_line:
+        parts.append(link_line)
     if "#shorts" not in caption.lower():
         parts.append("#Shorts")
     return "\n\n".join(parts)
@@ -640,14 +652,22 @@ def _short_platforms(request: DayReelRequest, media) -> Tuple[Tuple[str, ...], s
     lists. Returns ``(platforms, refusal)``: a render YouTube would not take
     as a Short (landscape, or over ``MAX_SHORT_SECONDS``) is refused whole,
     never queued to fewer than the three (owner, 2026-11-30)."""
-    if media.width > media.height:
-        return (), "not queued: a landscape reel can't go to YouTube Shorts; render it vertical"
-    if float(media.duration_seconds) > MAX_SHORT_SECONDS:
-        return (), (
-            f"not queued: a reel over {int(MAX_SHORT_SECONDS)}s can't go to YouTube Shorts; "
-            "cut it shorter"
-        )
+    problem = short_problem(media)
+    if problem:
+        return (), f"not queued: {problem}"
     return FEED_PLATFORMS + (YOUTUBE,), ""
+
+
+def short_problem(media) -> str:
+    """Why YouTube would not take ``media`` (``width``, ``height``,
+    ``duration_seconds``) as a Short, or ``""``: landscape, or over
+    :data:`MAX_SHORT_SECONDS`. Day reels and the media bridge's Picker reels
+    (``youtube_short_delivery``) share it."""
+    if media.width > media.height:
+        return "a landscape reel can't go to YouTube Shorts; render it vertical"
+    if float(media.duration_seconds) > MAX_SHORT_SECONDS:
+        return f"a reel over {int(MAX_SHORT_SECONDS)}s can't go to YouTube Shorts; cut it shorter"
+    return ""
 
 
 def parse_authorize_output(stdout: str) -> str:
@@ -773,6 +793,41 @@ class RcloneDrive:
             ),
             key=lambda e: e["name"],
         )
+
+    def list_tree(self, suffixes, max_depth: int = 3) -> list:
+        """``[{"name", "path", "id", "mod_time", "size"}]`` of the files under the
+        folder, ``max_depth`` levels down, whose names end in one of ``suffixes``
+        (any case), by path. Read-only, like everything here."""
+        ends = tuple(s.lower() for s in suffixes)
+        try:
+            entries = json.loads(
+                self._run(
+                    "lsjson",
+                    f"{REMOTE}:",
+                    "-R",
+                    "--files-only",
+                    "--max-depth",
+                    str(int(max_depth)),
+                    *READ_FLAGS,
+                )  # fmt: skip
+            )
+        except ValueError:
+            raise DriveReadError("rclone lsjson returned no JSON") from None
+        found = []
+        for entry in entries:
+            name = str(entry.get("Name", ""))
+            if entry.get("IsDir") or not name.lower().endswith(ends):
+                continue
+            found.append(
+                {
+                    "name": name,
+                    "path": str(entry.get("Path") or name),
+                    "id": str(entry.get("ID") or ""),
+                    "mod_time": str(entry.get("ModTime") or ""),
+                    "size": int(entry.get("Size") or 0),
+                }
+            )
+        return sorted(found, key=lambda e: e["path"])
 
     def download(self, file_id: str, dest_dir: Path) -> Path:
         dest_dir = Path(dest_dir)

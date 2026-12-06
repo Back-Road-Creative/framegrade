@@ -106,3 +106,18 @@ class TestSuperlongOstFingerprint:
         _r2, extract_2, ost_2, _ = _produce(tmp_path, mask)
         assert extract_2.call_count == 0
         assert ost_2.call_count == 0
+
+    def test_rebuilt_master_reburns_the_part(self, tmp_path):
+        """A rerun that rebuilt the day master (blur on -> off, Galley
+        2026-12-06) must not keep the part cut from the old master."""
+        import os
+
+        mask = np.zeros(1200, dtype=bool)
+        _produce(tmp_path, mask)
+        master = tmp_path / "day_master.mp4"
+        master.write_bytes(b"rebuilt master, no blur")
+        st = master.stat()
+        os.utime(master, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        _r, extract_2, ost_2, _ = _produce(tmp_path, mask)
+        assert extract_2.call_count == 1
+        assert ost_2.call_count == 1

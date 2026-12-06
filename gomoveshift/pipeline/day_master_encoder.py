@@ -1966,9 +1966,9 @@ def encode_day_master(
 
     # Stamp the durable blur marker so a later resume can PROVE this master was
     # encoded with the privacy composite (blur_gate.require_master_blurred). A
-    # blur-required run that reaches here always ran the composite above.
-    if blur_gate.blur_required(cfg):
-        blur_gate.mark_applied(master_path, cfg)
+    # blur-required run that reaches here always ran the composite above; a run
+    # without blur drops any marker an earlier blurred encode left behind.
+    blur_gate.record_encode(master_path, cfg)
 
     finalize_privacy_attestation(cfg, output_dir, date, master_path)
 

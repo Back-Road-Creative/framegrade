@@ -140,6 +140,11 @@ def cmd_journal_day(args, config=None) -> int:
     from ...journal_day import build, site, transcripts
     from ...journal_day import used_media as um
 
+    try:
+        _photos_from_drive(args)
+    except (ValueError, OSError, RuntimeError) as exc:
+        print(f"ERROR: {exc}")
+        return 2
     notes, notes_warnings = transcripts.day_notes(_notes_paths(args))
     for w in notes_warnings:
         print(f"warning: {w}")
@@ -172,10 +177,22 @@ def cmd_journal_day(args, config=None) -> int:
     except ValueError as exc:
         print(f"ERROR: {exc}")
         return 2
+    route_failed = False
     try:
         _track_inputs(args, config, out)
+        args.route_reel_auto = _route_reel_auto(args, config)
+        if args.route_reel_auto:
+            args.route_reel = True
+            print("route reel: on (photos.route_reel_profile is set and the day has GPX)")
         if getattr(args, "route_reel", False) and not getattr(args, "reel_only", False):
-            _route_reel_inputs(args, config)
+            try:
+                _route_reel_inputs(args, config)
+            except (ValueError, OSError, RuntimeError) as exc:
+                if not args.route_reel_auto:
+                    raise
+                print(f"ERROR: route reel: {exc}")
+                print("blocked: the route reel only; the day goes on")
+                args.route_reel, route_failed = False, True
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"ERROR: {exc}")
         return 2
@@ -190,8 +207,13 @@ def cmd_journal_day(args, config=None) -> int:
         if getattr(args, "route_reel", False) and not result.errors and result.draft:
             route = _route_reel(args, out, result)
             if route is None:
-                return 2
-        return _report(build, site, args, out, result, ledger, route)
+                if not args.route_reel_auto:
+                    return 2
+                print("blocked: the route reel only; the day goes on")
+                route_failed = True
+        code = _report(build, site, args, out, result, ledger, route)
+        # A refused automatic route reel still fails the run, so it is seen.
+        return code or (4 if route_failed else 0)
     finally:
         if ledger is not None:
             ledger.close()
@@ -227,6 +249,61 @@ def _track_inputs(args, config, out: Path) -> None:
         args.gpx_files = _gpx_from_drive(args, folder_id, out)
 
 
+def _readonly_drive(folder_id: str, flag: str, instead: str):
+    """``RcloneDrive`` on ``folder_id`` with the read-only day-reels sign-in; raises
+    ``ValueError`` naming ``flag`` when the id or the sign-in is missing."""
+    from ...publishing.day_reels import RcloneDrive
+    from ..handlers.day_reels import _FOLDER_ID, _decrypt, credentials_path
+
+    if not _FOLDER_ID.fullmatch(folder_id or ""):
+        raise ValueError(f"{flag} {folder_id!r}: not a Drive folder id")
+    path = credentials_path()
+    if not path.exists():
+        raise ValueError(
+            f"{flag}: no read-only Drive sign-in at {path} (run: gomoveshift "
+            f"day-reels authorize --folder-id <any folder id>, then Allow); or {instead}"
+        )
+    creds = _decrypt(path)
+    return RcloneDrive(
+        folder_id=folder_id,
+        token=creds["rclone_token"],
+        client_id=creds.get("client_id", ""),
+        client_secret=creds.get("client_secret", ""),
+    )
+
+
+def _photos_from_drive(args) -> None:
+    """With ``--photos-drive-folder``: copy the ``--photos-date`` photos, full size
+    with their EXIF and names, into the (empty) photos folder before anything reads it."""
+    from datetime import date as _date
+
+    from ...journal_day import photos_drive
+    from ...publishing.day_reels import DriveReadError
+
+    folder_id = getattr(args, "photos_drive_folder", None)
+    when = getattr(args, "photos_date", None)
+    if not folder_id:
+        if when:
+            raise ValueError("--photos-date needs --photos-drive-folder")
+        return
+    if not when:
+        raise ValueError("--photos-drive-folder needs --photos-date (the day's YYYY-MM-DD)")
+    try:
+        day = _date.fromisoformat(when)
+    except ValueError:
+        raise ValueError(f"--photos-date {when!r}: not a YYYY-MM-DD date") from None
+    drive = _readonly_drive(folder_id, "--photos-drive-folder", "copy the photos to the folder")
+    try:
+        paths, notes = photos_drive.fetch(drive, day, Path(args.photos))
+    except DriveReadError as exc:
+        raise ValueError(f"photos on Drive: {exc}") from None
+    for note in notes:
+        print(f"warning: {note}")
+    if not paths:
+        raise ValueError(f"photos on Drive: none for {day.isoformat()} in folder {folder_id}")
+    print(f"photos: {len(paths)} from Drive folder {folder_id} ({day.isoformat()}, full size)")
+
+
 def _gpx_from_drive(args, folder_id: str, out: Path) -> list:
     """The day's GPX files from the GPSLogger Drive folder, read with the read-only
     day-reels sign-in, copied into ``<out>/gpx-drive/``."""
@@ -235,24 +312,10 @@ def _gpx_from_drive(args, folder_id: str, out: Path) -> list:
     from ...journal_day import gpx_drive
     from ...journal_day import photos as ph
     from ...journal_day import track as tk
-    from ...publishing.day_reels import DriveReadError, RcloneDrive
-    from ..handlers.day_reels import _FOLDER_ID, _decrypt, credentials_path
+    from ...publishing.day_reels import DriveReadError
 
-    if not _FOLDER_ID.fullmatch(folder_id):
-        raise ValueError(f"--gpx-drive-folder {folder_id!r}: not a Drive folder id")
-    path = credentials_path()
-    if not path.exists():
-        raise ValueError(
-            f"--gpx-drive-folder: no read-only Drive sign-in at {path} (run: gomoveshift "
-            "day-reels authorize --folder-id <any folder id>, then Allow); or copy the GPX "
-            "files to a folder and pass --gpx-dir"
-        )
-    creds = _decrypt(path)
-    drive = RcloneDrive(
-        folder_id=folder_id,
-        token=creds["rclone_token"],
-        client_id=creds.get("client_id", ""),
-        client_secret=creds.get("client_secret", ""),
+    drive = _readonly_drive(
+        folder_id, "--gpx-drive-folder", "copy the GPX files to a folder and pass --gpx-dir"
     )
     zone = tk.zone_named(args.time_zone)
     days = set()
@@ -269,6 +332,20 @@ def _gpx_from_drive(args, folder_id: str, out: Path) -> list:
         print(f"warning: {note}")
     print(f"gpx: {len(files)} file(s) from Drive folder {folder_id}")
     return files
+
+
+def _route_reel_auto(args, config) -> bool:
+    """True when the route reel runs without ``--route-reel``: a raster profile is
+    configured (``photos.route_reel_profile``), the day has GPX, and neither
+    ``--no-route-reel`` nor ``--reel-only`` was given."""
+    if getattr(args, "route_reel", False) or getattr(args, "no_route_reel", False):
+        return False
+    if getattr(args, "reel_only", False):
+        return False
+    photos_cfg = getattr(config, "photos", None)
+    if not str(getattr(photos_cfg, "route_reel_profile", "") or "").strip():
+        return False
+    return bool(getattr(args, "gpx_dir", None) or getattr(args, "gpx_files", None))
 
 
 def _route_reel_inputs(args, config) -> None:
@@ -320,11 +397,14 @@ def _route_reel(args, out: Path, result):
             seconds=getattr(args, "route_reel_seconds", None),
             clip=getattr(args, "route_reel_clip", None),
             allow_photo_skip=getattr(args, "allow_photo_skip", None) or (),
+            gazetteer=Path(args.gazetteer) if getattr(args, "gazetteer", None) else None,
         )
         for w in plan.warnings:
             print(f"warning: {w}")
+        length = f"{plan.seconds:g} s" if plan.seconds else f"up to {rr.MAX_SECONDS:g} s"
         print(
-            f"route reel: rendering {plan.seconds:g} s at {rr.WIDTH}x{rr.HEIGHT} to {plan.output}"
+            f"route reel: rendering {length}, {len(plan.photos)} photos, at "
+            f"{rr.WIDTH}x{rr.HEIGHT} to {plan.output}"
         )
         rr.render(plan)
     except rr.RouteReelError as exc:

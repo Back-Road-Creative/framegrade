@@ -5,10 +5,25 @@ through a launch profile, as the drive's trail film does (``drive_phases/
 trail_film.py``): the profile names the credited map rasters for the area; the day's
 own GPX, date, photos, output and privacy override whatever it holds.
 
-- **Size and length.** 1080x1920, the ``social`` preset, with ``--target-seconds``
-  clamped to ``MAX_SECONDS``: the shortest of the platforms' reel limits this
-  pipeline posts to (Facebook Reels 90 s; Instagram Reels and YouTube Shorts allow
-  more, ``day_reels.MAX_SHORT_SECONDS``) and the ``social`` preset's own ceiling.
+- **Size and length.** 1080x1920, the ``social`` preset, whose ceiling is
+  ``MAX_SECONDS``: the shortest of the platforms' reel limits this pipeline posts
+  to (Facebook Reels 90 s; Instagram Reels and YouTube Shorts allow more,
+  ``day_reels.MAX_SHORT_SECONDS``). With no ``--route-reel-seconds`` the length
+  follows the day (intro, every photo, the clip, the map) up to that ceiling; a
+  given length is clamped to ``MIN_SECONDS..MAX_SECONDS``.
+- **Every photo.** The film runs ``--every-photo``: no look-alike pick, no stills
+  cap, no preset photo limit. Each photo keeps its seconds and the map gives way;
+  a day that cannot fit every photo in the ceiling is refused before anything
+  renders, never cut to fit.
+- **Place names.** From the day's GeoNames gazetteer (``route_labels``): the map
+  names the towns, villages, peaks, beaches, headlands, islands and bays around the
+  track, and every photo stop is captioned with where it was taken (a nearby
+  feature and the county, or the county alone). A photo with no place name refuses
+  the reel, named.
+- **Enhanced stills.** Each photo shows its enhanced file (``journal_day.enhance``,
+  ``photos.pixels``), graded once, read as is (``--still-source pregraded``); the
+  original is staged beside it only for its EXIF capture time. A photo with no
+  enhanced file refuses the reel.
 - **Text.** The renderer's portrait layout keeps its text inside
   ``reel_safe_zone`` (``route_story/layout.py``), and day-reels burns its title card
   and site line by the same zone, as for every other reel.
@@ -32,6 +47,7 @@ own GPX, date, photos, output and privacy override whatever it holds.
 
 from __future__ import annotations
 
+import json
 import shutil
 from dataclasses import dataclass, field
 from datetime import date, timedelta, timezone
@@ -40,8 +56,6 @@ from xml.sax.saxutils import escape
 
 WIDTH, HEIGHT = 1080, 1920
 PRESET = "social"
-#: The seconds asked for when none is given.
-DEFAULT_SECONDS = 60.0
 #: Facebook Reels' 90 s, the shortest limit of the three platforms, and the social
 #: preset's own ``max_seconds``.
 MAX_SECONDS = 90.0
@@ -51,6 +65,9 @@ DIR_NAME = "route-reel"
 FILM_NAME = "route-reel.mp4"
 RECEIPT_NAME = "route-reel.receipt.json"
 GPX_NAME = "day-track.gpx"
+LABELS_NAME = "map-labels.json"
+CAPTIONS_NAME = "stop-captions.json"
+PIXELS_DIR = "pixels"
 ID_SUFFIX = "-route"
 #: A new track segment starts after a gap this long (the renderer draws no line
 #: across it).
@@ -58,7 +75,9 @@ SEGMENT_GAP_S = 600
 _PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".tif", ".tiff"}
 #: Profile keys the day always sets itself (a profile's own values are replaced).
 DAY_KEYS = ("gpx", "recorded-on", "photos-dir", "output", "receipt", "preset", "width",
-            "height", "target-seconds", "map-seconds", "privacy-zone")  # fmt: skip
+            "height", "target-seconds", "map-seconds", "privacy-zone", "labels-json",
+            "photo-captions-json", "every-photo", "still-source", "pixels-dir",
+            "no-best-pick", "keep")  # fmt: skip
 
 
 class RouteReelError(ValueError):
@@ -71,14 +90,18 @@ class Plan:
     output: Path
     receipt: Path
     gpx: Path
-    seconds: float
+    seconds: float | None
     photos: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
 
-def clamp_seconds(seconds: float | None) -> tuple[float, str]:
-    """``(seconds, note)``: the asked length inside ``MIN_SECONDS..MAX_SECONDS``."""
-    asked = DEFAULT_SECONDS if seconds is None else float(seconds)
+def clamp_seconds(seconds: float | None) -> tuple[float | None, str]:
+    """``(seconds, note)``: the asked length inside ``MIN_SECONDS..MAX_SECONDS``;
+    ``(None, "")`` when none was asked (the film's length follows the day, up to
+    the social preset's ``MAX_SECONDS`` ceiling)."""
+    if seconds is None:
+        return None, ""
+    asked = float(seconds)
     if asked != asked or asked <= 0:  # NaN or not positive
         raise RouteReelError(f"--route-reel-seconds must be positive (got {seconds})")
     got = min(MAX_SECONDS, max(MIN_SECONDS, asked))
@@ -193,6 +216,33 @@ def write_day_gpx(points, zone, day: date, path: Path) -> int:
     return sum(len(s) for s in segments if len(s) >= 2)
 
 
+def _clear(folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.iterdir():
+        if old.is_file() or old.is_symlink():
+            old.unlink()
+
+
+def stage_pixels(photos, staged: list[str], dest: Path) -> None:
+    """Copy each staged photo's enhanced file into ``dest`` as
+    ``<photo name><enhanced suffix>`` (``hud.pregraded_pixels``). Refuses, naming
+    each, a photo with no enhanced file: the reel never shows a raw photo."""
+    from .photos import pixels
+
+    _clear(dest)
+    by_id = {p.id: p for p in photos}
+    raw = []
+    for name in staged:
+        try:
+            source = Path(pixels(by_id[name]))
+        except ValueError:
+            raw.append(name)
+            continue
+        shutil.copy2(source, dest / f"{name}{source.suffix}")
+    if raw:
+        raise RouteReelError(f"photos with no enhanced file: {', '.join(raw)}")
+
+
 def stage_photos(photos, dest: Path, window, allow_skip=()) -> tuple[list[str], list[str]]:
     """Copy the day's picked photos the track covers into ``dest`` (the renderer reads
     a whole folder and refuses media it cannot place). A photo needs a capture time
@@ -200,10 +250,7 @@ def stage_photos(photos, dest: Path, window, allow_skip=()) -> tuple[list[str], 
     first and last instants). A photo that cannot be placed is refused, named,
     unless its name is in ``allow_skip`` (``--allow-photo-skip``). Returns
     ``(staged, notes)``."""
-    dest.mkdir(parents=True, exist_ok=True)
-    for old in dest.iterdir():
-        if old.is_file() or old.is_symlink():
-            old.unlink()
+    _clear(dest)
     staged, left = [], []
     start, end = window
     for p in photos:
@@ -244,6 +291,7 @@ def plan(
     seconds: float | None = None,
     clip: Path | None = None,
     allow_photo_skip=(),
+    gazetteer: Path | None = None,
 ) -> Plan:
     """Everything checked, the day's GPX written and the photos staged; the
     renderer's argv built (not run). Raises :class:`RouteReelError`."""
@@ -270,6 +318,20 @@ def plan(
         raise RouteReelError(f"the GPX track has no points on {day.isoformat()}")
     window = (track.points[0].time, track.points[-1].time + timedelta(0))
     staged, notes = stage_photos(photos, folder / "photos", window, allow_photo_skip)
+    stage_pixels(photos, staged, folder / PIXELS_DIR)
+    from . import route_labels
+
+    staged_photos = [p for p in photos if p.id in set(staged)]
+    try:
+        captions = route_labels.stop_captions(gazetteer, staged_photos, track.points)
+        labels = route_labels.map_labels(gazetteer, track.points)
+    except route_labels.PlaceLabelError as exc:
+        raise RouteReelError(str(exc)) from None
+    labels_path, captions_path = folder / LABELS_NAME, folder / CAPTIONS_NAME
+    labels_path.write_text(json.dumps(labels, ensure_ascii=False, indent=1) + "\n", "utf-8")
+    captions_path.write_text(
+        json.dumps(captions, ensure_ascii=False, indent=1, sort_keys=True) + "\n", "utf-8"
+    )
     output, receipt = folder / FILM_NAME, folder / RECEIPT_NAME
     for key in DAY_KEYS:
         profile.pop(key, None)
@@ -283,10 +345,16 @@ def plan(
             "preset": PRESET,
             "width": WIDTH,
             "height": HEIGHT,
-            "target-seconds": length,
             "privacy-zone": zones,
+            "every-photo": True,
+            "labels-json": str(labels_path),
+            "photo-captions-json": str(captions_path),
+            "still-source": "pregraded",
+            "pixels-dir": str(folder / PIXELS_DIR),
         }
     )
+    if length is not None:
+        profile["target-seconds"] = length
     if clip is not None:
         profile["source-video"] = [str(clip)]
     from ..pipeline.route_story.profile import (

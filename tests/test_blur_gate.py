@@ -78,6 +78,19 @@ class TestMasterBlurGate:
         blur_gate.require_master_blurred(self._cfg(enabled=False), master)
         assert blur_gate.master_blur_proven(self._cfg(skip=True), master) is True
 
+    def test_a_no_blur_encode_drops_a_stale_marker(self, tmp_path):
+        """Galley 2026-12-06: the master was rebuilt with blur off but kept the old
+        run's marker, so a later blur-required run would have trusted it."""
+        master = tmp_path / "day_2026-02-24_master.mp4"
+        master.write_bytes(b"m")
+        blur_gate.record_encode(master, self._cfg())
+        assert blur_gate.master_blur_proven(self._cfg(), master) is True
+        blur_gate.record_encode(master, self._cfg(skip=True))
+        assert blur_gate.master_blur_proven(self._cfg(), master) is False
+        blur_gate.record_encode(master, self._cfg(enabled=False))  # no marker: no error
+        with pytest.raises(blur_gate.BlurGateError, match="no .blurred marker"):
+            blur_gate.require_master_blurred(self._cfg(), master)
+
 
 class TestResolveMask:
     def test_keeps_existing(self, tmp_path):

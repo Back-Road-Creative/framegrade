@@ -1972,6 +1972,21 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "(read-only, with the day-reels Drive sign-in) and used as --gpx-dir is.",
     )
     p.add_argument(
+        "--photos-drive-folder",
+        default=None,
+        metavar="FOLDER_ID",
+        help="Drive folder id the phone's photos are uploaded to (read up to 3 levels "
+        "down, read-only, with the day-reels Drive sign-in): the day's photos (named "
+        "YYYYMMDD_HHMMSS, the newest ~N edit of each) are copied full size into the photos "
+        "folder, which must hold no photo yet. Needs --photos-date.",
+    )
+    p.add_argument(
+        "--photos-date",
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="The day whose photos --photos-drive-folder copies (their names start with it).",
+    )
+    p.add_argument(
         "--voice-notes",
         type=Path,
         default=None,
@@ -1994,8 +2009,15 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--route-reel",
         action="store_true",
-        help="Also render a 9:16 Route Story map reel of the day's GPX track and picked "
-        "photos (opt-in); with --apply it goes to day-reels like the other reels.",
+        help="Render the 9:16 Route Story map reel of the day's GPX track and picked "
+        "photos; with --apply it goes to day-reels like the other reels. It also runs "
+        "without this flag whenever photos.route_reel_profile is set and the day has a "
+        "GPX track (then a refusal blocks only the route reel, not the day).",
+    )
+    p.add_argument(
+        "--no-route-reel",
+        action="store_true",
+        help="Skip the route reel even when photos.route_reel_profile is set.",
     )
     p.add_argument(
         "--route-reel-profile",
@@ -2009,7 +2031,8 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--route-reel-seconds",
         type=float,
         default=None,
-        help="Route reel length (default 60; clamped to 15..90 s).",
+        help="Route reel length, clamped to 15..90 s (default: as long as the day's "
+        "photos, clip and map need, up to 90 s).",
     )
     p.add_argument(
         "--route-reel-clip",

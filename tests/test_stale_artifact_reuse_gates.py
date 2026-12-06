@@ -39,17 +39,19 @@ def test_lf_fingerprint_stable_for_unchanged_inputs():
     from gomoveshift.pipeline.day_pipeline import _lf_ost_fingerprint
 
     segs = [_Seg(0, 10.0, 40.0), _Seg(1, 5.0, 20.0)]
-    a = _lf_ost_fingerprint("Cork, Ireland", 15.0, 0.5, segs)
-    b = _lf_ost_fingerprint("Cork, Ireland", 15.0, 0.5, [_Seg(0, 10.0, 40.0), _Seg(1, 5.0, 20.0)])
+    a = _lf_ost_fingerprint("Cork, Ireland", 15.0, 0.5, segs, master_fp="m")
+    b = _lf_ost_fingerprint(
+        "Cork, Ireland", 15.0, 0.5, [_Seg(0, 10.0, 40.0), _Seg(1, 5.0, 20.0)], master_fp="m"
+    )
     assert a == b
 
 
 def test_lf_fingerprint_changes_when_segment_window_changes():
     from gomoveshift.pipeline.day_pipeline import _lf_ost_fingerprint
 
-    base = _lf_ost_fingerprint("Cork", 15.0, 0.5, [_Seg(0, 10.0, 40.0)])
+    base = _lf_ost_fingerprint("Cork", 15.0, 0.5, [_Seg(0, 10.0, 40.0)], master_fp="m")
     # A stop mask trims the parked tail: same rank/text, different window.
-    moved = _lf_ost_fingerprint("Cork", 15.0, 0.5, [_Seg(0, 10.0, 32.0)])
+    moved = _lf_ost_fingerprint("Cork", 15.0, 0.5, [_Seg(0, 10.0, 32.0)], master_fp="m")
     assert base != moved
 
 
@@ -58,9 +60,9 @@ def test_lf_fingerprint_changes_when_audio_ceiling_changes(monkeypatch):
     from gomoveshift.pipeline.day_pipeline import _lf_ost_fingerprint
 
     segs = [_Seg(0, 10.0, 40.0)]
-    before = _lf_ost_fingerprint("Cork", 15.0, 0.5, segs)
+    before = _lf_ost_fingerprint("Cork", 15.0, 0.5, segs, master_fp="m")
     monkeypatch.setattr(ec, "AUDIO_SILENCE_CEILING_LUFS", -20.0)  # the pre-fix boost target
-    after = _lf_ost_fingerprint("Cork", 15.0, 0.5, segs)
+    after = _lf_ost_fingerprint("Cork", 15.0, 0.5, segs, master_fp="m")
     assert before != after
 
 
@@ -69,10 +71,29 @@ def test_lf_fingerprint_changes_when_audio_algo_version_bumps(monkeypatch):
     from gomoveshift.pipeline.day_pipeline import _lf_ost_fingerprint
 
     segs = [_Seg(0, 10.0, 40.0)]
-    before = _lf_ost_fingerprint("Cork", 15.0, 0.5, segs)
+    before = _lf_ost_fingerprint("Cork", 15.0, 0.5, segs, master_fp="m")
     monkeypatch.setattr(ec, "AUDIO_FILTER_ALGO_VERSION", ec.AUDIO_FILTER_ALGO_VERSION + 1)
-    after = _lf_ost_fingerprint("Cork", 15.0, 0.5, segs)
+    after = _lf_ost_fingerprint("Cork", 15.0, 0.5, segs, master_fp="m")
     assert before != after
+
+
+def test_lf_fingerprint_changes_when_the_day_master_is_rebuilt():
+    """Galley 2026-12-06: a blur-off rerun rebuilt the master, but the finals
+    cut from the blurred master were reused byte for byte."""
+    from gomoveshift.pipeline.day_pipeline import _lf_ost_fingerprint
+
+    segs = [_Seg(0, 10.0, 40.0)]
+    blurred = _lf_ost_fingerprint("Cork", 15.0, 0.5, segs, master_fp="100:1")
+    rebuilt = _lf_ost_fingerprint("Cork", 15.0, 0.5, segs, master_fp="100:2")
+    assert blurred != rebuilt
+
+
+def test_superlong_fingerprint_changes_when_the_day_master_is_rebuilt():
+    from gomoveshift.pipeline.day_pipeline import _superlong_ost_fingerprint
+
+    a = _superlong_ost_fingerprint("Cork", [(0.0, 60.0)], 0.5, master_fp="100:1")
+    b = _superlong_ost_fingerprint("Cork", [(0.0, 60.0)], 0.5, master_fp="100:2")
+    assert a != b
 
 
 # ── short render fingerprint (clip window) ───────────────────────────
