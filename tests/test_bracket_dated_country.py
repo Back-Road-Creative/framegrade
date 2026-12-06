@@ -263,7 +263,8 @@ def _no_published(monkeypatch):
 def test_shorts_keep_the_whole_dated_label_not_a_bare_country(_no_published):
     posts = _short_posts()
     assert posts
-    assert posts[0].youtube_title == LABEL
+    # the drive leads, then the whole dated label (never a place alone; owner, 2026-12-06)
+    assert posts[0].youtube_title == f"Driving through {LABEL}"
     for post in posts:
         assert LABEL in post.youtube_title
         assert post.sampled_regions == [LABEL]

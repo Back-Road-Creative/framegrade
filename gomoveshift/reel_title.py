@@ -42,6 +42,8 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 
 #: Incident kind the queue drain writes for a reel held for its title or caption lead.
 REEL_TITLE_HOLD_KIND = "delivery_reel_title_hold"
+#: Incident kind for a reel refused at enqueue (``enqueue_from_plan``) for the same reason.
+REEL_TITLE_REFUSED_KIND = "reel_title_refused"
 
 #: Where a feature for a lead may come from, in the order :func:`choose_feature` takes them.
 FEATURE_SOURCES = ("notes", "gps", "scene")
@@ -63,6 +65,13 @@ _FUNCTION_WORDS = frozenset(
     "behind beyond toward towards is are was were be been being it its this that these "
     "those our my his her their your we i you he she they as than then there here".split()
 )
+#: A Short's date stamp ("Sep 19, 5th stretch: ..."), its length ("38 seconds") and its
+#: weekday say when, not what: no feature by themselves.
+_STAMP_WORDS = frozenset(
+    "jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june "
+    "july august september october november december monday tuesday wednesday thursday "
+    "friday saturday sunday stretch stretches second seconds".split()
+)
 #: Words of an administrative area's name ("County Cork", "Clare County", "Co. Kerry").
 _ADMIN_WORDS = frozenset({"county", "co", "state", "province", "parish", "region", "district"})
 
@@ -73,9 +82,7 @@ _IN_4K_RE = re.compile(r"\bin\s+4k\b", re.IGNORECASE)
 #: ``County Donegal`` / ``Co. Donegal`` / ``Co Donegal``: the word after is a place.
 _COUNTY_BEFORE_RE = re.compile(r"\b(?:County|COUNTY|Co\.?)\s+([A-Z][\w'’-]*)")
 #: ``Wythe County`` / ``St. Mary's County``: the word before is a place.
-_COUNTY_AFTER_RE = re.compile(
-    r"(?:\b(?:St|Saint)\.?\s+)?\b([A-Z][\w'’-]*)\s+(?:County|COUNTY)\b"
-)
+_COUNTY_AFTER_RE = re.compile(r"(?:\b(?:St|Saint)\.?\s+)?\b([A-Z][\w'’-]*)\s+(?:County|COUNTY)\b")
 _WORD_RE = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
 _PART_SPLIT_RE = re.compile(r",|\(|\)|\s+(?:and|to|&)\s+", re.IGNORECASE)
 
@@ -146,46 +153,55 @@ def _cut_phrases(text: str, phrases: Iterable[str], *, ignore_case: bool) -> str
     return text
 
 
-def content_words(text: str, places: Iterable[str] = ()) -> list[str]:
-    """The words of ``text`` that are not a place, the brand, a hashtag, a link, a grammar
-    word or a number: what the title says the reel shows."""
+def _analyse(text: str, places: Iterable[str] = ()) -> tuple[list[str], bool]:
+    """``(content words, a place was named)`` for ``text`` (:func:`content_words`)."""
     raw = unicodedata.normalize("NFC", str(text or ""))
     raw = _URL_RE.sub(" ", raw)
     raw = _HASHTAG_RE.sub(" ", raw)
     raw = _BRAND_RE.sub(" ", raw)
     raw = _IN_4K_RE.sub(" ", raw)
-    raw = _COUNTY_BEFORE_RE.sub(" | ", raw)
-    raw = _COUNTY_AFTER_RE.sub(" | ", raw)
+    raw, before = _COUNTY_BEFORE_RE.subn(" | ", raw)
+    raw, after = _COUNTY_AFTER_RE.subn(" | ", raw)
+    named = bool(before or after)
     folded = _fold(raw)
     any_case, capitalised = _known_places()
-    folded = _cut_phrases(folded, _place_phrases(places) | any_case, ignore_case=True)
+    cut = _cut_phrases(folded, _place_phrases(places) | any_case, ignore_case=True)
+    named = named or cut != folded
     # Capitalised-only region names are matched on the original casing.
     kept = [w for w in _WORD_RE.findall(raw) if w not in capitalised]
+    named = named or len(kept) != len(_WORD_RE.findall(raw))
     keep_folded = set(_words(" ".join(kept)))
     out = []
-    for word in _WORD_RE.findall(folded):
+    for word in _WORD_RE.findall(cut):
         if word not in keep_folded:
             continue
-        if word in _FUNCTION_WORDS or word in _ADMIN_WORDS:
+        if word in _FUNCTION_WORDS or word in _ADMIN_WORDS or word in _STAMP_WORDS:
             continue
-        if word.isdigit() or len(word) <= 2:
+        if word.isdigit() or len(word) <= 2 or re.fullmatch(r"\d+(?:st|nd|rd|th)", word):
             continue
         out.append(word)
-    return out
+    return out, named
+
+
+def content_words(text: str, places: Iterable[str] = ()) -> list[str]:
+    """The words of ``text`` that are not a place, the brand, a hashtag, a link, a grammar
+    word or a number: what the title says the reel shows."""
+    return _analyse(text, places)[0]
 
 
 def lead_problem(text: str, places: Iterable[str] = (), *, where: str = "title") -> Optional[str]:
     """Why ``text`` may not be a reel's ``where`` (its title, or the first line of its
-    description or caption), ``None`` when it may: it must name something beyond the place.
+    description or caption), ``None`` when it may: a lead that names a place must name
+    something beyond it ("County Donegal", "Donegal, Ireland" and "Ireland in 4K" are
+    refused; a lead naming no place at all is not this check's to judge).
 
     ``places`` are the places the post itself names (its place line, the clip's counties,
     the request's place, the country); the journal's region table and the bare countries
     count without being passed."""
     shown = " ".join(str(text or "").split())
-    if content_words(shown, places):
+    words, named = _analyse(shown, places)
+    if words or not named:
         return None
-    if not shown:
-        return f"the reel's {where} is empty; it must name what the reel shows and where"
     return (
         f"the reel's {where} {shown!r} names only a place, not what the reel shows; "
         "lead with the feature (the waterfall, trail, beach, cliff, landmark or animals) "
@@ -271,7 +287,11 @@ def gps_feature(
     there is none. A feature with no measured distance is never taken."""
     best = None
     for item in features or ():
-        name, kind, km = _clean(_attr(item, "name")), _attr(item, "kind"), _attr(item, "distance_km")
+        name, kind, km = (
+            _clean(_attr(item, "name")),
+            _attr(item, "kind"),
+            _attr(item, "distance_km"),
+        )
         if not name or str(kind or "") in _NOT_A_FEATURE_KINDS:
             continue
         try:
@@ -315,9 +335,7 @@ def choose_feature(
     return None
 
 
-def gps_features(
-    points: Sequence[Any], features_fn: Optional[Callable[..., list]] = None
-) -> list:
+def gps_features(points: Sequence[Any], features_fn: Optional[Callable[..., list]] = None) -> list:
     """Named features near ``points`` from the shared place resolver
     (``gomoveshift.places.nearby_features``), or ``features_fn`` when given. ``[]`` with no
     points, or while the resolver is not installed in this build."""
@@ -349,3 +367,107 @@ def feature_lead(feature: str, place: str) -> str:
     if not feature:
         return place
     return f"{feature}, {place}"
+
+
+# --- a queued post ----------------------------------------------------------------------
+
+
+def _get(obj: Any, *names: str) -> Any:
+    for name in names:
+        if obj is None:
+            return None
+        obj = obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+    return obj
+
+
+def is_reel(record: Any) -> bool:
+    """True for a reel or Short: format ``short``, or no format stated and vertical (or
+    square) media of at most three minutes (a day reel's asset sidecar states none). A
+    long-form, a photo and a carousel are not reels."""
+    fmt = _get(record, "format")
+    if fmt is not None:
+        return fmt == "short"
+    media = _get(record, "media")
+    try:
+        width, height = int(_get(media, "width")), int(_get(media, "height"))
+        seconds = float(_get(media, "duration_seconds"))
+    except (TypeError, ValueError):
+        return False
+    return 0 < width <= height and 0 < seconds <= 180
+
+
+def record_places(record: Any) -> list[str]:
+    """The places a queued post names for itself: its sampled regions, its bracket route's
+    label and the towns and counties its clip's route record measured."""
+    out = [str(r) for r in (_get(record, "sampled_regions") or ()) if r]
+    label = _get(record, "bracket_route", "label")
+    if label:
+        out.append(str(label))
+    route = _get(record, "route_record") or {}
+    if isinstance(route, dict):
+        for item in [*(route.get("places") or ()), *(route.get("bins") or ())]:
+            if isinstance(item, dict):
+                out += [str(item[k]) for k in ("name", "town", "county") if item.get(k)]
+    return out
+
+
+def record_problem(record: Any) -> Optional[str]:
+    """Why a queued reel (a ``PublishRecord`` or its sidecar dict) may not publish: its
+    YouTube title, or the first line of its YouTube description, Facebook description or
+    Instagram caption, names only a place. ``None`` for a post that is not a reel."""
+    if not is_reel(record):
+        return None
+    payloads = _get(record, "payloads")
+    youtube = _get(payloads, "youtube")
+    captions = [
+        ("YouTube description", _get(youtube, "description")),
+        ("Facebook", _get(payloads, "facebook", "description")),
+        ("Instagram", _get(payloads, "instagram", "caption")),
+    ]
+    return post_problem(
+        title=_get(youtube, "title"),
+        captions=[(p, c) for p, c in captions if isinstance(c, str)],
+        places=record_places(record),
+    )
+
+
+def record_hold_incident(platform: str, key: str, reason: str) -> None:
+    """One open :data:`REEL_TITLE_HOLD_KIND` health incident for a reel an upload client
+    held for its lead (``health check`` pushes its ``detail``), deduped on ``key`` while
+    the reason stands. A failed write never posts the reel: it only goes unsaid."""
+    import logging
+
+    from .health.store import (
+        default_data_root,
+        default_incidents_dir,
+        load_all,
+        new_incident,
+        safe_name,
+        utc_iso,
+        write_row,
+    )
+
+    ident = f"{REEL_TITLE_HOLD_KIND}:{platform}:{key}"
+    try:
+        incidents_dir = default_incidents_dir(default_data_root())
+        rows, _bad = load_all(incidents_dir)
+        prior = next((r for r in rows if r.get("key") == ident and not r.get("resolved_at")), None)
+        if prior is not None and prior.get("reason") == reason:
+            return
+        now = utc_iso()
+        write_row(
+            incidents_dir,
+            new_incident(
+                REEL_TITLE_HOLD_KIND,
+                ident,
+                f"{REEL_TITLE_HOLD_KIND}_{safe_name(platform)}_{safe_name(key)}.json",
+                prior["detected_at"] if prior else now,
+                platform=platform,
+                reason=reason,
+                detail=f"A {platform} reel was held, nothing posted: {reason}.",
+            ),
+        )
+    except OSError as exc:
+        logging.getLogger(__name__).warning(
+            "could not record the reel title hold %s: %s", ident, exc
+        )

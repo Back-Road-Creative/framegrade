@@ -249,7 +249,12 @@ def _verify_place(
 
 
 def _lead_with_feature(
-    draft: ai.Draft, candidates, notes: str, facts: str, hints: dict, require: bool,
+    draft: ai.Draft,
+    candidates,
+    notes: str,
+    facts: str,
+    hints: dict,
+    require: bool,
     features_fn=None,
 ) -> tuple[list[str], list[str]]:
     """Lead a place line that is only a place with what the day shows.
@@ -805,13 +810,13 @@ def run(
     else:
         (out / WALKS_NAME).unlink(missing_ok=True)
 
+    lead_errors: list[str] = []
     if draft and not result.errors:
         lead_notes, lead_errors = _lead_with_feature(
             draft, candidates, notes, facts, hints, bool(reel_stills or reel_video_id)
         )
         result.place_notes += lead_notes
         result.warnings += lead_notes
-        result.errors += lead_errors
 
     places_flag = ""
     if draft and county_only:
@@ -839,6 +844,8 @@ def run(
             result, folder, out, reel_stills, by_id, gps_records, reel_focus, reel_seconds,
             reel_keep_order, reel_quote,
         )  # fmt: skip
+    # After the reel's own plan checks, so the review page lists those too.
+    result.errors += lead_errors
     if draft and not result.errors:
         picks = out / f"Day {day} post picks"
         insta = out / "instagram"
