@@ -204,7 +204,10 @@ def test_cli_render_clip_reports_a_refusal(tmp_path, monkeypatch, capsys):
          "--out", str(tmp_path / "o"), "--place", "Glenties"]
     )  # fmt: skip
     assert handler.cmd_day_reels(args, config=None) == 1
-    assert "RENDER_CLIP refused: location metadata is still present in the render" in capsys.readouterr().out
+    assert (
+        "RENDER_CLIP refused: location metadata is still present in the render"
+        in capsys.readouterr().out
+    )
 
 
 def test_title_card_flag_and_quote_go_to_the_render_and_the_receipt(tmp_path):
