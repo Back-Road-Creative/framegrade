@@ -27,12 +27,17 @@ own GPX, date, photos, output and privacy override whatever it holds.
 - **Text.** The renderer's portrait layout keeps its text inside
   ``reel_safe_zone`` (``route_story/layout.py``), and day-reels burns its title card
   and site line by the same zone, as for every other reel.
-- **Privacy.** Every route reel drops the first and last ``STAY_TRIM_M`` of the
-  day's track (the renderer's ``--trim-start-m``/``--trim-end-m``, along the track),
-  so where the walk starts and ends, usually where he stays, is never drawn, on any
-  trip, with nothing to configure. ``photos.route_reel_privacy_zones``
-  (``LAT,LON,RADIUS_M``) adds interior zones on top (``--privacy-zone``). Every still
-  also passes the renderer's own blur and EXIF-strip gate.
+- **Privacy.** Nothing is trimmed off the track's ends: a walk whose GPS was
+  switched on late, or one that starts at an Airbnb or hotel, keeps every metre.
+  Home is kept off the map by its road: ``photos.route_reel_privacy_roads``
+  (``FILE[,BUFFER_M]``, a GeoJSON of the road's whole geometry written once by
+  ``gomoveshift privacy-road``) hides everything within the buffer (default 1 km)
+  of that road, side roads and driveways included (``--privacy-road``), and the
+  map's place names are found from the track outside it.
+  ``photos.route_reel_privacy_zones`` (``LAT,LON,RADIUS_M``) adds circles. Every
+  still also passes the renderer's own blur and EXIF-strip gate.
+- **Driving.** The film runs ``--fast-driving``: a drive (sustained 20 km/h or
+  faster) stays on the map and plays in a few seconds; the walk keeps its pace.
 - **Rasters.** A profile is required (``--route-reel-profile`` or
   ``photos.route_reel_profile``): one launch profile YAML, or a folder of them, of
   which the day takes the one whose local raster covers its track (the smallest
@@ -72,9 +77,6 @@ LABELS_NAME = "map-labels.json"
 CAPTIONS_NAME = "stop-captions.json"
 PIXELS_DIR = "pixels"
 ID_SUFFIX = "-route"
-#: Metres of track dropped at each end of the day (``--trim-start-m``/``--trim-end-m``):
-#: where the walk starts and ends, usually where he stays, is never drawn.
-STAY_TRIM_M = 500.0
 _PROFILE_SUFFIXES = {".yaml", ".yml"}
 #: A new track segment starts after a gap this long (the renderer draws no line
 #: across it).
@@ -84,7 +86,8 @@ _PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".tif", ".tiff"}
 DAY_KEYS = ("gpx", "recorded-on", "photos-dir", "output", "receipt", "preset", "width",
             "height", "target-seconds", "map-seconds", "privacy-zone", "labels-json",
             "photo-captions-json", "every-photo", "still-source", "pixels-dir",
-            "no-best-pick", "keep", "trim-start-m", "trim-end-m")  # fmt: skip
+            "no-best-pick", "keep", "trim-start-m", "trim-end-m", "privacy-road",
+            "fast-driving")  # fmt: skip
 
 
 class RouteReelError(ValueError):
@@ -117,8 +120,8 @@ def clamp_seconds(seconds: float | None) -> tuple[float | None, str]:
 
 
 def privacy_zones(raw) -> list[str]:
-    """The configured interior zones, each checked as ``LAT,LON,RADIUS_M``. None is
-    fine: the day's start and end are always trimmed (``STAY_TRIM_M``)."""
+    """The configured circle zones, each checked as ``LAT,LON,RADIUS_M``; none is
+    fine."""
     zones = [str(z).strip() for z in raw or [] if str(z).strip()]
     for zone in zones:
         parts = zone.split(",")
@@ -129,6 +132,42 @@ def privacy_zones(raw) -> list[str]:
         if not (-90 <= lat <= 90 and -180 <= lon <= 180 and radius > 0):
             raise RouteReelError(f"privacy zone {zone!r}: out of range")
     return zones
+
+
+def privacy_roads(raw) -> list[str]:
+    """The configured road zones, each ``FILE[,BUFFER_M]``, every file loaded and
+    checked now (a missing or empty road file refuses the reel before the build).
+    Only the file is named in a refusal, never the road."""
+    from ..pipeline.route_story.route_privacy import load_road_zone, parse_road_spec
+
+    roads = [str(r).strip() for r in raw or [] if str(r).strip()]
+    for road in roads:
+        try:
+            load_road_zone(*parse_road_spec(road))
+        except ValueError as exc:
+            raise RouteReelError(str(exc)) from None
+    return roads
+
+
+def outside_zones(points, zones_config, roads_config) -> list:
+    """The track points outside every privacy zone (with the renderer's smoothing
+    margin), so the map's place names never come from inside one."""
+    from ..pipeline.route_story.film import DISPLAY_SMOOTHING_MAX_SHIFT_M
+    from ..pipeline.route_story.route_privacy import (
+        PrivacyZone,
+        inside_zones,
+        load_road_zone,
+        parse_road_spec,
+    )
+
+    zones = [
+        PrivacyZone(*(float(v) for v in str(z).split(","))) for z in privacy_zones(zones_config)
+    ] + [load_road_zone(*parse_road_spec(r)) for r in privacy_roads(roads_config)]
+    if not zones:
+        return list(points)
+    return [
+        p for p in points if not inside_zones(p.lat, p.lon, zones, DISPLAY_SMOOTHING_MAX_SHIFT_M)
+    ]
 
 
 def _bounds(value) -> tuple[float, float, float, float] | None:
@@ -283,15 +322,19 @@ def stage_pixels(photos, staged: list[str], dest: Path) -> None:
 
 
 def stage_photos(photos, dest: Path, window, allow_skip=()) -> tuple[list[str], list[str]]:
-    """Copy the day's picked photos the track covers into ``dest`` (the renderer reads
-    a whole folder and refuses media it cannot place). A photo needs a capture time
-    with its own UTC offset (the renderer's rule) inside ``window`` (the track's
-    first and last instants). A photo that cannot be placed is refused, named,
-    unless its name is in ``allow_skip`` (``--allow-photo-skip``). Returns
-    ``(staged, notes)``."""
+    """Copy the day's picked photos into ``dest`` (the renderer reads a whole folder
+    and refuses media it cannot place). A photo needs a capture time with its own
+    UTC offset (the renderer's rule) inside ``window`` (the track's first and last
+    instants) or within the renderer's bookend reach of it
+    (``film.BOOKEND_MAX_OUTSIDE_S``, played as "Before/After the trail"). A photo
+    that cannot be placed is refused, named, unless its name is in ``allow_skip``
+    (``--allow-photo-skip``). Returns ``(staged, notes)``."""
+    from ..pipeline.route_story.film import BOOKEND_MAX_OUTSIDE_S
+
     _clear(dest)
     staged, left = [], []
-    start, end = window
+    reach = timedelta(seconds=BOOKEND_MAX_OUTSIDE_S)
+    start, end = window[0] - reach, window[1] + reach
     for p in photos:
         if Path(p.path).suffix.lower() not in _PHOTO_SUFFIXES:
             continue
@@ -300,7 +343,7 @@ def stage_photos(photos, dest: Path, window, allow_skip=()) -> tuple[list[str], 
             continue
         utc = (p.taken - p.offset).replace(tzinfo=timezone.utc)
         if not (start <= utc <= end):
-            left.append((p.id, "taken outside the track"))
+            left.append((p.id, "taken more than 6 h outside the track"))
             continue
         # A copy, not a link: the renderer reads only regular source files.
         shutil.copy2(p.path, dest / p.id)
@@ -331,12 +374,14 @@ def plan(
     clip: Path | None = None,
     allow_photo_skip=(),
     gazetteer: Path | None = None,
+    roads_config=(),
 ) -> Plan:
     """Everything checked, the day's GPX written and the photos staged; the
     renderer's argv built (not run). Raises :class:`RouteReelError`."""
     if not track:
         raise RouteReelError("no GPX track for the day: a route reel needs one")
     zones = privacy_zones(zones_config)
+    roads = privacy_roads(roads_config)
     if profile_path is None or not str(profile_path).strip():
         load_profile(None, area)  # refuses: no profile configured
     lats = [p.lat for p in track.points]
@@ -364,10 +409,20 @@ def plan(
     stage_pixels(photos, staged, folder / PIXELS_DIR)
     from . import route_labels
 
-    staged_photos = [p for p in photos if p.id in set(staged)]
+    # Only photos taken while the track ran are pinned and captioned; the rest
+    # play as bookends with the renderer's own card.
+    staged_photos = [
+        p
+        for p in photos
+        if p.id in set(staged)
+        and window[0] <= (p.taken - p.offset).replace(tzinfo=timezone.utc) <= window[1]
+    ]
+    shown_points = outside_zones(track.points, zones, roads)
+    if not shown_points:
+        raise RouteReelError("the whole track is inside a privacy zone: nothing to map")
     try:
         captions = route_labels.stop_captions(gazetteer, staged_photos, track.points)
-        labels = route_labels.map_labels(gazetteer, track.points)
+        labels = route_labels.map_labels(gazetteer, shown_points)
     except route_labels.PlaceLabelError as exc:
         raise RouteReelError(str(exc)) from None
     labels_path, captions_path = folder / LABELS_NAME, folder / CAPTIONS_NAME
@@ -388,9 +443,8 @@ def plan(
             "preset": PRESET,
             "width": WIDTH,
             "height": HEIGHT,
-            "trim-start-m": STAY_TRIM_M,
-            "trim-end-m": STAY_TRIM_M,
             "every-photo": True,
+            "fast-driving": True,
             "labels-json": str(labels_path),
             "photo-captions-json": str(captions_path),
             "still-source": "pregraded",
@@ -399,6 +453,8 @@ def plan(
     )
     if zones:
         profile["privacy-zone"] = zones
+    if roads:
+        profile["privacy-road"] = roads
     if length is not None:
         profile["target-seconds"] = length
     if clip is not None:

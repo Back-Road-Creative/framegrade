@@ -210,9 +210,14 @@ track plays as a "Before the trail" / "After the trail" bookend.
   A photo with no enhanced file refuses the reel.
 
 The text keeps to the same reel safe zone as the other reels. The stay location
-is hidden by always trimming 500 m off both ends of the track: the map never
-shows where the day started or ended. `photos.route_reel_privacy_zones`
-(`LAT,LON,RADIUS_M` each) adds zones inside the route; none are needed. The
+is hidden by road zones, never by trimming the track's ends (a walk that
+starts away from home keeps every metre): `photos.route_reel_privacy_roads`
+(`FILE` or `FILE,BUFFER_M`, default 1000 m) names local GeoJSON files written once
+by `gomoveshift privacy-road`, and every point within the buffer of the whole road,
+side roads and driveways included, is cut from the map, the line and the place
+names. `photos.route_reel_privacy_zones` (`LAT,LON,RADIUS_M` each) adds circles.
+A drive on the track stays on the map and plays fast (`--fast-driving`, a few
+seconds per drive). See `docs/pipeline/197-route-story-road-privacy-and-fast-driving.md`. The
 rasters, credits and `local-bounds` come from a Route Story launch profile
 (`--route-reel-profile` or `photos.route_reel_profile`), or a folder of them, in
 which case the day takes the smallest profile whose local bounds cover its
