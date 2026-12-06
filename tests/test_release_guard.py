@@ -387,6 +387,7 @@ MAIN_MODULES = {
     "gomoveshift/publishing/token_expiry.py": "reads token expiry",
     "gomoveshift/publishing/day_reel_cpu.py": "child of `day-reels run`, gated in its parent",
     "gomoveshift/publishing/day_reel_text_check.py": "plans text placement; encodes nothing",
+    "gomoveshift/publishing/reel_quote.py": "picks and writes a reel's quote record; encodes nothing",
     "gomoveshift/tracking/volume.py": "lists low-view shorts",
     "gomoveshift/hostworker/__main__.py": "spools jobs; each runs `python -m gomoveshift`",
     "gomoveshift/hostworker/launch.py": "runs one spooled `python -m gomoveshift` job",
