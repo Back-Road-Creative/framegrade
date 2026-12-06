@@ -184,3 +184,39 @@ def test_no_flags_do_nothing(tmp_path):
     jd._photos_from_drive(
         SimpleNamespace(photos=str(tmp_path), photos_drive_folder=None, photos_date=None)
     )
+
+
+class TreeDrive:
+    def __init__(self, files):
+        self.files, self.downloaded = files, []
+
+    def list_tree(self, suffixes, max_depth):
+        return [
+            {"name": Path(path).name, "path": path, "id": path, "mod_time": mod, "size": len(text)}
+            for path, (mod, text) in sorted(self.files.items())
+            if path.lower().endswith(tuple(suffixes))
+        ]
+
+    def download(self, file_id, dest_dir):
+        self.downloaded.append(file_id)
+        path = Path(dest_dir) / "x.gpx"
+        path.write_text(self.files[file_id][1])
+        return path
+
+
+def test_gpx_from_a_trip_folder_tree_by_id_first_name_kept(tmp_path):
+    from gomoveshift.journal_day import gpx_drive
+
+    text = FIXTURE.read_text()
+    drive = TreeDrive(
+        {
+            "Day20Test/20261205-125319 - Track2.gpx": ("2026-12-05T15:15:37Z", text),
+            "Day20Test/again/20261205-125319 - Track2.gpx": ("2026-12-05T15:15:37Z", text),
+            "Day17/20261202-090000 - Track1.gpx": ("2026-12-02T12:00:00Z", text),
+        }
+    )
+    paths, warnings = gpx_drive.fetch(drive, [DAY], tmp_path / "gpx")
+    assert [p.name for p in paths] == ["20261205-125319 - Track2.gpx"]
+    assert drive.downloaded == ["Day20Test/20261205-125319 - Track2.gpx"]
+    assert any("a second" in w for w in warnings)
+    assert not [p for p in (tmp_path / "gpx").iterdir() if p.is_dir()]

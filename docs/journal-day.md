@@ -83,7 +83,8 @@ run stops. One plain notes file alone is read as before.
      when not given) and from `--gpx-drive-folder ID`, the Drive folder
      GPSLogger uploads to, read with the read-only `day-reels authorize`
      sign-in (only the files named for the day or changed that day or the
-     next). Overlapping files are merged; a point repeated across files keeps
+     next), read 3 levels down, so one trip folder with a folder per day can
+     hold both the photos and the tracks. Overlapping files are merged; a point repeated across files keeps
      the first file's (by name), said as a warning. The track wins over a
      voice-note time and over the photo's own EXIF fix.
   2. **A voice note**, only for a photo the track does not cover, and only with
