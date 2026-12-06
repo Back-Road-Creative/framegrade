@@ -80,9 +80,9 @@ def test_default_run_attestation_clears_the_publisher_hold(tmp_path, monkeypatch
     assert set(result.attestation["classes"]) == set(PRIVACY_REQUIRED_CLASSES)
 
 
-def test_skip_blur_every_class_inconclusive_and_held(tmp_path, monkeypatch):
-    """``--skip-blur`` means nothing was asked -- every class inconclusive,
-    and the publisher hold gate reads a non-None reason."""
+def test_skip_blur_every_class_inconclusive_and_not_held(tmp_path, monkeypatch):
+    """``--skip-blur`` means nothing was asked -- every class inconclusive. Blur
+    is off (owner, 2026-12-05), so the publisher hold gate holds nothing."""
     monkeypatch.setattr(face_filter, "_get_detectors", lambda: (_EmptyFinder(), _EmptyFinder()))
 
     photo = _photo_with_gps(tmp_path)
@@ -90,7 +90,7 @@ def test_skip_blur_every_class_inconclusive_and_held(tmp_path, monkeypatch):
 
     for cls in PRIVACY_REQUIRED_CLASSES:
         assert result.attestation["classes"][cls]["state"] == "inconclusive"
-    assert privacy_hold_reason(result.attestation) is not None
+    assert privacy_hold_reason(result.attestation) is None
 
 
 def test_working_copy_has_no_gps_while_source_still_does(tmp_path, monkeypatch):
