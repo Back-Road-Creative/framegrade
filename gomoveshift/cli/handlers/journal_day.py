@@ -415,12 +415,37 @@ def _route_reel(args, out: Path, result):
     return plan
 
 
+def _reel_quote(args) -> tuple[str, dict | None]:
+    """``(words, quote_source)`` for the reel's quote: the record ``reel_quote pick``
+    wrote (``--reel-quote-source``), which the gate passed. ``--reel-quote``, when given
+    too, must be its words. Raises ``ValueError``: a quote with no source record is
+    refused, never shown unattributed or unverified."""
+    from ...publishing import reel_quote
+
+    text = " ".join((getattr(args, "reel_quote", None) or "").split())
+    path = getattr(args, "reel_quote_source", None)
+    if path is None:
+        if text:
+            raise ValueError(
+                "--reel-quote needs --reel-quote-source (the record from "
+                "'python -m gomoveshift.publishing.reel_quote pick'): a quote is shown "
+                "only verified, attributed and within its rights"
+            )
+        return "", None
+    record = reel_quote.load_record(Path(path))
+    if text and text != record["text"]:
+        raise ValueError(f"--reel-quote {text!r} is not the record's {record['text']!r}")
+    return record["text"], reel_quote.request_source(record)
+
+
 def _build_options(args) -> dict:
     """The photo reel's and the GPS step's options for ``build.run``. Raises
     ``ValueError`` naming a bad flag."""
     import math
 
     from ...journal_day import gps
+
+    _reel_quote(args)  # a bad quote stops the run here, before any work
 
     stills = list(getattr(args, "reel_stills", None) or [])
     if stills and getattr(args, "reel_video", None):
@@ -456,6 +481,7 @@ def _build_options(args) -> dict:
 
 
 def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
+    quote, quote_source = _reel_quote(args)
     return build.run(
         Path(args.photos),
         notes,
@@ -468,7 +494,8 @@ def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
         hints=hints,
         limit=args.candidates,
         reel_video_id=args.reel_video_id or "",
-        reel_quote=getattr(args, "reel_quote", None) or "",
+        reel_quote=quote,
+        reel_quote_source=quote_source,
         reel_place=getattr(args, "reel_place", None) or "",
         reel_at=getattr(args, "reel_at", None),
         reel_photo_post_at=getattr(args, "reel_photo_post_at", None),
@@ -661,6 +688,13 @@ def cmd_journal_captions(args, config=None) -> int:
     return 0
 
 
+def _shown_quote(args) -> str:
+    """What the reel burns for its quote: the words, then the attribution."""
+    from ...publishing.reel_quote import shown_text
+
+    return shown_text(*_reel_quote(args))
+
+
 def _reel_only(build, args, out) -> int:
     """``--reel-only``: hand over just the day's photo reel, for the day the last
     ``--apply`` saved from this folder (its ``captions.json`` and ``run.json`` in the
@@ -682,7 +716,7 @@ def _reel_only(build, args, out) -> int:
     result = build.plan_reel_only(
         Path(args.photos), out, opts["reel_stills"], keep_order=opts["reel_keep_order"],
         focus=opts["reel_focus"], seconds=opts["reel_seconds"],
-        quote=getattr(args, "reel_quote", None) or "", gpx_dir=opts["gpx_dir"],
+        quote=_shown_quote(args), gpx_dir=opts["gpx_dir"],
         gpx_files=opts["gpx_files"], voice_notes=opts["voice_notes"], time_zone=opts["time_zone"],
     )  # fmt: skip
     for w in result.warnings:
@@ -706,6 +740,11 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
     from ...publishing import day_reels
     from ..handlers.day_reels import local_inbox_dir
 
+    try:
+        quote, quote_source = _reel_quote(args)
+    except ValueError as exc:
+        print(f"ERROR: reel not handed over: {exc}")
+        return 4
     caps = json.loads((out / "captions.json").read_text(encoding="utf-8"))
     run_path = out / "run.json"
     run = json.loads(run_path.read_text(encoding="utf-8")) if run_path.exists() else {}
@@ -734,7 +773,8 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
         journal_url=build.journal_url(args.trip, args.day),
         title_card=args.reel_title,
         country=country,
-        quote=getattr(args, "reel_quote", None) or "",
+        quote=quote,
+        quote_source=quote_source,
         place=place,
         at=getattr(args, "reel_at", None),
         photo_post_at=getattr(args, "reel_photo_post_at", None),

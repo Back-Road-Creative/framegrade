@@ -1861,9 +1861,18 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--reel-quote",
         default=None,
-        help="One line (a proverb or saying) the reel shows after its title card, "
-        "placed where it covers no scenery. Goes into the day-reel request from "
-        "--reel-video or --reel-video-id; day-reels refuses one that cannot fit.",
+        help="The reel's Irish quote, shown after its title card where it covers no "
+        "scenery. Needs --reel-quote-source and must be its words. Goes into the day-reel "
+        "request from --reel-video or --reel-video-id; day-reels refuses one that cannot fit.",
+    )
+    p.add_argument(
+        "--reel-quote-source",
+        type=Path,
+        default=None,
+        help="The quote record 'python -m gomoveshift.publishing.reel_quote pick' wrote: "
+        "its words, kind (song lyric, poem, prose), tier (Dave King's and Christy Moore's "
+        "own songs first), rights, attribution (shown on screen), cited source page "
+        "(verified word for word) and fit to the clip. The reel shows no quote without one.",
     )
     p.add_argument(
         "--reel-place",

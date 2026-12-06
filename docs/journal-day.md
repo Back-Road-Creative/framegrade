@@ -331,9 +331,12 @@ The reply also carries:
 - `day-reel-request.json`, only with `--reel-video-id`: a
   `gms.day_reel_request/v1` request for every platform (Facebook, Instagram,
   YouTube Shorts) with the day link.
-  `--reel-quote "..."` adds the one-line quote the reel shows after its
-  title card (also with `--reel-video`); a quote `day-reels` would refuse is
-  an error here and no request is written.
+  `--reel-quote-source QUOTE.json` adds the reel's Irish quote, shown after its
+  title card with its attribution (also with `--reel-video`): the record
+  `python -m gomoveshift.publishing.reel_quote pick` wrote (see
+  social-publishing-queue.md, "Which quote"). `--reel-quote "..."`, if given, must be
+  its words; without the record it stops the run. A quote `day-reels` would
+  refuse is an error here and no request is written.
   `--reel-place "County Donegal"` sets the reel's place line (checked against
   the clip's GPS, else the day's GPX at the clip's time (120 s), else the reel is refused; a
   photo reel's stills with no GPS show it only when it is a county or broader area). `--reel-at` sets the earliest

@@ -40,6 +40,7 @@ from pathlib import Path
 from PIL import Image
 
 from .. import spend
+from ..publishing.reel_quote import shown_text
 from . import ai, checks, places
 from . import enhance as en
 from . import gps as gp
@@ -555,6 +556,7 @@ def run(
     reel_video_id: str = "",
     recording_date: str = "",
     reel_quote: str = "",
+    reel_quote_source: dict | None = None,
     reel_place: str = "",
     reel_at: str | None = None,
     reel_photo_post_at: str | None = None,
@@ -776,7 +778,7 @@ def run(
     if reel_stills and draft and not result.errors:
         reel_plan = _plan_reel(
             result, folder, out, reel_stills, by_id, gps_records, reel_focus, reel_seconds,
-            reel_keep_order, reel_quote,
+            reel_keep_order, shown_text(reel_quote, reel_quote_source),
         )  # fmt: skip
     if draft and not result.errors:
         picks = out / f"Day {day} post picks"
@@ -827,6 +829,8 @@ def run(
             }
             if reel_quote.strip():
                 reel["quote"] = " ".join(reel_quote.split())
+                if reel_quote_source is not None:
+                    reel["quote_source"] = reel_quote_source
             if reel_place.strip():
                 reel["place"] = reel_place.strip()
             if reel_at is not None:

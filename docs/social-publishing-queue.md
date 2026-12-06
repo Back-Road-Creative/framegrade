@@ -1256,6 +1256,23 @@ Google Photos map pin; with no still placed by GPS it follows the no-GPS rule ab
 county when the notes name no place and no photo has GPS), so it shows that county, or no line
 when the geocoder can't show it is one; the reel still posts.
 
+**Which quote** (`publishing/reel_quote.py`, owner Dec 6 2026). A quote needs its
+`"quote_source"` record, or the request is refused: its kind (`song_lyric`, `poem`, `prose`),
+its tier in the owner's preference order (`own_song`: Dave King's (Flogging Molly) and Christy
+Moore's own songs; `performed_original`: the original Irish songwriter of a song they perform;
+`irish_songwriter`; `poet_author`), its rights (`public_domain`, `traditional`, `copyrighted`),
+its attribution (author and work, the year where known), its cited `source_url` with the
+`verified` record (`url`, page `sha256`, `checked_at`) of the word-for-word check against that
+page, and what the clip `shows` that the quote `fits`. A copyrighted line is at most 12 words; any
+line at most 20 plain words. The reel burns the words, then ` — Author, Work (Year)`; with its
+attribution it must still fit the quote's five lines. `python -m gomoveshift.publishing.reel_quote
+pick --shows sea,hills [--candidates FILE.json] --out QUOTE.json` ranks the public-domain pool
+(`reel_quote_pool.py`) and the AI's suggestions (`... brief` prints what it is asked for): fit to
+what the clip shows first, then, among fits within 0.2 of the best, the tier, then public domain
+or traditional over copyrighted, then the closer fit, then the plainer words; it verifies the
+winner on its page and writes the record `journal-day --reel-quote-source` takes. No copyrighted
+lyric is kept in the repository: such a line is suggested and verified at run time.
+
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
 most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),
 holds and fades out 5 s later. It is centred, in the same font on a translucent black box that
