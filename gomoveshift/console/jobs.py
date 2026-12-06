@@ -79,6 +79,17 @@ def build_argv(subcommand: str) -> list[str]:
     return [sys.executable, "-m", "gomoveshift", subcommand]
 
 
+def current_argv(stored: list[str]) -> list[str]:
+    """A stored job's argv to run again now: its arguments under this process's
+    interpreter, never the one recorded when it was first queued (an older image's
+    or release's, which ``_validate_argv`` refuses or which runs code since replaced).
+    Anything not shaped ``<python> -m gomoveshift ...`` is returned as it is, for
+    ``_validate_argv`` to refuse."""
+    if isinstance(stored, list) and len(stored) >= 4 and stored[1:3] == ["-m", "gomoveshift"]:
+        return [sys.executable, *stored[1:]]
+    return stored
+
+
 def _validate_argv(argv: list[str]) -> None:
     """Refuse anything that isn't ``sys.executable -m gomoveshift <allowed>``."""
     prefix = [sys.executable, "-m", "gomoveshift"]
