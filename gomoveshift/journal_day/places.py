@@ -292,7 +292,14 @@ def check_place_names(
     runs = []
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
         found = _NAME_RUN.findall(sentence.strip())
-        if skip_first_word and found and sentence.strip().startswith(found[0]):
+        # A run the notes or facts name whole ("Assaranca Waterfall") is a name,
+        # first word and all: cut, its tail can match some other place.
+        if (
+            skip_first_word
+            and found
+            and sentence.strip().startswith(found[0])
+            and not _whole(found[0].strip(" ."), hay)
+        ):
             first, _, rest = found[0].partition(" ")
             found = ([rest] if rest else []) + found[1:]
         runs += [r.strip(" .") for r in found if r.strip(" .")]

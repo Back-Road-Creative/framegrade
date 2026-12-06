@@ -2023,3 +2023,20 @@ def test_the_prompt_asks_for_a_label_and_forbids_listing_what_is_seen():
     rule = next(line for line in ai.SYSTEM.splitlines() if line.startswith("9."))
     assert "label" in rule and "never list" in rule.lower()
     assert "literal description" not in rule
+
+
+def test_a_photo_label_that_is_a_named_place_is_checked_whole(tmp_path):
+    # Day 21: "Assaranca Waterfall" lost its first word and "Waterfall" matched a
+    # townland 320 km away, so the label was dropped.
+    gaz = tmp_path / "IE.txt"
+    gaz.write_text("1\tWaterfall\tWaterfall\t\t51.86\t-8.60\n", encoding="utf-8")
+    here = [(54.79, -8.40)]
+    allowed = "Our first stop was Assaranca Waterfall."
+    ok = places.check_place_names(
+        "Assaranca Waterfall", allowed, gaz, here, skip_first_word=True, text_check=False
+    )
+    assert ok == []
+    far = places.check_place_names(
+        "Big Waterfall", allowed, gaz, here, skip_first_word=True, text_check=False
+    )
+    assert far and "Waterfall" in far[0]
