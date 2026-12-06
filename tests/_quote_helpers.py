@@ -17,6 +17,7 @@ def quote_source(**over) -> dict:
         "rights": "public_domain",
         "source_url": PLACEHOLDER_URL,
         "themes": ["sea", "road"],
+        "places": [],
         "shows": ["sea"],
         "fits": ["sea"],
         "verified": {

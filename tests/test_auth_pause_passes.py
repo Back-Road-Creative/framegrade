@@ -453,6 +453,13 @@ _NO_TOKEN_CATCH = {
     "publishing/day_reels.py:_trip_country_or_none": (
         "the site's own public trip list, for the title card's flag; no platform token"
     ),
+    "publishing/day_reels.py:clip_county": (
+        "reverse geocodes the clip's fix for the quote's county check (no platform token); "
+        "a failure leaves no county, so a quote naming a place is refused"
+    ),
+    "publishing/reel_quote.py:_configured_gazetteer": (
+        "reads the local config's photos.gazetteer path; no platform call"
+    ),
     "publishing/day_reels.py:checked_place": (
         "the reverse geocoder, for the county a reel's place is checked against; no platform "
         "token (a failed lookup burns no place)"

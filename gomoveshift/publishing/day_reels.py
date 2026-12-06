@@ -38,7 +38,7 @@ from ..instagram_hashtags import trim_instagram_caption
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
 from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
-from . import day_reel_gate, day_reel_schedule, queue_time, reel_quote
+from . import day_reel_gate, day_reel_schedule, queue_time, quote_places, reel_quote
 from .asset_plan import build_asset_sidecar, write_asset_bundle
 from .enqueue_from_plan import (
     DeliveryPlanConflictError,
@@ -3214,6 +3214,65 @@ def _place_without_gps(
     return "", f"{named}; none shown: {no_gps}, and a town needs it ({why})"
 
 
+def _still_fixes(stills_gps: list) -> list:
+    """The photo reel stills' GPS fixes, in still order (no fix, or 0,0, left out)."""
+    fixes = [
+        (float(g["lat"]), float(g["lon"]))
+        for g in stills_gps
+        if isinstance(g, dict) and g.get("lat") is not None and g.get("lon") is not None
+    ]
+    return [f for f in fixes if f != (0.0, 0.0)]
+
+
+def clip_county(
+    source: Optional[Path] = None,
+    fixes: Optional[list] = None,
+    *,
+    locate: Optional[Callable[[Path], Optional[Tuple[float, float]]]] = None,
+    county_of: Optional[Callable[[float, float], dict]] = None,
+    gpx_dir: Optional[Path] = None,
+    clip_time: Optional[Callable[[Path], Optional[datetime]]] = None,
+) -> str:
+    """The clip's county by the lookup :func:`checked_place` burns from: a photo reel's
+    first still fix (``fixes``), else the clip's own GPS, else the day's GPX at its
+    recording time; reverse geocoded. ``""`` when none is found (a quote naming a place
+    is then refused: :func:`quote_place_problems`)."""
+    from ..pipeline.gopro_gps import extract_location_coords
+
+    fix = fixes[0] if fixes else None
+    if fix is None and source is not None:
+        fix = (locate or extract_location_coords)(Path(source))
+        if fix is None:
+            try:
+                fix, _how = _gpx_fix(Path(source), gpx_dir, clip_time)
+            except PlaceNotFoundError:
+                return ""
+    if fix is None:
+        return ""
+    try:
+        where = (county_of or _county_at)(float(fix[0]), float(fix[1])) or {}
+    except Exception as exc:  # noqa: BLE001 -- fail closed: no county, a placed quote refused
+        logger.warning("day reel quote: reverse geocode failed at %s: %s", fix, exc)
+        return ""
+    return str(where.get("county") or "").strip()
+
+
+def quote_place_problems(
+    request: "DayReelRequest", county: Callable[[], str], gazetteer: Optional[Path]
+) -> list:
+    """Why the request's quote may not be burned on this clip; [] when it may (or there
+    is no quote). Its words and shown title may name a place only in the clip's county
+    (``county()``, asked only when it names one): the record's ``places`` and a scan
+    against ``gazetteer`` (``photos.gazetteer``), by :mod:`.quote_places`. The render's
+    own check, so a quote entered by hand can't slip past ``reel_quote pick``."""
+    if not request.quote:
+        return []
+    _named, found = quote_places.check(
+        request.quote, request.quote_source or {}, county=county, gazetteer=gazetteer
+    )
+    return found
+
+
 def checked_place_from_stills(
     stills_gps: list,
     place: str,
@@ -3228,12 +3287,7 @@ def checked_place_from_stills(
     stands, a bare country never does; anything else burns that county. With no
     still placed by GPS it falls back as a clip with no GPS does (a named county or
     broader area stands, else none). The note names how many fixes were map pins."""
-    fixes = [
-        (float(g["lat"]), float(g["lon"]))
-        for g in stills_gps
-        if isinstance(g, dict) and g.get("lat") is not None and g.get("lon") is not None
-    ]
-    fixes = [f for f in fixes if f != (0.0, 0.0)]
+    fixes = _still_fixes(stills_gps)
     pins = sum(
         1 for g in stills_gps if isinstance(g, dict) and g.get("source") == "google-photos-pin"
     )
@@ -3491,6 +3545,8 @@ def process_requests(
     meta_photo_post: Optional[Callable[[str], Optional[datetime]]] = None,
     picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
     gpx_dir: Optional[Path] = None,
+    gazetteer: Optional[Path] = None,
+    quote_county: Optional[Callable[[Optional[Path], list], str]] = None,
 ) -> list:
     """Handle every request in the folder once. ``gpx_dir`` (``photos.gpx_dir``) is the
     day's GPX a phone clip with no GPS is placed from (:func:`checked_place`). Returns one :class:`Outcome`
@@ -3524,7 +3580,12 @@ def process_requests(
     before the Approve, and nothing else; its place line is checked against its stills'
     GPS by ``stills_place_check(gps records, place)`` (:func:`checked_place_from_stills`).
     A phone clip is stabilised and graded by ``picture_steps(source, work)``
-    (:func:`prepare_phone_clip`) before its privacy render."""
+    (:func:`prepare_phone_clip`) before its privacy render.
+
+    A quote is burned only when the places its words and title name lie in the clip's
+    county (:func:`quote_place_problems`, against ``gazetteer``, ``photos.gazetteer``):
+    ``quote_county(source, still fixes)`` gives that county (:func:`clip_county`). A
+    quote that fails refuses the reel before its render."""
     cpu_renderer = cpu_renderer or render_on_cpu
     day_public = day_public or journal_day_public
     place_check = place_check or checked_place
@@ -3613,6 +3674,8 @@ def process_requests(
             day_public=day_public,
             picture_steps=picture_steps,
             gpx_dir=gpx_dir,
+            gazetteer=gazetteer,
+            quote_county=quote_county,
         )
         try:
             with gpu_lock():
@@ -3949,6 +4012,8 @@ def _process_one(
     day_public: Optional[Callable[[str], bool]] = None,
     picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
     gpx_dir: Optional[Path] = None,
+    gazetteer: Optional[Path] = None,
+    quote_county: Optional[Callable[[Optional[Path], list], str]] = None,
 ) -> Outcome:
     """One reel: download, place check, privacy render, queue at ``scheduled_at_utc``
     (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
@@ -3991,6 +4056,8 @@ def _process_one(
             place, place_note = (stills_place_check or checked_place_from_stills)(
                 stills_gps, request.place
             )
+            fixes = _still_fixes(stills_gps)
+            county = functools.partial(quote_county or clip_county, None, fixes)
         else:
             try:
                 source = drive.download(request.video_file_id, incoming)
@@ -4002,6 +4069,14 @@ def _process_one(
                 )(source, request.place)
             except PlaceNotFoundError as exc:  # no GPS, no GPX: never a guessed county
                 return _refuse(ledger, request, f"place not found, not rendered: {exc}")
+            county = functools.partial(
+                quote_county or functools.partial(clip_county, gpx_dir=gpx_dir), source, []
+            )
+        wrong_quote = quote_place_problems(request, county, gazetteer)
+        if wrong_quote:  # the last gate: a quote naming a place outside the clip's county
+            return _refuse(
+                ledger, request, "quote refused, not rendered: " + "; ".join(wrong_quote)
+            )
         missing = required_text_problems(
             title=title_card_text(request, link), place=place, flag=country is not None
         )  # the pre-render gate: before the stabilise, the privacy pass and the encode

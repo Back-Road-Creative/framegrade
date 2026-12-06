@@ -36,6 +36,8 @@ LINES = (
         "rights": "public_domain",
         "source_url": "https://en.wikipedia.org/wiki/The_Mountains_of_Mourne",
         "themes": ["mountains", "sea", "coast", "hills", "shore"],
+        # The places its words and title name: shown only on a clip in their county.
+        "places": ["Mountains of Mourne"],
     },
     {
         "text": "I will arise and go now, and go to Innisfree",
@@ -47,6 +49,7 @@ LINES = (
         "rights": "public_domain",
         "source_url": "https://en.wikisource.org/wiki/The_Lake_Isle_of_Innisfree",
         "themes": ["journey", "road", "island", "lake", "travel"],
+        "places": ["Innisfree"],
     },
 )
 
@@ -70,7 +73,7 @@ def suggestion_brief() -> str:
     example = {k: "..." for k in SOURCE_KEYS if k in ("kind", "tier", "author", "work")}
     example.update(
         text="...", year=None, rights="...", performed_by=[], source_url="https://...",
-        themes=["sea", "road"],
+        themes=["sea", "road"], places=[],
     )  # fmt: skip
     return "\n".join(
         [
@@ -91,6 +94,11 @@ def suggestion_brief() -> str:
             "there word for word, and a line not found there is dropped.",
             "author, work and year (where known) are shown on screen after the words.",
             "themes: plain words for what the line is about (sea, road, hills, rain...).",
+            "places: every specific place the words or the song, poem or book title name "
+            "(a town, townland, county, mountain, river, lake, cliff, island...), as written; "
+            "[] when none. Not the country itself under any of its names, and not a common "
+            "word such as the sea, the hills or the road. A line naming a place is shown "
+            "only on a reel filmed in that place's county, so prefer lines that name none.",
             "Songs to look at for performed_original: "
             + "; ".join(f"{s['work']} ({s['author']})" for s in SONGS),
             f"Tiers: {', '.join(TIERS)}. One object per line, like:",

@@ -33,14 +33,22 @@ A candidate clearly worse in fit never wins on its tier.
 * plain and short (:data:`MAX_WORDS` words, :data:`MAX_MEAN_LETTERS` letters a word);
 * verified word for word against its cited source page (:func:`verify`, run once by
   ``pick``, before the Approve): the record names the page and its sha256;
-* fits the clip: at least one word of what the clip shows is in its themes.
+* fits the clip: at least one word of what the clip shows is in its themes;
+* names its places: ``places`` lists every place its words name (``[]`` when none).
+
+**Places** (:mod:`.quote_places`). A quote whose words or shown title name a specific
+place is picked only for a clip in that place's county (``pick --county``, the county
+the reel's place line uses): the AI's ``places`` list and a gazetteer scan of the text
+and title, together; a place elsewhere, or one the gazetteer can't place, refuses the
+candidate and the next one is tried. ``day_reels`` checks it again at the render against
+the clip's own county, so a hand-entered quote can't slip past.
 
 No copyrighted lyric is kept in this repository: the curated pool
 (:mod:`.reel_quote_pool`) holds public-domain lines only, and a copyrighted line is
 found and verified against its source page at run time.
 
-``python -m gomoveshift.publishing.reel_quote pick --shows sea,mountains
-[--candidates FILE.json] --out QUOTE.json`` ranks the pool and the suggested candidates,
+``python -m gomoveshift.publishing.reel_quote pick --shows sea,mountains --county
+"County Donegal" [--gazetteer IE.txt] [--candidates FILE.json] --out QUOTE.json`` ranks the pool and the suggested candidates,
 verifies the winner against its source and writes its record for ``journal-day
 --reel-quote-source``. ``... brief`` prints what the AI is told to suggest.
 """
@@ -81,6 +89,10 @@ MAX_MEAN_LETTERS = 6.0
 FIT_BAND = 0.2
 MAX_FIELD_CHARS = 60
 MAX_THEMES = 12
+#: Most places one quote's ``places`` may list.
+MAX_PLACES = 8
+#: Said in ``pick``'s log for a candidate refused for a place it names.
+PLACE_REFUSED = "refused for a place it names"
 _FETCH_MAX_BYTES = 4 << 20
 _FETCH_TIMEOUT_S = 30
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -88,7 +100,7 @@ _THEME = re.compile(r"[a-z][a-z-]{1,23}")
 #: The keys a request's ``quote_source`` may hold (the record less its text).
 SOURCE_KEYS = (
     "kind", "tier", "author", "work", "year", "rights", "performed_by",
-    "source_url", "themes", "shows", "fits", "verified",
+    "source_url", "themes", "shows", "fits", "verified", "places",
 )  # fmt: skip
 
 
@@ -228,6 +240,21 @@ def candidate_problems(text: str, source: dict) -> List[str]:
     if ws and sum(len(w) for w in ws) / len(ws) > MAX_MEAN_LETTERS:
         out.append(f"words too long to read at a glance (over {MAX_MEAN_LETTERS:g} letters each)")
     _themes(source.get("themes"), "themes", out)
+    listed = source.get("places")
+    if listed is None:
+        out.append("no places list (every place the quote's words name; [] when none)")
+    elif (
+        not isinstance(listed, list)
+        or len(listed) > MAX_PLACES
+        or not all(
+            isinstance(p, str) and p.strip() and len(p) <= MAX_FIELD_CHARS and "\n" not in p
+            for p in listed
+        )
+    ):
+        out.append(
+            f"places must be a list of at most {MAX_PLACES} place names, each one line of "
+            f"at most {MAX_FIELD_CHARS} characters"
+        )
     unknown = set(source) - set(SOURCE_KEYS) - {"text", "schema"}
     if unknown:
         out.append(f"unknown field(s): {', '.join(sorted(unknown))}")
@@ -385,19 +412,41 @@ def _screen(shown: str) -> None:
     quote_lines(shown)
 
 
+PlaceCheck = Callable[[str, dict], Tuple[List[str], List[str]]]
+
+
+def place_check(county: str, gazetteer: Optional[Path]) -> PlaceCheck:
+    """The place rule for a clip in ``county`` (:func:`quote_places.check`): ``(text,
+    source) -> (places named, problems)``."""
+    from . import quote_places
+
+    def check(text: str, source: dict) -> Tuple[List[str], List[str]]:
+        return quote_places.check(text, source, county=county, gazetteer=gazetteer)
+
+    return check
+
+
 def pick(
     candidates: Sequence[dict],
     shows: Sequence[str],
     get: Optional[Callable[[str], bytes]] = None,
     now=None,
+    *,
+    places: PlaceCheck,
 ) -> Tuple[Optional[dict], List[str]]:
-    """``(record, log)``: the best-ranked candidate whose words are verified on its source
-    page and whose words and attribution fit the screen, as a record for a request's
-    quote; ``None`` when none qualifies. ``log`` says what was left out and why."""
+    """``(record, log)``: the best-ranked candidate whose words and title name no place
+    outside the clip's county (``places``, :func:`place_check`), whose words are verified
+    on its source page and whose words and attribution fit the screen, as a record for a
+    request's quote (its ``places`` every place it names); ``None`` when none qualifies.
+    ``log`` says what was left out and why."""
     ranked, log = rank(candidates, shows)
     for item in ranked:
         rec = item.record
         label = repr(rec["text"][:40])
+        named, wrong = places(rec["text"], rec)
+        if wrong:
+            log.append(f"{label}: {PLACE_REFUSED}: " + "; ".join(wrong))
+            continue
         try:
             _fits_screen(rec["text"])
             _screen(shown_text(rec["text"], rec))
@@ -416,6 +465,7 @@ def pick(
             shows=sorted({s.strip().lower() for s in shows if s.strip()}),
             fits=list(item.shared),
             verified=verified,
+            places=list(named),
         )
         found = problems(out["text"], out)
         if found:  # never expected: the gate is the last word
@@ -450,6 +500,57 @@ def load_record(path: Path) -> dict:
     return record
 
 
+#: The health incident raised once when every candidate a clip could take was refused
+#: and at least one for a place it names: the reel goes out with no quote.
+NO_QUOTE_KIND = "reel_quote_none_for_county"
+
+
+def _configured_gazetteer() -> Optional[Path]:
+    try:
+        from ..config import get_config
+
+        configured = str(getattr(get_config().photos, "gazetteer", "") or "").strip()
+    except Exception:  # noqa: BLE001 -- no config: --gazetteer is then needed
+        return None
+    return Path(configured) if configured else None
+
+
+def _alert_no_quote(out: Path, county: str, refused: List[str]) -> None:
+    """One health incident per quote record path: the reel has no quote because every
+    candidate was refused, some for a place outside ``county``. Raised once: a re-run
+    for the same record leaves the incident as it is."""
+    from ..health.store import (
+        default_data_root,
+        default_incidents_dir,
+        new_incident,
+        safe_name,
+        write_row,
+    )
+
+    name = f"{NO_QUOTE_KIND}_{safe_name(str(Path(out).resolve()))}.json"
+    try:
+        incidents = default_incidents_dir(default_data_root())
+        if (incidents / name).exists():
+            return
+        row = new_incident(
+            NO_QUOTE_KIND,
+            f"{NO_QUOTE_KIND}:{Path(out).resolve()}",
+            name,
+            datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            county=county,
+            record=str(out),
+            refused=refused,
+            detail=(
+                f"No reel quote for a clip in {county}: every candidate was refused, "
+                f"{len(refused)} for a place outside it. The reel goes out with no quote; "
+                "suggest a quote that names no place, or one in its county, and pick again."
+            ),
+        )
+        write_row(incidents, row)
+    except OSError as exc:
+        print(f"warning: could not record the no-quote alert: {exc}", file=sys.stderr)
+
+
 def _main(argv=None) -> int:
     from . import reel_quote_pool
 
@@ -457,6 +558,18 @@ def _main(argv=None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("pick", help="rank, verify and write the reel's quote record")
     p.add_argument("--shows", required=True, help="what the clip shows, comma separated")
+    p.add_argument(
+        "--county",
+        required=True,
+        help="the clip's county, as the reel's place line has it (from its GPS or the day's "
+        "notes): a quote naming a place elsewhere is refused",
+    )
+    p.add_argument(
+        "--gazetteer",
+        type=Path,
+        default=None,
+        help="the GeoNames country file the place labels use (default: photos.gazetteer)",
+    )
     p.add_argument("--candidates", type=Path, default=None, help="suggested candidates (JSON list)")
     p.add_argument("--out", type=Path, required=True, help="the picked record, for journal-day")
     sub.add_parser("brief", help="print what the AI is asked to suggest")
@@ -475,12 +588,22 @@ def _main(argv=None) -> int:
             print("ERROR: --candidates must hold a JSON list", file=sys.stderr)
             return 2
         pool += more
+    gazetteer = args.gazetteer or _configured_gazetteer()
+    if gazetteer is None or not Path(gazetteer).is_file():
+        print(
+            f"ERROR: no gazetteer file ({gazetteer or 'set photos.gazetteer or pass --gazetteer'}"
+            "): the places a quote names can't be checked against the clip's county",
+            file=sys.stderr,
+        )
+        return 2
     shows = [s for s in args.shows.split(",") if s.strip()]
-    record, log = pick(pool, shows)
+    record, log = pick(pool, shows, places=place_check(args.county, Path(gazetteer)))
     for line in log:
         print(line)
     if record is None:
         print("no quote: none fits, verifies and passes the gate", file=sys.stderr)
+        if any(PLACE_REFUSED in line for line in log):
+            _alert_no_quote(args.out, args.county, [ln for ln in log if PLACE_REFUSED in ln])
         return 1
     args.out.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"shown: {shown_text(record['text'], record)}")

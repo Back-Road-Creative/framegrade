@@ -276,6 +276,10 @@ def cmd_day_reels(args, config) -> int:
 
     configured = getattr(getattr(config, "photos", None), "gpx_dir", "") or ""
     gpx_dir = Path(configured) if configured else None  # a GPS-less phone clip is placed by it
+    named = str(getattr(getattr(config, "photos", None), "gazetteer", "") or "").strip()
+    # The GeoNames file the place labels use: a quote naming a place is burned only when
+    # the place is in the clip's county, and refused when there is no file to check it by.
+    gazetteer = Path(named) if named else None
 
     def run(source) -> None:
         outcomes.extend(
@@ -287,6 +291,7 @@ def cmd_day_reels(args, config) -> int:
                 now_utc=now,
                 meta_photo_post=meta_photo_post,
                 gpx_dir=gpx_dir,
+                gazetteer=gazetteer,
             )
         )
 

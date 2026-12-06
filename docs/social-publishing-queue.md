@@ -1295,12 +1295,30 @@ its attribution (author and work, the year where known), its cited `source_url` 
 page, and what the clip `shows` that the quote `fits`. A copyrighted line is at most 12 words; any
 line at most 20 plain words. The reel burns the words, then ` — Author, Work (Year)`; with its
 attribution it must still fit the quote's five lines. `python -m gomoveshift.publishing.reel_quote
-pick --shows sea,hills [--candidates FILE.json] --out QUOTE.json` ranks the public-domain pool
+pick --shows sea,hills --county "County Donegal" [--gazetteer IE.txt] [--candidates FILE.json]
+--out QUOTE.json` ranks the public-domain pool
 (`reel_quote_pool.py`) and the AI's suggestions (`... brief` prints what it is asked for): fit to
 what the clip shows first, then, among fits within 0.2 of the best, the tier, then public domain
 or traditional over copyrighted, then the closer fit, then the plainer words; it verifies the
 winner on its page and writes the record `journal-day --reel-quote-source` takes. No copyrighted
 lyric is kept in the repository: such a line is suggested and verified at run time.
+
+**A quote that names a place** (`publishing/quote_places.py`, owner Dec 6 2026, after a "Cliffs
+of Dooneen" quote was offered for a Donegal reel: Dooneen is in Kerry). The record's `"places"`
+lists every place its words name (`[]` when none; a record without the list is refused). A quote
+whose words or shown title name a specific place is used only on a clip in that place's county.
+The places are the AI's list together with a scan of the words and title against the GeoNames
+file the place labels use (`photos.gazetteer`, offline): runs of capitalised words, alone or
+joined by a short word (`Cliffs of Dooneen`). The country under any of its names and common
+words (the sea, the hills) are not places. Every gazetteer entry under a name must lie in the
+clip's county (a name shared with a place in another county is refused); a name the gazetteer
+can't place in a county is refused. `pick --county` (the county the reel's place line uses)
+skips such a candidate, says why (the place and its county), and tries the next; with none left
+the reel has no quote and one `reel_quote_none_for_county` health incident is raised per record
+path. `day-reels` checks it again before the render against the clip's own county (its first
+still's fix, or the clip's GPS, else the day's GPX, reverse geocoded as the place line is) and
+refuses the reel when a quote names a place elsewhere, when the county can't be found, or when
+no `photos.gazetteer` is set: a quote entered by hand can't slip past.
 
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
 most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),

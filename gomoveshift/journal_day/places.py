@@ -334,3 +334,58 @@ def named_places(text: str, gazetteer: Path | None, exempt=(), skip_first_word: 
     runs = [r for r in runs if " ".join(_norm(r).split()) not in exempt_keys]
     known = entries_named(gazetteer, runs) if runs else {}
     return [r for r in runs if r in known]
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One gazetteer entry for a name: the region it lies in (bare, ``""`` when its
+    admin codes name none), its country, and its GeoNames feature code."""
+
+    region: str
+    country: str
+    feature: str
+
+    @property
+    def is_country(self) -> bool:
+        """A country itself (GeoNames ``PCL*``: an independent state, a dependency...)."""
+        return self.feature.startswith("PCL")
+
+
+def name_key(name: str) -> str:
+    """The comparison key every name lookup here uses (case and punctuation aside)."""
+    return " ".join(_norm(name).split())
+
+
+@functools.lru_cache(maxsize=2)
+def _load_names(path: str, mtime_ns: int, size: int) -> dict[str, tuple[Entry, ...]]:
+    index = _load(path, mtime_ns, size)
+    names: dict[str, list[Entry]] = {}
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            cols = line.rstrip("\n").split("\t")
+            if len(cols) < 12:
+                continue
+            cc = cols[8].strip().upper()
+            country = rg.country_name(cc)
+            region = _row_region(index, (0.0, 0.0, cc, cols[10], cols[11]), country)
+            entry = Entry(region, country, cols[7])
+            for key in {name_key(n) for n in (cols[1], cols[2], *cols[3].split(","))}:
+                if key:
+                    names.setdefault(key, []).append(entry)
+    return {k: tuple(v) for k, v in names.items()}
+
+
+def entries_by_name(gazetteer: Path, names) -> dict[str, list[Entry]]:
+    """For each of ``names`` the gazetteer knows (name, ascii name or an alternate name
+    equal to it, case and punctuation aside), every entry under it with the region its
+    own admin codes put it in (``regions.STYLES`` names it, as :func:`regions_by_gps`
+    does). A name the file lacks is absent. Offline: the file is all it reads, once
+    while it is unchanged."""
+    st = Path(gazetteer).stat()
+    index = _load_names(str(Path(gazetteer).resolve()), st.st_mtime_ns, st.st_size)
+    found: dict[str, list[Entry]] = {}
+    for n in names:
+        key = name_key(n) if isinstance(n, str) else ""
+        if key in index:
+            found[n] = list(index[key])
+    return found
