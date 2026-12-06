@@ -1,7 +1,8 @@
 """The Graph story clients :mod:`meta_surfaces` posts and reads through.
 
 - Facebook Page stories: ``POST /{page}/photo_stories`` (an unpublished
-  ``/{page}/photos`` upload first), ``POST /{page}/video_stories`` (start,
+  ``/{page}/photos`` upload first: by the photo's public ``url``, or, for a photo
+  with none (a Picker photo), its approved bytes as a multipart ``source``), ``POST /{page}/video_stories`` (start,
   upload to rupload, finish), ``GET /{page}/stories``; pages_manage_posts,
   pages_read_engagement, pages_show_list.
 - Instagram stories: a ``media_type=STORIES`` container, its status, then
@@ -31,6 +32,36 @@ from gomoveshift.publishing.queue import is_auth_blocked
 
 #: Page stories API: "a video story can't exceed 60 seconds", at least 3.
 FB_VIDEO_STORY_SECONDS = (3.0, 60.0)
+#: Page stories API and ``/{page}/photos``: "Files can not exceed 10MB".
+FB_PHOTO_STORY_MAX_BYTES = 10 * 1024 * 1024
+
+
+def _story_photo(content: Content) -> bytes:
+    """The approved photo's bytes for a Facebook story uploaded from its file, read
+    before any request. No file or no approved sha256, bytes that no longer match
+    it, not a JPEG, or over 10 MB is refused for good; a read that fails sends
+    nothing and is asked again."""
+    if not content.image_path:
+        raise StoryNotSentError(
+            "photo story needs the photo's public address or its approved file", permanent=True
+        )
+    if not content.image_sha256:
+        raise StoryNotSentError("photo story needs the approved photo's sha256", permanent=True)
+    try:
+        data = Path(content.image_path).read_bytes()
+    except OSError as exc:
+        raise StoryNotSentError(f"photo file unreadable: {exc}") from exc
+    if hashlib.sha256(data).hexdigest() != content.image_sha256:
+        raise StoryNotSentError("photo file no longer matches the approved photo", permanent=True)
+    if not (data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9")):
+        raise StoryNotSentError("photo story file is not a JPEG", permanent=True)
+    if len(data) > FB_PHOTO_STORY_MAX_BYTES:
+        raise StoryNotSentError(
+            f"photo is {len(data)} bytes; Facebook photo stories take at most "
+            f"{FB_PHOTO_STORY_MAX_BYTES}",
+            permanent=True,
+        )
+    return data
 
 
 def _story_video(content: Content) -> bytes:
@@ -104,23 +135,7 @@ class FacebookStoryClient(FacebookReelsAdapter):
 
     def publish_story(self, content: Content) -> str:
         if content.kind == "photo":
-            if not content.image_url:
-                raise StoryNotSentError(
-                    "photo story needs the photo's public address", permanent=True
-                )
-            try:  # an unpublished upload is no story: a failure here sent nothing
-                photo = self._post(
-                    f"{self._base}/{self._page_id}/photos",
-                    data={
-                        "url": content.image_url,
-                        "published": "false",
-                        "access_token": self._access_token,
-                    },
-                )
-            except Exception as exc:  # noqa: BLE001
-                if is_auth_blocked(exc):
-                    raise
-                raise StoryNotSentError(f"unpublished photo upload failed: {exc}") from exc
+            photo = self._unpublished_photo(content)
             body = self._post(
                 f"{self._base}/{self._page_id}/photo_stories",
                 data={"photo_id": str(photo["id"]), "access_token": self._access_token},
@@ -156,6 +171,35 @@ class FacebookStoryClient(FacebookReelsAdapter):
         if body.get("success") is False or not body.get("post_id"):
             raise RuntimeError("Facebook story publish answered without a post id")
         return str(body["post_id"])
+
+    def _unpublished_photo(self, content: Content) -> Dict[str, Any]:
+        """The story's photo, uploaded unpublished (``published=false``): by its public
+        address when it has one, else its approved bytes as a multipart ``source``
+        (a Picker photo, which has no public host). An unpublished photo is no story
+        and nothing public: a failure here sent nothing (Meta deletes an unpublished
+        photo not used within 24 h). A byte upload is not asked again in the same
+        pass; the next pass reads the surface first."""
+        if content.image_url:
+            fields: Dict[str, Any] = dict(data={"url": content.image_url})
+            again_now = True
+        else:
+            data = _story_photo(content)
+            fields = dict(data={}, files={"source": ("photo.jpg", data, "image/jpeg")})
+            again_now = False
+        fields["data"].update(published="false", access_token=self._access_token)
+        try:
+            photo = self._post(f"{self._base}/{self._page_id}/photos", **fields)
+        except Exception as exc:  # noqa: BLE001
+            if is_auth_blocked(exc):
+                raise
+            raise StoryNotSentError(
+                f"unpublished photo upload failed: {exc}", again_now=again_now
+            ) from exc
+        if not str(photo.get("id") or "").isdigit():
+            raise StoryNotSentError(
+                "unpublished photo upload answered without a photo id", again_now=again_now
+            )
+        return photo
 
 
 class InstagramStoryClient(InstagramReelsAdapter):
