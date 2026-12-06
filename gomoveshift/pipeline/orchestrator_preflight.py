@@ -20,6 +20,7 @@ from .inserts import describe_drive_inserts
 from .phase_timing import discover_record_paths
 from .preflight import PreflightBlockedError, format_blockers, run_preflight
 from .preflight_plan import print_plan
+from .title_kit import TitleKit, require_title_kit
 
 logger = logging.getLogger("gomoveshift.pipeline.drive_orchestrator")
 
@@ -138,17 +139,21 @@ def _gate_labels(state) -> tuple[dict[int, str], list[str]]:
     return {}, []
 
 
-def title_gate_blockers(state, live_titles: Optional[dict] = None) -> list[tuple[str, str]]:
+def title_gate_blockers(
+    state, live_titles: Optional[dict] = None, title_kit: Optional[TitleKit] = None
+) -> list[tuple[str, str]]:
     """Blockers for a drive whose long-form title is a bare country or duplicates a live video.
 
     Runs before Phase A, so a refusal costs seconds instead of the scoring pass (the
     kerry-to-cork drive scored for 49 min, then Phase B+C refused its title 'Ireland').
     The duplicate check is ``title_builder.ensure_unique_titles`` itself, the one Phase B+C
     runs, fed the on-disk ledger of live titles; the bare-country check is
-    ``content_gates.bare_country_problem``.
+    ``content_gates.bare_country_problem``. The engine never imports ``title_builder``
+    (media boundary): it reaches ``ensure_unique_titles`` through ``title_kit.unique_titles``,
+    as Phase B+C does, and a drive with a label to check and no kit fails loudly
+    (:func:`require_title_kit`).
     """
     from .exceptions import PhaseBCExitContractError
-    from .title_builder import ensure_unique_titles
     from .upload_intent import youtube_upload_off
     from .validation.content_gates import bare_country_problem
 
@@ -163,6 +168,7 @@ def title_gate_blockers(state, live_titles: Optional[dict] = None) -> list[tuple
             checkable[idx] = label
     if not checkable:
         return blockers
+    ensure_unique_titles = require_title_kit(title_kit).unique_titles
     live = _live_titles_for_gate() if live_titles is None else live_titles
     src = getattr(state, "source_dir", None)
     project = Path(str(src)).stem.replace(" ", "_").lower() if src else None
@@ -415,6 +421,7 @@ def run_preflight_and_prompt(
     config,
     emit_summary: Callable[..., None],
     labels_only: bool = False,
+    title_kit: Optional[TitleKit] = None,
 ) -> Optional[DrivePipelineResult]:
     """Render the preflight execution plan, prompt the operator, and run
     ``run_preflight``. Returns a non-None ``DrivePipelineResult`` only on
@@ -445,7 +452,7 @@ def run_preflight_and_prompt(
         if refusal:
             blockers.append(("raw duration", refusal))
     if not dry_run:
-        blockers.extend(title_gate_blockers(state))
+        blockers.extend(title_gate_blockers(state, title_kit=title_kit))
         blockers.extend(
             _readiness_blockers(
                 state=state,

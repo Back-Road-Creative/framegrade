@@ -1852,6 +1852,7 @@ class DrivePipelineOrchestrator:
                 config=self.config,
                 emit_summary=self._emit_pipeline_summary,
                 labels_only=self._labels_only,
+                title_kit=build_title_kit(),
             )
             if early is not None:
                 return early
