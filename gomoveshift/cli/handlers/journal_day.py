@@ -179,6 +179,7 @@ def cmd_journal_day(args, config=None) -> int:
         return 2
     route_failed = False
     try:
+        _gazetteer_input(args, config)
         _track_inputs(args, config, out)
         args.route_reel_auto = _route_reel_auto(args, config)
         if args.route_reel_auto:
@@ -334,6 +335,18 @@ def _gpx_from_drive(args, folder_id: str, out: Path) -> list:
     return files
 
 
+def _gazetteer_input(args, config) -> None:
+    """``--gazetteer``, else ``photos.gazetteer`` (the trip's GeoNames country file):
+    the place names for GPS place matching, the region and the route reel's map.
+    Raises ``ValueError`` when the one given is not a file."""
+    configured = str(getattr(getattr(config, "photos", None), "gazetteer", "") or "").strip()
+    if not getattr(args, "gazetteer", None) and configured:
+        args.gazetteer = Path(configured)
+        print(f"gazetteer: {args.gazetteer} (photos.gazetteer)")
+    if getattr(args, "gazetteer", None) and not Path(args.gazetteer).is_file():
+        raise ValueError(f"gazetteer {args.gazetteer}: not a file")
+
+
 def _route_reel_auto(args, config) -> bool:
     """True when the route reel runs without ``--route-reel``: a raster profile is
     configured (``photos.route_reel_profile``), the day has GPX, and neither
@@ -358,8 +371,16 @@ def _route_reel_inputs(args, config) -> None:
     profile = getattr(args, "route_reel_profile", None) or (
         getattr(photos_cfg, "route_reel_profile", "") or None
     )
-    rr.load_profile(Path(profile) if profile else None, "the day's area")
+    if not profile:
+        rr.load_profile(None, "the day's area")  # refuses: no profile configured
+    for file in rr.profile_files(Path(profile)):
+        rr.load_profile(file, "the day's area")
     args.route_reel_profile = Path(profile)
+    if not getattr(args, "gazetteer", None):
+        raise ValueError(
+            "route reel: no place names to label the map with: set photos.gazetteer to "
+            "the trip's GeoNames country file (e.g. IE.txt) or pass --gazetteer"
+        )
     if not (getattr(args, "gpx_dir", None) or getattr(args, "gpx_files", None)):
         raise ValueError(
             "--route-reel needs the day's GPX (--gpx-dir, photos.gpx_dir or --gpx-drive-folder)"
