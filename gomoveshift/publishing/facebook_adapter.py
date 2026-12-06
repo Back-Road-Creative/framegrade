@@ -19,7 +19,12 @@ from gomoveshift.publishing.first_comment import (
     replace_graph_comment,
 )
 from gomoveshift.publishing.meta_auth import graph_error_tag
-from gomoveshift.publishing.meta_graph import graph_base_url, graph_get, graph_post
+from gomoveshift.publishing.meta_graph import (
+    META_THROTTLE_CODES,
+    graph_base_url,
+    graph_get,
+    graph_post,
+)
 from gomoveshift.publishing.models import FacebookPayload, ShortPublishRecord
 from gomoveshift.publishing.queue import PUBLISHED_AT_PLATFORM_CONFIRMED as PLATFORM_CONFIRMED
 from gomoveshift.publishing.queue import PUBLISHED_AT_PLATFORM_RECONCILED as PLATFORM_RECONCILED
@@ -58,7 +63,7 @@ MAX_SCHEDULE_LEAD = timedelta(days=29)
 VALID_VIDEO_STATES = frozenset({"DRAFT", "SCHEDULED", "PUBLISHED"})
 _AUTH_ERROR_CODES = frozenset({190})
 _AUTH_ERROR_SUBCODES = frozenset({458, 459, 460, 463, 467})
-_RATE_LIMIT_CODES = frozenset({4, 17, 32, 613})
+_RATE_LIMIT_CODES = META_THROTTLE_CODES
 
 
 class FacebookPublishError(Exception):  # queue_state names the queue.py state this maps to
@@ -74,8 +79,11 @@ class FacebookRetryableError(FacebookPublishError):
 
 
 class FacebookRateLimitedError(FacebookRetryableError):
-    """Meta's rate limit (codes 4, 17, 32, 613): the app or Page must wait; the
-    post is fine. The handler turns it into a throttle that charges no attempt."""
+    """Meta's rate limit (``meta_graph.META_THROTTLE_CODES``): the app or Page must
+    wait; the post is fine. The handler turns it into a throttle that charges no
+    attempt. ``retry_after_s``, when set, is Meta's own wait (``meta_graph.throttle_wait``)."""
+
+    throttle = True
 
 
 class FacebookFinishUnknownError(FacebookRetryableError):

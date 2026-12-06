@@ -295,7 +295,7 @@ def test_an_instagram_container_resumes_and_publishes_once(conn):
 def test_a_feed_post_live_too_long_ago_gets_no_story(conn):
     fb = StrictClient("facebook")
     result = run(conn, [content(feed={"facebook": ms.FeedPost("fbreel1", LIVE)})], {"facebook": fb},
-                 at=LIVE + timedelta(hours=13))  # fmt: skip
+                 at=LIVE + ms.STORY_POST_WINDOW + timedelta(hours=1))  # fmt: skip
     assert fb.calls == [] and result.held
 
 
@@ -344,7 +344,7 @@ def test_an_unreadable_page_story_list_is_retried_then_recorded_auto_unverified(
 
     held = _reel(conn, [], at=LIVE + timedelta(minutes=20), read=refused)
     assert ms.recorded(conn, "day-reel-abc", "facebook_story") is None and held.held
-    later = _reel(conn, [], at=LIVE + timedelta(hours=13), read=refused)
+    later = _reel(conn, [], at=LIVE + ms.STORY_POST_WINDOW + timedelta(hours=1), read=refused)
     assert ms.recorded(conn, "day-reel-abc", "facebook_story")["state"] == ms.AUTO_UNVERIFIED
     assert "auto, unverified" in later.held[0]
 

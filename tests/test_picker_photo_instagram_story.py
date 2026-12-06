@@ -222,19 +222,46 @@ def _key(where):
     return (method, f"{GRAPH}/{path}")
 
 
-def test_a_story_publish_with_no_answer_is_only_read_back(tmp_path):
+@pytest.mark.parametrize("made", [True, False])
+def test_a_story_publish_with_no_answer_is_settled_by_its_container(tmp_path, made):
+    """``media_publish``'s answer is lost: nothing is sent until ``VERIFY_WINDOW``
+    has passed; then the container's own status decides. PUBLISHED (Meta made it)
+    is recorded with no publish; FINISHED (provably not made) is published once,
+    through the same container, and never again (owner, 2026-12-06)."""
     db, alerts = open_queue_db(tmp_path), []
     lost = requests.exceptions.ReadTimeout("read timed out")
-    session = _session(**{"POST_222/media_publish": [lost]})
-    session.answers[("GET", f"{GRAPH}/222/stories")] = [EMPTY] * 6
+    after = (
+        [{"status_code": "PUBLISHED", "id": "c9"}, {"id": "c9", "permalink": "https://x/p/1"}]
+        if made
+        else [{"status_code": "FINISHED", "id": "c9"}]
+    )
+    session = _session(**{
+        "POST_222/media_publish": [lost] + ([] if made else [{"id": "1802"}]),
+        "GET_c9": [{"status_code": "FINISHED", "id": "c9"}, *after],
+        "GET_222/content_publishing_limit": [
+            {"data": [{"quota_usage": 3, "config": {"quota_total": 100}}]}
+        ] * 2,
+    })  # fmt: skip
+    session.answers[("GET", f"{GRAPH}/222/stories")] = [EMPTY] * 8
     _step(db, session, alerts, tmp_path)(_row(), _request())
     assert ms.recorded(db, "media-bridge-p1", "instagram_story")["state"] == ms.UNCONFIRMED
     publishes = len(_ig_posts(session))
+    _pass(db, session, alerts)  # too soon to judge: the surface is only read
+    assert len(_ig_posts(session)) == publishes == 2, "not sent again before the read"
     later = lambda: _utc() + ms.VERIFY_WINDOW  # noqa: E731
     _pass(db, session, alerts, now=later)
     _pass(db, session, alerts, now=later)
-    assert len(_ig_posts(session)) == publishes == 2, "never sent again, only read"
+    mark = ms.recorded(db, "media-bridge-p1", "instagram_story")
+    containers = [u for u, _ in _ig_posts(session) if u.endswith("/222/media")]
+    assert len(containers) == 1, "never a second container"
+    if made:
+        assert len(_ig_posts(session)) == 2, "Meta made it: nothing published again"
+        assert (mark["state"], mark["post_id"]) == (ms.LIVE, "c9")
+    else:
+        assert len(_ig_posts(session)) == 3, "published again exactly once"
+        assert (mark["state"], mark["post_id"]) == (ms.LIVE, "1802")
     assert len(alerts) == 1 and "answer was lost" in alerts[0]
+    _never_an_instagram_feed_post(session)
 
 
 def test_a_refused_facebook_read_never_pauses_instagram(tmp_path):

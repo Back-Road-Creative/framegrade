@@ -240,23 +240,29 @@ def test_an_answer_lost_after_meta_made_the_story_is_read_back_never_resent(tmp_
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
-def test_a_crash_after_the_claim_never_sends_and_is_said_once(tmp_path, platform):
+def test_a_crash_after_the_claim_is_settled_by_the_account_and_posts_once(tmp_path, platform):
     """The pass died after its claim, before its request: whether the request
-    went out is unknown, so nothing is ever sent again; no story reads back, so
-    the missing story is said once, and the same photo as another job is still
-    refused. Exactly zero, never two."""
+    went out is unknown, so nothing is sent while a running pass may still hold it
+    (``VERIFY_WINDOW``). Then the account is read: no story from that attempt shows,
+    so the story is posted once (owner, 2026-12-06: never dropped, never twice),
+    the lost answer is said once, and the same photo as another job is still
+    refused. Exactly one, never two."""
     world = World(tmp_path)
     row, request, path = world.job(_sha(1))
     surface = ms.STORY[platform]
     assert ms._reserve(world.db, row["project_name"], surface, world.now(), _sha(1))
     world.step(row, request, path)  # the delivery's step runs after the crash
     world.step(*world.job(_sha(1)))  # and the same photo arrives again
-    for minutes in (1, 40, 40):
+    world.later(1)
+    world.recurring()
+    assert world.meta.count(platform, _sha(1)) == 0, "a pass may still hold the claim"
+    for minutes in (40, 40, 40):
         world.later(minutes)
         world.recurring()
     other = "instagram" if platform == "facebook" else "facebook"
-    assert world.meta.count(platform, _sha(1)) == 0
+    assert world.meta.count(platform, _sha(1)) == 1
     assert world.meta.count(other, _sha(1)) == 1
+    assert ms._asset_owner(world.db, _sha(1), surface) == row["project_name"]
     lost = [a for a in world.alerts if "answer was lost" in a]
     assert len(lost) == 1 and surface in lost[0]
 
