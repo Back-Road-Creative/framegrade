@@ -453,6 +453,35 @@ platform it does not name — never to `NULL`, which `_select_due` reads as "due
 entry is refused, not dropped. An older sidecar loads with an empty map. The map only carries
 a platform's hour to its row; it decides nothing.
 
+## Long-form drive Shorts have one total cap (`publishing/drive_cadence.py`)
+
+Owner decision, 2026-12-06: the Shorts cut from the old long-form drives (project name
+`<project>_lfNN`) earn far less than the current trip posts on Facebook and YouTube, so
+however many long-forms are queued, in total:
+
+| Platform | Drive Shorts allowed |
+|---|---|
+| Instagram | 1 a day |
+| YouTube | 1 every other day |
+| Facebook | none |
+
+Trip posts (day reels, `asset:` rows, the media bridge's photo posts) are never held.
+
+* **Before every drain** (`dispatch-queue`, also printed by a dry run) each queued drive row
+  over the cap moves to the first day it fits, at its own time of day (later by the hour while it would sit
+  within 2 h of another post on that platform), through `plan_title_sync.move_delivery_slot` (publish
+  plan and row together). One `DRIVE_CADENCE` line per move. Nothing is dropped: the slot
+  only moves later. Published, uploaded or leased rows never move and count against the cap.
+* **Facebook** takes no drive Shorts: queued ones are cancelled (re-enqueueable) and
+  `enqueue-plan` skips the Facebook route of a drive record.
+* **The gate** in `_select_due` refuses any drive row that would break the cap now, so a
+  slot written by any other path still cannot post over it.
+
+Days are UTC days, as `platform_daily_caps`. `trip_gap_hours` and `skip_at_trip_posts`
+(no drive Short within N hours of a trip post; none on a day with N trip posts) exist and
+are off: across 48 trip posts the data showed no effect of either. Turned on, they read
+the photo-post spool (`GMS_PHOTO_POST_QUEUE_DB`) and hold drive rows while it can't be read.
+
 ## The queue must be the same database `enqueue-plan` wrote to
 
 `seo.storage_path` defaults to the cwd-relative `./data/seo`, and the project `config.yaml` that

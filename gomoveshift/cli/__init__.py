@@ -38,6 +38,7 @@ from .handlers.photos import cmd_photos
 from .handlers.pipeline import cmd_pipeline
 from .handlers.platform_decline import cmd_platform_decline
 from .handlers.post_anomaly import cmd_post_anomaly
+from .handlers.privacy_road import cmd_privacy_road
 from .handlers.pub_status import cmd_publishing_status
 from .handlers.publish_journal import cmd_publish_journal
 from .handlers.queue_recover import cmd_queue
@@ -103,6 +104,7 @@ __all__ = [
     "cmd_publish_journal",
     "cmd_clip_claims",
     "cmd_reconcile_playlists",
+    "cmd_privacy_road",
     "cmd_route_story_prepare",
     "cmd_route_story_proof",
     "cmd_route_story_verify",
@@ -162,6 +164,7 @@ _COMMAND_MAP = {
     "post-anomaly": cmd_post_anomaly,
     "reconcile-playlists": cmd_reconcile_playlists,
     "clip-claims": cmd_clip_claims,
+    "privacy-road": cmd_privacy_road,
     "route-story-prepare": cmd_route_story_prepare,
     "route-story-proof": cmd_route_story_proof,
     "route-story-verify": cmd_route_story_verify,
