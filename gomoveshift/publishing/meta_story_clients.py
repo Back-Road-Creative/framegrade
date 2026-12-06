@@ -4,7 +4,9 @@
   ``/{page}/photos`` upload first: by the photo's public ``url``, or, for a photo
   with none (a Picker photo), its approved bytes as a multipart ``source``), ``POST /{page}/video_stories`` (start,
   upload to rupload, finish), ``GET /{page}/stories``; pages_manage_posts,
-  pages_read_engagement, pages_show_list.
+  pages_read_engagement, pages_show_list. ``GET /{photo}?fields=images``: a
+  confirmed Page photo's stored copies, for the Instagram story of a photo posted
+  to the Facebook feed alone (``meta_surfaces.CopiedPhotoStory``).
 - Instagram stories: a ``media_type=STORIES`` container, its status, then
   ``media_publish`` (the publishing limit checked first); ``GET /{ig}/stories``;
   instagram_basic, instagram_content_publish.
@@ -27,6 +29,7 @@ from gomoveshift.publishing.meta_surfaces import (
     StoryNotSentError,
     StoryPendingError,
     _when,
+    facebook_cdn_image,
 )
 from gomoveshift.publishing.queue import is_auth_blocked
 
@@ -171,6 +174,24 @@ class FacebookStoryClient(FacebookReelsAdapter):
         if body.get("success") is False or not body.get("post_id"):
             raise RuntimeError("Facebook story publish answered without a post id")
         return str(body["post_id"])
+
+    def photo_image_url(self, photo_id: str) -> str:
+        """The public address of a Page photo's largest stored copy (Graph Photo
+        ``images``: "The different stored representations of the photo"), on
+        Facebook's CDN or refused for good (:func:`facebook_cdn_image`). A read that
+        fails is "not sent"; a refused token is raised as it is."""
+        if not str(photo_id).isdigit():
+            raise StoryNotSentError("no Facebook photo id to read its copy from", permanent=True)
+        try:
+            body = self._get(
+                f"{self._base}/{photo_id}",
+                params={"fields": "images", "access_token": self._access_token},
+            )
+        except Exception as exc:  # noqa: BLE001
+            if is_auth_blocked(exc):
+                raise
+            raise StoryNotSentError(f"Facebook photo's copy not read: {exc}") from exc
+        return facebook_cdn_image(body.get("images"))
 
     def _unpublished_photo(self, content: Content) -> Dict[str, Any]:
         """The story's photo, uploaded unpublished (``published=false``): by its public

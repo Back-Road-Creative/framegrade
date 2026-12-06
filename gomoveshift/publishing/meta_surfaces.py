@@ -9,7 +9,16 @@ every Facebook reel, pipeline-posted ones included), so it is never posted here,
 only checked to have appeared exactly once (``/{page}/stories``).
 
 A story goes out only after its feed post on the same platform is confirmed
-live. Before each story request, at reserve and again at claim, this module
+live, with one exception: a photo posted to the Facebook feed alone (a media-bridge
+Picker photo) gets its Instagram story too, authorized by that confirmed Facebook
+post and showing its public Facebook copy (:class:`CopiedPhotoStory`).
+
+Exactly one story per platform per approved photo: a story with the approved
+photo's sha256 claims ``(sha256, surface)`` in ``meta_story_assets`` (a primary
+key) together with its reservation, before any request. Another content holding
+that claim, whatever its state (pending, unknown or live), refuses the story
+(``duplicate``, said once); after posting, the story is read back and exactly one
+story of that content must be there. Before each story request, at reserve and again at claim, this module
 looks for the content on that surface: the recorded mark first, then a read of
 the surface itself (``/{page}/stories`` and ``/{ig}/stories``). A match is
 recorded ``already_live`` and nothing is posted. A request whose answer was lost
@@ -33,6 +42,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -71,11 +81,13 @@ CONTAINER_RETRY_AFTER = timedelta(minutes=5)
 
 RESERVED, CONTAINER, LIVE = "reserved", "container", "live"
 ALREADY_LIVE, UNCONFIRMED, REFUSED, MISSED = "already_live", "unconfirmed", "refused", "missed"
+#: The same approved photo's story on this surface is another content's: never posted.
+DUPLICATE = "duplicate"
 #: Meta's own story: one seen (``auto_verified``), none or several (``auto_wrong``,
 #: pushed), or no read possible before the window closed (``auto_unverified``).
 AUTO_VERIFIED, AUTO_WRONG, AUTO_UNVERIFIED = "auto_verified", "auto_wrong", "auto_unverified"
 #: Marks that stop any further request for that content on that surface.
-FINAL = (LIVE, ALREADY_LIVE, UNCONFIRMED, REFUSED, MISSED, RESERVED)
+FINAL = (LIVE, ALREADY_LIVE, UNCONFIRMED, REFUSED, MISSED, RESERVED, DUPLICATE)
 AUTO_FINAL = (AUTO_VERIFIED, AUTO_WRONG, AUTO_UNVERIFIED)
 
 SCHEMA = """
@@ -94,6 +106,14 @@ CREATE TABLE IF NOT EXISTS meta_story_photos (
     live_at TEXT NOT NULL, image_url TEXT, caption TEXT NOT NULL DEFAULT '',
     noted_at TEXT NOT NULL, image_path TEXT, image_sha256 TEXT,
     PRIMARY KEY (content_key, platform)
+);
+CREATE TABLE IF NOT EXISTS meta_story_assets (
+    sha256 TEXT NOT NULL, surface TEXT NOT NULL, content_key TEXT NOT NULL,
+    noted_at TEXT NOT NULL, PRIMARY KEY (sha256, surface)
+);
+CREATE TABLE IF NOT EXISTS meta_story_copies (
+    content_key TEXT NOT NULL, platform TEXT NOT NULL, story_from TEXT NOT NULL,
+    source_photo_id TEXT, noted_at TEXT NOT NULL, PRIMARY KEY (content_key, platform)
 );
 CREATE TABLE IF NOT EXISTS meta_story_reels (
     content_key TEXT NOT NULL, platform TEXT NOT NULL, post_id TEXT NOT NULL,
@@ -253,15 +273,47 @@ def _noter(conn, key, surface, now) -> Callable[..., None]:
     return note
 
 
-def _reserve(conn, key, surface, now) -> bool:
-    """Claim the surface for this content; False when any mark already exists."""
+def _reserve(conn, key, surface, now, asset: Optional[str] = None) -> bool:
+    """Claim the surface for this content; False when any mark already exists, or
+    when ``asset`` (the approved photo's sha256) is already claimed on this surface
+    by another content. The asset claim and the reservation are one transaction:
+    a crash leaves both or neither."""
     with conn:
+        if asset:
+            conn.execute(
+                "INSERT OR IGNORE INTO meta_story_assets (sha256, surface, content_key, noted_at) "
+                "VALUES (?,?,?,?)",
+                (asset, surface, key, _iso(now)),
+            )
+            if _asset_owner(conn, asset, surface) != key:
+                return False
         cursor = conn.execute(
             "INSERT OR IGNORE INTO meta_surface_posts (content_key, surface, state, source, noted_at) "
             "VALUES (?,?,?,?,?)",
             (key, surface, RESERVED, "reserved before the request", _iso(now)),
         )
     return cursor.rowcount == 1
+
+
+def _asset(content: "Content") -> Optional[str]:
+    """The approved photo's sha256 a story of ``content`` is keyed on, if known."""
+    sha = content.image_sha256 if content.kind == "photo" else None
+    return sha if isinstance(sha, str) and len(sha) == 64 else None
+
+
+def _asset_owner(conn, asset: str, surface: str) -> Optional[str]:
+    row = conn.execute(
+        "SELECT content_key FROM meta_story_assets WHERE sha256=? AND surface=?", (asset, surface)
+    ).fetchone()
+    return str(row[0]) if row else None
+
+
+def _free_asset(conn, key, surface) -> None:
+    """Nothing was made for ``key`` on ``surface``: its photo's claim there is let go."""
+    with conn:
+        conn.execute(
+            "DELETE FROM meta_story_assets WHERE surface=? AND content_key=?", (surface, key)
+        )
 
 
 @dataclass(frozen=True)
@@ -296,6 +348,12 @@ class Content:
     #: live elsewhere: no post id or real post time is recorded, so the story pass
     #: reads the live post from the account's feed before its story.
     hand_closed: Tuple[str, ...] = ()
+    #: A story whose feed post is on another platform (``facebook``): ``feed`` holds
+    #: that post under this story's platform. A Picker photo is posted to the
+    #: Facebook feed alone; its Instagram story is authorized by that confirmed post
+    #: and shows its public Facebook copy (``source_photo_id``, its Graph photo id).
+    story_from: Optional[str] = None
+    source_photo_id: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -410,6 +468,96 @@ class StoryPendingError(Exception):
         self.container_id = container_id
 
 
+#: Facebook's CDN, where Graph serves a Page photo's stored copies (``images``):
+#: Meta's Reels Publishing API names "fbcdn URLs" as its CDN. Only an https
+#: address on ``fbcdn.net`` or a subdomain is accepted as a copied story's photo.
+FB_CDN_DOMAIN = "fbcdn.net"
+MAX_IMAGE_URL = 2048
+
+
+def facebook_cdn_image(images: Any) -> str:
+    """The largest of a Facebook photo's stored copies (Graph Photo ``images``, a
+    list of ``{height, width, source}``), when its address is an https URL on
+    Facebook's CDN. Anything else is refused for good (:class:`StoryNotSentError`)."""
+    sized = [
+        i for i in (images if isinstance(images, list) else [])
+        if isinstance(i, dict) and type(i.get("width")) is int and type(i.get("height")) is int
+        and isinstance(i.get("source"), str)
+    ]  # fmt: skip
+    if not sized:
+        raise StoryNotSentError("Facebook photo has no stored copy to show", permanent=True)
+    url = max(sized, key=lambda i: (i["width"] * i["height"], i["width"]))["source"]
+    try:
+        parts = urlsplit(url)
+        host, port = (parts.hostname or ""), parts.port
+    except ValueError:
+        host, port, parts = "", None, None
+    if (
+        parts is None
+        or len(url) > MAX_IMAGE_URL
+        or parts.scheme != "https"
+        or port is not None
+        or "@" in parts.netloc
+        or any(ord(c) < 33 or ord(c) == 127 for c in url)
+        or not (host == FB_CDN_DOMAIN or host.endswith("." + FB_CDN_DOMAIN))
+    ):
+        raise StoryNotSentError(
+            f"Facebook photo's copy is not on Facebook's CDN ({host or 'no host'})", permanent=True
+        )
+    return url
+
+
+class CopiedPhotoStory:
+    """A photo's story on a platform it has no feed post on (``Content.story_from``):
+    a Picker photo's Instagram story. Its photo is the public copy of the confirmed
+    Facebook photo (``source_photo_id``), read from Graph right before the story
+    container is made (:func:`facebook_cdn_image`; Instagram fetches the address,
+    nothing is uploaded). A failure is never asked again in the same pass."""
+
+    def __init__(self, story_client: Any, source_client: Any):
+        self._story, self._source = story_client, source_client
+
+    def read_stories(self) -> List[Dict[str, Any]]:
+        return self._story.read_stories()
+
+    def read_feed(self, kind: str) -> List[Dict[str, Any]]:
+        return self._story.read_feed(kind)
+
+    def start_story(self, content: "Content") -> str:
+        if not (content.source_photo_id and str(content.source_photo_id).isdigit()):
+            raise StoryNotSentError(
+                "copied photo story has no Facebook photo to show", permanent=True
+            )
+        if not _asset(content):
+            raise StoryNotSentError("copied photo story needs the approved photo's sha256",
+                                    permanent=True)  # fmt: skip
+        reader = getattr(self._source, "photo_image_url", None)
+        if not callable(reader):
+            raise StoryNotSentError(
+                "the Facebook story client cannot read the photo's public copy", permanent=True
+            )
+        try:
+            url = reader(str(content.source_photo_id))
+        except StoryNotSentError as exc:
+            if exc.permanent or not exc.again_now:
+                raise
+            raise StoryNotSentError(str(exc), again_now=False) from exc
+        except Exception as exc:  # noqa: BLE001 -- nothing was asked of Instagram
+            # A refused Facebook token must not pause Instagram: not sent, said once.
+            raise StoryNotSentError(
+                f"Facebook photo's copy not read: {type(exc).__name__}", again_now=False
+            ) from exc
+        try:
+            return self._story.start_story(replace(content, image_url=url))
+        except StoryNotSentError as exc:
+            if exc.permanent or not exc.again_now:
+                raise
+            raise StoryNotSentError(str(exc), again_now=False) from exc
+
+    def finish_story(self, container_id: str) -> str:
+        return self._story.finish_story(container_id)
+
+
 @dataclass
 class StoryResult:
     posted: int = 0
@@ -472,6 +620,16 @@ def post_stories(
             if platform in refused:
                 continue
             step = _verify_auto if mode == AUTO else _one
+            client = clients[platform]
+            if content.story_from:  # a story with no feed post of its own on this platform
+                source = clients.get(content.story_from)
+                if source is None:
+                    result.held.append(
+                        f"{content.key} {surface}: no {content.story_from} client to read the "
+                        "photo's public copy; story not posted this pass"
+                    )
+                    continue
+                client = CopiedPhotoStory(client, source)
             try:
                 if platform in content.hand_closed:
                     if now() - content.feed[platform].live_at > STORY_POST_WINDOW:
@@ -484,7 +642,7 @@ def post_stories(
                         )
                         continue
                     content = resolved
-                step(conn, content, platform, clients[platform], alert, now, result)
+                step(conn, content, platform, client, alert, now, result)
                 _clear_error(conn, content.key, surface)
             except Exception as exc:  # noqa: BLE001 -- one story never stops the others
                 if is_auth_blocked(exc):
@@ -683,11 +841,19 @@ def _one(conn, content, platform, client, alert, now, result) -> None:
             f"{content.key} {surface}: feed post went live over {STORY_POST_WINDOW} ago; story not posted"
         )
         return
+    # One story per approved photo per platform: another content's claim refuses it.
+    asset = _asset(content)
+    owner = _asset_owner(conn, asset, surface) if asset else None
+    if owner not in (None, content.key):
+        return _duplicate(conn, content, surface, owner, alert, now, result)
     # Reserve-time check: the surface itself, then the feed for a crossposted copy.
     if _found_live(conn, content, platform, client, alert, now, result):
         return
     _crosspost_check(conn, content, platform, client.read_feed(content.kind), alert, now, result)
-    if not _reserve(conn, content.key, surface, now()):
+    if not _reserve(conn, content.key, surface, now(), asset):
+        owner = _asset_owner(conn, asset, surface) if asset else None
+        if owner not in (None, content.key):  # claimed by another content meanwhile
+            return _duplicate(conn, content, surface, owner, alert, now, result)
         return  # another pass holds it
     # Claim-time check, a fresh read, right before the one request.
     if _found_live(conn, content, platform, client, alert, now, result):
@@ -721,6 +887,20 @@ def _one(conn, content, platform, client, alert, now, result) -> None:
     _posted(conn, content, surface, client, story_id, alert, now, result)
 
 
+def _duplicate(conn, content, surface, owner, alert, now, result) -> None:
+    """The same approved photo's story on ``surface`` is ``owner``'s (pending,
+    unknown or live): this content's is never posted; said once."""
+    _set(conn, content.key, surface, DUPLICATE, None,
+         f"same approved photo as {owner}, whose {surface} it is; not posted", now=now())  # fmt: skip
+    result.held.append(f"{content.key} {surface}: same approved photo as {owner}; not posted")
+    _alert_once(
+        conn, content.key, surface, "duplicate",
+        f"{content.key} {surface}: the same approved photo already has its {surface} "
+        f"({owner}); no second story posted",
+        alert, result, now(), prefix="META STORY CHECK",
+    )  # fmt: skip
+
+
 def _found_live(conn, content, platform, client, alert, now, result) -> bool:
     found = story_match(conn, content, platform, client.read_stories())
     if not found:
@@ -751,13 +931,16 @@ def _verify_posted(conn, content, surface, client, mark, alert, now, result) -> 
     :data:`VERIFY_WINDOW` of posting is one alert (read again on later passes)."""
     story_id = str(mark.get("post_id") or "")
     try:
-        seen = story_id in [str(s.get("id") or "") for s in client.read_stories()]
+        stories = client.read_stories()
+        seen = story_id in [str(s.get("id") or "") for s in stories]
     except Exception as exc:  # noqa: BLE001 -- unread: checked again on a later pass
         if is_auth_blocked(exc):
             raise
-        seen = False
+        stories, seen = [], False
     if seen:
         _set(conn, content.key, surface, LIVE, story_id, VERIFIED, now=now())
+        if _asset(content):
+            _exactly_one(conn, content, surface, story_id, stories, alert, now, result)
         return
     if now() - (_when(mark.get("noted_at")) or now()) < VERIFY_WINDOW:
         result.waiting += 1
@@ -770,6 +953,38 @@ def _verify_posted(conn, content, surface, client, mark, alert, now, result) -> 
     )  # fmt: skip
 
 
+def _exactly_one(conn, content, surface, story_id, stories, alert, now, result) -> None:
+    """Read back after posting: exactly one story of this content must be on the
+    surface (ours; any other is Meta's or a second post). More is said once;
+    nothing is deleted."""
+    platform = next(p for p, s in STORY.items() if s == surface)
+    feed = content.feed.get(platform)
+    ids = []
+    for story in stories:
+        sid = str(story.get("id") or "")
+        created = story.get("created")
+        if not sid or (sid != story_id and _claimed_elsewhere(conn, sid, surface, content.key)):
+            continue
+        media = str(story.get("media_id") or "")
+        if (
+            sid == story_id
+            or (feed and media and media in (feed.post_id, feed.post_id.split("_")[-1]))
+            or (
+                feed
+                and isinstance(created, datetime)
+                and feed.live_at - CLOCK_SKEW <= created <= feed.live_at + AUTO_SHARE_WINDOW
+            )
+        ):
+            ids.append(sid)
+    if len(ids) != 1:
+        _alert_once(
+            conn, content.key, surface, "story_count",
+            f"{content.key} {surface}: {len(ids)} stories of one approved photo read back "
+            f"({', '.join(ids[:3])}); exactly one expected, nothing deleted",
+            alert, result, now(), prefix="META STORY CHECK",
+        )  # fmt: skip
+
+
 def _not_sent(conn, content, surface, exc, now, result, alert=None, tries=1) -> None:
     """Nothing was made. Refused for good (a photo with neither a public address
     nor its approved file, a Facebook video story outside 3 to 60 s) or failed (``tries`` asks this pass):
@@ -778,6 +993,7 @@ def _not_sent(conn, content, surface, exc, now, result, alert=None, tries=1) -> 
     note = _noter(conn, content.key, surface, now)
     if exc.permanent:
         note(REFUSED, source=str(exc)[:300])
+        _free_asset(conn, content.key, surface)  # nothing was made: the photo is not taken
     else:  # nothing was created: the next pass may ask again
         _release(conn, content.key, surface)
     result.held.append(f"{content.key} {surface}: not sent ({exc})")
@@ -800,6 +1016,9 @@ def _release(conn, key, surface) -> None:
         conn.execute(
             "DELETE FROM meta_surface_posts WHERE content_key=? AND surface=?", (key, surface)
         )
+        conn.execute(
+            "DELETE FROM meta_story_assets WHERE surface=? AND content_key=?", (surface, key)
+        )
 
 
 def _resume(conn, content, surface, client, mark, now, result, alert=None) -> None:
@@ -814,6 +1033,7 @@ def _resume(conn, content, surface, client, mark, now, result, alert=None) -> No
         tries = int(mark.get("tries") or 0) + 1
         if tries >= CONTAINER_TRIES:
             note(REFUSED, None, "container never finished processing")
+            _free_asset(conn, content.key, surface)
             result.held.append(
                 f"{content.key} {surface}: story container never finished; not posted"
             )
@@ -861,6 +1081,7 @@ def photo_story_step(
     now: Optional[Callable[[], datetime]] = None,
     pause: Optional[Callable[[str, BaseException], Any]] = None,
     image_file: Optional[Callable[[Mapping[str, Any]], Optional[Path]]] = None,
+    instagram_client: Optional[Any] = None,
 ) -> Callable[[Mapping[str, Any], Mapping[str, Any]], StoryResult]:
     """The story step a photo delivery runs once its feed post is confirmed live
     (``instagram_photo_delivery``, ``facebook_photo_delivery``,
@@ -877,7 +1098,17 @@ def photo_story_step(
     never twice (the recorded mark, then the surface itself is read). The post is
     first recorded (:func:`enroll_photo`), so the recurring story pass
     (:func:`photo_contents`, run by ``dispatch-queue`` beside the reels) reads the
-    story back, asks again after a failure, and alerts, as it does for a reel."""
+    story back, asks again after a failure, and alerts, as it does for a reel.
+
+    ``instagram_client`` (a Facebook photo post only): the post's Instagram story
+    too, for a photo posted to the Facebook feed alone (a media-bridge Picker
+    photo; owner, 2026-12-05: every post reaches both stories). It is authorized
+    by the confirmed Facebook post, needs no Instagram feed post, and shows the
+    Facebook photo's public copy (:class:`CopiedPhotoStory`); it is keyed on the
+    approved photo's sha256 like the Facebook story, so each platform gets exactly
+    one story of that photo."""
+    if instagram_client is not None and platform != FACEBOOK:
+        raise ValueError("an Instagram story copied from a feed post follows a Facebook post")
 
     def photo(row, request, feed):
         urls = [u for u in (request.get("image_urls") or ()) if isinstance(u, str)]
@@ -896,10 +1127,44 @@ def photo_story_step(
             image_sha256=str(sha) if path and sha else None,
         )
 
+    def copied(row, request, feed):
+        shas = [s for s in (request.get("media_sha256s") or ()) if isinstance(s, str)]
+        sha = request.get("media_sha256") or (shas[0] if shas else None)
+        caption = str(request.get("caption") or "")
+        return Content(
+            key=content_key(row),
+            kind="photo",
+            feed={INSTAGRAM: feed[FACEBOOK]},
+            match_texts=(caption,) if caption else (),
+            image_sha256=str(sha) if sha else None,
+            story_from=FACEBOOK,
+            source_photo_id=_facebook_photo_id(conn, row),
+        )
+
+    copy = (INSTAGRAM, instagram_client, copied) if instagram_client is not None else None
     return _feed_story_step(
         conn, platform, "photo post", photo, enroll_photo,
-        client=client, alert=alert, surfaces=surfaces, now=now, pause=pause,
+        client=client, alert=alert, surfaces=surfaces, now=now, pause=pause, copy=copy,
     )  # fmt: skip
+
+
+def _facebook_photo_id(conn: sqlite3.Connection, row: Mapping[str, Any]) -> Optional[str]:
+    """The Graph photo id of a confirmed Facebook photo post's first photo: the
+    single photo's own id, or a photo set's first child."""
+    kind, found = row.get("upload_kind"), None
+    if kind == "facebook_page_photo":
+        found = row.get("platform_upload_id")
+    elif kind == "facebook_page_photo_set":
+        try:
+            child = conn.execute(
+                "SELECT photo_id FROM facebook_photo_set_children WHERE delivery_id=? "
+                "AND item_index=0",
+                (row.get("id"),),
+            ).fetchone()
+        except sqlite3.Error:
+            child = None
+        found = child[0] if child else None
+    return str(found) if found and str(found).isdigit() else None
 
 
 def reel_story_step(
@@ -945,9 +1210,13 @@ def reel_story_step(
     )  # fmt: skip
 
 
-def _feed_story_step(conn, platform, what, build, enroll, *, client, alert, surfaces, now, pause):
+def _feed_story_step(
+    conn, platform, what, build, enroll, *, client, alert, surfaces, now, pause, copy=None
+):
     """A delivery's ``story=`` step: ``build(row, request, feed)`` names the content,
-    ``enroll`` records it for the recurring pass, then :func:`post_stories` runs."""
+    ``enroll`` records it for the recurring pass, then :func:`post_stories` runs.
+    ``copy`` (``(platform, client, build)``): a story on another platform with no
+    feed post of its own there, recorded and posted after this platform's."""
     clock = now or (lambda: datetime.now(timezone.utc))
     chosen = surfaces if surfaces is not None else brand_surfaces()
 
@@ -967,11 +1236,26 @@ def _feed_story_step(conn, platform, what, build, enroll, *, client, alert, surf
                 f"recorded for the story pass ({type(exc).__name__}: {exc}); no story posted"
             )
             raise
+        contents, clients = [content], {platform: client}
+        if copy is not None:
+            other, other_client, build_copy = copy
+            try:
+                copied = build_copy(row, request, {platform: FeedPost(post_id, live)})
+                enroll_photo_copy(conn, copied, other, clock())
+            except Exception as exc:  # noqa: BLE001 -- this platform's story still goes
+                alert(
+                    f"{FAILED_PREFIX}: {content.key} {STORY[other]}: the {what} was not "
+                    f"recorded for its {other} story ({type(exc).__name__}: {exc}); "
+                    "no story posted"
+                )
+            else:
+                contents.append(copied)
+                clients[other] = other_client
         return post_stories(
             conn,
-            [content],
+            contents,
             surfaces=chosen,
-            clients={platform: client},
+            clients=clients,
             alert=alert,
             now=clock,
             pause=pause,
@@ -1002,6 +1286,34 @@ def enroll_photo(conn: sqlite3.Connection, content: Content, platform: str, now:
         )  # fmt: skip
 
 
+def enroll_photo_copy(
+    conn: sqlite3.Connection, content: Content, platform: str, now: datetime
+) -> None:
+    """Record a photo post's story on ``platform``, where it has no feed post
+    (``content.story_from``): as :func:`enroll_photo`, plus where its photo comes
+    from (``meta_story_copies``). A row this platform's own feed post recorded is
+    left alone: that post's story is the one."""
+    init_ledger(conn)
+    own = conn.execute(
+        "SELECT 1 FROM meta_story_photos p WHERE p.content_key=? AND p.platform=? AND NOT "
+        "EXISTS (SELECT 1 FROM meta_story_copies c WHERE c.content_key=p.content_key "
+        "AND c.platform=p.platform)",
+        (content.key, platform),
+    ).fetchone()
+    if own is not None or not content.story_from:
+        return
+    enroll_photo(conn, content, platform, now)
+    with conn:
+        conn.execute(
+            "INSERT INTO meta_story_copies (content_key, platform, story_from, source_photo_id, "
+            "noted_at) VALUES (?,?,?,?,?) ON CONFLICT(content_key, platform) DO UPDATE SET "
+            "story_from=excluded.story_from, "
+            "source_photo_id=COALESCE(excluded.source_photo_id, source_photo_id), "
+            "noted_at=excluded.noted_at",
+            (content.key, platform, content.story_from, content.source_photo_id, _iso(now)),
+        )  # fmt: skip
+
+
 def photo_contents(conn: sqlite3.Connection, now: datetime) -> List[Content]:
     """The recorded photo posts (:func:`enroll_photo`) whose feed post went live
     within :data:`STORY_LIFETIME`, one :class:`Content` per post and platform, for
@@ -1009,11 +1321,13 @@ def photo_contents(conn: sqlite3.Connection, now: datetime) -> List[Content]:
     ledger mark answers first."""
     init_ledger(conn)
     rows = conn.execute(
-        "SELECT content_key, platform, post_id, live_at, image_url, caption, image_path, "
-        "image_sha256 FROM meta_story_photos ORDER BY live_at"
+        "SELECT p.content_key, p.platform, p.post_id, p.live_at, p.image_url, p.caption, "
+        "p.image_path, p.image_sha256, c.story_from, c.source_photo_id "
+        "FROM meta_story_photos p LEFT JOIN meta_story_copies c "
+        "ON c.content_key=p.content_key AND c.platform=p.platform ORDER BY p.live_at"
     ).fetchall()
     contents = []
-    for key, platform, post_id, live_at, image_url, caption, path, sha256 in (
+    for key, platform, post_id, live_at, image_url, caption, path, sha256, came, photo in (
         tuple(r) for r in rows
     ):
         live = _when(live_at)
@@ -1028,6 +1342,8 @@ def photo_contents(conn: sqlite3.Connection, now: datetime) -> List[Content]:
                 image_url=image_url or None,
                 image_path=Path(path) if path else None,
                 image_sha256=sha256 or None,
+                story_from=came or None,
+                source_photo_id=photo or None,
             )
         )
     return contents
