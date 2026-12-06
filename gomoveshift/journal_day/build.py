@@ -280,8 +280,16 @@ def _check_alts(
                 for name in claimed
             ]
         if problems:
-            del draft.alts[pid]
-            warnings.append(f"{pid}: photo description dropped ({'; '.join(problems)})")
+            label = (photo.place or "").strip() if photo is not None else ""
+            if label:
+                draft.alts[pid] = label
+                warnings.append(
+                    f"{pid}: photo description replaced with its place label "
+                    f"{label!r} ({'; '.join(problems)})"
+                )
+            else:
+                del draft.alts[pid]
+                warnings.append(f"{pid}: photo description dropped ({'; '.join(problems)})")
     return warnings
 
 

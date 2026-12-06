@@ -5,3 +5,5 @@
 ### Added
 
 - A journal-day draft that still reads as dictation (a long run copied from the notes, "I'm out here", "now I'm headed", "I got a picture of it", filler) is sent back once with the sentences named. If it comes back the same it is kept, with a warning on the review page listing the sentences.
+
+- Journal photo descriptions are now short labels (at most 6 words, no commas): the place a photo was taken, or one plain subject. A description that lists what the photo shows is replaced with the photo's place label, with a warning.

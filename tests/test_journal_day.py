@@ -1987,3 +1987,39 @@ def test_the_draft_defaults_to_sonnet_and_keeps_an_override(day):
 def test_the_rules_ask_for_past_tense_prose_and_a_whole_day_summary():
     assert "past tense" in ai.SYSTEM and "never narrate as dictation" in ai.SYSTEM.lower()
     assert "in order" in ai.SYSTEM and "whole day" in ai.SYSTEM
+
+
+# Photo labels, not descriptions (JP 2026-12-06: listing what a photo shows "reads like AI").
+@pytest.mark.parametrize(
+    "alt",
+    [
+        "Green hills under low grey cloud with a winding road below",
+        "Brown slopes, cloud and a lake",
+        "A stream; conifers behind",
+    ],
+)
+def test_a_photo_description_that_lists_what_is_seen_is_a_problem(alt):
+    assert any("label" in p for p in checks.alt_problems(alt, NOTES, "", NOTES))
+
+
+@pytest.mark.parametrize(
+    "alt", ["Granny's Pass", "Sheep on the road", "A stone pier on calm water"]
+)
+def test_a_short_photo_label_passes(alt):
+    assert checks.alt_problems(alt, "Granny's Pass, sheep, pier", "", "Granny's Pass") == []
+
+
+def test_a_dropped_photo_description_falls_back_to_the_photos_place():
+    draft = _draft()
+    draft.alts = {"IMG_0.jpg": "Brown slopes, low cloud and a lake edged with conifers"}
+    cands = _cands()
+    cands[0].place = "Kilcrohane"
+    warnings = build._check_alts(draft, cands, None, NOTES, "", f"{NOTES}\nKilcrohane")
+    assert draft.alts == {"IMG_0.jpg": "Kilcrohane"}
+    assert any("place label" in w for w in warnings)
+
+
+def test_the_prompt_asks_for_a_label_and_forbids_listing_what_is_seen():
+    rule = next(line for line in ai.SYSTEM.splitlines() if line.startswith("9."))
+    assert "label" in rule and "never list" in rule.lower()
+    assert "literal description" not in rule

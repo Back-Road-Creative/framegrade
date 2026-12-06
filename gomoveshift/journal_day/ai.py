@@ -70,7 +70,7 @@ Rules, all of them hard:
 6. "social_text": 1 to 3 sentences for Facebook and Instagram, taken from his words, no hashtags, no links. It summarises the whole day's main moments in order; skip none of them.
 7. "place_line": where the day was, using only place names NOTES name, e.g. "Dooneen and the Reen headland, Sheep's Head".
 8. "country": the country from NOTES, PLACES or FACTS, or "". "region": the region (county, state or province) from NOTES, PLACES or FACTS, e.g. "Cork" or "North Carolina", or "". "area": the area, park or peninsula NOTES name, or "".
-9. "photo_alts": for each photo you placed, {"photo": label, "alt": a short literal description of what the photo shows}, at most 125 characters, no people's names, no brochure words, and no place name unless NOTES name it.
+9. "photo_alts": for each photo you placed, {"photo": label, "alt": a plain label of at most 6 words}: the place it was taken when NOTES or FACTS name it (e.g. "Granny's Pass"), else one plain subject (e.g. "Sheep on the road"). Never list or detail what can be seen in the photo, no commas, no people's names, no brochure words, and no place name unless NOTES or FACTS name it.
 10. "suggested_facts": at most 3 short facts you think would add to this day, each with "source_url", a public web page that states it. They are only suggestions for him to check: never put them in the text, the place line or the social text.
 Answer with the JSON object only."""
 

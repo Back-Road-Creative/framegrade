@@ -341,10 +341,20 @@ def allowed_text(draft, notes: str, facts: str = "", places: str = "") -> str:
     return "\n".join([notes, facts, places, draft.country, draft.area, *regions])
 
 
+MAX_ALT_WORDS = 6
+
+
 def alt_problems(alt: str, notes: str, facts: str, allowed: str) -> list[str]:
     """A photo description held to the text's rules: no number, name or
-    brochure word the notes and facts don't have."""
+    brochure word the notes and facts don't have. It is a label (where the photo
+    was taken, or a few plain words), never a list of what can be seen: JP
+    2026-12-06, a description that itemises the photo "reads like AI"."""
     out = []
+    words = alt.split()
+    if len(words) > MAX_ALT_WORDS:
+        out.append(f"{len(words)} words; a label is at most {MAX_ALT_WORDS}")
+    if re.search(r"[,;]", alt):
+        out.append("lists what the photo shows; a label names the place or one thing")
     extra = added_numbers(alt, f"{notes}\n{facts}")
     if extra:
         out.append(f"numbers not in the notes or facts: {', '.join(extra)}")

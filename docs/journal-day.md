@@ -294,10 +294,12 @@ The reply also carries:
 - **Suggested facts**: at most 3, each a fact and the `https://` page it came
   from, that would enrich the day. They are never put in the text; the review
   page lists them so the owner can add the ones he trusts to the facts file.
-- **Photo descriptions**: one short description (at most 125 characters) per
-  placed photo, for the journal's alt text. Each is held to the text's rules
-  (no added numbers, names or brochure words, and the place-name rule); a
-  failing one is dropped with a warning and that photo goes without.
+- **Photo labels**: one plain label (at most 6 words, no commas) per placed
+  photo, for the journal's alt text: where it was taken, or one plain subject
+  ("Granny's Pass", "Sheep on the road"). It never lists what the photo shows.
+  Each is held to the text's rules (no added numbers, names or brochure words,
+  and the place-name rule); a failing one is replaced with the photo's place
+  label, or dropped when the photo has no place, with a warning.
 
 ## What it writes (`--out`, default `journal-day-N` beside the photos)
 
