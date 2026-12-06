@@ -1098,6 +1098,23 @@ publisher (Metricool is retired); it is then spooled via
 The console's Publishing tab has a matching "Enqueue a standalone asset" form
 (`POST /publishing/enqueue-asset`), containment-checked like `/publishing/enqueue`.
 
+**A standalone phone reel** (a clip the owner wants out on its own, not as a day's reel) is
+rendered with `gomoveshift day-reels render-clip --source <clip> --out <folder> [--place ...]
+[--title ... --country ...] [--quote ...] [--as-shot]` (`day_reels.render_standalone_clip`): the day reel's
+own steps (place check on the clip's GPS, stabilise and grade, render (no blur: disabled by owner 2026-12-05) on the GPU or the
+CPU while a backlog render holds it, location check, vertical Short) with no Day N card, and
+nothing queued. `--title` is its opening title card, with `--country`'s flag over it (a day
+reel's card and flag, any words); `--quote` fades in after it, its speaker written into it
+(`"..." —Name`). Both are refused before any render when a day reel request would refuse them.
+`--as-shot` skips the stabilise and grade for a clip the owner has already stabilised and enhanced. The owner watches
+`short_01.mp4`; on the owner's OK it goes through this door with its receipt:
+`enqueue-asset <folder>/short_01.mp4 --platform facebook --platform instagram --platform youtube
+--at <slot> --title <YouTube title> --description <YouTube text> --caption <Instagram caption>
+--facebook-caption <Facebook text> --receipt <folder>/short_01.receipt.json
+--approved-in-chat '<evidence>'`. `--caption`/`--facebook-caption` are covered by the
+`--confirm` hash. Once published on Facebook and Instagram it gets its stories from the
+recurring story pass, as every `enqueue-asset` reel does.
+
 ## Day reels from Drive
 
 `gomoveshift day-reels --apply` (`publishing/day_reels.py`) queues an owner's phone reel for
@@ -1121,8 +1138,9 @@ by the media bridge through its own social queue; `GMS_PHOTO_POST_QUEUE_DB` name
 Facebook row whose first comment carries the reel's journal day link (`#day-1` never matches
 `#day-12`) and has a `published_at`. The slot is the first of every region's `shorts_times` in
 `brand.yaml` `seo.cadence` (in that cadence's own `timezone`) at or after the latest of photo
-post + 3 h, the request's `"at"` and now, skipping any slot another day reel already holds (two
-reels never share a slot). Its time is never guessed. Only a cadence with no shorts hour (or an
+post + 3 h, the request's `"at"` and now, skipping any slot within `day_reel_schedule.REEL_SPACING` (2 h)
+of a reel already on the queue (any short: day reel, `enqueue-asset` reel or pipeline Short; two
+reels never sit closer than that). Its time is never guessed. Only a cadence with no shorts hour (or an
 owner-stated time that is not a time) still holds the reel before any download (`not booked yet
 (...)`). Otherwise the reel renders and queues at once and only its slot waits (see "Its slot waits
 for the photo post" below).
@@ -1489,6 +1507,15 @@ or not at all; `queue.recover_terminal_delivery` checks the row it inserts the s
   or a read that fails, records a `day_not_public` alert at once (never a refusal: the day can still
   go public before the slot); it is pushed once the reel is approved. A refused platform token on
   that read is re-raised for the pass to pause, never read as "not public".
+- **Reel spacing.** A reel whose slot on a platform is within `day_reel_schedule.REEL_SPACING`
+  (2 h; owner, 2026-12-05: each reel needs 2 to 3 hours alone before the next) of a different
+  reel already queued on that platform is a `reel_spacing` problem
+  (`day_reel_schedule.spacing_conflict`): a hand route refuses it, naming the other reel, its
+  time and the earliest allowed time; a pipeline route records a `queue_check_failed` alert. The
+  same reel on Facebook, Instagram and YouTube at one time is not a conflict; cancelled,
+  `failed_permanent` and shadow rows and a day reel still awaiting its photo post hold no slot.
+  The queue holds shorts only, so every non-shadow row counts. The day-reel slot finder
+  (`next_slot`) skips such slots, so a booked reel never lands inside the gap.
 - A shadow row is a rehearsal and is not checked.
 
 For a day reel the check is `day_reel_gate.queue_time_problem`: the part of the drain's

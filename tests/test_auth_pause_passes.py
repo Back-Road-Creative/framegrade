@@ -403,6 +403,9 @@ _NO_TOKEN_CATCH = {
     "publishing/instagram_hashtag_repair.py:repair_sidecar": (
         "rewrites a local plan sidecar's Instagram hashtags; no platform call"
     ),
+    "publishing/meta_surfaces.py:_enroll_copy": (
+        "the local story ledger and its own rows, recording a copy story; it calls no platform"
+    ),
     "publishing/queue_time.py:_day_link": "the local plan sidecar, for an alert's day link",
     "publishing/queue_time.py:_classify": (
         "the local plan sidecar and queue, to say why a slot was missed"
@@ -440,6 +443,9 @@ _NO_TOKEN_CATCH = {
         "a local ffmpeg stabilise or grade of the phone clip; no platform call"
     ),
     "publishing/day_reels.py:_process_one": "the local privacy render",
+    "publishing/day_reels.py:_standalone_picture": (
+        "a standalone clip's local stabilise and grade (ffmpeg); no platform token"
+    ),
     "publishing/day_reels.py:flag_render_problem": "draws a flag locally (Pillow and a stored picture)",
     "publishing/meta_status.py:read_status": (
         "reads two integers from a Graph response already received; calls no platform (the "

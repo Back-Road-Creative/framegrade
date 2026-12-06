@@ -28,6 +28,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from gomoveshift.publishing.meta_surfaces import STORY_POST_WINDOW
+
 logger = logging.getLogger(__name__)
 
 SCHEMA_ID = "gms.post_receipt/v1"
@@ -60,7 +62,7 @@ MAX_PER_PASS = 12
 #: A story with no final mark is read back as it is this long after its feed post.
 STORY_SETTLE = timedelta(hours=1)
 #: Meta keeps a story readable for 24 h; after that its absence proves nothing.
-STORY_READABLE_FOR = timedelta(hours=24)
+STORY_READABLE_FOR = STORY_POST_WINDOW
 #: Late (or early) beyond this many minutes from the slot is red. The same
 #: setting and default the console's missed-slot alert uses.
 LATE_ENV = "GMS_SLOT_MISSED_MIN"

@@ -445,7 +445,7 @@ def test_a_settled_photo_story_costs_the_recurring_pass_no_request(tmp_path):
 def test_a_photo_post_past_the_story_lifetime_leaves_the_recurring_pass(tmp_path):
     db, alerts, stories = open_queue_db(tmp_path), [], Stories(hide=True)
     _photo_step(db, stories, alerts)
-    _age(db, "meta_story_photos", 25 * 60)
+    _age(db, "meta_story_photos", ms.STORY_LIFETIME // timedelta(minutes=1) + 1)
     assert ms.photo_contents(db, _utc()) == []
     assert _pass(db, stories, alerts) is None and not alerts
 

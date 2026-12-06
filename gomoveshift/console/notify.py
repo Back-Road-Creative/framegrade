@@ -406,6 +406,9 @@ def _readable(event: str, identity: Dict[str, Any], status: str) -> Tuple[str, s
     if event == "day_reel_held":
         body = _clip(_redact(str(status)), _DETAIL_MAX)
         return "Day reel not posted yet", body, {"priority": 4}
+    if event == "render_refused":
+        body = _clip(_redact(str(status)), _DETAIL_MAX)
+        return "Framegrade on old code: not rendering", body, {"priority": 4, "tags": ["warning"]}
     if event == "post_receipt_red":
         body = _clip(_redact(str(status)), _DETAIL_MAX)
         return "Post proof receipt: RED", body, {"priority": 4, "tags": ["warning"]}
