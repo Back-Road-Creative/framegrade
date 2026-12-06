@@ -36,7 +36,13 @@ managed playlists are the ONLY mutations -- never a video, never a playlist.
 Target playlist titles are resolved to ids via ONE
 ``playlists.list(mine=True)`` scan and FAIL LOUDLY on any missing title —
 live playlist titles are canonical (a typo forks a new one), so this module
-never creates a playlist.
+never creates a country-layer playlist.
+
+The trip and county layer at the end (``compute_registry_plan`` /
+``reconcile_registry``) is the exception by design: its playlists are derived
+from the site's journeys and the channel's county counts, found by the key in
+their description, and created or renamed only through
+``playlist_registry.ensure_playlist``.
 """
 
 from __future__ import annotations
@@ -764,4 +770,241 @@ def reconcile(
             "errors": done["errors"],
             "rows": rows,
         }
+    return summary
+
+
+# ------------------------------------------------------------ trip and county layer
+#
+# The registry layer (``playlist_registry``): trip playlists from the site's
+# journeys, county playlists for Irish counties with enough long-forms. Same
+# shape as the country layer above -- a pure diff (``compute_registry_plan``)
+# and apply glue (``reconcile_registry``) -- but its playlists are found by the
+# key in their description and created/renamed by
+# ``playlist_registry.ensure_playlist``, the one function allowed to.
+
+_IRELAND_TITLES = frozenset({*_IRELAND_FAMILY, PL_IRELAND_SHORTS, PL_IRELAND_SUPERLONG})
+
+
+def _base_region(targets: list[str]) -> Optional[str]:
+    if any(t in _IRELAND_TITLES for t in targets):
+        return "ireland"
+    if any(t in _USA_TITLES for t in targets):
+        return "usa"
+    return None
+
+
+def compute_registry_plan(
+    videos,
+    live_membership,
+    overrides,
+    trips,
+    registry_live,
+    *,
+    county_min_long_forms: int,
+    max_inserts: int,
+    unscannable_keys=frozenset(),
+) -> dict:
+    """Pure diff for the trip and county layer.
+
+    ``live_membership`` is the country layer's ``{title: {video ids}}`` (it fixes
+    each video's country the same way that layer does, and marks superlong
+    parts, which never join a trip or county playlist); ``registry_live`` is
+    ``{key: {video ids}}`` for the registry playlists that already exist.
+
+    Returns ``{inserts, rows, keys, counties}``: ``inserts`` capped at
+    ``max_inserts`` in filmed order (recording date, then publish time) so a
+    new trip playlist plays as the trip happened; ``rows`` one report row per
+    public video with its trip verdict; ``keys`` every registry key that should
+    exist; ``counties`` the long-form count per Irish county."""
+    from . import playlist_registry as reg
+
+    entries = []
+    county_lf: dict[str, int] = {}
+    for video in videos:
+        if video.get("privacy_status") != "public":
+            continue
+        video_id, title = video["id"], video.get("title", "")
+        kind = video.get("category") or classify(
+            video.get("duration_seconds", 0), video.get("privacy_status", ""), title
+        )
+        targets = _route(video_id, kind, title, live_membership, overrides)
+        superlong = any(t in SUPERLONG_PLAYLISTS for t in targets)
+        region = _base_region(targets)
+        counties = reg.irish_counties_in([title]) if region == "ireland" else []
+        excluded = kind == "stream" or superlong
+        if not excluded and kind == "real_lf":
+            for county in counties:
+                county_lf[county] = county_lf.get(county, 0) + 1
+        entries.append((video, kind, region, counties, excluded))
+
+    eligible = {c for c, n in county_lf.items() if n >= county_min_long_forms}
+    rows, candidates, keys = [], [], set()
+    for video, kind, region, counties, excluded in entries:
+        video_id = video["id"]
+        recorded = video.get("recording_date") or ""
+        if excluded:
+            verdict = reg.TripVerdict(None, "excluded: superlong or mountains cam")
+        else:
+            try:
+                verdict = reg.trip_verdict(
+                    video_id, recorded, region, trips, published_at=video.get("published_at")
+                )
+            except (reg.AmbiguousTripError, reg.TripCountryMismatchError) as exc:
+                verdict = reg.TripVerdict(None, f"refused: {exc}")
+        wanted = []
+        if verdict.slug:
+            wanted.append(f"trip/{verdict.slug}")
+        if not excluded:
+            wanted += [f"county/{c}" for c in counties if c in eligible]
+        keys.update(wanted)
+        rows.append(
+            {
+                "video_id": video_id,
+                "title": video.get("title", ""),
+                "published_at": video.get("published_at", ""),
+                "recording_date": recorded,
+                "kind": kind,
+                "country": region or "",
+                "counties": "|".join(counties),
+                "trip": verdict.slug or "",
+                "trip_evidence": verdict.reason,
+                "playlists": "|".join(wanted),
+            }
+        )
+        for key in wanted:
+            if key in unscannable_keys or video_id in registry_live.get(key, set()):
+                continue
+            candidates.append(
+                {
+                    "video_id": video_id,
+                    "key": key,
+                    "recording_date": recorded,
+                    "published_at": video.get("published_at", ""),
+                }
+            )
+    candidates.sort(
+        key=lambda c: (c["recording_date"] or c["published_at"][:10], c["published_at"])
+    )
+    return {
+        "inserts": candidates[:max_inserts],
+        "planned_total": len(candidates),
+        "rows": rows,
+        "keys": sorted(keys),
+        "counties": dict(sorted(county_lf.items())),
+    }
+
+
+def _registry_titles(keys, trips, site_url: str) -> dict[str, tuple[str, str]]:
+    from . import playlist_registry as reg
+
+    by_slug = {t.slug: t for t in trips}
+    out = {}
+    for key in keys:
+        kind, _, name = key.partition("/")
+        if kind == "trip":
+            trip = by_slug[name]
+            out[key] = (reg.trip_title(trip), reg.trip_description(trip, site_url))
+        else:
+            out[key] = (reg.county_title(name), reg.county_description(name))
+    return out
+
+
+def reconcile_registry(
+    service,
+    config,
+    *,
+    apply: bool,
+    now: Optional[datetime] = None,
+    site_url: str = "",
+    report: Optional[Path] = None,
+) -> dict:
+    """Fetch, diff and (on ``apply``) execute the trip and county layer.
+
+    Refuses loudly when no journeys load: an empty trip list would read every
+    USA video as a home drive and every Irish one as unresolved. Dry-run writes
+    the per-video verdicts to ``report`` (CSV) and creates, renames or inserts
+    nothing. ``apply`` creates/renames each needed playlist, then inserts at most
+    ``registry_max_inserts_per_run`` items, re-checking membership first."""
+    import csv
+
+    from . import playlist_registry as reg
+
+    now = now or datetime.now(tz=timezone.utc)
+    trips = reg.load_trips(reg.site_path_from(config))
+    if not trips:
+        raise RuntimeError(
+            "playlist registry: no journeys loaded (set playlist_reconciler.site_path "
+            "or GMS_SITE_PATH to the site checkout); refusing to file trips without them"
+        )
+    manifest = build_channel_manifest(service, now=now)
+    overrides = load_overrides(resolve_overrides_path(getattr(config, "overrides_path", "")))
+    title_to_id = resolve_playlist_ids(service, ALL_TARGET_PLAYLISTS, optional=SUPERLONG_PLAYLISTS)
+    existing = reg.list_registry_playlists(service)
+    ids = {**{t: i for t, i in title_to_id.items()}, **{k: v["id"] for k, v in existing.items()}}
+    items_by_id, unscannable_ids = fetch_live_items(service, ids.values())
+    live_by_id = _members(items_by_id)
+    live_membership = {t: live_by_id.get(i, set()) for t, i in title_to_id.items()}
+    registry_live = {k: live_by_id.get(v["id"], set()) for k, v in existing.items()}
+    unscannable_keys = {k for k, v in existing.items() if v["id"] in unscannable_ids}
+
+    max_inserts = int(getattr(config, "registry_max_inserts_per_run", 150))
+    plan = compute_registry_plan(
+        manifest["videos"],
+        live_membership,
+        overrides,
+        trips,
+        registry_live,
+        county_min_long_forms=int(getattr(config, "county_min_long_forms", 3)),
+        max_inserts=max_inserts,
+        unscannable_keys=unscannable_keys,
+    )
+    titles = _registry_titles(plan["keys"], trips, site_url)
+    playlist_actions = []
+    for key, (title, description) in titles.items():
+        have = existing.get(key)
+        if not have:
+            playlist_actions.append({"key": key, "action": "create", "title": title})
+        elif have["title"] != title or have["description"] != description:
+            playlist_actions.append(
+                {"key": key, "action": "rename", "title": title, "from": have["title"]}
+            )
+    verdicts: dict[str, int] = {}
+    for row in plan["rows"]:
+        bucket = row["trip_evidence"].split(":", 1)[0]
+        verdicts[bucket] = verdicts.get(bucket, 0) + 1
+    summary = {
+        "planned": len(plan["inserts"]),
+        "planned_total": plan["planned_total"],
+        "applied": 0,
+        "skipped": 0,
+        "playlists": playlist_actions,
+        "verdicts": dict(sorted(verdicts.items())),
+        "counties": plan["counties"],
+        "trips": [t.slug for t in trips],
+    }
+    if report is not None:
+        report.parent.mkdir(parents=True, exist_ok=True)
+        with report.open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.DictWriter(
+                fh, fieldnames=list(plan["rows"][0]) if plan["rows"] else ["video_id"]
+            )
+            writer.writeheader()
+            writer.writerows(plan["rows"])
+        summary["report"] = str(report)
+    if not apply:
+        return summary
+    key_ids = {
+        key: reg.ensure_playlist(service, existing, key, title, description)
+        for key, (title, description) in titles.items()
+    }
+    applied = skipped = 0
+    for candidate in plan["inserts"]:
+        pid = key_ids[candidate["key"]]
+        if candidate["video_id"] in live_by_id.get(pid, set()):
+            skipped += 1
+            continue
+        reg.insert_item(service, pid, candidate["video_id"])
+        live_by_id.setdefault(pid, set()).add(candidate["video_id"])
+        applied += 1
+    summary["applied"], summary["skipped"] = applied, skipped
     return summary

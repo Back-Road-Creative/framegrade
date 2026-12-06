@@ -1,3 +1,0 @@
-### Changed
-
-- Long-form drive Shorts (`<project>_lfNN`) now follow one total cap across every long-form (owner, 2026-12-06, from the Nov 14 to Dec 5 analytics): Instagram at most 1 a day, YouTube at most 1 every other day, Facebook none. Trip posts (day reels, assets, photo posts) are never held. `publishing/drive_cadence.py` rolls each extra drive Short forward to the first day it fits before every drain (`DRIVE_CADENCE` lines; plan and row move together) and gates `dispatch._select_due` so no publish path can post one over the cap. Queued Facebook drive rows are cancelled and `enqueue-plan` no longer writes them. Spacing from trip posts and a busy-day skip are parameters, off: the data showed no effect.

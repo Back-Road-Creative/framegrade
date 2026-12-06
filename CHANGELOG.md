@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.242] - 2026-12-06
+
+### Changed
+
+- Long-form drive Shorts (`<project>_lfNN`) now follow one total cap across every long-form (owner, 2026-12-06, from the Nov 14 to Dec 5 analytics): Instagram at most 1 a day, YouTube at most 1 every other day, Facebook none. Trip posts (day reels, assets, photo posts) are never held. `publishing/drive_cadence.py` rolls each extra drive Short forward to the first day it fits before every drain (`DRIVE_CADENCE` lines; plan and row move together) and gates `dispatch._select_due` so no publish path can post one over the cap. Queued Facebook drive rows are cancelled and `enqueue-plan` no longer writes them. Spacing from trip posts and a busy-day skip are parameters, off: the data showed no effect.
+
 ## [0.3.241] - 2026-12-06
 
 ### Added
@@ -2820,7 +2826,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.241...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.242...HEAD
+[0.3.242]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.241...v0.3.242
 [0.3.241]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.240...v0.3.241
 [0.3.240]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.239...v0.3.240
 [0.3.239]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.238...v0.3.239
