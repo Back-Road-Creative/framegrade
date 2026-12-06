@@ -154,25 +154,52 @@ minutes, out and back.` They go in `walks.json` (`gms.day_walks/v1`),
 order walked, are the post text's last paragraph (`post.txt`), shown as added
 words in the Approve preview's diff.
 
-## The route reel (`--route-reel`, opt-in)
+## The route reel (trail film)
 
-A picked photo the map cannot place (no `OffsetTimeOriginal`, or taken outside the track) refuses the reel and is named; `--allow-photo-skip NAME` (once per photo) leaves it out on purpose.
+Runs with `--route-reel`, and by itself whenever `photos.route_reel_profile` is
+set and the day has a GPX track (`--no-route-reel` skips it). Run that way, a
+refused route reel blocks only itself: the day still saves, the run exits 4 and
+says why.
 
 Renders the day's track as a 1080x1920 Route Story film
 (`pipeline/route_story/film.py`, preset `social`) into `route-reel/` beside the
 other outputs, with the day's photos taken while the track ran (each needs its
-own `OffsetTimeOriginal`) and any `--route-reel-clip` videos. The length is
-`--route-reel-seconds` (default 60), clamped to 15 to 90 s so Facebook,
-Instagram and YouTube Shorts all take it; the text keeps to the same reel safe
-zone as the other reels. The stay location is hidden with Route Story's privacy
-zones, from `photos.route_reel_privacy_zones` (`LAT,LON,RADIUS_M` each); with
-none the reel is refused. The rasters, credits and `local-bounds` come from a
-Route Story launch profile (`--route-reel-profile` or
-`photos.route_reel_profile`); with no profile, a raster file that is not on the
-machine, or local bounds that do not cover the track, the run stops before the
-build with `missing raster for <area>: ...`. A dry run renders it; `--apply`
-hands it to day-reels as its own reel (`<trip>-dayN-route`), so it goes through
-the same approval, queue, digest and receipts.
+own `OffsetTimeOriginal`) and any `--route-reel-clip` videos. A picked photo the
+map cannot place (no `OffsetTimeOriginal`, or taken outside the track) refuses
+the reel and is named; `--allow-photo-skip NAME` (once per photo) leaves it out
+on purpose.
+
+- **Every photo.** The film runs `--every-photo`: no look-alike pick, no stills
+  share cap, no preset photo limit. Each photo keeps its seconds and the map
+  gives way. A day that cannot fit every photo in 90 s (a long clip, say) is
+  refused before anything renders, naming what fills the length; nothing is cut
+  to fit.
+- **Length.** With no `--route-reel-seconds`, as long as the day needs, up to
+  90 s (the shortest of the Facebook, Instagram and YouTube Shorts limits); a
+  given length is clamped to 15 to 90 s.
+- **Place names** (`journal_day/route_labels.py`, from the `--gazetteer`
+  GeoNames dump, offline). The map names the towns, villages, peaks and hills,
+  beaches, headlands, islands, bays, lakes, cliffs and waterfalls around the
+  track (box plus 8 km), each at its own coordinates. Every photo stop is
+  captioned with where it was taken (its GPS, else the track at its capture
+  time): `Narin, County Donegal` within 0.6 km of a named feature, `Near Narin,
+  County Donegal` within 3 km, else the county alone. A photo with no position
+  or no region, or no `--gazetteer`, refuses the reel, named.
+- **Enhanced stills.** Each photo shows its enhanced file (the one the website
+  and photo reel use), read as is (`--still-source pregraded --pixels-dir`),
+  never graded twice; the original is staged beside it only for its EXIF time.
+  A photo with no enhanced file refuses the reel.
+
+The text keeps to the same reel safe zone as the other reels. The stay location
+is hidden with Route Story's privacy zones, from
+`photos.route_reel_privacy_zones` (`LAT,LON,RADIUS_M` each); with none the reel
+is refused. The rasters, credits and `local-bounds` come from a Route Story
+launch profile (`--route-reel-profile` or `photos.route_reel_profile`); with no
+profile, a raster file that is not on the machine, or local bounds that do not
+cover the track, the run stops before the build with `missing raster for
+<area>: ...`. A dry run renders it; `--apply` hands it to day-reels as its own
+reel (`<trip>-dayN-route`), so it goes through the same approval, queue, digest
+and receipts.
 
 ## What runs, and what it costs
 

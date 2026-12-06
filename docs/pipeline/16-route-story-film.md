@@ -309,6 +309,20 @@ every group, its winner, and every loser's name is written to the receipt.
 
 - `--no-best-pick` disables selection (`SelectionOptions(enabled=False)`): every photo is kept, one
   single-member "group" per photo, `photo_selection.enabled` is `false`.
+- `--every-photo` keeps every placed photo: it implies `--no-best-pick`, skips the stills cap
+  trim below and the preset's `max_photos`, and never shrinks `--photo-seconds`. The map is what
+  gives way: with `--target-seconds` it gets what is left (`still_selection.every_photo_map_seconds`);
+  without one, a plan over the preset's ceiling shrinks the map to fit it. Below
+  `EVERY_PHOTO_MIN_MAP_SECONDS` (8 s) of map the run is refused before any render, naming the
+  photos, clips and scenes that fill the length. The journal day's route reel always runs this way.
+- `--photo-captions-json FILE` (an object of photo file name -> caption) draws each placed still's
+  place name on it. Every placed photo the film shows must have one, else the run is refused before
+  any render.
+- `--still-source pregraded` with `--pixels-dir DIR`: each photo's still is its already-graded file
+  `DIR/<photo name>.<ext>` (a journal day's enhanced file), read as is (`hud._load_pregraded_still`),
+  never graded again; the original in `--photos-dir` still gives the EXIF capture time. Every photo
+  must have exactly one such file, checked before any render. The folder reaches the spawned
+  still-loading workers through `hud.PIXELS_DIR_ENV`.
 - `--keep NAME` (repeatable, case-insensitive match against a file actually in `--photos-dir`;
   an unknown name is a parser error naming the available files) rescues a specific loser alongside
   its group's winner. Passed through as `SelectionOptions.keep`.

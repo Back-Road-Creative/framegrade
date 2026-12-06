@@ -258,6 +258,9 @@ def _append_photo(
         image = still_card_frame(still, width, height, progress)
         if not mapped:
             _draw_photo_label(image, caption if caption is not None else UNPLACED_PHOTO_CAPTION)
+        elif caption:
+            # A placed still's place name (``--photo-captions-json``).
+            _draw_photo_label(image, caption)
         _save_frame(
             _dissolved(image, dissolve_from, index, fps), frames, frame, watermark=watermark
         )

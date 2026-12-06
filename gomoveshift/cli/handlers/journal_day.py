@@ -172,10 +172,22 @@ def cmd_journal_day(args, config=None) -> int:
     except ValueError as exc:
         print(f"ERROR: {exc}")
         return 2
+    route_failed = False
     try:
         _track_inputs(args, config, out)
+        args.route_reel_auto = _route_reel_auto(args, config)
+        if args.route_reel_auto:
+            args.route_reel = True
+            print("route reel: on (photos.route_reel_profile is set and the day has GPX)")
         if getattr(args, "route_reel", False) and not getattr(args, "reel_only", False):
-            _route_reel_inputs(args, config)
+            try:
+                _route_reel_inputs(args, config)
+            except (ValueError, OSError, RuntimeError) as exc:
+                if not args.route_reel_auto:
+                    raise
+                print(f"ERROR: route reel: {exc}")
+                print("blocked: the route reel only; the day goes on")
+                args.route_reel, route_failed = False, True
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"ERROR: {exc}")
         return 2
@@ -190,8 +202,13 @@ def cmd_journal_day(args, config=None) -> int:
         if getattr(args, "route_reel", False) and not result.errors and result.draft:
             route = _route_reel(args, out, result)
             if route is None:
-                return 2
-        return _report(build, site, args, out, result, ledger, route)
+                if not args.route_reel_auto:
+                    return 2
+                print("blocked: the route reel only; the day goes on")
+                route_failed = True
+        code = _report(build, site, args, out, result, ledger, route)
+        # A refused automatic route reel still fails the run, so it is seen.
+        return code or (4 if route_failed else 0)
     finally:
         if ledger is not None:
             ledger.close()
@@ -271,6 +288,20 @@ def _gpx_from_drive(args, folder_id: str, out: Path) -> list:
     return files
 
 
+def _route_reel_auto(args, config) -> bool:
+    """True when the route reel runs without ``--route-reel``: a raster profile is
+    configured (``photos.route_reel_profile``), the day has GPX, and neither
+    ``--no-route-reel`` nor ``--reel-only`` was given."""
+    if getattr(args, "route_reel", False) or getattr(args, "no_route_reel", False):
+        return False
+    if getattr(args, "reel_only", False):
+        return False
+    photos_cfg = getattr(config, "photos", None)
+    if not str(getattr(photos_cfg, "route_reel_profile", "") or "").strip():
+        return False
+    return bool(getattr(args, "gpx_dir", None) or getattr(args, "gpx_files", None))
+
+
 def _route_reel_inputs(args, config) -> None:
     """Refuse a route reel before the build when its privacy zone or raster profile is
     not configured (the rasters' coverage is checked once the track is read)."""
@@ -320,11 +351,14 @@ def _route_reel(args, out: Path, result):
             seconds=getattr(args, "route_reel_seconds", None),
             clip=getattr(args, "route_reel_clip", None),
             allow_photo_skip=getattr(args, "allow_photo_skip", None) or (),
+            gazetteer=Path(args.gazetteer) if getattr(args, "gazetteer", None) else None,
         )
         for w in plan.warnings:
             print(f"warning: {w}")
+        length = f"{plan.seconds:g} s" if plan.seconds else f"up to {rr.MAX_SECONDS:g} s"
         print(
-            f"route reel: rendering {plan.seconds:g} s at {rr.WIDTH}x{rr.HEIGHT} to {plan.output}"
+            f"route reel: rendering {length}, {len(plan.photos)} photos, at "
+            f"{rr.WIDTH}x{rr.HEIGHT} to {plan.output}"
         )
         rr.render(plan)
     except rr.RouteReelError as exc:
