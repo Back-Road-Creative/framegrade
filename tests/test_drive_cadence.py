@@ -219,3 +219,14 @@ def test_spacing_on_holds_drive_rows_when_photo_spool_unreadable(conn, monkeypat
     cad = dc.DriveCadence(caps={"instagram": dc.PlatformCap(5, 1)}, skip_at_trip_posts=2)
     a = _row(conn, "a_lf01", 0, "instagram", "2026-12-06T11:00:00+00:00")
     assert dc.gate(conn, _due(conn, [a]), NOW, cadence=cad) == []
+
+
+def test_gate_leaves_a_queue_with_no_drive_rows_untouched_and_never_parses_now():
+    """``_select_due`` callers may pass any string as ``now`` (one existing test passes a
+    truncated timestamp to compare strictly before a due time); the gate must not read it
+    when there is nothing for it to decide."""
+    due = [
+        {"id": 1, "platform": "instagram", "project_name": "day-reel-2026-12-06"},
+        {"id": 2, "platform": "facebook", "project_name": "asset:photo-1"},
+    ]
+    assert dc.gate(None, due, "2026-08-23T00:01:00+00:0") is due

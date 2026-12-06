@@ -249,7 +249,13 @@ def gate(
 ) -> List[Dict[str, Any]]:
     """``due`` without the drive rows that may not publish now: over the platform's cap
     (counting drive Shorts already published or on their way), or breaking a spacing
-    rule. Trip and other rows pass untouched. Read-only."""
+    rule. Trip and other rows pass untouched. Read-only.
+
+    With no drive row due on a capped platform the gate returns ``due`` as it came and
+    never reads ``now``: callers pass ``now`` as an opaque string, so a queue with no
+    drive Shorts behaves exactly as it did before this gate existed."""
+    if not any(classify(r["project_name"]) == DRIVE and r["platform"] in cadence.caps for r in due):
+        return due
     moment = _utc(now)
     out: List[Dict[str, Any]] = []
     days_by_platform: Dict[str, List[date]] = {}
