@@ -19,10 +19,18 @@ DETERMINISTIC = "deterministic"
 TRANSIENT = "transient"
 PUBLISH_ONLY = "publish_only"
 UNKNOWN = "unknown"
+#: No county-or-finer place could be named (``places.PlaceUnknown``, a bracket that agrees
+#: only on a country). Re-running the same drive on a new release names nothing new, so
+#: its fingerprint is the place resolver's own identity and data (:func:`place_versions`),
+#: never the package version: it is retried once per resolver or data change, refused
+#: with its reason once, and every other drive keeps rendering.
+PLACE_UNKNOWN = "place_unknown"
 
 #: Launches of one (recipe, fingerprint) heal allows per class. ``deterministic`` is also gated
 #: on the failure's own fingerprint (see ``refusal``); ``publish_only`` is never a render retry.
-BUDGET: Dict[str, int] = {DETERMINISTIC: 1, TRANSIENT: 3, PUBLISH_ONLY: 0, UNKNOWN: 1}
+BUDGET: Dict[str, int] = {
+    DETERMINISTIC: 1, TRANSIENT: 3, PUBLISH_ONLY: 0, UNKNOWN: 1, PLACE_UNKNOWN: 1,
+}  # fmt: skip
 
 #: Interrupted heal runs (a host restart or killed runner left the job at "running" with a dead
 #: nanny) per fingerprint that do not use the budget. Past it each counts like a failure, so a
@@ -40,6 +48,12 @@ CLASS_TABLE: Tuple[Tuple["re.Pattern[str]", str], ...] = tuple(
             PUBLISH_ONLY,
         ),  # pipeline/exceptions.py:141
         (r"DriveUploadError|DriveCredentialError", PUBLISH_ONLY),  # pipeline/uploader.py:52,56
+        # no county-or-finer place: a new release alone never names one
+        (
+            r"PlaceUnknown|bracket fixes agree only on the country|"
+            r"bracket fixes share no common region|bracket fix \S+ \(.*\) did not geocode",
+            PLACE_UNKNOWN,
+        ),  # places/model.py PlaceUnknown; pipeline/bracket_route.py common_region
         # deterministic: the same inputs fail the same way
         # an interrupted cabin-repair swap: the marker makes the next run re-detect
         (r"BLUR GATE \(repair swap\)", TRANSIENT),  # pipeline/blur_gate.py repair_swap_error
@@ -166,7 +180,7 @@ def default_config_sha(config: Any) -> Optional[str]:
 
 
 def classify_failure(error: Any = None, phase: Any = None, gate: Any = None) -> str:
-    """``deterministic | transient | publish_only | unknown`` from the failure's text. Unknown is
+    """``deterministic | transient | publish_only | place_unknown | unknown`` from the failure's text. Unknown is
     the default; ``phase`` is part of the fingerprint, not a signal (any phase can fail either way)."""
     text = " ".join(str(x) for x in (error, gate) if x)
     for pattern, klass in CLASS_TABLE:
@@ -184,6 +198,26 @@ def fingerprint(
         "versions": {k: versions.get(k) for k in sorted(versions)},
         "manifest_sha": manifest_sha, "config_sha": config_sha, "phase": phase,
     }  # fmt: skip
+
+
+def place_versions() -> Dict[str, Optional[str]]:
+    """What a place-unknown failure's outcome depends on: the resolver version and the
+    place data on disk (``places.resolver.data_identity``), in place of package versions."""
+    from gomoveshift.places.resolver import data_identity  # noqa: PLC0415
+
+    try:
+        return {"place_resolver": data_identity()}
+    except Exception:  # noqa: BLE001 -- unreadable = stable, never a change
+        return {"place_resolver": None}
+
+
+def for_class(fp: Mapping[str, Any], klass: str) -> Dict[str, Any]:
+    """``fp`` as the class keys it: a place-unknown failure swaps the package versions for
+    :func:`place_versions`, so each release does not relaunch a drive no release can name."""
+    out = dict(fp)
+    if klass == PLACE_UNKNOWN:
+        out["versions"] = place_versions()
+    return out
 
 
 def fingerprint_hash(fp: Mapping[str, Any]) -> str:
@@ -222,6 +256,11 @@ def refusal(klass: str, fp_hash: str, *, launched: int, failed_under: bool) -> O
         return (
             f"{short}: will fail the same way; waits for a changed version, manifest row or config"
         )
+    if klass == PLACE_UNKNOWN and (failed_under or launched):
+        return (
+            f"{short}: no county-or-finer place for this drive; not retried until the place "
+            "resolver or its data, the manifest row or the config changes; other drives go on"
+        )
     if klass != DETERMINISTIC and launched >= BUDGET[klass]:
         return (
             f"{short}: {launched} of {BUDGET[klass]} attempts used; waits for a changed fingerprint"
@@ -243,11 +282,14 @@ def failure_stamp(
         "gomoveshift": (installed_version_fn or default_installed_version)(python),
         **(sibling_versions_fn or default_sibling_versions)(python),
     }
-    fp = fingerprint(
-        versions=versions, manifest_sha=(manifest_sha_fn or default_manifest_sha)(row),
-        config_sha=(config_sha_fn or default_config_sha)(config), phase=row.get("phase"),
-    )  # fmt: skip
     klass = classify_failure(row.get("error"), row.get("phase"), row.get("gate"))
+    fp = for_class(
+        fingerprint(
+            versions=versions, manifest_sha=(manifest_sha_fn or default_manifest_sha)(row),
+            config_sha=(config_sha_fn or default_config_sha)(config), phase=row.get("phase"),
+        ),
+        klass,
+    )  # fmt: skip
     return {"hash": fingerprint_hash(fp), "fingerprint": fp, "class": klass}
 
 

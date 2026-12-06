@@ -48,9 +48,11 @@ def test_a_gap_past_the_state_cap_is_refused():
         br.common_region(ROANOKE_VA, FRANKLIN_PA, ("country",))
 
 
-def test_stateless_fixes_in_two_counties_are_refused():
-    with pytest.raises(br.BracketRouteRefusedError, match="only on the country 'Ireland'"):
-        br.common_region(KERRY, CORK)
+def test_stateless_fixes_in_two_counties_name_the_county_leg():
+    # Until 2026-12-05 these were refused as the bare country; see test_bracket_county_leg.
+    assert br.common_region(KERRY, CORK) == ("counties", "County Kerry to County Cork")
+    with pytest.raises(br.BracketRouteRefusedError, match="no common region"):
+        br.common_region(KERRY, CORK, ("county", "state"))
 
 
 def test_one_fix_without_a_state_is_refused():

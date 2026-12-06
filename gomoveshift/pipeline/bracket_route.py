@@ -9,7 +9,8 @@ The label is never typed. It is the narrowest region that BOTH bracketing fixes
 reverse-geocode to -- same county → ``"County, State"`` (or ``"County, Country"`` where
 there is no state), else same state → the state, else two states of one country →
 ``"State A to State B"`` in travel order (the leg between two measured fixes, level
-``states``), else refused: fixes that agree only on the country name no place a viewer
+``states``), else two counties of one country → ``"County A to County B"`` (level
+``counties``, claimed under the country cap), else refused: fixes that agree only on the country name no place a viewer
 can check, so the operator names the county. The two fixes must be in time order and every
 footage recording date must fall between them. How far apart they may be depends on the
 level claimed (:data:`BRACKET_MAX_GAP_H_BY_LEVEL`): a county or state needs a tight
@@ -36,13 +37,27 @@ from gomoveshift.pipeline.gps_enrichment import region_label
 #: morning after proves a county; a day off the track between two tracks (≈ 44 h) can no
 #: longer prove a county, but a road trip does not leave the country in two days. A gap past
 #: a level's cap names only a broader level the two fixes agree on.
-BRACKET_MAX_GAP_H_BY_LEVEL = {"county": 36.0, "state": 36.0, "states": 36.0, "country": 48.0}
+BRACKET_MAX_GAP_H_BY_LEVEL = {
+    "county": 36.0,
+    "state": 36.0,
+    "states": 36.0,
+    "counties": 48.0,
+    "country": 48.0,
+}
 #: Level of the opt-in ``"<Country> (<Mon> <D>, <YYYY>)"`` label; it is claimed under the
 #: ``country`` cap and never by the ladder walk (it is not a place key).
 COUNTRY_DATED_LEVEL = "country_dated"
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 #: Level of a two-state leg label; it is claimed under the ``state`` cap.
 STATES_LEVEL = "states"
+#: Level of a two-county leg label ("County Kerry to County Cork", fixes in two
+#: different counties of one country); it is claimed under the ``country`` cap, the
+#: broadest the two fixes could earn, never under the county cap its ends sit past.
+COUNTIES_LEVEL = "counties"
+#: Both leg levels: a label naming the two measured ends, not a place the footage is in.
+LEG_LEVELS = (STATES_LEVEL, COUNTIES_LEVEL)
+#: The cap each leg level is claimed (and gated) under.
+LEG_CAP_LEVEL = {STATES_LEVEL: "state", COUNTIES_LEVEL: "country"}
 #: Longest gap that brackets anything at all; past it the bracket is refused.
 BRACKET_MAX_GAP_H = max(BRACKET_MAX_GAP_H_BY_LEVEL.values())
 #: A county or state whose two fixes agree but sit further apart than that level's cap
@@ -58,7 +73,14 @@ BRACKET_TIER_REASON = "bracket_route"
 #: Ladder tier awarded per common-region level: a county agreed by both fixes is the one
 #: corroboration tier 3 asks for; a bare state (or a country, which is broader) is the
 #: ladder's "state only -- bracket route alone" tier 4.
-BRACKET_LEVEL_TIER = {"county": 3, "state": 4, "states": 4, "country": 4, "country_dated": 4}
+BRACKET_LEVEL_TIER = {
+    "county": 3,
+    "state": 4,
+    "states": 4,
+    "counties": 4,
+    "country": 4,
+    "country_dated": 4,
+}
 _PLACE_KEYS = ("county", "state", "country")
 _UNRESOLVED = {"", "none", "null", "unknown"}
 _GPX_SUFFIXES = {".gpx"}
@@ -181,7 +203,10 @@ def common_region(
     county → :func:`region_label` (``"County, State"``; a stateless county carries its
     country, the same tail the per-LF model uses); state → the state; two different
     states of one country → ``"<before state> to <after state>"`` (level ``states``:
-    the leg between the two fixes, 2026-11-13 rec0063 "United States"). Fixes that
+    the leg between the two fixes, 2026-11-13 rec0063 "United States"); two different
+    counties of one country (both resolved, same state or both stateless) →
+    ``"<before county> to <after county>"`` (level ``counties``: the leg, claimed
+    under the ``country`` cap, 2026-12-05 Kerry-to-Cork, fixes 41.6 h apart). Fixes that
     agree only on the country are refused: a bare country is never a place label,
     unless ``dated_country`` (the drive's recording date, ``--bracket-dated-country``)
     is given: then the label is ``"<country> (<Mon> <D>, <YYYY>)"``, level
@@ -209,6 +234,16 @@ def common_region(
         return "state", b["state"]
     if "state" in allowed and same["country"] and b["state"] and a["state"]:
         return STATES_LEVEL, f"{b['state']} to {a['state']}"
+    if (
+        "country" in allowed
+        and same["country"]
+        and b["county"]
+        and a["county"]
+        and not same["county"]
+        and (same["state"] or not (b["state"] or a["state"]))
+        and dated_country is None
+    ):
+        return COUNTIES_LEVEL, f"{b['county']} to {a['county']}"
     if "country" in allowed and same["country"] and dated_country is not None:
         day = f"{_MONTHS[dated_country.month - 1]} {dated_country.day}, {dated_country.year}"
         return COUNTRY_DATED_LEVEL, f"{b['country']} ({day})"
@@ -325,22 +360,20 @@ def resolve_bracket_route(
         places.append({k: place.get(k) for k in _PLACE_KEYS})
     days = sorted(set(_footage_dates(footage_dates)))
     one_day = days[0] if dated_country and len(days) == 1 else None
-    try:
-        level, label = common_region(places[0], places[1], levels, one_day)
-    except BracketRouteRefusedError:
-        if dated_country and one_day is None:
-            try:
-                common_region(places[0], places[1], levels, date.min)
-            except BracketRouteRefusedError:
-                raise
-            raise BracketRouteRefusedError(
-                f"--bracket-dated-country needs exactly one footage recording date, got "
-                f"{[str(d) for d in days]}: a single date cannot name a multi-day drive"
-            ) from None
-        raise
-    normal_cap = normal_caps.get("country" if level == COUNTRY_DATED_LEVEL else level)
-    if level == STATES_LEVEL:
-        normal_cap = normal_caps.get("state")
+    # ``--bracket-dated-country`` is an opt-in for the dated country label: a drive that
+    # asked for it and has no single recording date is refused for that, not given a
+    # label it did not ask for (a county or state it measured stands either way).
+    level, label = common_region(
+        places[0], places[1], levels, one_day or (date.min if dated_country else None)
+    )
+    if level == COUNTRY_DATED_LEVEL and one_day is None:
+        raise BracketRouteRefusedError(
+            f"--bracket-dated-country needs exactly one footage recording date, got "
+            f"{[str(d) for d in days]}: a single date cannot name a multi-day drive"
+        )
+    normal_cap = normal_caps.get(
+        "country" if level == COUNTRY_DATED_LEVEL else LEG_CAP_LEVEL.get(level, level)
+    )
     needs_word = normal_cap is None or gap_h > float(normal_cap)
     if needs_word and level not in ATTESTABLE_LEVELS:
         raise BracketRouteRefusedError(
@@ -388,11 +421,12 @@ def bracket_outcome(record: dict) -> dict:
     the reason names both fixes, their gap and the common region, so the record
     carries the whole basis of the claim."""
     before, after = record.get("before") or {}, record.get("after") or {}
-    if record.get("level") == STATES_LEVEL:
+    if record.get("level") in LEG_LEVELS:
+        slot = "state" if record.get("level") == STATES_LEVEL else "county"
         ends = (
-            f"geocode to {_slot(record.get('before_place'), 'state')!r} and "
-            f"{_slot(record.get('after_place'), 'state')!r}, the two ends of the leg "
-            f"{record.get('label')!r} ({STATES_LEVEL} level)"
+            f"geocode to {_slot(record.get('before_place'), slot)!r} and "
+            f"{_slot(record.get('after_place'), slot)!r}, the two ends of the leg "
+            f"{record.get('label')!r} ({record.get('level')} level)"
         )
     else:
         ends = f"both geocode to {record.get('label')!r} ({record.get('level')} level)"

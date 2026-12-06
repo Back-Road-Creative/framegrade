@@ -4,10 +4,19 @@
   ``/{page}/photos`` upload first: by the photo's public ``url``, or, for a photo
   with none (a Picker photo), its approved bytes as a multipart ``source``), ``POST /{page}/video_stories`` (start,
   upload to rupload, finish), ``GET /{page}/stories``; pages_manage_posts,
-  pages_read_engagement, pages_show_list.
+  pages_read_engagement, pages_show_list. ``GET /{photo}?fields=images``: a
+  confirmed Page photo's stored copies, for the Instagram story of a photo posted
+  to the Facebook feed alone (``meta_surfaces.CopiedPhotoStory``).
 - Instagram stories: a ``media_type=STORIES`` container, its status, then
   ``media_publish`` (the publishing limit checked first); ``GET /{ig}/stories``;
   instagram_basic, instagram_content_publish.
+
+Each story has exactly one publish call (``photo_stories``, a video story's
+``finish``, ``media_publish``), made through ``meta_surfaces.publish_call``: its
+failure is ``StoryPublishUnknownError`` (unconfirmed, settled by reading the
+account). Every request before it fails as ``StoryNotSentError`` (nothing public;
+a rate limit carries Meta's wait), so a pre-publish failure is never taken for a
+sent story (``tests/test_story_publish_boundary.py`` fails each request in turn).
 """
 
 from __future__ import annotations
@@ -24,9 +33,14 @@ from gomoveshift.publishing.instagram_adapter import (
 )
 from gomoveshift.publishing.meta_surfaces import (
     Content,
+    StoryContainerPublishedError,
     StoryNotSentError,
     StoryPendingError,
+    StoryPublishUnknownError,
     _when,
+    facebook_cdn_image,
+    publish_call,
+    story_not_sent,
 )
 from gomoveshift.publishing.queue import is_auth_blocked
 
@@ -136,9 +150,12 @@ class FacebookStoryClient(FacebookReelsAdapter):
     def publish_story(self, content: Content) -> str:
         if content.kind == "photo":
             photo = self._unpublished_photo(content)
-            body = self._post(
-                f"{self._base}/{self._page_id}/photo_stories",
-                data={"photo_id": str(photo["id"]), "access_token": self._access_token},
+            body = publish_call(
+                lambda: self._post(
+                    f"{self._base}/{self._page_id}/photo_stories",
+                    data={"photo_id": str(photo["id"]), "access_token": self._access_token},
+                ),
+                "Facebook photo story publish",
             )
         else:
             low, high = FB_VIDEO_STORY_SECONDS
@@ -159,18 +176,39 @@ class FacebookStoryClient(FacebookReelsAdapter):
             except Exception as exc:  # noqa: BLE001 -- an upload session is no story
                 if is_auth_blocked(exc):
                     raise
-                raise StoryNotSentError(f"video story upload failed: {exc}") from exc
-            body = self._post(
-                f"{self._base}/{self._page_id}/video_stories",
-                data={
-                    "upload_phase": "finish",
-                    "video_id": str(start["video_id"]),
-                    "access_token": self._access_token,
-                },
+                raise story_not_sent("video story upload failed", exc) from exc
+            body = publish_call(
+                lambda: self._post(
+                    f"{self._base}/{self._page_id}/video_stories",
+                    data={
+                        "upload_phase": "finish",
+                        "video_id": str(start["video_id"]),
+                        "access_token": self._access_token,
+                    },
+                ),
+                "Facebook video story publish",
             )
-        if body.get("success") is False or not body.get("post_id"):
-            raise RuntimeError("Facebook story publish answered without a post id")
+        if not isinstance(body, dict) or body.get("success") is False or not body.get("post_id"):
+            raise StoryPublishUnknownError("Facebook story publish answered without a post id")
         return str(body["post_id"])
+
+    def photo_image_url(self, photo_id: str) -> str:
+        """The public address of a Page photo's largest stored copy (Graph Photo
+        ``images``: "The different stored representations of the photo"), on
+        Facebook's CDN or refused for good (:func:`facebook_cdn_image`). A read that
+        fails is "not sent"; a refused token is raised as it is."""
+        if not str(photo_id).isdigit():
+            raise StoryNotSentError("no Facebook photo id to read its copy from", permanent=True)
+        try:
+            body = self._get(
+                f"{self._base}/{photo_id}",
+                params={"fields": "images", "access_token": self._access_token},
+            )
+        except Exception as exc:  # noqa: BLE001
+            if is_auth_blocked(exc):
+                raise
+            raise story_not_sent("Facebook photo's copy not read", exc) from exc
+        return facebook_cdn_image(body.get("images"))
 
     def _unpublished_photo(self, content: Content) -> Dict[str, Any]:
         """The story's photo, uploaded unpublished (``published=false``): by its public
@@ -192,8 +230,8 @@ class FacebookStoryClient(FacebookReelsAdapter):
         except Exception as exc:  # noqa: BLE001
             if is_auth_blocked(exc):
                 raise
-            raise StoryNotSentError(
-                f"unpublished photo upload failed: {exc}", again_now=again_now
+            raise story_not_sent(
+                "unpublished photo upload failed", exc, again_now=again_now
             ) from exc
         if not str(photo.get("id") or "").isdigit():
             raise StoryNotSentError(
@@ -264,13 +302,27 @@ class InstagramStoryClient(InstagramReelsAdapter):
         except Exception as exc:  # noqa: BLE001 -- a container is never public by itself
             if is_auth_blocked(exc):
                 raise
-            raise StoryNotSentError(f"story container not created: {exc}") from exc
+            raise story_not_sent("story container not created", exc) from exc
 
     def finish_story(self, container_id: str) -> str:
-        status = self.check_container_status(container_id)
+        """The container's status, the publishing quota, then ``media_publish``.
+        A failed status or quota read (a rate limit included; 2026-12-06, the cows
+        reel's story: error #4 at the status read, before ``media_publish``) is not
+        sent and keeps the container, read again after a backoff. A ``PUBLISHED``
+        container is its story (a lost ``media_publish`` answer settles here): raised as
+        :class:`StoryContainerPublishedError`, never published again; the caller finds the
+        story's own id on the account."""
+        try:
+            status = self.check_container_status(container_id)
+        except Exception as exc:  # noqa: BLE001 -- a read: nothing is published
+            if is_auth_blocked(exc):
+                raise
+            raise story_not_sent(
+                f"story container {container_id} status not read", exc, keep_container=True
+            ) from exc
         code = status.get("status_code")
-        if code == "PUBLISHED" and status.get("media_id"):
-            return str(status["media_id"])
+        if code == "PUBLISHED":  # its story is live; the status names the container only
+            raise StoryContainerPublishedError(container_id)
         if code in ("IN_PROGRESS", None):
             raise StoryPendingError(container_id)
         if code in ("ERROR", "EXPIRED"):
@@ -280,14 +332,21 @@ class InstagramStoryClient(InstagramReelsAdapter):
         try:
             self._check_publishing_limit()
         except InstagramPublishingLimitError as exc:
-            raise StoryNotSentError(str(exc)) from exc
-        body = self._post(
-            f"{self._base}/{self._ig_user_id}/media_publish",
-            op="publish_story",
-            data={"creation_id": container_id, "access_token": self._access_token},
+            raise story_not_sent("", exc, keep_container=True, rate_limited=True) from exc
+        except Exception as exc:  # noqa: BLE001 -- a read: nothing is published
+            if is_auth_blocked(exc):
+                raise
+            raise story_not_sent("publishing limit not read", exc, keep_container=True) from exc
+        body = publish_call(
+            lambda: self._post(
+                f"{self._base}/{self._ig_user_id}/media_publish",
+                op="publish_story",
+                data={"creation_id": container_id, "access_token": self._access_token},
+            ),
+            "Instagram story publish",
         )
-        if not body.get("id"):
-            raise RuntimeError("Instagram story publish answered without a media id")
+        if not isinstance(body, dict) or not body.get("id"):
+            raise StoryPublishUnknownError("Instagram story publish answered without a media id")
         return str(body["id"])
 
 
