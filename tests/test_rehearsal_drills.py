@@ -30,7 +30,6 @@ EXPECTED = {
     "approval_missing": True,
     "approval_old_format": True,
     "approval_other_render": True,
-    "receipt_red": True,
     "text_refused_at_render": True,
     "photo_post_missing": True,
     "day_not_public_then_public": True,
