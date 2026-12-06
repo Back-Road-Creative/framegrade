@@ -29,7 +29,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Collection, Optional, Tuple, Union
 
-from . import day_reel_gate, queue_time
+from . import day_reel_gate, drive_cadence, queue_time
 from .dynamic_schedule import staggered_by_platform
 from .first_comment import COMMENT_PLATFORMS, full_drive_comment_text, parent_is_public_at
 from .models import KNOWN_PLATFORMS
@@ -633,6 +633,13 @@ def _enqueue_records(
             channel.add(text)
 
         for platform in routes["selected"]:
+            if drive_cadence.refuses_platform(project_name, platform):
+                # The owner's drive cap is 0 on this platform: no row, so no slot to miss.
+                logger.info(
+                    "enqueue-plan: %s[%d] not queued on %s (no drive Shorts there)",
+                    project_name, short_index, platform,
+                )  # fmt: skip
+                continue
             sha, title_key = identities[platform]
             existing_row = conn.execute(
                 "SELECT id FROM deliveries WHERE project_name=? AND short_index=? "

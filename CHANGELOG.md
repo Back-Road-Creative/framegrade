@@ -5,6 +5,35 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.240] - 2026-12-06
+
+### Added
+
+- Route reel place names from the day's GeoNames gazetteer (`journal_day/route_labels.py`, offline): the map names nearby towns, villages, peaks, beaches, headlands, islands, bays, lakes, cliffs and waterfalls, and every photo stop is captioned with where it was taken (`Narin, County Donegal`, `Near Narin, County Donegal`, or the county). A photo with no place name refuses the reel. Film flag `--photo-captions-json`; new label kinds beach, headland, island, bay and gap.
+- Route reel stills come from each photo's enhanced file (`--still-source pregraded --pixels-dir`), graded once; a photo with no enhanced file refuses the reel.
+
+### Changed
+
+- The journal day's route reel (trail film) shows every photo of the day (owner, 2026-12-05: Day 20's showed 6 of 16). The film's new `--every-photo` keeps every placed photo (no look-alike pick, no stills cap, no preset photo limit) and shrinks the map instead; a day that cannot fit every photo in 90 s is refused before any render, never cut. With no `--route-reel-seconds` the reel is as long as the day needs, up to 90 s.
+- The route reel now runs by itself whenever `photos.route_reel_profile` is set and the day has a GPX track (`--no-route-reel` skips it); a refused route reel then blocks only itself and the run exits 4.
+
+## [0.3.239] - 2026-12-06
+
+### Added
+
+- `youtube_short_delivery.YouTubeShortDelivery`: the media bridge's approved reel uploaded to the channel as a YouTube Short, beside its Facebook and Instagram reels (owner, 2026-12-05: every reel goes to Facebook, Instagram and YouTube Shorts). It goes through the existing uploader (`YouTubeUploader.upload_video`: its resumable insert, API limits, publication gate and operator hold) with the day reels' text and privacy: the title from the caption's first line, the caption with `#Shorts` as the description (a Picker reel has no journal day to link: `day_reels.youtube_short_description`), the caption's hashtags as tags, category 2, public once its slot has come and private with `publishAt` before it. Only a Short is sent (vertical or square, at most 180 seconds; `day_reels.short_problem`, shared with day reels); the token must be the approved channel's; a title already among the channel's newest uploads is never sent again; `videos.insert` is checkpointed, sent once and never again, and an insert with no answer is only read back (found once, or settled `unconfirmed` after two hours). A ledger (`youtube_short_attempts`) holds the proof and the receipt. `YouTubeUploader` takes an already-decrypted token (`credentials=`), held in memory, for the bridge's own configured token. The bridge picks it up once its Framegrade pin carries it.
+- `journal-day --photos-drive-folder ID --photos-date YYYY-MM-DD` copies the day's phone photos from a Drive folder (read-only, 3 levels down, with the day-reels sign-in) into an empty photos folder before the run: full size, EXIF kept, the phone's own `YYYYMMDD_HHMMSS` names, the newest `~N` edit of each capture time. `RcloneDrive.list_tree` lists a folder tree read-only.
+- A photo with no EXIF capture time is timed by its phone name (`YYYYMMDD_HHMMSS`, `time_source: "file name"`), so the GPX track places it.
+
+### Changed
+
+- `--gpx-drive-folder` reads the folder 3 levels down (copied by Drive id; of two files with one name the first by path is kept), so the trip folder that holds the day's photos can hold its tracks too.
+
+### Fixed
+
+- A rerun that rebuilds the day master (for example blur on to blur off) now re-burns every long-form and superlong part cut from it. Before, the "final is fresh" check compared only the burned text and segment windows, so the old finals were kept byte for byte (Galley Head, 2026-12-06: the blur-off rerun shipped both blurred long-forms). Each final's stored fingerprint now includes the master's size and modified time. The first run after this change re-burns existing finals once.
+- A day master or final encoded without blur now drops the `.blurred` marker an earlier blurred encode left beside it. Before, a later blur-required run could trust the unblurred file as blurred (Galley 2026-12-06).
+
 ## [0.3.238] - 2026-12-06
 
 ### Added
@@ -2774,7 +2803,9 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.238...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.240...HEAD
+[0.3.240]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.239...v0.3.240
+[0.3.239]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.238...v0.3.239
 [0.3.238]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.237...v0.3.238
 [0.3.237]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.236...v0.3.237
 [0.3.236]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.235...v0.3.236

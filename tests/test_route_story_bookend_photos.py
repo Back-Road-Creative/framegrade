@@ -628,6 +628,47 @@ def test_pre_trip_photos_flag_restores_it_as_a_bookend(tmp_path, monkeypatch):
     assert saved["bookend_photos"] == ["before_ok.jpg"]
 
 
+def test_every_photo_keeps_a_pre_trip_photo_as_a_bookend(tmp_path, monkeypatch):
+    """--every-photo means every photo: a photo shot before the (trimmed)
+    recording plays as a bookend instead of being quietly excluded."""
+    photos_dir = tmp_path / "photos"
+    photos_dir.mkdir()
+    (photos_dir / "before_ok.jpg").write_bytes(b"fake")
+
+    capture_utc = {
+        "before_ok.jpg": datetime(2026, 9, 16, 11, 0, 0, tzinfo=timezone.utc),  # -3600s
+    }
+    anchors = {
+        "before_ok.jpg": MediaAnchor("before_ok.jpg", "unanchored_outside_track", None, None, None),
+    }
+    _patch_main_common(monkeypatch, capture_utc=capture_utc, anchors=anchors)
+    monkeypatch.setattr(
+        film_module,
+        "select_kept_photos",
+        lambda photos, *, still_source, options: (
+            list(photos),
+            _fake_selection_result(
+                tuple(p.source.name for p in photos), tuple(p.source.name for p in photos)
+            ),
+        ),
+    )
+
+    output = tmp_path / "film.mp4"
+    receipt = tmp_path / "receipt.json"
+    argv = _main_argv(tmp_path, photos_dir=photos_dir, output=output, receipt=receipt) + [
+        "--every-photo"
+    ]
+
+    exit_code = film_module.main(argv)
+    assert exit_code == 0
+
+    import json
+
+    saved = json.loads(receipt.read_text())
+    assert saved["excluded_pretrip_photos"] == []
+    assert saved["bookend_photos"] == ["before_ok.jpg"]
+
+
 def test_no_bookends_flag_restores_refusal(tmp_path, monkeypatch):
     photos_dir = tmp_path / "photos"
     photos_dir.mkdir()

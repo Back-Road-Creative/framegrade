@@ -56,17 +56,21 @@ from .assembly import (
     _video_evidence,
     map_leg_seconds,
     plan_map_legs,
+    plan_map_pacing,
 )
 from .beats import beats_receipt, extract_beats
 from .bundle import _sha256_file
 from .continuity import analyze_rendered_continuity
 from .delivery import HEVC_PIXEL_FORMAT, check_delivery
 from .display_track import SmoothedTrack, smooth_display_segments
+from .driving import DRIVE_MAX_SPEED_MPS, in_spans
+from .driving import drive_spans as detect_drive_spans
 from .encode import encode_final
 from .frame_qa import FrameQaError, FrameQaLedger, save_refusal_evidence
 from .gpx import select_gpx_day
 from .hud import (
     DEFAULT_WATERMARK_TEXT,
+    PIXELS_DIR_ENV,
     STILL_SOURCES,
     DisplayCaps,
     _draw_media_arrival,
@@ -79,6 +83,7 @@ from .hud import (
     high_point_callout,
     motion_cell_mode,
     parse_utc_offset,
+    pregraded_pixels,
     resolve_dashboard_utc_offset,
     resolve_opening_title,
     set_active_dashboard_clock,
@@ -119,9 +124,13 @@ from .review_pack import (
 )
 from .route_privacy import (
     PrivacyZone,
+    RoadZone,
     RouteTrim,
     RouteTrimError,
+    inside_zones,
+    load_road_zone,
     mask_zones,
+    parse_road_spec,
     receipt_fragment,
     trim_route,
 )
@@ -130,6 +139,7 @@ from .select import SelectionOptions
 from .still_selection import (
     PHOTO_SECONDS_FLOOR,
     STILLS_SHARE_CAP,
+    every_photo_map_seconds,
     max_stills_for_cap,
     resolve_photo_seconds,
     select_kept_photos,
@@ -533,6 +543,7 @@ def film_receipt(
     presentation_mapping_version: str = PRESENTATION_MAPPING_VERSION,
     motion: dict | None = None,
     route_trim: dict | None = None,
+    drive_spans: Sequence[tuple[float, float]] = (),
 ) -> dict[str, object]:
     """Return privacy-safe evidence for a completed private film export.
 
@@ -572,7 +583,7 @@ def film_receipt(
     video_clips = _source_clips(source_video, source_video_anchor, source_videos)
     video_receipts = [_video_receipt(path, anchor) for path, anchor in video_clips]
     qualified_segments = clean_display_segments(
-        segments, max_speed_mps=max_speed_mps, max_gap_s=90.0
+        segments, max_speed_mps=max_speed_mps, max_gap_s=90.0, drive_spans=drive_spans
     )
     points = [point for segment in segments for point in segment]
     if points and qualified_segments:
@@ -586,10 +597,15 @@ def film_receipt(
             mapped_photos,
             video_clips,
         )
-        time_compression, _ = plan_map_legs(leg_bounds, fps=1, map_seconds=map_seconds)
+        receipt_pacing = plan_map_pacing(
+            leg_bounds, fps=1, map_seconds=map_seconds, drive_spans=drive_spans
+        )
+        time_compression = receipt_pacing.factor
+        drive_film_seconds = list(receipt_pacing.drive_film_seconds)
         photo_pins = len(_beat_pins(_ordered_media_beats(mapped_photos, video_clips)))
     else:
         time_compression = 1.0
+        drive_film_seconds = []
         photo_pins = 0
     media_views = [
         _AnchoredMediaView(photo.anchor.track_time_s, photo.anchor.latitude, photo.anchor.longitude)
@@ -675,6 +691,13 @@ def film_receipt(
         receipt["motion"] = motion
     if route_trim is not None:
         receipt["route_trim"] = route_trim
+    if drive_spans:
+        # Times and film seconds only: never where the drive went.
+        receipt["fast_driving"] = {
+            "spans": len(drive_spans),
+            "route_seconds": round(sum(end - start for start, end in drive_spans), 1),
+            "film_seconds": [round(value, 2) for value in drive_film_seconds],
+        }
     return receipt
 
 
@@ -685,14 +708,50 @@ def _rejected_gps(anchor: MediaAnchor) -> dict[str, float] | None:
     return {"latitude": anchor.rejected_latitude, "longitude": anchor.rejected_longitude}
 
 
+def pins_inside_zones(
+    photos: Sequence["PhotoMoment"],
+    video_clips: Sequence[SourceClip],
+    zones: Sequence[PrivacyZone | RoadZone],
+    *,
+    margin_m: float = 0.0,
+) -> list[str]:
+    """Names of every mapped photo and placed clip whose map pin would sit
+    inside one of ``zones`` (widened by ``margin_m``) -- the film refuses them."""
+    if not zones:
+        return []
+    names = [
+        photo.source.name
+        for photo in photos
+        if photo.is_mapped
+        and photo.anchor.latitude is not None
+        and photo.anchor.longitude is not None
+        and inside_zones(photo.anchor.latitude, photo.anchor.longitude, zones, margin_m)
+    ]
+    for clip, anchor in video_clips:
+        if (
+            anchor is not None
+            and anchor.latitude is not None
+            and anchor.longitude is not None
+            and inside_zones(anchor.latitude, anchor.longitude, zones, margin_m)
+        ):
+            names.append(clip.name)
+    return names
+
+
 def clean_display_segments(
-    segments: Sequence[Sequence[RoutePoint]], *, max_speed_mps: float, max_gap_s: float
+    segments: Sequence[Sequence[RoutePoint]],
+    *,
+    max_speed_mps: float,
+    max_gap_s: float,
+    drive_spans: Sequence[tuple[float, float]] = (),
 ) -> list[list[RoutePoint]]:
     """Keep only continuous, plausible GPS edges for displayed telemetry.
 
     The untouched GPX remains the source evidence.  This derived route simply
     prevents an endpoint jump or a long recording gap from becoming a false
-    on-screen speed, grade, distance, or animated line.
+    on-screen speed, grade, distance, or animated line.  An edge inside one of
+    ``drive_spans`` (``driving.drive_spans``, ``--fast-driving``) is held to
+    ``driving.DRIVE_MAX_SPEED_MPS`` instead, so a drive is drawn, not dropped.
     """
     if max_speed_mps <= 0 or max_gap_s <= 0:
         raise ValueError("display GPS limits must be positive")
@@ -702,7 +761,10 @@ def clean_display_segments(
         for first, second in zip(source, source[1:]):
             duration = second.time_s - first.time_s
             speed = distance_m(first, second) / duration if duration > 0 else float("inf")
-            if 0 < duration <= max_gap_s and speed <= max_speed_mps:
+            cap = max_speed_mps
+            if drive_spans and in_spans(first.time_s, second.time_s, drive_spans):
+                cap = max(max_speed_mps, DRIVE_MAX_SPEED_MPS)
+            if 0 < duration <= max_gap_s and speed <= cap:
                 if not current:
                     current.append(first)
                 current.append(second)
@@ -717,7 +779,11 @@ def clean_display_segments(
 
 
 def route_end_time(
-    segments: Sequence[Sequence[RoutePoint]], *, max_speed_mps: float = 8.0, max_gap_s: float = 90.0
+    segments: Sequence[Sequence[RoutePoint]],
+    *,
+    max_speed_mps: float = 8.0,
+    max_gap_s: float = 90.0,
+    drive_spans: Sequence[tuple[float, float]] = (),
 ) -> float:
     """Return the last accepted GPS edge — the true end of a displayable story.
 
@@ -725,14 +791,20 @@ def route_end_time(
     dangling trailing fix). The story must end there, not on an implausible
     tail the display already refuses to draw.
     """
-    qualified = clean_display_segments(segments, max_speed_mps=max_speed_mps, max_gap_s=max_gap_s)
+    qualified = clean_display_segments(
+        segments, max_speed_mps=max_speed_mps, max_gap_s=max_gap_s, drive_spans=drive_spans
+    )
     if not qualified:
         raise ValueError("Route Story has no plausible continuous GPS edges to display")
     return qualified[-1][-1].time_s
 
 
 def drawn_segments(
-    segments: Sequence[Sequence[RoutePoint]], *, smooth: bool, max_speed_mps: float = 8.0
+    segments: Sequence[Sequence[RoutePoint]],
+    *,
+    smooth: bool,
+    max_speed_mps: float = 8.0,
+    drive_spans: Sequence[tuple[float, float]] = (),
 ) -> tuple[list[list[RoutePoint]], SmoothedTrack | None]:
     """The cleaned display segments, plus a display-only smoothed track when ``smooth``.
 
@@ -746,7 +818,9 @@ def drawn_segments(
     second element. Never raises -- an empty result (no plausible continuous
     GPS edge) is a caller decision, same as ``clean_display_segments``.
     """
-    cleaned = clean_display_segments(segments, max_speed_mps=max_speed_mps, max_gap_s=90.0)
+    cleaned = clean_display_segments(
+        segments, max_speed_mps=max_speed_mps, max_gap_s=90.0, drive_spans=drive_spans
+    )
     if not smooth or not cleaned:
         return cleaned, None
     track = smooth_display_segments(
@@ -845,6 +919,8 @@ def render_route_story_film(
     recorded_on: date | None = None,
     watermark: str | None = DEFAULT_WATERMARK_TEXT,
     max_speed_mps: float = 8.0,
+    photo_captions: Mapping[str, str] | None = None,
+    drive_spans: Sequence[tuple[float, float]] = (),
 ) -> FilmTimeline:
     """Render an H.264 Route Story film from local assets and original media.
 
@@ -870,6 +946,10 @@ def render_route_story_film(
     given to every map leg combined (``plan_map_legs``'s honest, globally
     proportional time-compression factor); left unset, the total matches
     what the old per-leg ``map_leg_seconds`` clock would have produced.
+
+    ``drive_spans`` (``driving.drive_spans``, ``--fast-driving``) are drawn
+    rather than dropped as too fast, and each plays in a few seconds
+    (``plan_map_pacing``); the recap's totals count the walk only.
 
     ``display_smoothing`` (default on) draws a display-only smoothed line
     (``display_track.smooth_display_segments``) for every map leg, the
@@ -902,13 +982,20 @@ def render_route_story_film(
     )
     start_time = min(point.time_s for point in points)
     display_segments, smoothed_track = drawn_segments(
-        segments, smooth=display_smoothing, max_speed_mps=max_speed_mps
+        segments, smooth=display_smoothing, max_speed_mps=max_speed_mps, drive_spans=drive_spans
     )
     if not display_segments:
         raise ValueError("Route Story has no plausible continuous GPS edges to display")
     draw_segments = smoothed_track.segments if smoothed_track is not None else display_segments
     end_time = display_segments[-1][-1].time_s
-    summary = summarize_track(display_segments, moving_speed_mps=0.5)
+    # The recap's totals and the motion cell are the walk's: a fast-played
+    # drive is on the map, never in the walk's distance or pace.
+    walk_segments = (
+        clean_display_segments(segments, max_speed_mps=max_speed_mps, max_gap_s=90.0)
+        if drive_spans
+        else display_segments
+    )
+    summary = summarize_track(walk_segments or display_segments, moving_speed_mps=0.5)
     map_rasters = (national, *regional, local)
     # With a bundle pyramid the opening picks the sharpest raster covering each
     # frame; without one it keeps the caller's coarse-to-fine order.
@@ -950,7 +1037,8 @@ def render_route_story_film(
     if hasattr(active_renderer, "qa_ledger"):
         active_renderer = replace(active_renderer, qa_ledger=qa_ledger)
     leg_bounds = _map_leg_bounds(start_time, end_time, mapped, video_clips)
-    time_compression, leg_frame_counts = plan_map_legs(leg_bounds, fps, map_seconds=map_seconds)
+    pacing = plan_map_pacing(leg_bounds, fps, map_seconds=map_seconds, drive_spans=drive_spans)
+    leg_frame_counts = pacing.frame_counts
 
     # The dashboard's TIME cell reads route-second 0 as this clock; its motion
     # cell (PACE vs SPEED) is fixed for the whole film by the trip's overall
@@ -1053,6 +1141,7 @@ def render_route_story_film(
                 watermark=watermark,
                 dissolve_from=after_still,
                 fps=fps,
+                clock=pacing.clock,
             )
             timeline.mark_opening_end(frame)
             after_still = None
@@ -1088,6 +1177,7 @@ def render_route_story_film(
                     height,
                     mapped=True,
                     still_source=still_source,
+                    caption=(photo_captions or {}).get(beat_photo.source.name),
                     watermark=watermark,
                     dissolve_from=settled,
                 )
@@ -1135,6 +1225,7 @@ def render_route_story_film(
             watermark=watermark,
             dissolve_from=after_still,
             fps=fps,
+            clock=pacing.clock,
         )
         timeline.mark_opening_end(frame)
 
@@ -1622,6 +1713,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         "look-alike group (default: on -- see --keep to rescue a specific loser)",
     )
     parser.add_argument(
+        "--every-photo",
+        action="store_true",
+        help="Show every placed photo: no look-alike pick, no stills share cap and "
+        "no preset photo limit. Each still keeps --photo-seconds; the map gets what "
+        "is left of --target-seconds, or shrinks to the preset's length ceiling. A "
+        "plan that still does not fit is refused before any render, never cut. "
+        "Photos shot before the recording (or in its trimmed-off start) play as "
+        "bookends, as with --pre-trip-photos.",
+    )
+    parser.add_argument(
+        "--photo-captions-json",
+        type=Path,
+        default=None,
+        help="JSON object of photo file name -> place caption drawn on that placed "
+        "still. Every placed photo the film shows must have one, else the run is "
+        "refused before any render.",
+    )
+    parser.add_argument(
+        "--pixels-dir",
+        type=Path,
+        default=None,
+        help="With --still-source pregraded: the folder holding each photo's "
+        "already-graded pixels as '<photo name>.<ext>' (a journal day's enhanced "
+        "files). Every photo must have exactly one, checked before any render.",
+    )
+    parser.add_argument(
         "--keep",
         action="append",
         default=[],
@@ -1752,7 +1869,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Show a same-day photo shot just before the recording started "
         "as a bookend (default: excluded -- a driving film shouldn't open "
         "with pre-trip photos; excluded names are recorded in the receipt). "
-        "No effect together with --no-bookends, which excludes it either way",
+        "No effect together with --no-bookends, which excludes it either way; "
+        "--every-photo turns it on",
     )
     parser.add_argument(
         "--repair",
@@ -1845,6 +1963,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         "RADIUS_M metres of LAT,LON before anything is drawn or summarized "
         "(repeatable, applied right after --trim-start-m/--trim-end-m)",
     )
+    parser.add_argument(
+        "--privacy-road",
+        dest="privacy_road",
+        action="append",
+        default=[],
+        metavar="GEOJSON[,BUFFER_M]",
+        help="hide everything within BUFFER_M metres (default 1000) of a road's whole "
+        "geometry, a GeoJSON line file (gomoveshift privacy-road writes one); side "
+        "roads and driveways inside the buffer included. Repeatable. A photo or clip "
+        "that would be pinned inside a zone refuses the film",
+    )
+    parser.add_argument(
+        "--fast-driving",
+        action="store_true",
+        help="keep driving stretches (sustained 20 km/h or faster) on the map and play "
+        "each in a few seconds; the walk keeps its normal pace and the recap counts "
+        "the walk only",
+    )
     args = parser.parse_args(argv)
     if args.public_receipt is not None:
         # Refuse before anything else runs -- including the trim itself,
@@ -1864,6 +2000,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--bundle is required when --renderer scene")
     if args.map_seconds is not None and args.map_seconds <= 0:
         parser.error("--map-seconds must be positive")
+    if (args.still_source == "pregraded") != (args.pixels_dir is not None):
+        parser.error("--still-source pregraded and --pixels-dir go together")
+    if args.pixels_dir is not None:
+        if not args.pixels_dir.is_dir():
+            parser.error(f"--pixels-dir {args.pixels_dir}: not a folder")
+        # Handed to the still loaders and their spawned workers. Only read for
+        # --still-source pregraded, which always comes with --pixels-dir, so a
+        # later run in the same process never sees a stale folder.
+        os.environ[PIXELS_DIR_ENV] = str(args.pixels_dir.resolve())
+    if args.every_photo:
+        # No look-alike pick either: every placed photo is the point of the run.
+        args.no_best_pick = True
+    photo_captions: dict[str, str] | None = None
+    if args.photo_captions_json is not None:
+        try:
+            raw_captions = json.loads(args.photo_captions_json.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            parser.error(f"--photo-captions-json {args.photo_captions_json}: {error}")
+        if not isinstance(raw_captions, dict):
+            parser.error("--photo-captions-json must be a JSON object of name -> caption")
+        photo_captions = {
+            str(name): str(text).strip() for name, text in raw_captions.items() if str(text).strip()
+        }
     if args.target_seconds is not None:
         if args.target_seconds <= 0:
             parser.error("--target-seconds must be positive")
@@ -1941,21 +2100,49 @@ def main(argv: Sequence[str] | None = None) -> int:
     # every downstream surface (activity/units, pacing, render, receipt)
     # reads ``selection.segments``, never the untrimmed source.
     selection = replace(selection, segments=trim_result.segments)
-    zone_result = None
-    if args.privacy_zone:
+    road_zones: list[RoadZone] = []
+    for spec in args.privacy_road:
         try:
-            zone_result = mask_zones(selection.segments, args.privacy_zone)
+            road_path, road_buffer = parse_road_spec(spec)
+            road_zones.append(load_road_zone(road_path, road_buffer))
+        except ValueError as error:
+            parser.error(str(error))
+    privacy_zones = [*args.privacy_zone, *road_zones]
+    zone_result = None
+    if privacy_zones:
+        try:
+            # Widened by the display smoothing's largest shift: the smoothed
+            # line drawn later can never be pulled back inside a zone.
+            zone_result = mask_zones(
+                selection.segments, privacy_zones, margin_m=DISPLAY_SMOOTHING_MAX_SHIFT_M
+            )
         except RouteTrimError as error:
             parser.error(str(error))
         # Same rule as the start/end trim above: every downstream surface
         # reads the zone-masked segments, never the pre-mask route.
         selection = replace(selection, segments=zone_result.segments)
+    fast_drives = detect_drive_spans(selection.segments) if args.fast_driving else []
+    if fast_drives:
+        logger.info(
+            "fast driving: %d stretch(es), %.0f s of route",
+            len(fast_drives),
+            sum(end - start for start, end in fast_drives),
+        )
     sources = [
         path
         for path in sorted(args.photos_dir.iterdir())
         if path.suffix.lower()
         in {".nef", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic", ".heif"}
     ]
+    if args.pixels_dir is not None:
+        missing_pixels = []
+        for source in sources:
+            try:
+                pregraded_pixels(source, args.pixels_dir)
+            except ValueError as error:
+                missing_pixels.append(str(error))
+        if missing_pixels:
+            parser.error("pregraded stills: " + "; ".join(missing_pixels))
     available_names = {source.name.lower(): source.name for source in sources}
     keep_names: set[str] = set()
     for raw_name in args.keep:
@@ -2047,7 +2234,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             classification = classify_bookend(photo, track_start_s, track_end_s)
             if classification is None:
                 continue
-            if classification == "before_recording" and not args.pre_trip_photos:
+            # --every-photo means every photo: a pre-trip photo (or one shot
+            # inside the trimmed-off start of the route) plays as a "Before
+            # the trail" bookend instead of being quietly left out.
+            if classification == "before_recording" and not (
+                args.pre_trip_photos or args.every_photo
+            ):
                 # Excluded by default: a deliberate exclusion, not unplaced
                 # media, so the default run still renders without
                 # --allow-unplaced. Named on the receipt so the operator sees
@@ -2067,6 +2259,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         after_bookends.sort(key=lambda photo: photo.captured_at_exif_s or 0.0)
     excluded_pretrip_photos.sort()
     bookend_names = set(bookend_class)
+
+    # No pin may land inside a privacy zone, however it was anchored.
+    pinned_in_zone = pins_inside_zones(
+        photos, video_clips, privacy_zones, margin_m=DISPLAY_SMOOTHING_MAX_SHIFT_M
+    )
+    if pinned_in_zone:
+        parser.error(
+            "would be pinned inside a privacy zone: "
+            + ", ".join(pinned_in_zone)
+            + "; leave it out of the photos folder"
+        )
 
     unplaced_media: list[dict[str, object]] = [
         {
@@ -2148,15 +2351,30 @@ def main(argv: Sequence[str] | None = None) -> int:
                 parser.error(f"--target-seconds cannot read {clip}'s duration")
             video_seconds += clip_seconds + VIDEO_ARRIVAL_HOLD_SECONDS
         try:
-            args.map_seconds, _ = solve_map_seconds(
-                target_seconds=args.target_seconds,
-                kept_count=len(kept_mapped) + len(kept_before_bookends) + len(kept_after_bookends),
-                mapped_count=len(kept_mapped),
-                requested_photo_seconds=args.photo_seconds,
-                intro_seconds=intro_seconds,
-                recap_seconds=recap_seconds,
-                extra_seconds=video_seconds,
-            )
+            if args.every_photo:
+                args.map_seconds = every_photo_map_seconds(
+                    length_seconds=args.target_seconds,
+                    kept_count=len(kept_mapped)
+                    + len(kept_before_bookends)
+                    + len(kept_after_bookends),
+                    mapped_count=len(kept_mapped),
+                    photo_seconds=args.photo_seconds,
+                    intro_seconds=intro_seconds,
+                    recap_seconds=recap_seconds,
+                    extra_seconds=video_seconds,
+                )
+            else:
+                args.map_seconds, _ = solve_map_seconds(
+                    target_seconds=args.target_seconds,
+                    kept_count=len(kept_mapped)
+                    + len(kept_before_bookends)
+                    + len(kept_after_bookends),
+                    mapped_count=len(kept_mapped),
+                    requested_photo_seconds=args.photo_seconds,
+                    intro_seconds=intro_seconds,
+                    recap_seconds=recap_seconds,
+                    extra_seconds=video_seconds,
+                )
         except ValueError as error:
             parser.error(str(error))
         logger.info(
@@ -2180,6 +2398,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     pacing_points = [point for segment in selection.segments for point in segment]
     pacing_display_segments = clean_display_segments(
         selection.segments, max_speed_mps=8.0, max_gap_s=90.0
+    )
+    # The drive is on the map and in the pacing, never in the activity guess.
+    pacing_drawn_segments = (
+        clean_display_segments(
+            selection.segments, max_speed_mps=8.0, max_gap_s=90.0, drive_spans=fast_drives
+        )
+        if fast_drives
+        else pacing_display_segments
     )
     observed_max_speed_mps = (
         summarize_track(pacing_display_segments, moving_speed_mps=0.5).moving_average_speed_mps
@@ -2220,12 +2446,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         DisplayCaps(activity_profile.hud_speed_cap_mps, activity_profile.grade_cap_percent)
     )
     set_active_display_units(units)
-    if pacing_points and pacing_display_segments:
+    if pacing_points and pacing_drawn_segments:
         pacing_start = min(point.time_s for point in pacing_points)
-        pacing_end = pacing_display_segments[-1][-1].time_s
+        pacing_end = pacing_drawn_segments[-1][-1].time_s
         pacing_leg_bounds = _map_leg_bounds(pacing_start, pacing_end, kept_mapped, video_clips)
         _, pacing_frame_counts = plan_map_legs(
-            pacing_leg_bounds, args.fps, map_seconds=args.map_seconds
+            pacing_leg_bounds, args.fps, map_seconds=args.map_seconds, drive_spans=fast_drives
         )
         used_map_seconds = sum(pacing_frame_counts) / args.fps
     else:
@@ -2249,7 +2475,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     all_kept_stills = kept_mapped + kept_before_bookends + kept_after_bookends
-    if len(all_kept_stills) > cap_limit:
+    # --every-photo: no still is ever dropped for the cap; the length gate below
+    # refuses a plan that cannot hold them all instead.
+    if not args.every_photo and len(all_kept_stills) > cap_limit:
         candidate_scores = {
             name: score for group in selection_result.groups for name, score in group.scores.items()
         }
@@ -2286,6 +2514,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         map_seconds=used_map_seconds,
         recap_seconds=recap_seconds,
     )
+    if args.every_photo:
+        # Every still keeps the seconds asked for: the share cap shrinks nothing.
+        kept_total = len(kept_mapped) + len(kept_before_bookends) + len(kept_after_bookends)
+        shown = kept_total * args.photo_seconds
+        pacing.update(
+            {
+                "used_seconds": args.photo_seconds,
+                "floor_hit": False,
+                "every_photo": True,
+                "stills_share": shown / (shown + intro_seconds + recap_seconds + used_map_seconds)
+                if shown
+                else 0.0,
+            }
+        )
     pacing["dropped_for_cap"] = dropped_for_cap
     if pacing["floor_hit"]:
         logger.warning(
@@ -2311,13 +2553,59 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ceiling_video_seconds += ceiling_clip_seconds + VIDEO_ARRIVAL_HOLD_SECONDS
         else:
             plan_clips.append({"name": clip.name, "seconds": None, "left_out": "unplaced"})
+    kept_still_count = len(kept_mapped) + len(kept_before_bookends) + len(kept_after_bookends)
     planned_seconds = (
         intro_seconds
         + recap_seconds
         + used_map_seconds
-        + photo_seconds * (len(kept_mapped) + len(kept_before_bookends) + len(kept_after_bookends))
+        + photo_seconds * kept_still_count
         + ceiling_video_seconds
     )
+    if (
+        args.every_photo
+        and args.target_seconds is None
+        and preset.max_seconds is not None
+        and planned_seconds > preset.max_seconds
+    ):
+        # Length gate: every photo stays, so the map gives way -- down to
+        # EVERY_PHOTO_MIN_MAP_SECONDS, below which the plan is refused here,
+        # before any render, never cut to fit.
+        try:
+            args.map_seconds = every_photo_map_seconds(
+                length_seconds=preset.max_seconds,
+                kept_count=kept_still_count,
+                mapped_count=0,
+                photo_seconds=photo_seconds,
+                intro_seconds=intro_seconds,
+                recap_seconds=recap_seconds,
+                extra_seconds=ceiling_video_seconds,
+            )
+        except ValueError as error:
+            parser.error(str(error))
+        if pacing_points and pacing_drawn_segments:
+            _, pacing_frame_counts = plan_map_legs(
+                pacing_leg_bounds, args.fps, map_seconds=args.map_seconds, drive_spans=fast_drives
+            )
+            used_map_seconds = sum(pacing_frame_counts) / args.fps
+        else:
+            used_map_seconds = args.map_seconds
+        pacing["map_shrunk_to_fit"] = round(used_map_seconds, 3)
+        planned_seconds = (
+            intro_seconds
+            + recap_seconds
+            + used_map_seconds
+            + photo_seconds * kept_still_count
+            + ceiling_video_seconds
+        )
+    if photo_captions is not None:
+        uncaptioned = sorted(
+            photo.source.name for photo in kept_mapped if photo.source.name not in photo_captions
+        )
+        if uncaptioned:
+            parser.error(
+                "placed photos with no place caption in --photo-captions-json: "
+                + ", ".join(uncaptioned)
+            )
     try:
         check_ceiling(preset, planned_seconds=planned_seconds)
     except FilmTooLongError as error:
@@ -2385,7 +2673,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     # preflight frame can never sample a different line than the film draws
     # (or than the receipt reports it drew).
     display_cleaned, display_smoothed_track = drawn_segments(
-        selection.segments, smooth=display_smoothing, max_speed_mps=activity_profile.max_speed_mps
+        selection.segments,
+        smooth=display_smoothing,
+        max_speed_mps=activity_profile.max_speed_mps,
+        drive_spans=fast_drives,
     )
     display_smoothing_block = _display_smoothing_receipt(
         display_smoothed_track, enabled=display_smoothing
@@ -2570,6 +2861,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             recorded_on=date.fromisoformat(args.recorded_on),
             watermark=None if args.no_watermark else args.watermark,
             max_speed_mps=activity_profile.max_speed_mps,
+            photo_captions=photo_captions,
+            drive_spans=fast_drives,
         )
         try:
             if preset.hevc_delivery:
@@ -2669,6 +2962,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             pacing_mode=args.pacing_mode,
             presentation_mapping_version=PRESENTATION_MAPPING_VERSION,
             route_trim=receipt_fragment(trim_result, zone_result)["route_trim"],
+            drive_spans=fast_drives,
         )
         receipt["delivery_check"] = delivered
         # Where the opening card + first map leg end: an LF borrows it as its opening.
