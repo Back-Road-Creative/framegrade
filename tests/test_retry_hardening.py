@@ -310,6 +310,14 @@ class TestYouTubePermanentFail:
 # ---------- Drive SSL retry with jitter ----------
 
 
+def _empty_drive():
+    """A Drive stand-in whose folder listing is empty, so the same-name upload gate
+    (``_refuse_ambiguous_names``) passes and the test reaches what it checks."""
+    drive = MagicMock()
+    drive.files.return_value.list.return_value.execute.return_value = {"files": []}
+    return drive
+
+
 class TestDriveSSLRetryJitter:
     """upload_shorts SSL retry must use jittered delays."""
 
@@ -327,7 +335,7 @@ class TestDriveSSLRetryJitter:
             return "https://drive.google.com/file/d/abc123/view?usp=sharing"
 
         uploader._upload_file = mock_upload
-        uploader._build_drive_service = lambda: MagicMock()
+        uploader._build_drive_service = _empty_drive
 
         sleep_values = []
         with (

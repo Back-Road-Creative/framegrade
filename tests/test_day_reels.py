@@ -1926,3 +1926,65 @@ def test_a_place_swapped_for_the_county_is_on_the_outcome_and_the_receipt(tmp_pa
     receipt = json.loads(next((tmp_path / "state").rglob("day_reel_receipt.json")).read_text())
     assert receipt["place_shown"] == "County Donegal" and receipt["place_note"] == note
     assert receipt["place_requested"] == "Dungloe"
+
+
+# --- a request name more than one Drive file answers to -------------------------
+
+
+class ListDrive(FakeDrive):
+    """A request folder that, like Drive, can list one name twice (or a case variant,
+    or a ``"name (1)"`` copy); every copy reads as ``text``."""
+
+    def __init__(self, names, text):
+        super().__init__({})
+        self.names, self.text, self.read = list(names), text, []
+
+    def list_requests(self):
+        return sorted(self.names)
+
+    def read_request(self, name):
+        self.read.append(name)
+        return self.text
+
+
+def _ambiguous_incidents():
+    from gomoveshift.health.store import default_data_root, default_incidents_dir, load_all
+
+    rows, _bad = load_all(default_incidents_dir(default_data_root()))
+    return [r for r in rows if r["kind"] == day_reels.AMBIGUOUS_NAME_KIND]
+
+
+@pytest.mark.parametrize(
+    "names",
+    [["day10.json", "day10.json"], ["day10.json", "DAY10.json"], ["day10.json", "day10 (1).json"]],
+)
+def test_a_request_name_two_files_answer_to_is_never_read(tmp_path, names):
+    drive = ListDrive(names, _request())
+    outcomes, calls = _run(tmp_path, drive)
+    assert [o.state for o in outcomes] == ["held"]
+    assert "more than one file answers to the same name" in outcomes[0].reason
+    assert drive.read == [] and drive.downloads == [] and calls == [], "no copy is picked"
+    assert _rows(tmp_path) == []
+    assert not (tmp_path / "state" / "requests").exists(), "no ledger: retried once fixed"
+    incidents = _ambiguous_incidents()
+    assert len(incidents) == 1 and incidents[0]["names"] == sorted(names)
+
+
+def test_the_clash_holds_only_its_own_requests(tmp_path):
+    drive = ListDrive(["day10.json", "day10.json", "day11.json"], _request())
+    outcomes, _calls = _run(tmp_path, drive, apply=False)
+    assert sorted(o.state for o in outcomes) == ["held", "would-process"]
+    assert drive.read == ["day11.json"]
+    assert _ambiguous_incidents() == [], "a dry run records nothing"
+
+
+def test_the_clash_incident_is_raised_once_and_closed_when_the_copy_is_gone(tmp_path):
+    drive = ListDrive(["day10.json", "day10.json"], _request())
+    _run(tmp_path, drive)
+    _run(tmp_path, drive)
+    assert len(_ambiguous_incidents()) == 1
+    drive.names = ["day10.json"]
+    outcomes, calls = _run(tmp_path, drive)
+    assert drive.read == ["day10.json"] and [o.state for o in outcomes] == ["enqueued"]
+    assert len(calls) == 1
+    assert all(r["resolved_at"] for r in _ambiguous_incidents())

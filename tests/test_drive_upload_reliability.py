@@ -18,6 +18,14 @@ def _make_uploader(tmp_path):
     return PipelineUploader(credentials_path=creds, token_path=token)
 
 
+def _empty_drive():
+    """A Drive stand-in whose folder listing is empty, so the same-name upload gate
+    (``_refuse_ambiguous_names``) passes and the test reaches what it checks."""
+    drive = MagicMock()
+    drive.files.return_value.list.return_value.execute.return_value = {"files": []}
+    return drive
+
+
 class TestUploadStallDetection:
     """_upload_file must raise if no progress for STALL_TIMEOUT seconds."""
 
@@ -161,7 +169,7 @@ class TestSSLRetry:
             return "https://drive.google.com/file/d/abc123/view?usp=sharing"
 
         uploader._upload_file = mock_upload
-        uploader._build_drive_service = lambda: MagicMock()
+        uploader._build_drive_service = _empty_drive
         sleeps = []
         with patch("gomoveshift.pipeline.uploader.time.sleep", side_effect=sleeps.append):
             result = uploader.upload_shorts([str(video)], folder_id="folder1")
@@ -182,7 +190,7 @@ class TestSSLRetry:
             raise ssl.SSLError("CIPHER_OPERATION_FAILED")
 
         uploader._upload_file = always_fail
-        uploader._build_drive_service = lambda: MagicMock()
+        uploader._build_drive_service = _empty_drive
         from gomoveshift.pipeline.uploader import DriveUploadError
 
         sleeps = []
@@ -209,7 +217,7 @@ class TestSSLRetry:
             return "https://drive.google.com/file/d/id/view"
 
         uploader._upload_file = mock_upload
-        uploader._build_drive_service = lambda: MagicMock()
+        uploader._build_drive_service = _empty_drive
         result = uploader.upload_shorts(videos, folder_id="folder1")
         assert len(result) == 3
         # Order must match input order (sequential)
