@@ -38,7 +38,7 @@ from typing import (
 
 from ..console.settings import current_brand
 from ..operator_hold import PublishHeldError, publish_hold
-from . import day_reel_gate, queue_time
+from . import day_reel_gate, drive_cadence, queue_time
 from .brand_policy import load_brand_policy
 from .ig_media_scan import SCAN_LIMIT, ScanUnprovableError, scan_for_post
 from .plan_title_sync import write_plan_slot
@@ -577,7 +577,10 @@ def _select_due(
         due.append(row)
     due = _exclude_blackout(due, now)
     due = _exclude_quiet_window(conn, due, now)
-    return _apply_daily_caps(conn, due, now)
+    due = _apply_daily_caps(conn, due, now)
+    # The owner's long-form drive cap (publishing/drive_cadence.py), here for the same
+    # reason as the pause: no publish path can route around this funnel.
+    return drive_cadence.gate(conn, due, now)
 
 
 def _exclude_blackout(due: List[Dict[str, Any]], now: str) -> List[Dict[str, Any]]:
