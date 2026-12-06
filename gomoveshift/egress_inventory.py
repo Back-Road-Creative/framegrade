@@ -55,6 +55,18 @@ INVENTORY: dict[str, tuple[str, str, str, str]] = {
         "GET-only",
         "default",
     ),
+    "s2maps.eu": (
+        "Attribution link text in the Sentinel-2 cloudless credit (not fetched by this service)",
+        "Route Story offline map bundle",
+        "GET-only",
+        "default",
+    ),
+    "tiles.maps.eox.at": (
+        "EOX Sentinel-2 cloudless 2016 imagery (CC BY 4.0) for tracks outside the United States",
+        "Route Story offline map bundle",
+        "GET-only",
+        "default",
+    ),
     "gibs.earthdata.nasa.gov": (
         "NASA GIBS imagery fallback",
         "Route Story offline map bundle",

@@ -319,6 +319,7 @@ def _route_reel(args, out: Path, result):
             area=area,
             seconds=getattr(args, "route_reel_seconds", None),
             clip=getattr(args, "route_reel_clip", None),
+            allow_photo_skip=getattr(args, "allow_photo_skip", None) or (),
         )
         for w in plan.warnings:
             print(f"warning: {w}")

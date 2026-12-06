@@ -21,6 +21,9 @@ own GPX, date, photos, output and privacy override whatever it holds.
   ``photos.route_reel_profile``) and its local raster's bounds must cover the day's
   track. Anything missing is refused early as ``missing raster for <area>: ...``,
   never a silent skip.
+- **Photos.** A picked photo the map cannot place (no ``OffsetTimeOriginal``, or taken
+  outside the track) refuses the reel, naming it; ``--allow-photo-skip NAME`` (once
+  per photo) leaves that one out on purpose.
 - **Hand-over.** Rendering runs on a dry run too (nothing leaves the machine). With
   ``--apply`` the film goes to the local day-reels inbox as its own reel
   (``<trip>-day<N>-route``), so the same digest, Approve and receipts as every
@@ -190,11 +193,13 @@ def write_day_gpx(points, zone, day: date, path: Path) -> int:
     return sum(len(s) for s in segments if len(s) >= 2)
 
 
-def stage_photos(photos, dest: Path, window) -> tuple[list[str], list[str]]:
+def stage_photos(photos, dest: Path, window, allow_skip=()) -> tuple[list[str], list[str]]:
     """Copy the day's picked photos the track covers into ``dest`` (the renderer reads
     a whole folder and refuses media it cannot place). A photo needs a capture time
     with its own UTC offset (the renderer's rule) inside ``window`` (the track's
-    first and last instants). Returns ``(staged, notes)``."""
+    first and last instants). A photo that cannot be placed is refused, named,
+    unless its name is in ``allow_skip`` (``--allow-photo-skip``). Returns
+    ``(staged, notes)``."""
     dest.mkdir(parents=True, exist_ok=True)
     for old in dest.iterdir():
         if old.is_file() or old.is_symlink():
@@ -205,16 +210,24 @@ def stage_photos(photos, dest: Path, window) -> tuple[list[str], list[str]]:
         if Path(p.path).suffix.lower() not in _PHOTO_SUFFIXES:
             continue
         if p.taken is None or p.offset is None:
-            left.append(f"{p.id} (no OffsetTimeOriginal)")
+            left.append((p.id, "no OffsetTimeOriginal"))
             continue
         utc = (p.taken - p.offset).replace(tzinfo=timezone.utc)
         if not (start <= utc <= end):
-            left.append(f"{p.id} (taken outside the track)")
+            left.append((p.id, "taken outside the track"))
             continue
         # A copy, not a link: the renderer reads only regular source files.
         shutil.copy2(p.path, dest / p.id)
         staged.append(p.id)
-    notes = [f"route reel: left out {', '.join(left)}"] if left else []
+    allowed = set(allow_skip)
+    refused = [f"{name} ({why})" for name, why in left if name not in allowed]
+    if refused:
+        raise RouteReelError(
+            f"photos the map cannot place: {', '.join(refused)}; fix their capture "
+            "time or pass --allow-photo-skip <name> for each to leave it out"
+        )
+    shown = [f"{name} ({why})" for name, why in left]
+    notes = [f"route reel: left out {', '.join(shown)}"] if shown else []
     return staged, notes
 
 
@@ -230,6 +243,7 @@ def plan(
     area: str,
     seconds: float | None = None,
     clip: Path | None = None,
+    allow_photo_skip=(),
 ) -> Plan:
     """Everything checked, the day's GPX written and the photos staged; the
     renderer's argv built (not run). Raises :class:`RouteReelError`."""
@@ -255,7 +269,7 @@ def plan(
     if write_day_gpx(track.points, zone, day, gpx) < 2:
         raise RouteReelError(f"the GPX track has no points on {day.isoformat()}")
     window = (track.points[0].time, track.points[-1].time + timedelta(0))
-    staged, notes = stage_photos(photos, folder / "photos", window)
+    staged, notes = stage_photos(photos, folder / "photos", window, allow_photo_skip)
     output, receipt = folder / FILM_NAME, folder / RECEIPT_NAME
     for key in DAY_KEYS:
         profile.pop(key, None)
@@ -274,7 +288,7 @@ def plan(
         }
     )
     if clip is not None:
-        profile["source-video"] = str(clip)
+        profile["source-video"] = [str(clip)]
     from ..pipeline.route_story.profile import (
         ProfileError,
         build_film_argv,

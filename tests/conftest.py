@@ -1583,3 +1583,13 @@ def no_gpu_sharing(monkeypatch):
     every test (the whole-GPU lock alone, the behaviour those tests pin); ``test_gpu_lock.py``'s
     ``vram`` fixture turns it back on with a fake VRAM reading."""
     monkeypatch.setenv("GMS_GPU_SHARE_SLOTS", "0")
+
+
+@pytest.fixture(autouse=True)
+def _video_blur_armed(monkeypatch):
+    """Video blur ships off (owner decision, 2026-12-05): ``blur_gate.blur_required`` is always
+    False. The blur machinery stays for a drive rendered while blur still ran, so these tests
+    arm it; ``tests/test_blur_disabled_video.py`` puts the shipped state back."""
+    from gomoveshift.pipeline import blur_gate
+
+    monkeypatch.setattr(blur_gate, "_BLUR_ARMED", True)
