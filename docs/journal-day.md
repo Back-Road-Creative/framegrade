@@ -253,7 +253,7 @@ and receipts.
   that follow it, and only marked photos are used; with no such lines, the best
   photos are spread through the paragraphs in time order. Use `--place`,
   `--country`, `--region` and `--area` for the captions.
-- `claude-cli`: one `claude -p --model haiku` call on the machine's own Claude
+- `claude-cli`: one `claude -p --model sonnet` call on the machine's own Claude
   plan, with the photos as one labelled contact sheet. No API account.
 - `api`: one Claude Haiku call through the Anthropic SDK
   (`pip install anthropic`, `ANTHROPIC_API_KEY`, and the model id in

@@ -702,6 +702,7 @@ def run(
             draft, candidates, f"{notes}\nDay {day}", facts, place_names
         )
         result.errors += errors
+        result.warnings += draft.warnings
         result.warnings += warnings
         result.warnings += _check_alts(draft, candidates, gazetteer, notes, facts, allowed)
         inserted = checks.inserted_words(notes, _final_text(draft), facts)

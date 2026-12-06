@@ -30,6 +30,49 @@ BROCHURE = (
     "boasts",
 )
 
+# Spoken-dictation tells: narrating the moment, talking to the assistant, filler.
+# A written journal says none of these; a hit sends the draft back once.
+RUN_WORDS = 8  # a shared run this long with NOTES is a copy, not a rewrite
+_DICTATION = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"\bI(?:'|\u2019)?m (?:out )?(?:right )?here\b",  # "I'm out here"
+        r"\b(?:now|currently),? I(?:'|\u2019)?m\b",  # "now I'm headed"
+        r"\bright now\b",
+        r"\bI(?:'|\u2019)?m (?:standing|sitting|looking|walking|driving|heading|headed)\b",
+        r"\bI (?:got|took|grabbed) (?:a|some) (?:picture|photo|shot|video)s? of\b",
+        r"\b(?:we|you)(?:'|\u2019)?ll have to (?:figure|look|check|find)\b",
+        r"\b(?:um+|uh+|you know|gonna|wanna)\b",
+    )
+)
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+(?:'[a-z]+)?", text.lower().replace("\u2019", "'"))
+
+
+def transcribed(paragraphs, notes: str) -> list[str]:
+    """Sentences that read as dictation, not written prose.
+
+    A sentence is flagged when it shares a run of ``RUN_WORDS`` words with
+    NOTES, or carries a spoken tell (present-progressive narration of the moment,
+    a remark to the assistant, filler). ``paragraphs`` are draft paragraphs
+    (``{"text": ...}``) or plain strings. [] when the draft reads as written."""
+    note_words = _words(notes)
+    runs = {tuple(note_words[i : i + RUN_WORDS]) for i in range(len(note_words) - RUN_WORDS + 1)}
+    out: list[str] = []
+    for para in paragraphs:
+        text = para.get("text", "") if isinstance(para, dict) else str(para)
+        for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
+            if not sentence:
+                continue
+            w = _words(sentence)
+            copied = any(tuple(w[i : i + RUN_WORDS]) in runs for i in range(len(w) - RUN_WORDS + 1))
+            if copied or any(t.search(sentence) for t in _DICTATION):
+                out.append(sentence)
+    return out
+
+
 # Number + unit. Order matters: longer spellings first so "miles" is not read as "mi".
 _UNIT = re.compile(
     r"(\d[\d,]*(?:\.\d+)?)\s*(kilometres|kilometers|kilometre|kilometer|km|metres|meters|metre|meter|m"

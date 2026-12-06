@@ -337,7 +337,10 @@ def _model_json():
                 "text": "We walked 2 km (about 1.2 miles) from Kilcrohane along the shore.",
                 "photos": ["P1", "p2"],
             },
-            {"text": "Later the wind came up and we went back for tea.", "photos": ["P3"]},
+            {
+                "text": "By afternoon the wind had risen, so we turned back for tea.",
+                "photos": ["P3"],
+            },
         ],
         "place_line": "Kilcrohane, Sheep's Head",
         "social_text": "We walked from Kilcrohane along the shore.",
@@ -402,7 +405,7 @@ def test_cli_backend_reads_the_result_envelope(day):
 
     cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
     draft = ai.via_cli(NOTES, cands, run=runner)
-    assert seen["cmd"][:2] == ["claude", "-p"] and "haiku" in seen["cmd"]
+    assert seen["cmd"][:2] == ["claude", "-p"] and "sonnet" in seen["cmd"]
     assert draft.backend == "claude-cli" and draft.usage["usd"] == 0.004
     assert draft.paragraphs[1]["photos"] == [cands[2].id]
 
@@ -1897,3 +1900,90 @@ def test_the_cleanup_prompt_interprets_dictated_notes_rather_than_transcribing_t
     # The guard rails stay: nothing invented, no brochure words.
     assert "Add nothing he did not write" in ai.SYSTEM
     assert "No brochure words" in rule
+
+
+# --- the draft must read as written prose, not dictation ---------------------
+
+DICTATED = [
+    "I'm out here at the waterfall, with the water coming down over the rocks below it.",
+    "Now I'm headed on to The Pass.",
+    "I got a picture of it.",
+]
+DICTATION_NOTES = (
+    "So I'm out here at the waterfall and the water is coming down over the rocks "
+    "below it and it is loud. Then on to The Pass."
+)
+
+
+@pytest.mark.parametrize("sentence", DICTATED)
+def test_transcribed_flags_the_dictated_examples(sentence):
+    assert checks.transcribed([{"text": sentence, "photos": []}], "") == [sentence]
+
+
+def test_transcribed_flags_a_long_run_copied_from_the_notes():
+    para = "The water was coming down over the rocks below it and it is loud, a long way."
+    assert checks.transcribed([para], DICTATION_NOTES) == [para]
+
+
+def test_transcribed_leaves_clean_written_prose_alone():
+    clean = [
+        {"text": "The falls drop over dark rocks into a loud pool.", "photos": []},
+        {"text": "From there the road climbed on to The Pass.", "photos": ["P1"]},
+    ]
+    assert checks.transcribed(clean, DICTATION_NOTES) == []
+
+
+def _dictated_json():
+    data = _model_json()
+    data["paragraphs"][1]["text"] = "Now I'm headed on to The Pass."
+    return data
+
+
+def test_a_transcribed_draft_is_retried_once_and_the_clean_one_used(day):
+    runner = _cli(_dictated_json(), _model_json())
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    draft = ai.via_cli(NOTES, cands, run=runner)
+    assert len(runner.calls) == 2 and draft.warnings == []
+    assert draft.paragraphs[1]["text"].startswith("By afternoon")
+    prompt = runner.calls[1][2]
+    assert "Now I'm headed on to The Pass." in prompt and "past-tense" in prompt
+
+
+def test_still_transcribed_after_the_retry_keeps_the_draft_with_a_warning(day):
+    runner = _cli(_dictated_json(), _dictated_json())
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    draft = ai.via_cli(NOTES, cands, run=runner)
+    assert len(runner.calls) == 2
+    assert draft.paragraphs[1]["text"] == "Now I'm headed on to The Pass."
+    assert len(draft.warnings) == 1 and "Now I'm headed on to The Pass." in draft.warnings[0]
+
+
+def test_the_api_backend_retries_a_transcribed_draft_too(day):
+    replies = [_dictated_json(), _model_json()]
+
+    class Messages:
+        def create(self, **kw):
+            text = json.dumps(replies.pop(0))
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[SimpleNamespace(type="text", text=text)],
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            )
+
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    draft = ai.via_api(NOTES, cands, client=SimpleNamespace(messages=Messages()), model="m")
+    assert replies == [] and draft.warnings == []
+
+
+def test_the_draft_defaults_to_sonnet_and_keeps_an_override(day):
+    runner = _cli(_model_json(), _model_json())
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    ai.via_cli(NOTES, cands, run=runner)
+    assert runner.calls[0][runner.calls[0].index("--model") + 1] == "sonnet"
+    ai.via_cli(NOTES, cands, run=runner, model="opus")
+    assert runner.calls[1][runner.calls[1].index("--model") + 1] == "opus"
+
+
+def test_the_rules_ask_for_past_tense_prose_and_a_whole_day_summary():
+    assert "past tense" in ai.SYSTEM and "never narrate as dictation" in ai.SYSTEM.lower()
+    assert "in order" in ai.SYSTEM and "whole day" in ai.SYSTEM
