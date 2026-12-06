@@ -397,6 +397,12 @@ _NO_TOKEN_CATCH = {
         "the local plan sidecar's journal link; unreadable is a content problem that holds"
     ),
     "publishing/enqueue_from_plan.py:_plan_record": "the local plan sidecar being queued",
+    "publishing/enqueue_from_plan.py:_repair_instagram_hashtags": (
+        "the local Instagram hashtag repair of the plan sidecar being queued; no platform call"
+    ),
+    "publishing/instagram_hashtag_repair.py:repair_sidecar": (
+        "rewrites a local plan sidecar's Instagram hashtags; no platform call"
+    ),
     "publishing/queue_time.py:_day_link": "the local plan sidecar, for an alert's day link",
     "publishing/queue_time.py:_classify": (
         "the local plan sidecar and queue, to say why a slot was missed"
