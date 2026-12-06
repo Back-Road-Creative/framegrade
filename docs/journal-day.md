@@ -52,6 +52,21 @@ run stops. One plain notes file alone is read as before.
   with no country at all is blocked. The region is the model's when it is a
   real region of that country, else the one most placed photos were taken in.
 
+- **Photos from Drive.** `--photos-drive-folder ID --photos-date YYYY-MM-DD`
+  copies the day's phone photos into the photos folder (which must hold no
+  photo yet) before anything else reads it: full size, with the EXIF Drive
+  kept and the phone's own names. A file is the day's when its name starts
+  with the date (Samsung's `YYYYMMDD_HHMMSS.jpg`); for one capture time the
+  newest edit (`~2`, `~3`) is taken, never the original beside it. The folder
+  is read 3 levels down (a trip folder with a folder per day), at most 60
+  photos of at most 80 MB each, with the read-only `day-reels authorize`
+  sign-in (`journal_day/photos_drive.py`). None for the date stops the run.
+  A journal-page copy is resized and loses its capture time; these do not.
+- **Capture time from the name.** A photo whose EXIF has no capture time (a
+  stripped copy) takes the time its phone name gives (`YYYYMMDD_HHMMSS`, the
+  camera's local time), recorded as `time_source: "file name"` in `run.json`,
+  so the GPX track still places it.
+
 ## Placement and GPS, before the Approve
 
 - **Where a photo was: four sources, in this order.** The notes never place a
@@ -68,7 +83,8 @@ run stops. One plain notes file alone is read as before.
      when not given) and from `--gpx-drive-folder ID`, the Drive folder
      GPSLogger uploads to, read with the read-only `day-reels authorize`
      sign-in (only the files named for the day or changed that day or the
-     next). Overlapping files are merged; a point repeated across files keeps
+     next), read 3 levels down, so one trip folder with a folder per day can
+     hold both the photos and the tracks. Overlapping files are merged; a point repeated across files keeps
      the first file's (by name), said as a warning. The track wins over a
      voice-note time and over the photo's own EXIF fix.
   2. **A voice note**, only for a photo the track does not cover, and only with
