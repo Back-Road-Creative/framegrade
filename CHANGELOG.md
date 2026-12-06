@@ -5,6 +5,48 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.245] - 2026-12-06
+
+### Added
+
+- A photo posted to the Facebook feed alone (a media-bridge Picker photo) now gets its Instagram story too. `photo_story_step(..., instagram_client=...)` (Facebook photo posts only) records and posts it after the Facebook story: it is authorized by the confirmed Facebook post and needs no Instagram feed post. Instagram's image story container takes only a public `image_url`, so right before the container the Facebook story client reads the confirmed photo's largest stored copy (`GET /{photo}?fields=images`, `FacebookStoryClient.photo_image_url`) and accepts it only as an https address on `fbcdn.net` (`meta_surfaces.facebook_cdn_image`); anything else is refused for good with one alert. A failed read or container is not asked again in the same pass; a publish with no answer is settled by reading the account (see the story retries entry). The recurring story pass knows these stories from `meta_story_copies`.
+- Exactly one story per platform per approved photo: a photo story with the approved photo's sha256 claims `(sha256, surface)` in `meta_story_assets` (primary key) in the same transaction as its reservation, before any request. Another content holding that claim (pending, unknown or live) refuses the story (`duplicate`, one `META STORY CHECK` alert). After posting, the read-back must show exactly one story of the post, else one alert; nothing is deleted. A story refused for good, or released with nothing made, frees its claim. `tests/test_story_one_per_asset.py` fails on a missing story or two stories of one photo on either platform (reruns, a second pass, a crash after the claim, a lost answer, the same photo as two jobs).
+- `gomoveshift.places`: one shared, deterministic place resolver. `resolve_place(lat, lon)` / `place_label(lat, lon)` name a GPS point at county level or finer (a town or village within 3 km when the gazetteer has one), from the official county polygons already pinned for the boundary proof (Census TIGER 2026 counties, Tailte Éireann 2026 counties) and a GeoNames gazetteer read from `GMS_GAZETTEER_DIR` (default `<cache home>/geonames`). The run's cached Nominatim client is only the last source. Answers are cached on disk (`GMS_PLACES_CACHE_DIR`) by rounded coordinates and data version. A point with no county (open water, or no data) raises `PlaceUnknown` with the reason; a country alone is never answered. `route_label(points)` gives "County Kerry to County Cork" in travel order, and `nearby_features(points)` lists peaks, passes, beaches, headlands, lakes, islands, bays, waterfalls and valleys near a route with distance and compass bearing. Nothing is downloaded: with no data on disk the resolver says so in its reason.
+- Reels are kept at least 2 hours apart on each platform
+  (`day_reel_schedule.REEL_SPACING`): the day-reel slot finder skips any slot that
+  close to a queued reel (now any short, not only day reels), and queue-time
+  refuses a reel booked inside the gap on a hand route (an alert on a pipeline
+  route), naming the other reel and the earliest allowed time.
+- `gomoveshift day-reels render-clip --source <clip> --out <folder> [--place ...] [--title ... --country ...] [--quote ...] [--as-shot]` makes one phone clip into a standalone reel (no journal day, no Day N card) the way a day reel's clip is made: place checked on the clip's GPS (the county by default), stabilised and graded, rendered with the site and sound fix burned in (no blur: disabled by owner 2026-12-05), location metadata checked gone, vertical within a Short's length. `--title` opens it with a title card under `--country`'s flag; `--quote` fades in after, its speaker written into it. It writes `short_01.mp4` and `short_01.receipt.json`; nothing is queued. The receipt's `privacy` block is what `enqueue-asset --receipt` reads.
+- `gomoveshift enqueue-asset --caption/--facebook-caption` give Instagram and Facebook their whole post text (Instagram's with the bio line, Facebook's without). Both are covered by the `--confirm` hash, so a caption changed after review is refused; without them the hash is unchanged.
+
+### Changed
+
+- The bracket route (`--bracket-gpx`, and `queue attest-bracket-place`) names each bracket fix through the resolver, so an official county polygon wins over a Nominatim answer that held only the country. A fix the resolver cannot place falls back to the live answer as before.
+- Phase D re-measures a Short's route record that has no `bins` (measured before the zero-tolerance place gate) from the day's `gps_points_<date>.json` before it composes the Short's text, and writes it back to the day sidecar. A row with no GPS fix in its clip, no geocoder or a failed measurement is left as it was, and the place gate still refuses it.
+
+### Fixed
+
+- A GPS-less drive whose bracket fixes sit in two different counties of one country (Kerry-to-Cork, 41.6 h apart) is no longer refused as the bare country "Ireland": it earns the county leg "County Kerry to County Cork" (level `counties`, before-county then after-county), the counterpart of the two-state leg. It is claimed under the country gap cap (48 h), backs only its own title, and Shorts keep the whole label without placing a clip in one county. An unresolved county on either end still earns no label, and a resumed drive re-labels from its stored fixes.
+- On a portrait trail film the "Made with gomoveshift.com" mark no longer covers the photo's place label. Both were laid out on the same row, so every photo card had the mark drawn across the place name (Day 20, 2026-12-06). The place label now sits one row above the mark, sized from the same text sizes the mark and label are drawn with, and a test renders both at 720, 1080 and 2160 wide and fails if they touch. Landscape is unchanged.
+- A drive that fails because no county-or-finer place exists (`PlaceUnknown`, or bracket fixes that agree only on the country) is a new heal class, `place_unknown`. Its fingerprint is the resolver and its data on disk instead of the package versions, so heal tries it once, then refuses it with the reason and sends one alert, and tries again only when the place data, the resolver, the manifest row or the config changes. Before, every release relaunched it hourly (the Kerry fix-up job, 2026-12-05).
+- A render no longer starts on a Framegrade install that lacks merges already on `main`
+  (2026-12-06: #887 and #888 merged after v0.3.238 and renders kept running v0.3.238).
+  Every render path (long forms, photo reels and stills, day reels, journal days, Route
+  Story films, and the `python -m` render modules) refuses with exit 75 until the
+  installed commit is `main`'s head, read in the same cached `git ls-remote` as the
+  release tags; an unknown head or install commit refuses too. One phone alert per stuck
+  install. Every CLI command and `__main__` module must be classified in
+  `release_guard`, or the tests fail.
+- A Facebook or Instagram story is no longer dropped by a failure before its publish call. 2026-12-06, the Irish cows reel: Instagram's rate limit (#4) at the container status read, before `media_publish`, was filed as "sent, answer lost", never asked again, and the window closed. Now a story client makes exactly one publish call (`photo_stories`, a video story's `finish`, `media_publish`) through `meta_surfaces.publish_call`; every request before it fails as `StoryNotSentError` (nothing public) and is asked again, a rate limit after a backoff (5 min doubling to 1 h, or Meta's own `Retry-After` / `estimated_time_to_regain_access` when longer), with the Instagram container kept and the platform left alone for the rest of the pass. After 6 tries one alert says so (no other route posts a story) and asking goes on every hour inside the window.
+- No story is posted twice. Only a failure of the publish call itself is `unconfirmed` (`StoryPublishUnknownError`, written in one place, `_lost`). It is never re-posted blindly: after 30 min the account is read (Instagram: the container's own status; else any story made since the attempt that is no other content's) and the story is posted again only when the account shows none from that attempt. A reservation left by a pass that died is settled the same way. `queue share-story --apply` settles a lost answer the same way before posting.
+- Meta's throttle codes are one set, `meta_graph.META_THROTTLE_CODES` (4, 17, 32, 613, 80001 Pages, 80002 Instagram), shared by the Facebook, Instagram and photo clients; 80001 and 80002 were read as permanent refusals.
+- The story window is Meta's 24 h (`STORY_POST_WINDOW`, the one constant, also `post_receipt.STORY_READABLE_FOR`) for the story pass and `queue share-story --apply` alike; a story recorded missed under the old 12 h window is asked again inside 24 h. The window closing on a story not confirmed is said once.
+- A post-check (`meta_surfaces.story_gaps`, run by every story pass) says once per post and surface when a live feed post has no confirmed Facebook or Instagram story an hour after it went live and no other alert covers it.
+- A lost publish answer confirmed from the account read now runs the same exactly-one check as a posted story: a second story made since the request is said once (nothing deleted, nothing posted).
+- An Instagram container whose status says `PUBLISHED` (`StoryContainerPublishedError`, never published again, with or without an id in the status) is matched on the account, as the story made since the container that is no other content's, and recorded with the story's own id; the container's id from the status read is no longer taken for the story's, so a live story no longer gets a false "does not read back" alert. Only a story that never reads back is said, once.
+- A copied photo story's Facebook read refused for volume is backed off like any rate limit (throttled, Meta's wait kept, Facebook left alone for the rest of the pass) instead of a plain "not sent".
+
 ## [0.3.244] - 2026-12-06
 
 ### Fixed
@@ -2842,7 +2884,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.244...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.245...HEAD
+[0.3.245]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.244...v0.3.245
 [0.3.244]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.243...v0.3.244
 [0.3.243]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.242...v0.3.243
 [0.3.242]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.241...v0.3.242
