@@ -48,6 +48,7 @@ from .enqueue_from_plan import (
 from .media_fingerprint import fingerprint_media, verify_media
 from .plan_io import load_publish_plan
 from .queue import open_queue_db, pause_for_auth
+from .story_variant import story_length_problems
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,9 @@ _FIELDS = {
     "place",
     "country",
     "quote",
-    "coming_up",
+    "sights",
+    "shots",
+    "quote_shot",
     "photo_post_at",
     # A photo reel: the sha256 of its reel-plan.json (journal-day, before the Approve).
     "reel_plan_sha256",
@@ -152,9 +155,16 @@ class DayReelRequest:
     country: Optional[str] = None
     #: A short line of words faded in after the title card; "" for none.
     quote: str = ""
-    #: The day's sights, shown as "Coming up: ..." under the Day N card and leading
-    #: the reel's title and descriptions (owner, 2026-12-06); "" for none.
-    coming_up: str = ""
+    #: The day's sights ("Assaranca Waterfall and Granny's Pass"): the opening card's
+    #: words over the flag in place of ``Day N``, and the head of the reel's title and
+    #: descriptions (owner, 2026-12-06); "" for none.
+    sights: str = ""
+    #: The reel's shots in order (a mixed reel of clips and photos), each with what it
+    #: shows: the card must name the shot under it and the quote goes over one of them.
+    shots: Tuple["reel_sights.Shot", ...] = ()
+    #: The label of the shot the quote is shown over (approved with the quote): it is
+    #: centred there, never across a cut. Required when a reel with shots has a quote.
+    quote_shot: str = ""
     #: When the owner says the day's photo post went live (UTC ISO), for a photo post
     #: published outside the media bridge (from a browser). Used only while the spool
     #: has no published row for the day (:func:`_reel_slot`). A value that is not a
@@ -268,19 +278,43 @@ def parse_request(name: str, text: str) -> DayReelRequest:
             quote_lines(quote)
         except ValueError as exc:
             raise ValueError(f"{name}: {exc}") from None
-    coming_up = doc.get("coming_up")
-    if coming_up is not None and (
-        not isinstance(coming_up, str)
-        or not coming_up.strip()
-        or len(coming_up) > MAX_COMING_UP_CHARS
-        or "\n" in coming_up
+    sights = doc.get("sights")
+    if sights is not None and (
+        not isinstance(sights, str)
+        or not sights.strip()
+        or len(sights) > MAX_SIGHTS_CHARS
+        or "\n" in sights
     ):
         raise ValueError(
-            f"{name}: coming_up must be one line of at most {MAX_COMING_UP_CHARS} characters"
+            f"{name}: sights must be one line of at most {MAX_SIGHTS_CHARS} characters"
         )
-    if isinstance(coming_up, str):
+    if isinstance(sights, str):
+        problems = reel_sights.time_word_problems(sights)
+        if problems:
+            raise ValueError(f"{name}: " + "; ".join(problems))
         try:
-            coming_up_lines(coming_up)
+            sights_card_lines(sights)
+        except ValueError as exc:
+            raise ValueError(f"{name}: sights {exc}") from None
+    shots = doc.get("shots")
+    if shots is not None:
+        shots = reel_sights.parse_shots(shots, name=f"{name}: shots")
+    quote_shot = doc.get("quote_shot")
+    if quote_shot is not None and (not isinstance(quote_shot, str) or not quote_shot.strip()):
+        raise ValueError(f"{name}: quote_shot must name one of the reel's shots")
+    if quote_shot is not None and (not shots or not quote):
+        raise ValueError(f"{name}: quote_shot needs both a quote and the reel's shots")
+    if shots and quote and quote_shot is None:
+        raise ValueError(
+            f"{name}: a reel with shots names the shot its quote goes over (quote_shot), "
+            "so the quote never lands on footage it was not chosen for"
+        )
+    if quote_shot is not None:
+        try:
+            reel_sights.quote_start_for(
+                quote_shot, shots, card_seconds=TITLE_CARD_SECONDS,
+                gap=QUOTE_GAP_SECONDS, seconds=QUOTE_SECONDS,
+            )  # fmt: skip
         except ValueError as exc:
             raise ValueError(f"{name}: {exc}") from None
     title_card = doc.get("title_card")
@@ -332,7 +366,9 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         place=place.strip() if place else "",
         country=country.strip() if country else None,
         quote=" ".join(quote.split()) if quote else "",
-        coming_up=" ".join(coming_up.split()) if coming_up else "",
+        sights=" ".join(sights.split()) if sights else "",
+        shots=shots or (),
+        quote_shot=" ".join(quote_shot.split()) if quote_shot else "",
         photo_post_at=photo_post_at,
         reel_plan_sha256=reel_plan_sha256 or "",
         approved_in_chat=approved_in_chat,
@@ -405,7 +441,6 @@ def youtube_title(caption: str, recording_date: str) -> str:
     return cut + "\u2026"
 
 
-_CARD_DAY = re.compile(r"^\s*(Day\s+\d+)\b[\s:·,\-\u2013\u2014|]*(.*)$", re.IGNORECASE)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 
 
@@ -419,38 +454,31 @@ def _bare_place(text: str, place: str) -> bool:
     return not norm or norm in bare
 
 
-def lead_with_sights(caption: str, coming_up: str) -> str:
+def lead_with_sights(caption: str, sights: str) -> str:
     """``caption`` led by the day's sights on a line of their own (owner, 2026-12-06:
     the sights are "the title or description of all reels"); as it is without any, or
     when it already opens with them."""
-    sights = " ".join((coming_up or "").split())
+    sights = " ".join((sights or "").split())
     if not sights or (caption or "").lstrip().casefold().startswith(sights.casefold()):
         return caption
     return f"{sights}\n\n{caption}" if caption else sights
 
 
 def day_reel_title(
-    card: str, place: str, caption: str, recording_date: str, coming_up: str = ""
+    day: str, place: str, caption: str, recording_date: str, sights: str = ""
 ) -> str:
     """The day reel's YouTube title (owner, 2026-12-06: a reel titled only "County
-    Donegal" is "a horrible title"). It always opens with the card's ``Day N``:
+    Donegal" is "a horrible title"). It opens with ``day`` (``Day 21``), then:
 
-    - a card that names more than the day ("Day 21: Assaranca Waterfall and Granny's
-      Pass") gives ``Day 21: Assaranca Waterfall and Granny's Pass``, then the place
-      line when it fits and is not already said;
-    - otherwise the caption's first sentence after its place line
-      (``Day 20: The cows came down to the road to see me off.``).
+    - the day's ``sights``, then the place line when it fits and is not already said
+      (``Day 21: Assaranca Waterfall and Granny's Pass, County Donegal``);
+    - otherwise the caption's first line when it says more than a place, else its first
+      sentence after its place line (``Day 20: The cows came down to see me off.``).
 
-    With ``coming_up`` (the day's sights, as burned under the card) that is the
-    headline: ``Day 21: Assaranca Waterfall and Granny's Pass, County Donegal``.
-    A title that would be only a place name (the place line, a county) never goes
-    out: it falls back to ``Day N, <place>, GoMoveShift``. Same limits as
+    A title that would be only a place name (the place line, a county) never goes out:
+    it falls back to ``Day N, <place>, GoMoveShift``. Same limits as
     :func:`youtube_title` (100 characters, no angle brackets, no hashtags)."""
-    match = _CARD_DAY.match(card or "")
-    day = " ".join(match.group(1).split()).title() if match else ""
-    headline = match.group(2).strip() if match else (card or "").strip()
-    if " ".join((coming_up or "").split()):
-        headline = " ".join(coming_up.split())
+    headline = " ".join((sights or "").split())
     lines = [
         " ".join(_HASHTAG.sub("", ln).split())
         for ln in (caption or "").strip().splitlines()
@@ -463,7 +491,6 @@ def day_reel_title(
             joined = f"{text}, {place}"
             text = joined if len(joined) <= MAX_YOUTUBE_TITLE_CHARS else text
     elif lines and not _bare_place(lines[0], place) and len(lines) > 1:
-        # a place line that names the day's sights ("Assaranca Waterfall, County Donegal")
         text = f"{day}: {lines[0]}" if day else lines[0]
     elif lines:
         prose = " ".join(lines[1:] if len(lines) > 1 else lines)
@@ -1016,7 +1043,9 @@ def _local_request_doc(
     at: Optional[str] = None,
     photo_post_at: Optional[str] = None,
     approved_in_chat: Optional[str] = None,
-    coming_up: str = "",
+    sights: str = "",
+    shots: Optional[list] = None,
+    quote_shot: str = "",
 ) -> dict:
     doc = {
         "schema": REQUEST_SCHEMA,
@@ -1031,8 +1060,12 @@ def _local_request_doc(
         doc["country"] = country.strip()
     if quote.strip():
         doc["quote"] = quote.strip()
-    if coming_up.strip():
-        doc["coming_up"] = " ".join(coming_up.split())
+    if sights.strip():
+        doc["sights"] = " ".join(sights.split())
+    if shots:
+        doc["shots"] = list(shots)
+    if quote_shot.strip():
+        doc["quote_shot"] = " ".join(quote_shot.split())
     if place.strip():
         doc["place"] = place.strip()
     if at is not None:
@@ -1204,13 +1237,9 @@ _FLAG_W = 0.24  # the flag's width, as a fraction of the frame width
 _FLAG_TOP = 0.26  # flag's top edge, as a fraction of the frame height
 _SAFE_FILTER_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 _TITLE_FONT_SIZE = 0.085
-#: The "coming up" line under the Day N card (owner, 2026-12-06: the day's sights
-#: "presented up front to keep people engaged, knowing what's coming up"). Shown with
-#: the card, smaller than it, on its own lines below; a request's ``"coming_up"``.
-#: Never shrunk under the readable floor: refused instead.
-COMING_UP_PREFIX = "Coming up:"
-MAX_COMING_UP_CHARS = 60
-_COMING_UP_FONT_SIZE = 0.05
+#: The sights card's words (a request's ``"sights"``): one line as given, wrapped on
+#: the card like any title, never shrunk under the card's size.
+MAX_SIGHTS_CHARS = 60
 #: The place line (a request's ``"place"``): one line above the site, sharing its
 #: right edge, so it grows leftward and never runs into it.
 _PLACE_FONT_SIZE = 0.045
@@ -1273,15 +1302,24 @@ _SUBJECT_MARGIN = 0.01
 _DAY_ANCHOR = re.compile(r"#day-([1-9][0-9]{0,2})$")
 
 
-def title_card_text(request: "DayReelRequest", link: str) -> str:
-    """The title card's words: ``Day N`` from the journal day link's ``#day-N``,
-    or the request's own words when they name that same day ("Day 15 Recap").
-    Raises ``ValueError`` for a link with no day, or words that don't name it:
-    every day reel opens with its Day N card (owner, R26)."""
+def day_of(link: str) -> str:
+    """``Day N`` from the journal day link's ``#day-N``; ``ValueError`` for none."""
     match = _DAY_ANCHOR.search(link or "")
     if not match:
         raise ValueError(f"the journal link {link!r} names no day (#day-N)")
-    day = f"Day {match[1]}"
+    return f"Day {match[1]}"
+
+
+def title_card_text(request: "DayReelRequest", link: str) -> str:
+    """The title card's words: the day's sights when the request names them (owner,
+    2026-12-06: "Assaranca Waterfall and Granny's Pass with the Irish flag instead of
+    day 21"; the day then leads the title and descriptions), else ``Day N`` from the
+    journal day link's ``#day-N``, or the request's own words when they name that same
+    day ("Day 15 Recap"). Raises ``ValueError`` for a link with no day, or words that
+    don't name it (owner, R26)."""
+    day = day_of(link)
+    if request.sights:
+        return request.sights
     if request.title_card is None:
         return day
     if not re.search(rf"\b{day}(?![0-9])", request.title_card, re.IGNORECASE):
@@ -1468,9 +1506,7 @@ class TextLayout:
     ``title_lines``/``place_lines`` empty: the element's own lines (one line for a title,
     :func:`place_lines` for a place). ``title_beside`` puts the flag left of the title
     instead of over it, so the card is one row high. ``quote_width`` is the share of the
-    frame width a quote line may fill (narrower wraps it to more lines). ``title_sub``
-    is the day's sights, drawn as :data:`COMING_UP_PREFIX` lines under the title card
-    (:func:`coming_up_lines`); "" for none."""
+    frame width a quote line may fill (narrower wraps it to more lines)."""
 
     title_top: Optional[int] = None
     title_lines: Tuple[str, ...] = ()
@@ -1482,7 +1518,6 @@ class TextLayout:
     quote_top: Optional[int] = None
     quote_width: float = _QUOTE_MAX_WIDTH
     quote_align: str = "centre"
-    title_sub: str = ""
 
 
 def _lay(layout: Optional["TextLayout"], lift: int = 0, **more) -> "TextLayout":
@@ -1549,6 +1584,20 @@ def title_split(title: str) -> Tuple[str, ...]:
     return (" ".join(words[:cut]), " ".join(words[cut:]))
 
 
+def sights_card_lines(sights: str, frame: Tuple[int, int] = (1080, 1920)) -> Tuple[str, ...]:
+    """The sights card's lines: one, or two split at the balancing word
+    (:func:`title_split`), the first shape readable at the card's size. ``ValueError``
+    when neither is (the card is never shrunk under the readable floor)."""
+    sights = " ".join(sights.split())
+    for lines in ((sights,), title_split(sights)):
+        try:
+            title_lines_size(lines, frame)
+            return lines
+        except ValueError:
+            continue
+    raise ValueError(f"title card {sights!r} is too long to read on the reel; shorten it")
+
+
 def _title_x(title: str, frame: Tuple[int, int]) -> int:
     """The title's left edge: centred in the safe zone, measured in the burn's font."""
     area = reel_safe_zone.zone(*frame)
@@ -1581,81 +1630,7 @@ def _title_geometry(
     layout: "TextLayout",
 ) -> dict:
     """``{"size", "lines": [(line, x, y, text_w)], "flag": (x, y, w, h) | None}`` of the
-    title card on ``layout`` (``flag``: the flag's drawn ``(w, h)``); with
-    ``layout.title_sub``, also ``"sub_size"`` and ``"sub"`` rows: the coming-up lines
-    under the card, at the card's alignment."""
-    geo = _card_geometry(title, frame, flag, layout)
-    if layout.title_sub:
-        geo.update(_coming_up_rows(geo, frame, layout))
-    return geo
-
-
-def coming_up_lines(
-    sights: str, frame: Tuple[int, int] = (1080, 1920), span: Optional[int] = None
-) -> Tuple[float, Tuple[str, ...]]:
-    """``(size, lines)`` the coming-up text is drawn with in ``span`` pixels (default:
-    the zone's width): ``Coming up: <sights>`` on one line at
-    :data:`_COMING_UP_FONT_SIZE`; else ``Coming up:`` over the sights; else over the
-    sights split at the word that balances them;
-    the first at full size, else the largest. Raises ``ValueError`` when that is unreadable: never shrunk under the
-    floor, never a name cut."""
-    sights = " ".join((sights or "").split())
-    if not sights:
-        raise ValueError("coming-up line has no sights")
-    area = reel_safe_zone.zone(*frame)
-    span = area.inner_width if span is None else span
-    room = span - 2 * _margin(_COMING_UP_FONT_SIZE, frame, _TITLE_OUTLINE)[1]
-    shapes = [(f"{COMING_UP_PREFIX} {sights}",), (COMING_UP_PREFIX, sights)]
-    split = title_split(sights)
-    if len(split) == 2:
-        shapes.append((COMING_UP_PREFIX, *split))
-    best = None
-    for lines in shapes:
-        size = min(_fit(line, _COMING_UP_FONT_SIZE, room, frame) for line in lines)
-        if size >= _COMING_UP_FONT_SIZE:
-            best = (size, lines)
-            break
-        if best is None or size > best[0]:
-            best = (size, lines)
-    size, lines = best
-    if not _readable(size, frame):
-        raise ValueError(
-            f"coming-up line {sights!r} is too long to read on the reel, even on three "
-            "lines; shorten it"
-        )
-    return size, lines
-
-
-def _coming_up_rows(geo: dict, frame: Tuple[int, int], layout: "TextLayout") -> dict:
-    """The coming-up rows just under the card in ``geo`` (its lines and, beside
-    them, its flag), left of the button column at their own height."""
-    area = reel_safe_zone.zone(*frame)
-    pitch = _row_pitch(geo["size"], frame, _TITLE_OUTLINE)
-    bottom = max(y for _, _, y, _ in geo["lines"]) + pitch
-    if geo["flag"] is not None:
-        bottom = max(bottom, geo["flag"][1] + geo["flag"][3])
-    top = bottom + round(frame[1] * _STACK_GAP_PX)
-    most = _row_pitch(_COMING_UP_FONT_SIZE, frame, _TITLE_OUTLINE) * 3
-    right = area.right_at(top + most + _margin(_COMING_UP_FONT_SIZE, frame, _TITLE_OUTLINE)[1])
-    size, lines = coming_up_lines(layout.title_sub, frame, right - area.left)
-    px = min(frame) * size
-    ink = _margin(size, frame, _TITLE_OUTLINE)[1]
-    sub_pitch = _row_pitch(size, frame, _TITLE_OUTLINE)
-    rows = []
-    for i, line in enumerate(lines):
-        text_w = _text_width(line, px)
-        x = _block_x(text_w, layout.title_align, frame, ink, right)
-        rows.append((line, x, top + i * sub_pitch, text_w))
-    return {"sub_size": size, "sub": rows}
-
-
-def _card_geometry(
-    title: str,
-    frame: Tuple[int, int],
-    flag: Optional[Tuple[int, int]],
-    layout: "TextLayout",
-) -> dict:
-    """:func:`_title_geometry` without the coming-up rows."""
+    title card on ``layout`` (``flag``: the flag's drawn ``(w, h)``)."""
     width, height = frame
     lines = layout.title_lines or (title,)
     area = reel_safe_zone.zone(*frame)
@@ -1721,10 +1696,6 @@ def _title_boxes(title, frame, flag, layout) -> dict:
     """``{"flag": box, "title": box}`` (``(x, y, w, h)``) the title card covers."""
     geo = _title_geometry(title, frame, flag, layout)
     boxes = [_ink_box(x, y, w, geo["size"], frame, _TITLE_OUTLINE) for _, x, y, w in geo["lines"]]
-    boxes += [
-        _ink_box(x, y, w, geo["sub_size"], frame, _TITLE_OUTLINE)
-        for _, x, y, w in geo.get("sub", ())
-    ]
     out = {"title": _union(boxes)}
     if geo["flag"] is not None:
         out["flag"] = geo["flag"]
@@ -1753,7 +1724,7 @@ def title_card_filter(
     layout = _lay(layout, title_top=None if top is None else int(top))
     on = f"enable='lt(t,{TITLE_CARD_SECONDS:g})'"
     usual = layout.title_top is None and not layout.title_lines and layout.title_align == "centre"
-    usual = usual and not layout.title_beside and not layout.title_sub
+    usual = usual and not layout.title_beside
     parts = []
     flag_size = None
     if flag is not None:
@@ -1780,14 +1751,6 @@ def title_card_filter(
             f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(line)}'"
             f":fontsize='min(w,h)*{size}':fontcolor=white"
             + _backing(size, frame, _TITLE_OUTLINE)
-            + f":x='{x}':y='{y}':{on}"
-        )
-    sub_size = geo.get("sub_size")
-    for line, x, y, _ in geo.get("sub", ()):
-        parts.append(
-            f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(line)}'"
-            f":fontsize='min(w,h)*{sub_size}':fontcolor=white"
-            + _backing(sub_size, frame, _TITLE_OUTLINE)
             + f":x='{x}':y='{y}':{on}"
         )
     return ",".join(parts)
@@ -2375,9 +2338,13 @@ def _frame_size(source: Path) -> Tuple[int, int]:
     return (h, w) if rotation % 180 == 90 else (w, h)
 
 
-def quote_window(after: float = TITLE_CARD_SECONDS) -> Tuple[float, float]:
-    """``(start, end)`` seconds the quote is shown, ``after`` the title card."""
-    start = after + QUOTE_GAP_SECONDS
+def quote_window(
+    after: float = TITLE_CARD_SECONDS, at: Optional[float] = None
+) -> Tuple[float, float]:
+    """``(start, end)`` seconds the quote is shown: from ``at`` when given (the start
+    :func:`reel_sights.quote_start_for` chose over the quote's shot), else
+    :data:`QUOTE_GAP_SECONDS` ``after`` the title card."""
+    start = float(at) if at is not None else after + QUOTE_GAP_SECONDS
     return start, start + QUOTE_SECONDS
 
 
@@ -2389,8 +2356,9 @@ def quote_filter(
     opacity: float = _QUOTE_SCRIM_FLOOR,
     top: Optional[int] = None,
     layout: Optional["TextLayout"] = None,
+    at: Optional[float] = None,
 ) -> str:
-    """Drawtext filters that fade ``quote`` in :data:`QUOTE_GAP_SECONDS` after
+    """Drawtext filters that fade ``quote`` in (from ``at`` when given, else) :data:`QUOTE_GAP_SECONDS` after
     ``after`` (the title card's end; 0 with no card), hold it, and fade it out
     :data:`QUOTE_SECONDS` later. Centred (or where ``layout`` aligns it), its box
     starting ``top`` pixels down (:func:`choose_quote_top`; default where the title
@@ -2398,7 +2366,7 @@ def quote_filter(
     it; outline, shadow and box padding are in pixels for a ``width`` x ``height``
     frame."""
     layout = layout or TextLayout(quote_top=top)
-    start, end = quote_window(after)
+    start, end = quote_window(after, at)
     fade = _QUOTE_FADE_SECONDS
     alpha = (
         f"if(lt(t,{start + fade:g}),(t-{start:g})/{fade:g},"
@@ -2431,6 +2399,7 @@ def site_text_filter(
     lift: int = 0,
     title_top: Optional[int] = None,
     layout: Optional["TextLayout"] = None,
+    quote_at: Optional[float] = None,
 ) -> str:
     """The drawtext filter that burns :data:`SITE_TEXT` for the whole reel:
     semi-transparent white with a dark edge, so it reads on sky and on grass.
@@ -2458,7 +2427,11 @@ def site_text_filter(
     parts = [title_card_filter(title, flag, frame, layout=layout)] if title else []
     if quote:
         after = TITLE_CARD_SECONDS if title else 0
-        parts.append(quote_filter(quote, after, frame[0], frame[1], quote_opacity, layout=layout))
+        parts.append(
+            quote_filter(
+                quote, after, frame[0], frame[1], quote_opacity, layout=layout, at=quote_at
+            )
+        )
     if place:
         parts.append(place_filter(place, frame, layout=layout))
     return ",".join([*parts, site])
@@ -2769,7 +2742,7 @@ def plan_text_layout(
     quote: str = "",
     flag: Optional[Tuple[int, int]] = None,
     detail: Optional[Callable[["TextLayout"], Mapping[int, float]]] = None,
-    coming_up: str = "",
+    quote_at: Optional[float] = None,
 ) -> Tuple["TextLayout", dict]:
     """``(layout, record)``: where each line goes so it misses the clip's subject.
 
@@ -2785,9 +2758,7 @@ def plan_text_layout(
     gate (:func:`_check_subject_clear`) then refuses. ``record`` (the receipt's
     ``text_layout``) gives each window's subject box, each element's chosen box and
     the subject pixels under it. ``detail(layout)`` scores the quote's bands
-    (:func:`measure_quote_detail`); ``ValueError`` when no quiet band is clear.
-    ``coming_up`` (the day's sights) goes under the title card, inside its box, so it is
-    placed and checked with the card."""
+    (:func:`measure_quote_detail`); ``ValueError`` when no quiet band is clear."""
 
     whole = _subject_hull(samples, 0, None)
     record: dict = {
@@ -2808,8 +2779,6 @@ def plan_text_layout(
             "align": layout.stack_align,
         }
     record["bands"]["stack_subject_px"] = cost
-    if title and coming_up.strip():
-        layout = replace(layout, title_sub=" ".join(coming_up.split()))
     if title:
         seconds = _subject_hull(samples, 0, TITLE_CARD_SECONDS)
         record["subject"]["title"] = list(seconds) if seconds else None
@@ -2822,13 +2791,10 @@ def plan_text_layout(
             "flag_beside": layout.title_beside,
             "subject_px": cost,
         }
-        if layout.title_sub:
-            geo = _title_geometry(title, frame, flag, layout)
-            record["bands"]["title"]["coming_up"] = [line for line, *_ in geo["sub"]]
         if "flag" in boxes:
             record["bands"]["flag"] = {"box": list(boxes["flag"])}
     if quote:
-        start, end = quote_window(TITLE_CARD_SECONDS if title else 0)
+        start, end = quote_window(TITLE_CARD_SECONDS if title else 0, quote_at)
         seconds = _subject_hull(samples, start, end)
         record["subject"]["quote"] = list(seconds) if seconds else None
         layout, cost, score = _plan_quote(
@@ -2913,7 +2879,7 @@ def burn_site_text(
     quote: str = "",
     report: Optional[dict] = None,
     require_complete: bool = False,
-    coming_up: str = "",
+    quote_at: Optional[float] = None,
 ) -> Path:
     """Re-encode ``source`` with the site (and the title card, given a
     ``title``) burned in and all metadata stripped again. The sound is copied,
@@ -2932,7 +2898,7 @@ def burn_site_text(
         flag = draw_flag(country, Path(flags)) if title else None
         return _burn_site_text(
             source, output, title, audio_filter, place, flag, quote, report, require_complete,
-            coming_up=coming_up,
+            quote_at=quote_at,
         )  # fmt: skip
 
 
@@ -2969,7 +2935,7 @@ def plan_burn(
     flag: Optional[Path] = None,
     quote: str = "",
     report: Optional[dict] = None,
-    coming_up: str = "",
+    quote_at: Optional[float] = None,
 ) -> BurnPlan:
     """Read ``source`` and lay out its text (:func:`plan_text_layout`) without encoding:
     what :func:`burn_site_text` burns, and what ``day_reel_text_check`` prints for a
@@ -2991,7 +2957,7 @@ def plan_burn(
     # 2026-12-05: "find the focus of the reel deterministically and avoid those spots").
     # Every person or animal the COCO detector finds, sampled _SUBJECT_FPS a second.
     samples = [reel_subject.Sample(t, box) for t, box in find_subjects(source, frame)]
-    start, end = quote_window(TITLE_CARD_SECONDS if title else 0)
+    start, end = quote_window(TITLE_CARD_SECONDS if title else 0, quote_at)
 
     def detail(layout: TextLayout) -> dict:
         lines = len(quote_lines(quote, layout.quote_width))
@@ -3003,7 +2969,7 @@ def plan_burn(
         # the least detail, then the scrim is the weakest that makes it readable there.
         layout, record = plan_text_layout(
             frame, samples, title=title, place=place, quote=quote,
-            flag=_flag_size(flag, frame), detail=detail, coming_up=coming_up,
+            flag=_flag_size(flag, frame), detail=detail, quote_at=quote_at,
         )  # fmt: skip
         report["text_layout"] = record
         if quote:
@@ -3013,8 +2979,9 @@ def plan_burn(
             )
             opacity = scrim_opacity(luma)
         vf = site_text_filter(
-            title, place, flag, quote, quote_opacity=opacity, frame=frame, layout=layout
-        )
+            title, place, flag, quote, quote_opacity=opacity, frame=frame, layout=layout,
+            quote_at=quote_at,
+        )  # fmt: skip
         # The guard: every drawtext and overlay in the graph, whoever added it, sits
         # inside the safe zone on a dark backing box at a readable size.
         boxes = reel_safe_zone.check_filter_graph(vf, *frame)
@@ -3033,9 +3000,9 @@ def _burn_site_text(
     quote: str,
     report: Optional[dict] = None,
     require_complete: bool = False,
-    coming_up: str = "",
+    quote_at: Optional[float] = None,
 ) -> Path:
-    plan = plan_burn(source, title, place, flag, quote, report, coming_up=coming_up)
+    plan = plan_burn(source, title, place, flag, quote, report, quote_at=quote_at)
     if require_complete:
         bands = plan.record.get("bands", {})
         problems = required_text_problems(
@@ -3070,7 +3037,7 @@ def _default_renderer(
     place: str = "",
     country: Optional[str] = None,
     quote: str = "",
-    coming_up: str = "",
+    quote_at: Optional[float] = None,
 ) -> dict:
     """The privacy render, then the site (and the title card) burned over it, so
     every route that renders a day reel -- the Drive requests and any direct
@@ -3089,7 +3056,7 @@ def _default_renderer(
         audio = plan_reel_audio(blurred)
         burn_site_text(
             blurred, output, title, audio.audio_filter, place=place, country=country,
-            quote=quote, report=report, require_complete=True, coming_up=coming_up,
+            quote=quote, report=report, require_complete=True, quote_at=quote_at,
         )  # fmt: skip
     finally:
         blurred.unlink(missing_ok=True)
@@ -3099,8 +3066,8 @@ def _default_renderer(
         shown = {"place": place} if place else {}
     if quote:
         shown["quote"] = quote
-    if coming_up:
-        shown["coming_up"] = coming_up
+    if quote_at is not None:
+        shown["quote_window"] = list(quote_window(at=quote_at))
     if report.get("text_layout"):  # where each line went, and the subject it keeps clear of
         shown["text_layout"] = report["text_layout"]
     return {
@@ -3724,8 +3691,7 @@ def process_requests(
     gpx_dir: Optional[Path] = None,
 ) -> list:
     """Handle every request in the folder once. ``gpx_dir`` (``photos.gpx_dir``) is the
-    day's GPX a phone clip with no GPS is placed from (:func:`checked_place`).
-    Returns one :class:`Outcome`
+    day's GPX a phone clip with no GPS is placed from (:func:`checked_place`). Returns one :class:`Outcome`
     per request. A dry run (``apply=False``) reads and validates requests
     only: no download, no render, no file written. ``journal_link`` returns the
     reel's journal day link, or None or ``JournalLinkMissingError`` (saying why) to hold it.
@@ -4247,7 +4213,13 @@ def _process_one(
         missing = required_text_problems(
             title=title_card_text(request, link), place=place, flag=country is not None
         )  # the pre-render gate: before the stabilise, the privacy pass and the encode
-        missing += reel_sights.sights_place_problems(request.coming_up, place=place)
+        missing += reel_sights.sights_place_problems(request.sights, place=place)
+        missing += reel_sights.time_word_problems(title_card_text(request, link), what="card")
+        if request.shots:
+            missing += reel_sights.card_shot_problems(
+                title_card_text(request, link), request.shots, TITLE_CARD_SECONDS
+            )
+            missing += story_length_problems(request.shots[-1].end)
         if missing:
             return _refuse(ledger, request, "not rendered: " + "; ".join(missing))
         source_sha = _file_sha256(source)
@@ -4265,11 +4237,16 @@ def _process_one(
                 shown["place"] = place
             if request.quote:
                 shown["quote"] = request.quote
-            if request.coming_up:
-                shown["coming_up"] = request.coming_up
+            if request.quote_shot:
+                shown["quote_at"] = reel_sights.quote_start_for(
+                    request.quote_shot, request.shots, card_seconds=TITLE_CARD_SECONDS,
+                    gap=QUOTE_GAP_SECONDS, seconds=QUOTE_SECONDS,
+                )  # fmt: skip
             if country is not None:
                 shown["country"] = country
             evidence = renderer(source, output, mask, **shown)
+            if request.quote_shot:
+                evidence = {**evidence, "quote_shot": request.quote_shot}
         except CpuRouteError as exc:  # the CPU route itself did not run: retried next hour
             return Outcome(request.name, "held", str(exc))
         except SubjectCoveredError as exc:  # never posted; the ledger says where it all went
@@ -4301,23 +4278,17 @@ def _process_one(
     if note:
         logger.warning("day reel %s: %s", request.name, note)
     # R15: the bio line is Instagram's alone; Facebook and YouTube get the words without it.
-    plain = lead_with_sights(without_bio(request.caption), request.coming_up)
+    plain = lead_with_sights(without_bio(request.caption), request.sights)
     doc = build_asset_sidecar(
         output,
-        title=day_reel_title(
-            title_card_text(request, link),
-            place,
-            plain,
-            request.recording_date,
-            coming_up=request.coming_up,
-        ),  # fmt: skip
+        title=day_reel_title(day_of(link), place, plain, request.recording_date, request.sights),
         description=youtube_description(plain, link),
         tags=youtube_tags(plain),
         recording_date=request.recording_date,
         platforms=platforms,
         scheduled_at_utc=scheduled_at_utc,
         project_name=f"day-reel-{request.video_file_id}",
-        caption=reel_caption(lead_with_sights(request.caption, request.coming_up)),
+        caption=reel_caption(lead_with_sights(request.caption, request.sights)),
         facebook_caption=plain,
         first_comment=journal_first_comment(platforms, link),
     )

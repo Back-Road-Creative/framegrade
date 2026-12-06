@@ -346,10 +346,13 @@ The reply also carries:
   `--reel-quote "..."` adds the one-line quote the reel shows after its
   title card (also with `--reel-video`); a quote `day-reels` would refuse is
   an error here and no request is written.
-  `--reel-coming-up "Assaranca Waterfall and Granny's Pass"` (with `--reel-video`
-  or a photo reel) shows the day's sights as `Coming up: ...` under the Day N
-  card and leads the reel's title and descriptions with them; one that names
-  another county, or cannot be read on the reel, is refused the same way.
+  `--reel-sights "Assaranca Waterfall and Granny's Pass"` puts the day's sights
+  on the opening card over the flag in place of `Day N` and leads the reel's
+  title and descriptions with them; one that says another time ("coming up"),
+  names another county or cannot be read is refused. `--reel-shots shots.json`
+  (a mixed reel's shots, `[{start, end, label}]`) makes the card name the shot
+  under it, and `--reel-quote-shot "<label>"` puts the quote centred over that
+  shot, never across a cut; all checked before anything is sent.
   `--reel-place "County Donegal"` sets the reel's place line (checked against
   the clip's GPS, else the day's GPX at the clip's time (120 s), else the reel is refused; a
   photo reel's stills with no GPS show it only when it is a county or broader area). `--reel-at` sets the earliest

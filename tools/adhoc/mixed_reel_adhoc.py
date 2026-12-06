@@ -8,6 +8,8 @@ Three steps, each run on the PC with the installed gomoveshift's Python:
   plan    measure clips (ffprobe), enhance + score photos, pick one per spot, plan each
           photo group's moves, measure the named clip's speed; writes plan.json and
           prints the picks and the total length. Nothing is rendered.
+  shots   label each planned segment with what it shows: shots.json, the reel's shots
+          for day-reels' card and quote gates (journal-day --reel-shots).
   render  render ONLY from plan.json (no re-planning): photo groups, clips (HDR to SDR,
           9:16, slowed where planned), joined; the frame count is checked against the plan.
 
@@ -34,7 +36,6 @@ MAX_PER_GAP = 4  # at most this many photos between two clips (best scores kept)
 SLOW_MIN, SLOW_MAX = 1.5, 2.0  # a clip the owner named as too fast: 1.5x..2x slower
 TARGET_VISIBLE_WIDTHS_PER_S = 0.25  # scenery crosses the 9:16 frame in >= 4 s
 STORY_MAX_S = 60.0  # Facebook Page video story limit (meta_story_clients)
-FIT_MIN_CLIP_S = 6.0  # a trimmed clip keeps at least this much
 HDR_TRC = {"smpte2084", "arib-std-b67"}
 HDR_CHAIN = (
     "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
@@ -114,78 +115,6 @@ def measure_speed(path: Path, info: dict) -> float:
     src_widths_per_s = float(np.median(mags)) / width * info["fps"]
     visible = min(1.0, (info["height"] * SIZE[0] / SIZE[1]) / info["width"])
     return src_widths_per_s / visible
-
-
-def shake_series(path: Path, info: dict) -> list:
-    """Per-frame shake: how much the frame's global shift (phase correlation, 160 px
-    gray) jumps from one frame to the next. A smooth pan or drive scores low; a jolt or
-    a hand wobble scores high. One value per source frame after the first two."""
-    import cv2
-    import numpy as np
-
-    width = 160
-    height = int(round(info["height"] * width / info["width"] / 2) * 2)
-    proc = subprocess.Popen(  # noqa: S603 -- fixed ffmpeg argv
-        [  # noqa: S607 -- ffmpeg from PATH, as the pipeline runs it
-            "ffmpeg", "-v", "error", "-i", str(path), "-vf",
-            f"scale={width}:{height},format=gray", "-f", "rawvideo", "-",
-        ],
-        stdout=subprocess.PIPE,
-    )  # fmt: skip
-    size, prev, last, shake = width * height, None, None, []
-    while True:
-        buf = proc.stdout.read(size)
-        if len(buf) < size:
-            break
-        frame = np.frombuffer(buf, np.uint8).reshape(height, width).astype(np.float32)
-        if prev is not None:
-            (dx, dy), _ = cv2.phaseCorrelate(prev, frame)
-            if last is not None:
-                shake.append(math.hypot(dx - last[0], dy - last[1]))
-            last = (dx, dy)
-        prev = frame
-    proc.wait()
-    return shake
-
-
-def steadiest_window(shake: list, fps: float, seconds: float, duration: float) -> float:
-    """Start (s) of the `seconds`-long window with the least total shake."""
-    n = int(round(seconds * fps))
-    if not shake or n >= len(shake):
-        return 0.0
-    best, best_i, run_sum = None, 0, sum(shake[:n])
-    for i in range(len(shake) - n + 1):
-        if i:
-            run_sum += shake[i + n - 1] - shake[i - 1]
-        if best is None or run_sum < best - 1e-9:
-            best, best_i = run_sum, i
-    return round(min(best_i / fps, max(0.0, duration - seconds)), 3)
-
-
-def _fit(clip_rows: list, media: Path, photo_frames: int, fit_s: float) -> list:
-    """Trim the unslowed clips (slowed ones stay whole) so the reel is <= fit_s.
-    Returns problems; sets trim_start/trim_seconds/frames on each trimmed row."""
-    fixed = photo_frames + sum(c["frames"] for c in clip_rows if c["slow"] != 1.0)
-    free = [c for c in clip_rows if c["slow"] == 1.0]
-    budget = int(math.floor(fit_s * FPS)) - fixed
-    have = sum(c["frames"] for c in free)
-    if have <= budget:
-        return []
-    if not free or budget < len(free) * FIT_MIN_CLIP_S * FPS:
-        return [f"cannot fit {fit_s:.0f} s: photos and slowed clips take {fixed / FPS:.1f} s "
-                f"and each other clip keeps at least {FIT_MIN_CLIP_S:.0f} s"]  # fmt: skip
-    for c in free:
-        frames = max(int(FIT_MIN_CLIP_S * FPS), int(math.floor(budget * c["frames"] / have)))
-        seconds = frames / FPS
-        start = steadiest_window(shake_series(media / c["file"], c), c["fps"], seconds,
-                                 c["duration"])  # fmt: skip
-        c.update(trim_start=start, trim_seconds=round(seconds, 6), frames=frames)
-    over = sum(c["frames"] for c in clip_rows) + photo_frames - int(math.floor(fit_s * FPS))
-    if over > 0:  # rounding: take the last frames off the longest trimmed clip
-        longest = max(free, key=lambda c: c["frames"])
-        longest["frames"] -= over
-        longest["trim_seconds"] = round(longest["frames"] / FPS, 6)
-    return []
 
 
 def _place_rows(media: Path, rows: list, time_zone: str) -> None:
@@ -354,11 +283,6 @@ def cmd_plan(args) -> int:
         elif groups and groups[-1]["gap"] == k:
             segments.append({"kind": "photos", "group": groups[-1]["dir"]})
 
-    if args.fit:
-        problems = _fit(clip_rows, media, sum(g["frames"] for g in groups), args.fit)
-        if problems:
-            print("ERROR: " + "; ".join(problems))
-            return 3
     total_frames = sum(c["frames"] for c in clip_rows) + sum(g["frames"] for g in groups)
     plan = {"schema": "gms.adhoc_mixed_reel/v1", "fps": FPS, "size": list(SIZE),
             "media": str(media.resolve()), "clips": clip_rows, "groups": groups,
@@ -370,11 +294,6 @@ def cmd_plan(args) -> int:
         if seg["kind"] == "clip":
             c = next(c for c in clip_rows if c["file"] == seg["file"])
             extra = f", slowed {c['slow']}x" if c["slow"] != 1.0 else ""
-            if "trim_start" in c:
-                extra += (
-                    f", steadiest {c['trim_seconds']:.1f} s kept "
-                    f"({c['trim_start']:.1f}-{c['trim_start'] + c['trim_seconds']:.1f} s)"
-                )
             print(f"  clip   {c['file']}: {c['duration']:.1f} s as shot{extra} -> "
                   f"{c['frames'] / FPS:.1f} s ({c['width']}x{c['height']}, {c['fps']:.0f} fps"
                   f"{', HDR' if c['transfer'] in HDR_TRC else ''})")  # fmt: skip
@@ -402,10 +321,7 @@ def _encode_clip(src: Path, row: dict, out: Path) -> None:
         if FPS * row["slow"] > row["fps"] + 0.5:
             chain.append(f"framerate=fps={FPS}")
     chain += [f"fps={FPS}", "format=yuv420p"]
-    cmd = ["ffmpeg", "-v", "error", "-y"]
-    if "trim_start" in row:
-        cmd += ["-ss", f"{row['trim_start']:.3f}", "-t", f"{row['trim_seconds'] + 0.5:.3f}"]
-    cmd += ["-i", str(src)]
+    cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(src)]
     if row["audio"]:
         audio = ["-map", "0:a:0", "-af",
                  (f"atempo={1 / row['slow']:.6f}," if row["slow"] != 1.0 else "")
@@ -483,6 +399,42 @@ def cmd_render(args) -> int:
     return 0
 
 
+def cmd_shots(args) -> int:
+    """shots.json for day-reels (journal-day --reel-shots): each segment of plan.json
+    with its start and end in the rendered reel and what it shows. Every segment needs
+    a label (--label INDEX=WORDS), so the card and quote gates check real words."""
+    out = Path(args.out)
+    plan = json.loads((out / "plan.json").read_text())
+    labels = {}
+    for item in args.label:
+        index, _, words = item.partition("=")
+        if not index.isdigit() or not words.strip():
+            print(f"ERROR: --label {item!r}: write INDEX=WORDS")
+            return 2
+        labels[int(index)] = " ".join(words.split())
+    missing = [i for i in range(len(plan["segments"])) if i not in labels]
+    if missing:
+        print(f"ERROR: no --label for segment(s) {missing}")
+        return 2
+    shots, frame = [], 0
+    for i, seg in enumerate(plan["segments"]):
+        if seg["kind"] == "clip":
+            frames = next(c for c in plan["clips"] if c["file"] == seg["file"])["frames"]
+        else:
+            frames = next(g for g in plan["groups"] if g["dir"] == seg["group"])["frames"]
+        shots.append({"start": round(frame / FPS, 3), "end": round((frame + frames) / FPS, 3),
+                      "label": labels[i]})  # fmt: skip
+        frame += frames
+    if frame != plan["total_frames"]:
+        print(f"ERROR: segments add to {frame} frames, the plan says {plan['total_frames']}")
+        return 4
+    (out / "shots.json").write_text(json.dumps(shots, indent=2))
+    for shot in shots:
+        print(f"  {shot['start']:6.2f}-{shot['end']:6.2f} s  {shot['label']}")
+    print(f"shots: {out / 'shots.json'}")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="step", required=True)
@@ -496,16 +448,14 @@ def main(argv=None) -> int:
     p.add_argument(
         "--slow", nargs="*", default=[], help="clip file names the owner said move too fast"
     )
-    p.add_argument(
-        "--fit",
-        type=float,
-        default=None,
-        help="trim unslowed clips to their steadiest stretch so the reel is at most this long",
-    )
     r = sub.add_parser("render")
     r.add_argument("--out", required=True)
+    sh = sub.add_parser("shots")
+    sh.add_argument("--out", required=True)
+    sh.add_argument("--label", action="append", default=[], help="INDEX=WORDS, one per segment")
     args = parser.parse_args(argv)
-    return {"fetch": cmd_fetch, "plan": cmd_plan, "render": cmd_render}[args.step](args)
+    steps = {"fetch": cmd_fetch, "plan": cmd_plan, "render": cmd_render, "shots": cmd_shots}
+    return steps[args.step](args)
 
 
 if __name__ == "__main__":

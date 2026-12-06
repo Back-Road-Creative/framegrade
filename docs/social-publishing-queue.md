@@ -1288,19 +1288,28 @@ Google Photos map pin; with no still placed by GPS it follows the no-GPS rule ab
 county when the notes name no place and no photo has GPS), so it shows that county, or no line
 when the geocoder can't show it is one; the reel still posts.
 
-**Coming up.** `"coming_up": "Assaranca Waterfall and Granny's Pass"` (one line of at most 60
-characters; owner, 2026-12-06: the day's sights "presented up front to keep people engaged,
-knowing what's coming up") is drawn as `Coming up: <sights>` under the Day N card, for the card's
-3 s, at 0.05 of `min(w, h)` (`day_reels.coming_up_lines`): on one line when it fits, else
-`Coming up:` over the sights, else over the sights split at the word that balances them. It is
-never shrunk under the readable floor (refused instead) and it sits inside the card's box
-(`TextLayout.title_sub`), so the subject check and the safe-zone guard place and check it with
-the card. A line that names another county (`County Kerry`, `Co. Kerry`, or a county alone) is
-refused before any render (`reel_sights.sights_place_problems`); whether each sight is truly
-where the reel was is checked when the sights are chosen and approved. The sights also lead
-the reel's words on every platform: the YouTube title is `Day N: <sights>, <place>`, and the
-Facebook, Instagram and YouTube texts open with the sights on their own line
-(`day_reels.lead_with_sights`). `journal-day --reel-coming-up` writes it into the request.
+**Sights card.** `"sights": "Assaranca Waterfall and Granny's Pass"` (one line of at most 60
+characters; owner, 2026-12-06: the sights "with the Irish flag instead of day 21") is the opening
+card's words for its 3 s, over the flag, on one line or split at the balancing word
+(`day_reels.sights_card_lines`), placed and checked like any title card. It never says another
+time (`coming up`, `next`, `later`...: "it's not coming up, it's right now";
+`reel_sights.time_word_problems`) nor names another county (`reel_sights.sights_place_problems`).
+The day still leads the YouTube title, `Day N: <sights>, <place>`, and the Facebook, Instagram and
+YouTube texts open with the sights on their own line (`day_reels.lead_with_sights`).
+
+**Shots.** `"shots": [{"start": 0, "end": 26.9, "label": "Assaranca Waterfall"}, ...]` (a mixed
+reel's stretches, in order, from `mixed_reel_adhoc.py shots`) let day-reels check words against the
+footage before any render: the card must name every shot under it, and a reel with shots and a
+quote must name the shot the quote goes over (`"quote_shot"`), where it is centred, never across a
+cut and never under the card (`reel_sights.quote_start_for`). The pairing of quote and shot is
+approved with the quote; the code guarantees it lands there.
+
+**Story version.** Every Facebook and Instagram post and reel gets its stories; a story of a reel
+longer than 59 s posts the same reel sped up evenly (`story_variant.story_video`: `setpts` and
+`atempo`, pitch kept), made once beside the reel (`<reel>.story.mp4`, `.story.json` with the reel's
+sha256) and remade when the reel changes. A reel needing more than 2x is refused before render
+(`story_variant.story_length_problems`).
+
 
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
 most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),
@@ -1373,9 +1382,8 @@ is refused whole, never queued without YouTube (the outcome line says `not queue
 route that builds a reel's bundle (`build_asset_sidecar`: day-reels and `enqueue-asset`) refuses
 a vertical or square video of 180 s or less whose platforms leave out Facebook, Instagram or
 YouTube, before anything is written. A day reel's Short title (`day_reel_title`) opens with the
-card's `Day N` and is never only a place name (owner, 2026-12-06: "County Donegal" is "a horrible
-title"): the request's `coming_up` sights give `Day N: <sights>, <place>`; a card that names the day's sights (`Day 21: Assaranca Waterfall and Granny's Pass`) gives
-those words, then the place line; otherwise the caption's first line when it names more than a
+day's `Day N` and is never only a place name (owner, 2026-12-06: "County Donegal" is "a horrible
+title"): the request's `sights` give `Day N: <sights>, <place>`; otherwise the caption's first line when it names more than a
 place, else its first sentence after the place line; a title that would still be only a place
 falls back to `Day N, <place>, GoMoveShift` (at most 100 characters). Other Shorts take the
 caption's first line without hashtags (at most
