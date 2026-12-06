@@ -569,7 +569,11 @@ def gate_holder(gate: Optional[Path] = None) -> Optional[dict]:
     if not gate.is_file():
         return None
     meta = _read_json(gate)
-    if not _alive(meta.get("pid"), meta.get("start_ticks")) or not _gate_busy(gate):
+    supervisor = _alive(meta.get("pid"), meta.get("start_ticks"))
+    # the child inherits the gate's descriptor, so a child whose supervisor was killed still
+    # holds the gate and still counts: a render stops it all the same
+    child = _alive(meta.get("child_pid"), meta.get("child_start_ticks"))
+    if not (supervisor or child) or not _gate_busy(gate):
         return None
     return meta
 
@@ -719,8 +723,12 @@ def run_supervised(
     child_env = {**(env if env is not None else os.environ), JOB_ID_ENV: handle.job_id}
     started = time.monotonic()
     try:
-        proc = subprocess.Popen(list(argv), env=child_env, **popen_kwargs())
-        _write_gate(handle.fd, {"label": label, "job_id": handle.job_id, "child_pid": proc.pid})
+        # The child keeps the gate's descriptor: if this supervisor is killed outright, the
+        # gate stays held (and the child findable) for as long as the child runs.
+        keep = {"pass_fds": (handle.fd,)} if os.name != "nt" else {}
+        proc = subprocess.Popen(list(argv), env=child_env, **popen_kwargs(), **keep)
+        _write_gate(handle.fd, {"label": label, "job_id": handle.job_id, "child_pid": proc.pid,
+                                "child_start_ticks": start_ticks(proc.pid)})  # fmt: skip
         logger.info("Heavy side job %s started (pid %d).", label, proc.pid)
         next_check = time.monotonic() + poll_s()
         while True:
@@ -766,13 +774,21 @@ def ensure_supervised(label: str, argv: Optional[Sequence[str]] = None) -> None:
 _CLAIMS: dict[Path, int] = {}
 
 
+def _holder_gone(gate: Path, holder: dict) -> bool:
+    if not _gate_busy(gate):
+        return True
+    return not _alive(holder.get("pid"), holder.get("start_ticks")) and not _alive(
+        holder.get("child_pid"), holder.get("child_start_ticks")
+    )
+
+
 def _wait_gate_free(gate: Path, holder: dict, until: float,
                     sleep: Callable[[float], None]) -> bool:  # fmt: skip
     while time.monotonic() < until:
-        if not _alive(holder.get("pid"), holder.get("start_ticks")) or not _gate_busy(gate):
+        if _holder_gone(gate, holder):
             return True
         sleep(0.1)
-    return not _alive(holder.get("pid"), holder.get("start_ticks")) or not _gate_busy(gate)
+    return _holder_gone(gate, holder)
 
 
 def stop_side_job_for_render(
@@ -795,8 +811,15 @@ def stop_side_job_for_render(
                                           "label": label, "at": _now()})  # fmt: skip
         logger.warning("Render %s is stopping heavy side job %s (pid %s).", label,
                        holder.get("label"), pid)  # fmt: skip
+        supervised = _alive(pid, holder.get("start_ticks"))
         try:
-            os.kill(pid, signal.SIGTERM)
+            if supervised:
+                os.kill(pid, signal.SIGTERM)
+            elif isinstance(child, int) and child > 0:  # its supervisor is gone: stop it here
+                if hasattr(os, "killpg"):
+                    os.killpg(child, signal.SIGTERM)
+                else:
+                    os.kill(child, signal.SIGTERM)
         except (ProcessLookupError, PermissionError, OSError):
             pass
         # the supervisor gives its child the same grace; allow a little more to reap it

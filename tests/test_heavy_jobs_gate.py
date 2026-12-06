@@ -226,6 +226,40 @@ def test_a_hung_side_job_never_holds_a_render_past_the_grace(box):
         holder.wait()
 
 
+def test_a_side_job_whose_supervisor_was_killed_still_yields_to_a_render(box):
+    """SIGKILL to the supervisor alone leaves its child running; the child still holds the gate,
+    refuses a second side job, and a render stops it."""
+    marker = box / "started"
+    sup = _supervisor(
+        box,
+        f"""
+        import time
+        open({str(marker)!r}, 'w').write('x')
+        time.sleep(120)
+    """,
+    )
+    try:
+        _wait_for(marker)
+        child = hj.gate_holder(_gate(box))["child_pid"]
+        sup.kill()
+        sup.wait()
+        assert hj._alive(child), "the child should outlive a killed supervisor"
+        assert hj.gate_holder(_gate(box)) is not None
+        assert hj.run_supervised([sys.executable, "-c", "pass"], label="second") == 75
+        began = time.monotonic()
+        hj.claim_for_render("drive Skibbereen")
+        assert time.monotonic() - began <= GRACE + 1.5
+        deadline = time.monotonic() + 5
+        while hj._alive(child) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert _gone(child), "the orphaned side job survived the render"
+        assert hj.gate_holder(_gate(box)) is None
+    finally:
+        holder = hj.gate_holder(_gate(box))
+        if holder and holder.get("child_pid"):
+            os.killpg(holder["child_pid"], 9)
+
+
 def test_watchdog_stops_a_running_job_when_a_render_appears(box):
     """No signal from the render at all: the poll alone sees its claim and stops the job."""
     render = _sleeper()
