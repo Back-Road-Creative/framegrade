@@ -125,3 +125,28 @@ def test_day_reels_refuses_a_place_naming_quote_before_any_render(tmp_path, monk
     assert [o.state for o in outcomes] == ["refused"]
     assert "Dooneen" in outcomes[0].reason and "not rendered" in outcomes[0].reason
     assert seen == []
+
+
+def test_day_reel_title_is_never_a_bare_county():
+    from gomoveshift.publishing.day_reels import day_reel_title
+
+    cap = "County Donegal\n\nThe cows came down to the road. Then rain.\n\n#Ireland #Donegal"
+    assert day_reel_title("Day 20", "County Donegal", cap, "2026-12-05") == (
+        "Day 20: The cows came down to the road."
+    )
+    assert (
+        day_reel_title(
+            "Day 21: Assaranca Waterfall and Granny's Pass", "County Donegal", cap, "2026-12-06"
+        )
+        == "Day 21: Assaranca Waterfall and Granny's Pass, County Donegal"
+    )
+    named = "Assaranca Waterfall, County Donegal\n\nA lazy Sunday.\n\n#Ireland"
+    assert day_reel_title("Day 21", "County Donegal", named, "2026-12-06") == (
+        "Day 21: Assaranca Waterfall, County Donegal"
+    )
+    assert day_reel_title(
+        "Day 21", "County Donegal", "County Donegal\n\n#Ireland", "2026-12-06"
+    ) == ("Day 21, County Donegal, GoMoveShift")
+    assert day_reel_title("Day 9 Donegal", "County Donegal", "Donegal", "2026-12-06") == (
+        "Day 9, County Donegal, GoMoveShift"
+    )

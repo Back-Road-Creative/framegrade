@@ -382,6 +382,61 @@ def youtube_title(caption: str, recording_date: str) -> str:
     return cut + "\u2026"
 
 
+_CARD_DAY = re.compile(r"^\s*(Day\s+\d+)\b[\s:·,\-\u2013\u2014|]*(.*)$", re.IGNORECASE)
+_SENTENCE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _bare_place(text: str, place: str) -> bool:
+    """``text`` is only a place name: the reel's place line, a county or a region."""
+    from ..journal_day.regions import IRISH_COUNTIES
+
+    norm = " ".join(text.casefold().replace("county ", "").split()).strip(" ,.;:")
+    bare = {" ".join(place.casefold().replace("county ", "").split()).strip(" ,.;:")}
+    bare |= {c.casefold() for c in IRISH_COUNTIES}
+    return not norm or norm in bare
+
+
+def day_reel_title(card: str, place: str, caption: str, recording_date: str) -> str:
+    """The day reel's YouTube title (owner, 2026-12-06: a reel titled only "County
+    Donegal" is "a horrible title"). It always opens with the card's ``Day N``:
+
+    - a card that names more than the day ("Day 21: Assaranca Waterfall and Granny's
+      Pass") gives ``Day 21: Assaranca Waterfall and Granny's Pass``, then the place
+      line when it fits and is not already said;
+    - otherwise the caption's first sentence after its place line
+      (``Day 20: The cows came down to the road to see me off.``).
+
+    A title that would be only a place name (the place line, a county) never goes
+    out: it falls back to ``Day N, <place>, GoMoveShift``. Same limits as
+    :func:`youtube_title` (100 characters, no angle brackets, no hashtags)."""
+    match = _CARD_DAY.match(card or "")
+    day = " ".join(match.group(1).split()).title() if match else ""
+    headline = match.group(2).strip() if match else (card or "").strip()
+    lines = [
+        " ".join(_HASHTAG.sub("", ln).split())
+        for ln in (caption or "").strip().splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    lines = [ln for ln in lines if ln]
+    if headline and not _bare_place(headline, place):
+        text = f"{day}: {headline}" if day else headline
+        if place and place.casefold() not in text.casefold():
+            joined = f"{text}, {place}"
+            text = joined if len(joined) <= MAX_YOUTUBE_TITLE_CHARS else text
+    elif lines and not _bare_place(lines[0], place) and len(lines) > 1:
+        # a place line that names the day's sights ("Assaranca Waterfall, County Donegal")
+        text = f"{day}: {lines[0]}" if day else lines[0]
+    elif lines:
+        prose = " ".join(lines[1:] if len(lines) > 1 else lines)
+        first = _SENTENCE.split(prose)[0]
+        text = f"{day}: {first}" if day else first
+    else:
+        text = ""
+    if not text or _bare_place(text.split(":", 1)[-1], place):
+        text = ", ".join(x for x in (day, place, "GoMoveShift") if x)
+    return youtube_title(text, recording_date)
+
+
 def youtube_tags(caption: str) -> Tuple[str, ...]:
     """The caption's hashtags, in order, deduplicated, within the tag limit."""
     tags, total = [], 0
@@ -4038,7 +4093,7 @@ def _process_one(
     plain = without_bio(request.caption)
     doc = build_asset_sidecar(
         output,
-        title=youtube_title(plain, request.recording_date),
+        title=day_reel_title(title_card_text(request, link), place, plain, request.recording_date),
         description=youtube_description(plain, link),
         tags=youtube_tags(plain),
         recording_date=request.recording_date,
