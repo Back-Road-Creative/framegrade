@@ -42,11 +42,12 @@ class InstagramHashtagCapError(ValueError):
 
 def instagram_hashtags_in(*texts: Optional[str]) -> list[str]:
     """Every hashtag in ``texts``, in order, each occurrence counted (a repeat
-    is a second hashtag on the post)."""
+    is a second hashtag on the post). A value that is not a string is read as
+    ``str()`` reads it, as the CSV writer would write it."""
     found: list[str] = []
     for text in texts:
         if text:
-            found.extend(HASHTAG_RE.findall(text))
+            found.extend(HASHTAG_RE.findall(text if isinstance(text, str) else str(text)))
     return found
 
 
