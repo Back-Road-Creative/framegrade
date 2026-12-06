@@ -8,7 +8,7 @@ Automated driving video processing with:
 - Web UI for review and approval
 """
 
-__version__ = "0.3.248"
+__version__ = "0.3.249"
 
 # Phone cameras now shoot 200-megapixel photos (16320 x 12240 = 199.8 MP).
 # Pillow's default bomb guard (89.5 MP, hard error above twice that) refused

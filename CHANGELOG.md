@@ -5,6 +5,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.249] - 2026-12-06
+
+### Added
+
+- A photo the voice notes say he took ("I got a picture of it") is always placed in the post; a small, distant figure no longer counts as a face.
+- Every journal photo has its licence plates blurred (plates only, the video pipeline's plate model) before it is posted or used in a reel; no plate model means no photo.
+
 ## [0.3.248] - 2026-12-06
 
 ### Added
@@ -2921,7 +2928,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.248...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.249...HEAD
+[0.3.249]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.248...v0.3.249
 [0.3.248]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.247...v0.3.248
 [0.3.247]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.246...v0.3.247
 [0.3.246]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.245...v0.3.246
