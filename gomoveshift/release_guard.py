@@ -87,7 +87,7 @@ OTHER_COMMANDS = frozenset(
         "catalog-retire-title", "metrics", "platform-decline", "post-anomaly",
         "library-hygiene", "doctor", "comments", "youtube-auth", "schedule", "health",
         "status", "sync-site", "reconcile-playlists", "clip-claims", "route-story-prepare",
-        "route-story-proof", "route-story-verify", "photos",
+        "route-story-proof", "route-story-verify", "photos", "privacy-road",
     }
 )  # fmt: skip
 #: ``photos <sub>``: the ones that develop, stack or encode stills into postable media.
