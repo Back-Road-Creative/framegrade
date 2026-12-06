@@ -547,6 +547,8 @@ def _measure_day(folder: Path, out: Path, result: Result) -> tuple[list, list[st
                 result.errors.append(str(exc))
             continue
         kept.append(enhanced)
+        if blurred := en.plates_blurred(enhanced):
+            result.warnings.append(f"{path.name}: licence plates blurred ({blurred})")
         try:
             measured.append(ph.measure(path, enhanced))
         except Exception as exc:
