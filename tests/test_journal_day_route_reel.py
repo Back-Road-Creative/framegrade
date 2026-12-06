@@ -20,6 +20,7 @@ from tests.test_journal_day_track import FIXTURE, save_photo
 AREA = "County Donegal, Ireland"
 ZONES = ["54.8400,-8.4500,250"]  # the test's own stay zone, as config.yaml would give it
 DAY = date(2026, 12, 5)
+SKIP = ("bare.jpg", "late.jpg")
 
 
 def _profile(tmp_path, bounds=(-8.6, 54.7, -8.3, 54.9), **extra) -> Path:
@@ -58,9 +59,11 @@ def _photos(tmp_path):
 def _plan(tmp_path, day_track, **kw):
     if "profile_path" not in kw:
         kw["profile_path"] = _profile(tmp_path)
+    if "photos" not in kw:
+        kw["photos"] = _photos(tmp_path)
     args = dict(
         out=tmp_path / "out", track=day_track, zone=timezone.utc, day=DAY,
-        photos=_photos(tmp_path), zones_config=ZONES, area=AREA,
+        zones_config=ZONES, area=AREA,
     )  # fmt: skip
     args.update(kw)
     return rr.plan(**args)
@@ -115,7 +118,7 @@ def test_a_local_raster_that_does_not_cover_the_track_is_refused(tmp_path, day_t
 
 
 def test_the_plan_renders_9_16_with_the_configured_zone_and_the_days_photos(tmp_path, day_track):
-    plan = _plan(tmp_path, day_track, seconds=120)
+    plan = _plan(tmp_path, day_track, seconds=120, allow_photo_skip=SKIP)
     argv = plan.argv
     assert _flag(argv, "--preset") == ["social"]
     assert (_flag(argv, "--width"), _flag(argv, "--height")) == (["1080"], ["1920"])
@@ -144,7 +147,7 @@ def test_the_day_gpx_keeps_only_the_days_points_in_its_zone(tmp_path, day_track)
 
 
 def test_render_runs_the_renderer_and_refuses_a_missing_film(tmp_path, day_track):
-    plan = _plan(tmp_path, day_track)
+    plan = _plan(tmp_path, day_track, allow_photo_skip=SKIP)
     seen = []
 
     def runner(argv):
@@ -252,3 +255,33 @@ def test_a_dry_run_hands_nothing_over(tmp_path, monkeypatch, capsys):
     assert jd._report(build, site, args, out, result, route=route) == 0
     assert calls == [] and not inbox.exists()
     assert "dry run: nothing published" in capsys.readouterr().out
+
+
+def test_every_photo_pinned_or_refused(tmp_path, day_track):
+    with pytest.raises(rr.RouteReelError) as err:
+        _plan(tmp_path, day_track)
+    msg = str(err.value)
+    assert "bare.jpg (no OffsetTimeOriginal)" in msg
+    assert "late.jpg (taken outside the track)" in msg
+    assert "walk.jpg" not in msg and "--allow-photo-skip" in msg
+
+
+def test_allow_photo_skip_is_per_photo_name(tmp_path, day_track):
+    photos = _photos(tmp_path)
+    with pytest.raises(rr.RouteReelError, match=r"late\.jpg"):
+        _plan(tmp_path, day_track, photos=photos, allow_photo_skip=["bare.jpg"])
+    plan = _plan(tmp_path, day_track, photos=photos, allow_photo_skip=list(SKIP))
+    assert plan.photos == ["walk.jpg"]
+    assert any("bare.jpg" in w and "late.jpg" in w for w in plan.warnings)
+
+
+def test_the_cli_flag_repeats():
+    from gomoveshift.cli.parser import _build_parser
+
+    args = _build_parser().parse_args(
+        [
+            *("journal-day", "p", "--notes", "n.txt", "--day", "12"),
+            *("--allow-photo-skip", "a.jpg", "--allow-photo-skip", "b.jpg"),
+        ]
+    )
+    assert args.allow_photo_skip == ["a.jpg", "b.jpg"]
