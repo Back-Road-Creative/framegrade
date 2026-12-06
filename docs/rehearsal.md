@@ -166,7 +166,6 @@ control run booked. Unit drills check one piece of code directly.
 | `first_comment_failing` | every first comment fails | the reels still post; health rule 24 tells the phone the comment is still failing 2 h after the post | PASS |
 | `story_share_off` | Meta's own Facebook reel story never appears | the pipeline posts the Facebook story once itself (#795), or the phone is told | PASS |
 | `youtube_split_slot` | another Short already holds the slot hour on YouTube | health rule 25 tells the phone before the slot that YouTube will post an hour after Facebook and Instagram | PASS |
-| `cached_day_master_blur` (unit) | a cached day master blurred under other blur settings | the master is re-encoded, never reused | PASS |
 | `text_too_small_or_unbacked` (unit) | a quote word too long; the place label's backing | refused before encoding; place text sits on a backing box | PASS |
 | `place_label_minimum_size` (unit) | a place label far too long for its line | refused before encoding, never burned unreadably small | FAIL (open gap: the place line shrinks with no floor) |
 | `story_missing_on_photo_post` (unit) | the day's photo post gets no story | a photo post's stories are posted or checked, or the phone is told | FAIL (open gap: no story path for photo posts in framegrade) |

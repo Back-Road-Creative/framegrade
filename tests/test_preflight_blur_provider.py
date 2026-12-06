@@ -198,9 +198,18 @@ class TestRunPreflightWiring:
         assert param.kind is inspect.Parameter.KEYWORD_ONLY
         assert param.default is None
 
-    def test_orchestrator_passes_the_blur_flags(self):
+    def test_orchestrator_passes_the_blur_flags(self, monkeypatch):
         """The drive orchestrator is the only entry point that owns a config, so
-        it is the one that must plumb ``blur_enabled`` — a blur pass that is
-        skipped (``skip_blur``) or disabled has nothing to gate."""
+        it is the one that must plumb ``blur_enabled``. It asks ``blur_required``,
+        which is False while blur is off, so preflight never gates a blur pass
+        that will not run."""
+        from types import SimpleNamespace
+
+        from gomoveshift.pipeline import blur_gate
+        from gomoveshift.pipeline.blur_gate import blur_required
+
+        monkeypatch.setattr(blur_gate, "_BLUR_ARMED", False)  # the shipped value; conftest arms it
         src = Path(preflight.__file__).with_name("orchestrator_preflight.py").read_text("utf-8")
-        assert "blur_enabled=config.drive.blur_enabled and not config.drive.skip_blur" in src
+        assert "blur_enabled=blur_required(config)" in src
+        on = SimpleNamespace(drive=SimpleNamespace(blur_enabled=True, skip_blur=False))
+        assert blur_required(on) is False
