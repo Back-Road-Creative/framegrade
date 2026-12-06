@@ -774,6 +774,41 @@ class RcloneDrive:
             key=lambda e: e["name"],
         )
 
+    def list_tree(self, suffixes, max_depth: int = 3) -> list:
+        """``[{"name", "path", "id", "mod_time", "size"}]`` of the files under the
+        folder, ``max_depth`` levels down, whose names end in one of ``suffixes``
+        (any case), by path. Read-only, like everything here."""
+        ends = tuple(s.lower() for s in suffixes)
+        try:
+            entries = json.loads(
+                self._run(
+                    "lsjson",
+                    f"{REMOTE}:",
+                    "-R",
+                    "--files-only",
+                    "--max-depth",
+                    str(int(max_depth)),
+                    *READ_FLAGS,
+                )  # fmt: skip
+            )
+        except ValueError:
+            raise DriveReadError("rclone lsjson returned no JSON") from None
+        found = []
+        for entry in entries:
+            name = str(entry.get("Name", ""))
+            if entry.get("IsDir") or not name.lower().endswith(ends):
+                continue
+            found.append(
+                {
+                    "name": name,
+                    "path": str(entry.get("Path") or name),
+                    "id": str(entry.get("ID") or ""),
+                    "mod_time": str(entry.get("ModTime") or ""),
+                    "size": int(entry.get("Size") or 0),
+                }
+            )
+        return sorted(found, key=lambda e: e["path"])
+
     def download(self, file_id: str, dest_dir: Path) -> Path:
         dest_dir = Path(dest_dir)
         dest_dir.mkdir(parents=True, exist_ok=True)

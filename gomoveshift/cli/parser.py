@@ -1972,6 +1972,21 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "(read-only, with the day-reels Drive sign-in) and used as --gpx-dir is.",
     )
     p.add_argument(
+        "--photos-drive-folder",
+        default=None,
+        metavar="FOLDER_ID",
+        help="Drive folder id the phone's photos are uploaded to (read up to 3 levels "
+        "down, read-only, with the day-reels Drive sign-in): the day's photos (named "
+        "YYYYMMDD_HHMMSS, the newest ~N edit of each) are copied full size into the photos "
+        "folder, which must hold no photo yet. Needs --photos-date.",
+    )
+    p.add_argument(
+        "--photos-date",
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="The day whose photos --photos-drive-folder copies (their names start with it).",
+    )
+    p.add_argument(
         "--voice-notes",
         type=Path,
         default=None,
