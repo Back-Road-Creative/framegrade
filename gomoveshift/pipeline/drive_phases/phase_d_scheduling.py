@@ -712,10 +712,13 @@ def _per_short_sidecar_roads(lf_shorts: list) -> list:
     return out
 
 
-def _per_short_sidecar_route_records(lf_shorts: list) -> list:
+def _per_short_sidecar_route_records(lf_shorts: list, geocoder_factory=None) -> list:
     """Per-short measured route record from the day's sidecar, PARALLEL to
-    ``lf_shorts``; ``None`` for a legacy sidecar, an unreadable entry or a short
-    measured before the zero-tolerance place gate (the upload then refuses it)."""
+    ``lf_shorts``; ``None`` for a legacy sidecar or an unreadable entry. A row measured
+    before the zero-tolerance place gate (no ``bins``) is re-measured first from the
+    day's GPS points (:func:`_remeasure_binless_routes`), so a resumed drive does not
+    hand phase D a record its final-text review must refuse; one that cannot be
+    re-measured stays as it was (the upload then refuses it, as before)."""
     out: list = []
     cache: dict = {}
     for short in lf_shorts:
@@ -723,10 +726,12 @@ def _per_short_sidecar_route_records(lf_shorts: list) -> list:
         if ref is None:
             out.append(None)
             continue
-        sidecar, _date, rank = ref
+        sidecar, date_s, rank = ref
         if ("routes_by_rank", sidecar) not in cache:
             by_rank: dict = {}
-            for entry in _load_day_sidecar_entries(sidecar, cache):
+            entries = _load_day_sidecar_entries(sidecar, cache)
+            _remeasure_binless_routes(sidecar, date_s, entries, geocoder_factory, cache)
+            for entry in entries:
                 try:
                     by_rank[int(entry["rank"])] = entry.get("route_record") or None
                 except (KeyError, TypeError, ValueError, AttributeError):
@@ -734,6 +739,80 @@ def _per_short_sidecar_route_records(lf_shorts: list) -> list:
             cache[("routes_by_rank", sidecar)] = by_rank
         out.append(cache[("routes_by_rank", sidecar)].get(rank))
     return out
+
+
+def _binless(entry) -> bool:
+    """A sidecar row whose route record the place gate cannot check: none at all, or one
+    with no ``bins`` (both are what ``route_claims.recheck_place_text`` refuses)."""
+    if not isinstance(entry, dict):
+        return False
+    record = entry.get("route_record")
+    return not (isinstance(record, dict) and "bins" in record)
+
+
+def _remeasure_binless_routes(sidecar: Path, date_s: str, entries: list, factory, cache) -> int:
+    """Re-measure, in place and on disk, every sidecar row whose route record has no
+    ``bins`` (measured before the zero-tolerance gate). The measurement is the one the
+    render used and the operator re-measure uses (``route_claims.measure_short_route``)
+    over the day's persisted ``gps_points_<date>.json`` and the row's own clip range;
+    a row with no GPS fix in its range, no geocoder or a failed measurement is left as
+    it was. Returns how many rows were re-measured (the sidecar is rewritten atomically
+    only then). Never raises: the place gate downstream still decides."""
+    todo = [e for e in entries if _binless(e)]
+    if not todo:
+        return 0
+    points_path = sidecar.parent / f"gps_points_{date_s}.json"
+    try:
+        points = [tuple(p) for p in json.loads(points_path.read_text())]
+    except (OSError, ValueError, TypeError) as exc:
+        logger.warning("route re-measure skipped for %s: %s unreadable (%s)", sidecar.name,
+                       points_path.name, exc)  # fmt: skip
+        return 0
+    if "geocoder" not in cache:
+        try:
+            if factory is None:
+                from ..gps_enrichment import _build_shared_geocoder  # noqa: PLC0415
+
+                factory = _build_shared_geocoder
+            cache["geocoder"] = factory()
+        except Exception as exc:  # noqa: BLE001 -- no geocoder = no re-measure, never a crash
+            logger.warning("route re-measure: no geocoder (%s)", exc)
+            cache["geocoder"] = None
+    geocoder = cache["geocoder"]
+    if geocoder is None:
+        return 0
+    from ..route_claims import measure_short_route  # noqa: PLC0415
+
+    done = {}
+    for entry in todo:
+        try:
+            rank, start, end = (
+                int(entry["rank"]),
+                float(entry["start_sec"]),
+                float(entry["end_sec"]),
+            )
+            if not any(start <= float(p[0]) < end for p in points):
+                logger.warning("route re-measure: short %d has no GPS fix in %g-%g s", rank,
+                               start, end)  # fmt: skip
+                continue
+            record = measure_short_route(rank, start, end, points, geocoder).record()
+        except Exception as exc:  # noqa: BLE001 -- the row keeps its record; the gate refuses
+            logger.warning("route re-measure failed for %s row %r: %s", sidecar.name,
+                           entry.get("rank"), exc)  # fmt: skip
+            continue
+        entry["route_record"] = record
+        done[rank] = record
+    if done:
+        try:
+            payload = json.loads(sidecar.read_text())
+            for row in payload.get("shorts") or []:
+                if isinstance(row, dict) and row.get("rank") in done:
+                    row["route_record"] = done[row["rank"]]
+            atomic_write_json(sidecar, payload)
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            logger.warning("route re-measure of %s not persisted: %s", sidecar.name, exc)
+        logger.info("route re-measure: %s ranks %s now carry bins", sidecar.name, sorted(done))
+    return len(done)
 
 
 def _short_sidecar_ref(short) -> Optional[tuple]:

@@ -621,13 +621,15 @@ class FailedRelaunch:
         failed.sort(key=lambda r: str(r.get("failed_at") or r.get("detected_at") or ""))
         newest = failed[-1] if failed else {}
         phase = newest.get("phase")
-        fph = retry_policy.fingerprint_hash(self.fingerprint_fn(project, phase))
         stamped = {(r.get("failure_fingerprint") or {}).get("hash") for r in failed} - {None}
         stamp = newest.get("failure_fingerprint") or {}
         klass = stamp.get("class") or (
             retry_policy.classify_failure(newest.get("error"), phase, newest.get("gate"))
             if newest else retry_policy.UNKNOWN
         )  # fmt: skip
+        fph = retry_policy.fingerprint_hash(
+            retry_policy.for_class(self.fingerprint_fn(project, phase), klass)
+        )
         attempts = (ledger or {}).get("resume_attempts") or []
         why = retry_policy.refusal(
             klass, fph, launched=retry_policy.launched_count(attempts, fph),
