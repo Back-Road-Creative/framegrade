@@ -393,6 +393,7 @@ def _readable(event: str, identity: Dict[str, Any], status: str) -> Tuple[str, s
             "rerendered_after_approval": "re-rendered after approval",
             "day_not_public": "its journal day is not public",
             "reslotted_late": "moved to its next slot",
+            "instagram_hashtags_trimmed": "Instagram hashtags cut to 5 before posting",
         }
         head = heads.get(str(identity.get("kind")), "needs a look")
         return f"{project}: {head}", body, {"priority": 4, "tags": ["warning"]}

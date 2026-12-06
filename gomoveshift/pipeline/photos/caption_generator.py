@@ -20,6 +20,7 @@ import yaml
 
 from ... import spend
 from ..._process_group import kill_group, popen_kwargs
+from ...instagram_hashtags import INSTAGRAM_MAX_HASHTAGS
 from .._atomic_write import atomic_write_yaml
 from ..content_validator import ContentValidator
 from .generation_provenance import GenerationProvenance
@@ -49,8 +50,9 @@ def default_caption_dir() -> Path:
 _CONTENT_VALIDATOR = ContentValidator()
 
 # Hashtags are capped in count and per-tag length so an over-long LLM list
-# can't bloat the CSV.
-_MAX_HASHTAGS = 30
+# can't bloat the CSV. The count is Instagram's cap: the photo's hashtags ride
+# in the shared CSV Text, which is its Instagram caption.
+_MAX_HASHTAGS = INSTAGRAM_MAX_HASHTAGS
 _MAX_HASHTAG_LEN = 100
 
 
@@ -310,7 +312,8 @@ def _build_prompt(
     if is_engagement_style:
         output_fields += " Prefer a question format."
     output_fields += (
-        "\n3. hashtags: 5-8 relevant hashtags as a JSON array (without # prefix).\n"
+        f"\n3. hashtags: at most {INSTAGRAM_MAX_HASHTAGS} relevant hashtags as a JSON array "
+        "(without # prefix), the most specific first (the place before general travel tags).\n"
         "4. first_comment_hook: A single surprising-detail sentence for "
         "Instagram first comment (max 100 chars, no hashtags)."
     )

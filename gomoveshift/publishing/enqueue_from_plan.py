@@ -29,6 +29,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Collection, Optional, Tuple, Union
 
+from ..instagram_hashtags import InstagramHashtagCapError, assert_instagram_hashtags_within_cap
 from . import day_reel_gate, drive_cadence, queue_time
 from .dynamic_schedule import staggered_by_platform
 from .first_comment import COMMENT_PLATFORMS, full_drive_comment_text, parent_is_public_at
@@ -76,6 +77,23 @@ class EnqueueResult:
     @property
     def already_present_count(self) -> int:
         return len(self.already_present)
+
+
+def _repair_instagram_hashtags(conn: sqlite3.Connection, path: Path) -> None:
+    """Cut a plan written before Instagram's 5-hashtag cap to it before it is read
+    (``instagram_hashtag_repair``), so its approved posts are queued, not refused. Never
+    raises: whatever stays over the cap is refused by the gates below as before. The
+    summary alert is recorded only outside a caller's open transaction (its own commit
+    must not commit theirs); the change itself is still printed and logged."""
+    from .instagram_hashtag_repair import repair_plan_file
+
+    try:
+        report = repair_plan_file(conn if not conn.in_transaction else None, path)
+    except Exception as exc:  # noqa: BLE001 -- the gates still refuse an over-cap plan
+        logger.warning("IG_HASHTAG_REPAIR skipped for %s (%s: %s)", path, type(exc).__name__, exc)
+        return
+    for line in report.lines():
+        logger.warning(line)
 
 
 def _load_sidecar(path: Path) -> dict:
@@ -468,6 +486,7 @@ def enqueue_from_plan_sidecar(
     Every refusal records the code that judged it (``refusal_rerun``).
     """
     path = Path(sidecar_path)
+    _repair_instagram_hashtags(conn, path)
     payload = _load_sidecar(path)
     if approved_in_chat:
         day_reel_gate.chat_evidence(approved_in_chat)  # a bad line refuses before any write
@@ -648,6 +667,9 @@ def _enqueue_records(
             ).fetchone()
 
             platform_at = _platform_scheduled_at(by_platform, platform, scheduled_at, path, context)
+            first_comment = _first_comment_for(record, platform, platform_at, context)
+            if platform == "instagram":
+                _refuse_instagram_over_hashtag_cap(record, first_comment, path, context)
             try:
                 delivery_id = enqueue_row(
                     conn,
@@ -658,7 +680,7 @@ def _enqueue_records(
                     shadow=shadow,
                     sidecar_path=str(path),
                     scheduled_at=platform_at,
-                    first_comment_text=_first_comment_for(record, platform, platform_at, context),
+                    first_comment_text=first_comment,
                     content_sha256=sha,
                     content_title_key=title_key,
                 )
@@ -734,6 +756,23 @@ def _plan_record(path: Path, short_index: int):
         return next(r for r in load_publish_plan(path).shorts if r.short_index == short_index)
     except Exception:  # noqa: BLE001 -- the drain reports an unreadable record its own way
         return None
+
+
+def _refuse_instagram_over_hashtag_cap(
+    record: dict, first_comment: Optional[str], path: Path, context: str
+) -> None:
+    """Refuse the whole plan when the record's Instagram caption plus its Instagram
+    first comment carry more than ``INSTAGRAM_MAX_HASHTAGS`` hashtags. Raised inside
+    the plan's transaction, so nothing of it is written; never trimmed here (the
+    builders trim with ``instagram_hashtags.trim_instagram_caption``)."""
+    payload = (record.get("payloads") or {}).get("instagram")
+    caption = payload.get("caption") if isinstance(payload, dict) else None
+    try:
+        assert_instagram_hashtags_within_cap(
+            caption if isinstance(caption, str) else "", first_comment, where=context
+        )
+    except InstagramHashtagCapError as exc:
+        raise PublishPlanSidecarError(f"publish-plan sidecar {path}: {exc}") from exc
 
 
 def _first_comment_for(

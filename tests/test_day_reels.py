@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
+from _quote_helpers import quote_source
 
 from gomoveshift.pipeline import reel_audio
 from gomoveshift import reel_safe_zone
@@ -1174,13 +1175,53 @@ def _quoted(tmp_path, **over):
         output.write_bytes(b"blurred reel")
         return {"masked_frames": 12}
 
-    _run(tmp_path, FakeDrive({"day10.json": _request(**over)}), renderer=render)
+    # The quote's place rule reads the gazetteer the place labels use (a tiny fixture).
+    gaz = Path(__file__).parent / "fixtures" / "geonames_IE_quote_places.txt"
+    _run(tmp_path, FakeDrive({"day10.json": _request(**over)}), renderer=render, gazetteer=gaz)
     return seen
 
 
 def test_a_request_can_name_a_quote_for_its_reel(tmp_path):
-    assert _quoted(tmp_path / "a", quote=QUOTE) == [QUOTE]
+    # Intentionally changed (Irish quote gate, Dec 6 2026): a quote needs its source
+    # record, and the reel burns the words then the attribution.
+    shown = _quoted(tmp_path / "a", quote=QUOTE, quote_source=quote_source())
+    assert shown == [f"{QUOTE} \u2014 Test Songwriter, Placeholder Air"]
     assert _quoted(tmp_path / "b") == [""], "no quote unless the request names one"
+
+
+@pytest.mark.parametrize(
+    ("county", "state"), [("County Donegal", "refused"), ("County Kerry", "enqueued")]
+)
+def test_a_quote_naming_a_place_outside_the_clips_county_refuses_the_reel(tmp_path, county, state):
+    # Owner, Dec 6 2026: "Cliffs of Dooneen" refused for a Donegal reel (Dooneen is in
+    # Kerry). The render checks it again against the clip's own county, even for a quote
+    # record (entered by hand) that lists no places.
+    words = "Down by the Cliffs of Dooneen"
+    gaz = Path(__file__).parent / "fixtures" / "geonames_IE_quote_places.txt"
+    rendered = []
+
+    def render(source, output, mask, title="", **kw):
+        rendered.append(kw.get("quote"))
+        output.write_bytes(b"blurred reel")
+        return {"masked_frames": 12}
+
+    drive = FakeDrive({"day10.json": _request(quote=words, quote_source=quote_source(places=[]))})
+    outcomes, _ = _run(
+        tmp_path, drive, renderer=render, gazetteer=gaz, quote_county=lambda source, fixes: county
+    )
+    assert outcomes[0].state == state, outcomes[0].reason
+    if state == "refused":
+        assert "quote refused" in outcomes[0].reason
+        assert "'Dooneen' is in County Kerry, not the clip's County Donegal" in outcomes[0].reason
+        assert rendered == [], "refused before the render"
+    else:
+        assert rendered == [f"{words} \u2014 Test Songwriter, Placeholder Air"]
+
+
+def test_a_quote_with_no_gazetteer_to_check_it_refuses_the_reel(tmp_path):
+    drive = FakeDrive({"day10.json": _request(quote=QUOTE, quote_source=quote_source())})
+    outcomes, _ = _run(tmp_path, drive)
+    assert outcomes[0].state == "refused" and "no gazetteer" in outcomes[0].reason
 
 
 @pytest.mark.parametrize("bad", ["", "  ", "x" * 91, "two\nlines", 3, True, False])
@@ -1287,7 +1328,7 @@ def test_a_quote_that_cannot_fit_at_the_minimum_size_is_refused_not_shrunk():
         day_reels.quote_lines("Supercalifragilisticexpialidocious")
     with pytest.raises(ValueError, match="quote"):
         day_reels.parse_request("r.json", _request(quote="x" * 40))
-    day_reels.parse_request("r.json", _request(quote=QUOTE))
+    day_reels.parse_request("r.json", _request(quote=QUOTE, quote_source=quote_source()))
 
 
 def test_outline_shadow_and_box_scale_with_the_frame():
@@ -1518,8 +1559,22 @@ def test_drop_local_request_carries_the_quote(tmp_path):
         recording_date="2026-12-03",
         journal_url="https://gomoveshift.com/journeys/ireland-2026-11/#day-18",
         quote=QUOTE,
+        quote_source=quote_source(),  # Intentionally changed: a quote carries its source
     )
-    assert json.loads(request.read_text())["quote"] == QUOTE
+    doc = json.loads(request.read_text())
+    assert doc["quote"] == QUOTE and doc["quote_source"] == quote_source()
+
+
+def test_drop_local_request_refuses_a_quote_without_its_source(tmp_path):
+    reel = tmp_path / "reel.mp4"
+    reel.write_bytes(b"reel")
+    with pytest.raises(ValueError, match="no source record"):
+        day_reels.drop_local_request(
+            tmp_path / "inbox", reel, reel_id="day18-reel", caption=CAPTION,
+            recording_date="2026-12-03",
+            journal_url="https://gomoveshift.com/journeys/ireland-2026-11/#day-18", quote=QUOTE,
+        )  # fmt: skip
+    assert not (tmp_path / "inbox" / "day18-reel.json").exists()
 
 
 # --- reels left on this machine -----------------------------------------------

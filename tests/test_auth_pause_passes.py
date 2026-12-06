@@ -397,6 +397,12 @@ _NO_TOKEN_CATCH = {
         "the local plan sidecar's journal link; unreadable is a content problem that holds"
     ),
     "publishing/enqueue_from_plan.py:_plan_record": "the local plan sidecar being queued",
+    "publishing/enqueue_from_plan.py:_repair_instagram_hashtags": (
+        "the local Instagram hashtag repair of the plan sidecar being queued; no platform call"
+    ),
+    "publishing/instagram_hashtag_repair.py:repair_sidecar": (
+        "rewrites a local plan sidecar's Instagram hashtags; no platform call"
+    ),
     "publishing/queue_time.py:_day_link": "the local plan sidecar, for an alert's day link",
     "publishing/queue_time.py:_classify": (
         "the local plan sidecar and queue, to say why a slot was missed"
@@ -446,6 +452,13 @@ _NO_TOKEN_CATCH = {
     "publishing/day_reels.py:_record_slot_basis_safely": "the local queue database",
     "publishing/day_reels.py:_trip_country_or_none": (
         "the site's own public trip list, for the title card's flag; no platform token"
+    ),
+    "publishing/day_reels.py:clip_county": (
+        "reverse geocodes the clip's fix for the quote's county check (no platform token); "
+        "a failure leaves no county, so a quote naming a place is refused"
+    ),
+    "publishing/reel_quote.py:_configured_gazetteer": (
+        "reads the local config's photos.gazetteer path; no platform call"
     ),
     "publishing/day_reels.py:checked_place": (
         "the reverse geocoder, for the county a reel's place is checked against; no platform "

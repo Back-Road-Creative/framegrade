@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
+from gomoveshift.instagram_hashtags import INSTAGRAM_MAX_HASHTAGS
+
 
 def format_recording_date_pretty(date_str: str) -> str:
     """Format an ISO ``YYYY-MM-DD`` date into ``"<MonthName> YYYY"``.
@@ -76,16 +78,22 @@ _HASHTAG_RE = re.compile(r"(?<!\w)#[^\W\d_]\w*")
 _TRAILING_HASHTAGS_RE = re.compile(r"(?:(?:^|\s+)#[^\W\d_]\w*)+\s*$")
 
 
-#: Instagram refuses more than five hashtags on a post (since December 2025).
-#: Every Instagram caption generator caps at this; the IG client never trims
-#: (its duplicate check compares the live caption with the one it sent).
-INSTAGRAM_MAX_HASHTAGS = 5
+# ``INSTAGRAM_MAX_HASHTAGS`` (imported above): Instagram refuses more than five
+# hashtags on a post (since December 2025). Re-exported from the one shared constant
+# (``gomoveshift.instagram_hashtags``), so the two names can never disagree. The IG
+# client never trims (its duplicate check compares the live caption with the one it
+# sent): it refuses.
 
 
 def cap_hashtags(text: str, limit: int = INSTAGRAM_MAX_HASHTAGS) -> str:
     """``text`` with at most ``limit`` distinct hashtags: the first ``limit``
     (case-insensitive) stay wherever they stand, every later one is removed
-    with the space before it; blank lines it leaves collapse to one."""
+    with the space before it; blank lines it leaves collapse to one.
+
+    Not the Instagram path: every Instagram caption and first comment goes through
+    ``gomoveshift.instagram_hashtags`` (``trim_instagram_caption``, which keeps the
+    most specific tags and counts the caption and first comment together, a repeat
+    included), and the publish gates count as it does."""
     kept: "set[str]" = set()
     pieces: "list[str]" = []
     pos = 0
