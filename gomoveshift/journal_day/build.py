@@ -248,6 +248,56 @@ def _verify_place(
     return notes
 
 
+def _lead_with_feature(
+    draft: ai.Draft, candidates, notes: str, facts: str, hints: dict, require: bool,
+    features_fn=None,
+) -> tuple[list[str], list[str]]:
+    """Lead a place line that is only a place with what the day shows.
+
+    The caption opens with the place line and a reel's YouTube title is that line
+    (``day_reels.youtube_title``): a day whose notes named no place got the county alone
+    ("County Donegal", the cow reel of 2026-12-06). A place line that already names more
+    than a place (the notes' own) stands. Otherwise it becomes ``"<feature>, <place line>"``
+    with the feature from, first match wins (``reel_title.choose_feature``): ``--feature``
+    or the notes' feature as the model read it (every word in the notes or facts), a named
+    feature within ``reel_title.GPS_FEATURE_RADIUS_KM`` of a placed photo's GPS, the model's
+    description of a placed photo. With none, a day handing over a reel (``require``) is
+    blocked before the Approve; a photo-only day keeps its place line with a warning.
+    Returns (notes, errors)."""
+    from .. import reel_title as rt
+
+    regions = [r for r in [draft.region, *draft.more_regions] if r]
+    places_ = [draft.country, *regions, *(rg.label(draft.country, r) for r in regions)]
+    if rt.lead_problem(draft.place_line, places_) is None:
+        return [], []
+    said = f"{notes}\n{facts}"
+    owned = [hints.get("feature") or ""]
+    if draft.feature and rt.notes_name(draft.feature, said):
+        owned.append(draft.feature)
+    placed = [pid for para in draft.paragraphs for pid in para["photos"]]
+    feature = rt.choose_feature(
+        notes=owned,
+        gps=rt.gps_features(_placed_points(draft, candidates), features_fn),
+        scene=[draft.alts[pid] for pid in placed if draft.alts.get(pid)],
+        places=places_,
+    )
+    if feature is None:
+        why = (
+            f"the place line {draft.place_line!r} is only a place, and no feature was found "
+            "(none in the notes, none within "
+            f"{rt.GPS_FEATURE_RADIUS_KM:g} km of the photos' GPS, no scene description): "
+            "name what the day shows with --feature"
+        )
+        return ([], [f"reel title: {why}"]) if require else ([f"lead line: {why}"], [])
+    before = draft.place_line
+    draft.place_line = rt.feature_lead(feature.text, before)
+    detail = f", {feature.detail}" if feature.detail else ""
+    return [
+        f"lead line {draft.place_line!r}: the place line {before!r} names only a place, so "
+        f"it leads with what the day shows (from the {feature.source}{detail}); check it"
+    ], []
+
+
 def _check_alts(
     draft: ai.Draft, candidates, gazetteer: Path | None, notes: str, facts: str, allowed: str
 ) -> list[str]:
@@ -754,6 +804,14 @@ def run(
         )
     else:
         (out / WALKS_NAME).unlink(missing_ok=True)
+
+    if draft and not result.errors:
+        lead_notes, lead_errors = _lead_with_feature(
+            draft, candidates, notes, facts, hints, bool(reel_stills or reel_video_id)
+        )
+        result.place_notes += lead_notes
+        result.warnings += lead_notes
+        result.errors += lead_errors
 
     places_flag = ""
     if draft and county_only:
