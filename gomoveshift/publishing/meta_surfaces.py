@@ -83,6 +83,11 @@ MATCH_CHARS, MIN_MATCH_CHARS = 100, 20
 VERIFY_WINDOW = timedelta(minutes=30)
 #: ``source`` of a pipeline story read back on the surface, and of one not seen yet.
 VERIFIED, NOT_SEEN = "posted by the pipeline, verified", "posted by the pipeline, not yet seen"
+#: An Instagram container whose status says PUBLISHED, its story not yet found on the
+#: account (the status read gives the container's id, not surely the story's): looked
+#: for again on later passes; recorded with the container id until then.
+CONTAINER_UNSEEN = "Instagram container published, its story not yet read back"
+UNSEEN = (NOT_SEEN, CONTAINER_UNSEEN)
 #: Prefix of the alert line (journal and push) for a story that did not go out.
 FAILED_PREFIX = "META STORY FAILED"
 #: The recurring story pass (``dispatch-queue``) keeps a recorded post this long
@@ -129,6 +134,7 @@ CREATE TABLE IF NOT EXISTS meta_surface_posts (
     content_key TEXT NOT NULL, surface TEXT NOT NULL, state TEXT NOT NULL,
     post_id TEXT, source TEXT NOT NULL DEFAULT '', tries INTEGER NOT NULL DEFAULT 0,
     retry_after TEXT, noted_at TEXT NOT NULL, retries INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT,
     PRIMARY KEY (content_key, surface)
 );
 CREATE TABLE IF NOT EXISTS meta_surface_alerts (
@@ -262,6 +268,9 @@ def init_ledger(conn: sqlite3.Connection) -> None:
             conn.execute(
                 "ALTER TABLE meta_surface_posts ADD COLUMN retries INTEGER NOT NULL DEFAULT 0"
             )
+    if "started_at" not in have:  # when an Instagram container was made, added later
+        with conn:
+            conn.execute("ALTER TABLE meta_surface_posts ADD COLUMN started_at TEXT")
 
 
 def _iso(moment: datetime) -> str:
@@ -523,7 +532,8 @@ class StoryNotSentError(Exception):
     (``retry_after``, Meta's own wait, when longer), not in this pass, and the
     platform is left alone for the rest of the pass. ``keep_container``: the
     Instagram container is still good (only its status or quota read failed); it
-    is read again after the backoff, never replaced by a new one."""
+    is read again after the backoff, never replaced by a new one. ``throttled``: the
+    platform that refused, when not the story's own."""
 
     def __init__(
         self,
@@ -534,6 +544,7 @@ class StoryNotSentError(Exception):
         rate_limited: bool = False,
         retry_after: Optional[timedelta] = None,
         keep_container: bool = False,
+        throttled: Optional[str] = None,
     ):
         super().__init__(message)
         self.permanent = permanent
@@ -541,6 +552,9 @@ class StoryNotSentError(Exception):
         self.rate_limited = rate_limited
         self.retry_after = retry_after
         self.keep_container = keep_container
+        #: The platform that refused for volume, when it is not the story's own (a
+        #: copied photo story's Facebook read): left alone for the rest of the pass.
+        self.throttled = throttled
 
 
 class StoryPublishUnknownError(Exception):
@@ -559,6 +573,7 @@ def story_not_sent(what: str, exc: BaseException, **kw: Any) -> StoryNotSentErro
         kw.setdefault("keep_container", exc.keep_container)
         kw.setdefault("permanent", exc.permanent)
         kw.setdefault("retry_after", exc.retry_after)
+        kw.setdefault("throttled", exc.throttled)
     else:
         wait = getattr(exc, "retry_after_s", None)
         kw.setdefault("rate_limited", is_throttled(exc))
@@ -580,6 +595,17 @@ def publish_call(request: Callable[[], Any], what: str) -> Any:
         if is_auth_blocked(exc):
             raise
         raise StoryPublishUnknownError(f"{what}: {type(exc).__name__}: {exc}") from exc
+
+
+class StoryContainerPublishedError(Exception):
+    """An Instagram story container's status is ``PUBLISHED``: its story is live and
+    nothing is published. The status read names the container, which may not be the
+    story's own media id, so the story is found on the account
+    (:func:`_container_published`)."""
+
+    def __init__(self, container_id: str):
+        super().__init__(f"story container {container_id} already published")
+        self.container_id = container_id
 
 
 class StoryPendingError(Exception):
@@ -634,7 +660,9 @@ class CopiedPhotoStory:
     a Picker photo's Instagram story. Its photo is the public copy of the confirmed
     Facebook photo (``source_photo_id``), read from Graph right before the story
     container is made (:func:`facebook_cdn_image`; Instagram fetches the address,
-    nothing is uploaded). A failure is never asked again in the same pass."""
+    nothing is uploaded). A failure is never asked again in the same pass; Facebook
+    refusing the read for volume is backed off like any rate limit, and Facebook is
+    left alone for the rest of the pass."""
 
     def __init__(self, story_client: Any, source_client: Any):
         self._story, self._source = story_client, source_client
@@ -658,16 +686,27 @@ class CopiedPhotoStory:
             raise StoryNotSentError(
                 "the Facebook story client cannot read the photo's public copy", permanent=True
             )
+        source = content.story_from
         try:
             url = reader(str(content.source_photo_id))
         except StoryNotSentError as exc:
-            if exc.permanent or not exc.again_now:
+            if exc.permanent:
+                raise
+            if exc.rate_limited:  # Facebook refused the read for volume: backed off
+                raise story_not_sent("", exc, throttled=source) from exc
+            if not exc.again_now:
                 raise
             raise story_not_sent("", exc, again_now=False) from exc
         except Exception as exc:  # noqa: BLE001 -- nothing was asked of Instagram
             # A refused Facebook token must not pause Instagram: not sent, said once.
+            # A rate limit is backed off (Meta's own wait when it gave one).
+            seen = story_not_sent("", exc)
             raise StoryNotSentError(
-                f"Facebook photo's copy not read: {type(exc).__name__}", again_now=False
+                f"Facebook photo's copy not read: {type(exc).__name__}",
+                again_now=False,
+                rate_limited=seen.rate_limited,
+                retry_after=seen.retry_after,
+                throttled=source if seen.rate_limited else None,
             ) from exc
         try:
             return self._story.start_story(replace(content, image_url=url))
@@ -798,7 +837,7 @@ def _confirmed(mark: Optional[Mapping[str, Any]]) -> bool:
     if not mark:
         return False
     if mark["state"] == LIVE:
-        return mark.get("source") != NOT_SEEN
+        return mark.get("source") not in UNSEEN
     return mark["state"] in (ALREADY_LIVE, AUTO_VERIFIED)
 
 
@@ -847,7 +886,7 @@ def _working(mark: Optional[Mapping[str, Any]], now) -> bool:
         return False
     if mark["state"] in (CONTAINER, THROTTLED, UNCONFIRMED, RESERVED):
         return True  # each says it when it gives up: retry budget, lost answer, window
-    return mark["state"] == LIVE and mark.get("source") == NOT_SEEN
+    return mark["state"] == LIVE and mark.get("source") in UNSEEN
 
 
 def _alerted(conn, key, surface) -> bool:
@@ -955,7 +994,7 @@ def _verify_auto(conn, content, platform, client, alert, now, result) -> None:
     late = now() - feed.live_at > STORY_POST_WINDOW
     if mark and (
         mark["state"] in (CONTAINER, THROTTLED, UNCONFIRMED, RESERVED)
-        or (mark["state"] == LIVE and mark.get("source") == NOT_SEEN)
+        or (mark["state"] == LIVE and mark.get("source") in UNSEEN)
         or (mark["state"] == MISSED and not late)
     ):  # the pipeline's own fallback story: being finished, retried, settled or read back
         return _one(conn, content, platform, client, alert, now, result)
@@ -1024,6 +1063,8 @@ def _one(conn, content, platform, client, alert, now, result) -> None:
         return _resume(conn, content, surface, client, mark, now, result, alert)
     if mark and mark["state"] == LIVE and mark.get("source") == NOT_SEEN:
         return _verify_posted(conn, content, surface, client, mark, alert, now, result)
+    if mark and mark["state"] == LIVE and mark.get("source") == CONTAINER_UNSEEN:
+        return _container_published(conn, content, surface, client, mark, alert, now, result)
     if mark and mark["state"] in (UNCONFIRMED, RESERVED):
         if not _settle_lost(conn, content, platform, client, mark, alert, now, result):
             return
@@ -1089,6 +1130,7 @@ def _request(conn, content, platform, client, alert, now, result) -> None:
                 if callable(getattr(type(client), "start_story", None)):
                     container = client.start_story(content)
                     note(CONTAINER, container, "container created", tries=0)
+                    _mark_started(conn, content.key, surface, now())
                     mark = recorded(conn, content.key, surface)
                     return _resume(conn, content, surface, client, mark, now, result, alert)
                 story_id = client.publish_story(content)
@@ -1167,7 +1209,7 @@ def _retry_later(conn, content, platform, exc, alert, now, result, *, container=
     _set(conn, content.key, surface, state, None, f"{why}: {exc}"[:300], now=now(),
          retry_after=_iso(later))  # fmt: skip
     if exc.rate_limited:
-        result.throttled.add(platform)
+        result.throttled.add(exc.throttled or platform)
     result.waiting += 1
     result.held.append(
         f"{content.key} {surface}: not sent ({exc}); asked again after {_iso(later)} (try {tries})"
@@ -1193,11 +1235,15 @@ def _settle_lost(conn, content, platform, client, mark, alert, now, result) -> b
     attempt = _when(mark.get("noted_at")) or now()
     age = now() - attempt
     fresh = mark["state"] == RESERVED and age < VERIFY_WINDOW
-    found = story_match(conn, content, platform, client.read_stories(), since=attempt)
+    stories = client.read_stories()
+    found = story_match(conn, content, platform, stories, since=attempt)
     if found:
         _set(conn, content.key, surface, LIVE, found.post_id,
              f"{VERIFIED} (read back after a lost answer)", now=now())  # fmt: skip
         result.already_live += 1
+        # A lost answer is where a second story could come from: counted, said once.
+        _exactly_one(conn, content, surface, found.post_id, stories, alert, now, result,
+                     since=attempt)  # fmt: skip
         return False
     if fresh:  # a reservation a running pass may still be using
         result.waiting += 1
@@ -1234,6 +1280,66 @@ def _settle_lost(conn, content, platform, client, mark, alert, now, result) -> b
             (content.key, surface),
         )
     return True
+
+
+def _mark_started(conn, key, surface, moment: datetime) -> None:
+    """When this content's Instagram container was made: the earliest its story can be."""
+    with conn:
+        conn.execute(
+            "UPDATE meta_surface_posts SET started_at=? WHERE content_key=? AND surface=?",
+            (_iso(moment), key, surface),
+        )
+
+
+def _started(conn, key, surface) -> Optional[datetime]:
+    row = conn.execute(
+        "SELECT started_at FROM meta_surface_posts WHERE content_key=? AND surface=?",
+        (key, surface),
+    ).fetchone()
+    return _when(row[0]) if row and row[0] else None
+
+
+def _container_published(conn, content, surface, client, mark, alert, now, result) -> None:
+    """Instagram says this content's story container is ``PUBLISHED``: its story is
+    live (a ``media_publish`` answer lost, or a pass that died after it) and nothing
+    is published. The status read names the container, which may not be the story's
+    media id (``check_container_status``'s open question), so the story is found on
+    the account (:func:`story_match`): the container's id itself, else a story made
+    since the container (its ``started_at``; the feed post going live for a ledger
+    made before that was kept) that is no other content's. Found: recorded
+    verified, and exactly one counted (:func:`_exactly_one`). Not read back: kept
+    with the container's id, looked for on later passes, and said once when still
+    unseen after :data:`VERIFY_WINDOW`."""
+    platform = next(p for p, s in STORY.items() if s == surface)
+    container = str(mark.get("post_id") or "")
+    since = _started(conn, content.key, surface) or content.feed[platform].live_at - CLOCK_SKEW
+    try:
+        stories = client.read_stories()
+    except Exception as exc:  # noqa: BLE001 -- unread: looked for again on a later pass
+        if is_auth_blocked(exc):
+            raise
+        stories = []
+    found = story_match(conn, content, platform, stories, since=since)
+    if found:
+        _set(conn, content.key, surface, LIVE, found.post_id,
+             f"{VERIFIED} (Instagram container {container} published)", now=now())  # fmt: skip
+        result.already_live += 1
+        _exactly_one(conn, content, surface, found.post_id, stories, alert, now, result,
+                     since=since)  # fmt: skip
+        return
+    if not (mark["state"] == LIVE and mark.get("source") == CONTAINER_UNSEEN):
+        _set(conn, content.key, surface, LIVE, container, CONTAINER_UNSEEN, now=now())
+        result.waiting += 1
+        return
+    if now() - (_when(mark.get("noted_at")) or now()) < VERIFY_WINDOW:
+        result.waiting += 1
+        return
+    _alert_once(
+        conn, content.key, surface, "story_unseen",
+        f"{content.key} {surface}: Instagram says story container {container} was published "
+        f"over {VERIFY_WINDOW} ago, and no story made since it reads back on the account",
+        alert, result, now(), prefix=FAILED_PREFIX,
+    )  # fmt: skip
 
 
 def _duplicate(conn, content, surface, owner, alert, now, result) -> None:
@@ -1302,10 +1408,12 @@ def _verify_posted(conn, content, surface, client, mark, alert, now, result) -> 
     )  # fmt: skip
 
 
-def _exactly_one(conn, content, surface, story_id, stories, alert, now, result) -> None:
+def _exactly_one(conn, content, surface, story_id, stories, alert, now, result, since=None) -> None:
     """Read back after posting: exactly one story of this content must be on the
-    surface (ours; any other is Meta's or a second post). More is said once;
-    nothing is deleted."""
+    surface (ours; any other is Meta's or a second post). ``since`` (a request whose
+    answer was lost, or an Instagram container, made then): any story made from
+    :data:`LOST_LOOKBACK` before it that is no other content's counts too, as in
+    :func:`story_match`. More is said once; nothing is deleted."""
     platform = next(p for p, s in STORY.items() if s == surface)
     feed = content.feed.get(platform)
     ids = []
@@ -1323,12 +1431,18 @@ def _exactly_one(conn, content, surface, story_id, stories, alert, now, result) 
                 and isinstance(created, datetime)
                 and feed.live_at - CLOCK_SKEW <= created <= feed.live_at + AUTO_SHARE_WINDOW
             )
+            or (
+                since is not None
+                and isinstance(created, datetime)
+                and created >= since - LOST_LOOKBACK
+            )  # fmt: skip
         ):
             ids.append(sid)
     if len(ids) != 1:
+        one = "one approved photo" if _asset(content) else "one post"
         _alert_once(
             conn, content.key, surface, "story_count",
-            f"{content.key} {surface}: {len(ids)} stories of one approved photo read back "
+            f"{content.key} {surface}: {len(ids)} stories of {one} read back "
             f"({', '.join(ids[:3])}); exactly one expected, nothing deleted",
             alert, result, now(), prefix="META STORY CHECK",
         )  # fmt: skip
@@ -1378,6 +1492,8 @@ def _resume(conn, content, surface, client, mark, now, result, alert=None) -> No
         return
     try:
         story_id = client.finish_story(mark["post_id"])
+    except StoryContainerPublishedError:
+        return _container_published(conn, content, surface, client, mark, alert, now, result)
     except StoryPendingError:
         tries = int(mark.get("tries") or 0) + 1
         if tries >= CONTAINER_TRIES:

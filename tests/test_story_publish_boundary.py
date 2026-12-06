@@ -626,11 +626,12 @@ def publish_requests_outside_publish_call(source: str) -> list:
     """Problems: a request to a publish endpoint not made inside
     ``publish_call(...)``; a ``publish_call`` holding anything but one request; a
     generic exception raised by a story client (a pre-publish failure must be
-    ``StoryNotSentError``, the publish call's ``StoryPublishUnknownError``)."""
+    ``StoryNotSentError``, the publish call's ``StoryPublishUnknownError``, a
+    container already published ``StoryContainerPublishedError``)."""
     tree = ast.parse(source)
     parents, problems = _parents(tree), []
     allowed = {"StoryNotSentError", "StoryPendingError", "StoryPublishUnknownError",
-               "story_not_sent"}  # fmt: skip
+               "StoryContainerPublishedError", "story_not_sent"}  # fmt: skip
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "_post":
             text = ast.unparse(node)
@@ -687,3 +688,162 @@ def test_the_gates_would_catch_a_pre_publish_failure_filed_as_sent():
     assert raw != clients and publish_requests_outside_publish_call(raw)
     bypass = clients.replace("= publish_call(", "= _bypass(")
     assert bypass != clients and publish_requests_outside_publish_call(bypass)
+
+
+# --- a confirmed lost answer is counted; a published container is found -------
+
+
+@pytest.mark.parametrize("platform", ["facebook", "instagram"])
+@pytest.mark.parametrize("second", [False, True])
+def test_a_lost_answer_confirmed_from_the_account_is_counted_exactly_once(
+    tmp_path, platform, second
+):
+    """The publish answer is lost; the account read finds the story. The same
+    exactly-one check as a posted story runs on that read: a second story made since
+    the request is said once (nothing deleted, nothing posted); one is silent."""
+    clock = Clock(START + timedelta(hours=3))
+    account = Account(clock)
+    account.lose = 1
+    db, alerts = sqlite3.connect(":memory:"), []
+    content = _content(tmp_path, platform, "photo")
+    surface = ms.STORY[platform]
+    run = lambda: ms.post_stories(  # noqa: E731
+        db, [content], surfaces=ALL, clients={platform: account}, alert=alerts.append, now=clock
+    )
+    run()
+    if second:  # a second story of the same request (Meta made it twice)
+        account.stories.append(dict(id="s9", created=clock.moment, media_id=""))
+    for minutes in (5, 40, 60):
+        clock.moment += timedelta(minutes=minutes)
+        run()
+    assert account.published == 1, "never posted again"
+    assert ms.recorded(db, content.key, surface)["state"] == ms.LIVE
+    counted = [a for a in alerts if "exactly one expected" in a]
+    if second:
+        assert len(counted) == 1 and "2 stories of one approved photo" in counted[0]
+    else:
+        assert counted == []
+
+
+def _ig_stamp(moment):
+    return moment.strftime("%Y-%m-%dT%H:%M:%S+0000")
+
+
+@pytest.mark.parametrize("shows", ["at_once", "a_pass_later", "never"])
+def test_a_published_container_is_matched_on_the_account_not_by_its_own_id(tmp_path, shows):
+    """``media_publish``'s answer is lost and no story reads back by
+    ``VERIFY_WINDOW``; the container then says PUBLISHED. Its status names the
+    container (c1), not the story (1799): the story is found on the account as the
+    one made since the container, recorded with its own id, and nothing is
+    published again. Only a story that never reads back is said (once)."""
+    at = START + timedelta(hours=3)
+    story = {"data": [{"id": "1799", "timestamp": _ig_stamp(at + timedelta(minutes=1))}]}
+    reads = {"at_once": [EMPTY] * 3 + [story] * 10,
+             "a_pass_later": [EMPTY] * 4 + [story] * 10,
+             "never": [EMPTY] * 14}[shows]  # fmt: skip
+    answers = _ig_answers()
+    answers[("GET", f"{GRAPH}/222/stories")] = reads
+    answers[("POST", f"{GRAPH}/222/media_publish")] = [requests.exceptions.ReadTimeout("lost")]
+    answers[("GET", f"{GRAPH}/c1")] = [
+        {"status_code": "FINISHED", "id": "c1"},
+        {"status_code": "PUBLISHED", "id": "c1"},
+        {"id": "c1", "permalink": "https://www.instagram.com/stories/x/1"},
+    ]
+    session, db, alerts = Session(answers), sqlite3.connect(":memory:"), []
+    content = _content(tmp_path, "instagram", "photo")
+    _run(db, content, "instagram", session, at, alerts)
+    assert ms.recorded(db, content.key, "instagram_story")["state"] == ms.UNCONFIRMED
+    clock = at
+    for minutes in (30, 40, 40, 40):
+        clock += timedelta(minutes=minutes)
+        _run(db, content, "instagram", session, clock, alerts)
+    assert len(session.publishes()) == 1, "never published again"
+    mark = ms.recorded(db, content.key, "instagram_story")
+    lost = [a for a in alerts if "answer was lost" in a]
+    unseen = [a for a in alerts if "reads back" in a and "answer was lost" not in a]
+    assert len(lost) == 1
+    if shows == "never":
+        assert (mark["state"], mark["post_id"]) == (ms.LIVE, "c1")
+        assert len(unseen) == 1 and "container c1" in unseen[0]
+    else:
+        assert (mark["state"], mark["post_id"]) == (ms.LIVE, "1799")
+        assert mark["source"].startswith(ms.VERIFIED)
+        assert unseen == [] and not [a for a in alerts if "exactly one expected" in a]
+
+
+def test_a_published_container_does_not_take_another_contents_story(tmp_path):
+    """The only story made since the container is another content's (recorded):
+    it is not taken as this one's."""
+    at = START + timedelta(hours=3)
+    other = {"data": [{"id": "1800", "timestamp": _ig_stamp(at + timedelta(minutes=1))}]}
+    answers = _ig_answers()
+    answers[("GET", f"{GRAPH}/222/stories")] = [EMPTY] * 3 + [other] * 10
+    answers[("POST", f"{GRAPH}/222/media_publish")] = [requests.exceptions.ReadTimeout("lost")]
+    answers[("GET", f"{GRAPH}/c1")] = [
+        {"status_code": "FINISHED", "id": "c1"},
+        {"status_code": "PUBLISHED", "id": "c1"},
+        {"id": "c1", "permalink": "https://www.instagram.com/stories/x/1"},
+    ]
+    session, db, alerts = Session(answers), sqlite3.connect(":memory:"), []
+    content = _content(tmp_path, "instagram", "photo")
+    ms.init_ledger(db)
+    ms._set(db, "someone-else", "instagram_story", ms.LIVE, "1800", ms.VERIFIED, now=at)
+    _run(db, content, "instagram", session, at, alerts)
+    _run(db, content, "instagram", session, at + timedelta(minutes=30), alerts)
+    mark = ms.recorded(db, content.key, "instagram_story")
+    assert (mark["state"], mark["post_id"], mark["source"]) == (
+        ms.LIVE, "c1", ms.CONTAINER_UNSEEN,
+    )  # fmt: skip
+    assert len(session.publishes()) == 1
+
+
+def test_a_container_published_with_no_id_in_its_status_is_never_published_again(tmp_path):
+    answers = _ig_answers()
+    answers[("GET", f"{GRAPH}/c1")] = [{"status_code": "PUBLISHED"}]
+    session, db = Session(answers), sqlite3.connect(":memory:")
+    client = _client("instagram", session)
+    with pytest.raises(ms.StoryContainerPublishedError):
+        client.finish_story("c1")
+    assert session.publishes() == []
+
+
+# --- a copied photo story's Facebook read refused for volume ------------------
+
+
+def test_a_rate_limited_facebook_read_for_a_copied_story_backs_off_and_posts_once(tmp_path):
+    """A Picker photo's Instagram story reads its Facebook photo's public copy first.
+    Facebook refusing that read for volume (#4, Retry-After 30 min) is a rate limit
+    like any other: throttled, Meta's wait kept, Facebook left alone for the pass,
+    no alert; after the wait the story is posted once."""
+    answers = _ig_answers()
+    answers[("GET", f"{GRAPH}/900")] = [
+        throttled({"Retry-After": "1800"}),
+        {"images": [{"source": "https://scontent.xx.fbcdn.net/cows.jpg", "width": 1080,
+                     "height": 1350}]},
+    ]  # fmt: skip
+    session, db, alerts = Session(answers), sqlite3.connect(":memory:"), []
+    copy = ms.Content(
+        key="media-bridge-p1", kind="photo", feed={"instagram": ms.FeedPost("111_900", START)},
+        image_sha256="a" * 64, story_from="facebook", source_photo_id="900",
+    )  # fmt: skip
+    clients = {
+        "facebook": _client("facebook", session),
+        "instagram": _client("instagram", session),
+    }
+    at = START + timedelta(minutes=20)
+
+    def run(when):
+        return ms.post_stories(db, [copy], surfaces=ALL, clients=clients,
+                               alert=alerts.append, now=Clock(when))  # fmt: skip
+
+    first = run(at)
+    mark = ms.recorded(db, copy.key, "instagram_story")
+    assert mark["state"] == ms.THROTTLED
+    assert ms._when(mark["retry_after"]) == at + timedelta(minutes=30), "Meta's wait"
+    assert "facebook" in first.throttled and not alerts
+    assert not [k for k, _ in session.sent if k[0] == "POST"], "nothing asked of Instagram"
+    run(at + timedelta(minutes=10))
+    assert not session.publishes(), "waits out Meta's 30 minutes"
+    run(at + timedelta(minutes=31))
+    assert len(session.publishes()) == 1 and not alerts
+    assert ms.recorded(db, copy.key, "instagram_story")["state"] == ms.LIVE

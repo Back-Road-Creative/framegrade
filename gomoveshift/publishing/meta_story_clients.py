@@ -33,6 +33,7 @@ from gomoveshift.publishing.instagram_adapter import (
 )
 from gomoveshift.publishing.meta_surfaces import (
     Content,
+    StoryContainerPublishedError,
     StoryNotSentError,
     StoryPendingError,
     StoryPublishUnknownError,
@@ -206,7 +207,7 @@ class FacebookStoryClient(FacebookReelsAdapter):
         except Exception as exc:  # noqa: BLE001
             if is_auth_blocked(exc):
                 raise
-            raise StoryNotSentError(f"Facebook photo's copy not read: {exc}") from exc
+            raise story_not_sent("Facebook photo's copy not read", exc) from exc
         return facebook_cdn_image(body.get("images"))
 
     def _unpublished_photo(self, content: Content) -> Dict[str, Any]:
@@ -308,7 +309,9 @@ class InstagramStoryClient(InstagramReelsAdapter):
         A failed status or quota read (a rate limit included; 2026-12-06, the cows
         reel's story: error #4 at the status read, before ``media_publish``) is not
         sent and keeps the container, read again after a backoff. A ``PUBLISHED``
-        container is its story: a lost ``media_publish`` answer settles here."""
+        container is its story (a lost ``media_publish`` answer settles here): raised as
+        :class:`StoryContainerPublishedError`, never published again; the caller finds the
+        story's own id on the account."""
         try:
             status = self.check_container_status(container_id)
         except Exception as exc:  # noqa: BLE001 -- a read: nothing is published
@@ -318,8 +321,8 @@ class InstagramStoryClient(InstagramReelsAdapter):
                 f"story container {container_id} status not read", exc, keep_container=True
             ) from exc
         code = status.get("status_code")
-        if code == "PUBLISHED" and status.get("media_id"):
-            return str(status["media_id"])
+        if code == "PUBLISHED":  # its story is live; the status names the container only
+            raise StoryContainerPublishedError(container_id)
         if code in ("IN_PROGRESS", None):
             raise StoryPendingError(container_id)
         if code in ("ERROR", "EXPIRED"):
