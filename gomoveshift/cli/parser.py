@@ -1866,6 +1866,14 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--reel-video or --reel-video-id; day-reels refuses one that cannot fit.",
     )
     p.add_argument(
+        "--reel-coming-up",
+        default=None,
+        help="The day's sights ('Assaranca Waterfall and Granny's Pass'): shown as "
+        "'Coming up: ...' under the reel's Day N card, and leading its title and "
+        "descriptions on every platform. Refused when it names another county or "
+        "cannot be read. Goes into the day-reel request from --reel-video.",
+    )
+    p.add_argument(
         "--reel-place",
         default=None,
         help="The place line the reel burns (day-reel request 'place'). Checked against "

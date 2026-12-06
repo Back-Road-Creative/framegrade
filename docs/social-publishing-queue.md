@@ -1288,6 +1288,20 @@ Google Photos map pin; with no still placed by GPS it follows the no-GPS rule ab
 county when the notes name no place and no photo has GPS), so it shows that county, or no line
 when the geocoder can't show it is one; the reel still posts.
 
+**Coming up.** `"coming_up": "Assaranca Waterfall and Granny's Pass"` (one line of at most 60
+characters; owner, 2026-12-06: the day's sights "presented up front to keep people engaged,
+knowing what's coming up") is drawn as `Coming up: <sights>` under the Day N card, for the card's
+3 s, at 0.05 of `min(w, h)` (`day_reels.coming_up_lines`): on one line when it fits, else
+`Coming up:` over the sights, else over the sights split at the word that balances them. It is
+never shrunk under the readable floor (refused instead) and it sits inside the card's box
+(`TextLayout.title_sub`), so the subject check and the safe-zone guard place and check it with
+the card. A line that names another county (`County Kerry`, `Co. Kerry`, or a county alone) is
+refused before any render (`reel_sights.sights_place_problems`); whether each sight is truly
+where the reel was is checked when the sights are chosen and approved. The sights also lead
+the reel's words on every platform: the YouTube title is `Day N: <sights>, <place>`, and the
+Facebook, Instagram and YouTube texts open with the sights on their own line
+(`day_reels.lead_with_sights`). `journal-day --reel-coming-up` writes it into the request.
+
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
 most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),
 holds and fades out 5 s later. It is centred, in the same font on a translucent black box that
@@ -1358,8 +1372,14 @@ other platforms. A render YouTube would not take as a Short (landscape, or longe
 is refused whole, never queued without YouTube (the outcome line says `not queued: ...`). Any
 route that builds a reel's bundle (`build_asset_sidecar`: day-reels and `enqueue-asset`) refuses
 a vertical or square video of 180 s or less whose platforms leave out Facebook, Instagram or
-YouTube, before anything is written. The Short's title is the caption's first line without hashtags (at most
-100 characters), its tags are the caption's hashtags, and its description is the caption, then
+YouTube, before anything is written. A day reel's Short title (`day_reel_title`) opens with the
+card's `Day N` and is never only a place name (owner, 2026-12-06: "County Donegal" is "a horrible
+title"): the request's `coming_up` sights give `Day N: <sights>, <place>`; a card that names the day's sights (`Day 21: Assaranca Waterfall and Granny's Pass`) gives
+those words, then the place line; otherwise the caption's first line when it names more than a
+place, else its first sentence after the place line; a title that would still be only a place
+falls back to `Day N, <place>, GoMoveShift` (at most 100 characters). Other Shorts take the
+caption's first line without hashtags (at most
+100 characters). Its tags are the caption's hashtags, and its description is the caption, then
 `Read the full day: <link>`, then `#Shorts`. The link is the request's optional `"journal_url"`
 (an `https://gomoveshift.com/` page); without one it is the live journal day the reel was filmed
 on, read from the site's public `/journal-trips.json` (day *n* is the trip's `start` + *n* - 1,

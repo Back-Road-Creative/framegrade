@@ -180,6 +180,7 @@ def cmd_journal_day(args, config=None) -> int:
     route_failed = False
     try:
         _gazetteer_input(args, config)
+        _sights_precheck(args)
         _track_inputs(args, config, out)
         args.route_reel_auto = _route_reel_auto(args, config)
         if args.route_reel_auto:
@@ -345,6 +346,21 @@ def _gazetteer_input(args, config) -> None:
         print(f"gazetteer: {args.gazetteer} (photos.gazetteer)")
     if getattr(args, "gazetteer", None) and not Path(args.gazetteer).is_file():
         raise ValueError(f"gazetteer {args.gazetteer}: not a file")
+
+
+def _sights_precheck(args) -> None:
+    """``--reel-coming-up`` naming a county other than ``--reel-place``'s is refused
+    before any model call or render (owner, 2026-12-06). With no ``--reel-place`` the
+    hand-over checks it against the place the reel gets."""
+    sights = getattr(args, "reel_coming_up", None) or ""
+    place = getattr(args, "reel_place", None) or ""
+    if not (sights.strip() and place.strip()):
+        return
+    from ...publishing import reel_sights
+
+    problems = reel_sights.sights_place_problems(sights, place=place)
+    if problems:
+        raise ValueError("; ".join(problems))
 
 
 def _route_reel_auto(args, config) -> bool:
@@ -758,11 +774,19 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
         title_card=args.reel_title,
         country=country,
         quote=getattr(args, "reel_quote", None) or "",
+        coming_up=getattr(args, "reel_coming_up", None) or "",
         place=place,
         at=getattr(args, "reel_at", None),
         photo_post_at=getattr(args, "reel_photo_post_at", None),
         approved_in_chat=getattr(args, "reel_approved_in_chat", None),
     )
+    from ...publishing import reel_sights
+
+    sights_problems = reel_sights.sights_place_problems(common["coming_up"], place=place)
+    if sights_problems:  # refused here, before the Approve, not at render time
+        for problem in sights_problems:
+            print(f"ERROR: reel not handed over: {problem}")
+        return 4
     if not args.reel_video:
         # A photo reel: its plan and the developed stills it renders from, both
         # written before the Approve. day-reels renders that plan and nothing else.
