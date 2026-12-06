@@ -11,6 +11,7 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from gomoveshift import heavy_jobs
 from gomoveshift.pipeline._file_lock import lock_exclusive
 
 from ..pipeline.photos.night_project import build_identity, runtime_identity, worker_alive
@@ -141,6 +142,11 @@ def project_metadata(root, brand, project):
     if row["id"] != project or row["brand"] != brand:
         raise ValueError("Project identity mismatch")
     return row
+
+
+def _heavy_stop_path(root, project) -> Path:
+    """Where the heavy-job gate records why it refused or stopped this project's worker."""
+    return Path(root) / f"{project}.heavy-stop.json"
 
 
 def _argv(root, brand, project):
@@ -278,6 +284,13 @@ def launch(store, project, *, automatic=False, now=None):
                     "admission",
                     "disk",
                 }
+                # The heavy-job gate refused or stopped the last launch for a render or for
+                # memory (note 199): a wait, never a crash, so no restart is spent on it.
+                held = heavy_jobs.read_retry_stop(_heavy_stop_path(store.root, project))
+                if held is not None and float(held.get("at_epoch") or 0) >= float(
+                    state.get("last_launch_at") or 0
+                ):
+                    transient = True
                 acknowledged_dead = any(
                     job["id"] == state.get("job_id")
                     and job["pid"] is not None
@@ -332,13 +345,18 @@ def launch(store, project, *, automatic=False, now=None):
                 state.update(enabled=False, claim="idle", observation="Paused before launch.")
                 _save(store.root, brand, project, state)
                 return False
+            stop_record = _heavy_stop_path(store.root, project)
+            stop_record.unlink(missing_ok=True)
             try:
                 job_id = jobs.launch(
                     job_store,
                     "photos night",
                     argv,
                     settings.console_data_dir() / "job_logs",
-                    env=settings.brand_launch_env(),
+                    env={
+                        **settings.brand_launch_env(),
+                        heavy_jobs.STOP_RECORD_ENV: str(stop_record),
+                    },
                     brand=brand,
                 )
             except Exception as exc:

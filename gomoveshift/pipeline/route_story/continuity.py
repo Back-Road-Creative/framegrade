@@ -490,4 +490,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
+    from gomoveshift import heavy_jobs
+
+    heavy_jobs.ensure_supervised("route-story continuity")  # a heavy side job (note 199)
     main()

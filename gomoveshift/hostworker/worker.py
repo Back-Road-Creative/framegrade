@@ -98,6 +98,13 @@ def _validate_argv(argv: object) -> list[str]:
     return [sys.executable, *argv[1:]]  # type: ignore[index]
 
 
+def _is_side_job(argv: list[str]) -> bool:
+    """Whether a checked request's command is a heavy side job (``heavy_jobs``)."""
+    from gomoveshift import heavy_jobs
+
+    return heavy_jobs.argv_kind(argv[3:]) == "side"
+
+
 def _request_env(raw: object) -> dict[str, str]:
     """The request's brand overrides: registry names only, string values only.
 
@@ -326,12 +333,23 @@ class HostWorker:
         # Drive takes the lock itself after its run locks, queueing behind another render
         # (taking it in the launcher would make the child wait on its own parent); the
         # launcher takes it for everything else.
-        if not self._launch(job_id, argv, env, take_lock=argv[3] != "drive"):
+        # A heavy side job (note 199) takes the heavy-job gate instead: it waits out a render
+        # like a GPU-lock wait and goes back to pending when one starts while it runs.
+        side = _is_side_job(argv)
+        if not self._launch(
+            job_id, argv, env, take_lock=argv[3] != "drive" and not side, side_job=side
+        ):
             return True
         return self._watch(job_id)
 
     def _launch(
-        self, job_id: str, argv: list[str], env: dict[str, str], *, take_lock: bool
+        self,
+        job_id: str,
+        argv: list[str],
+        env: dict[str, str],
+        *,
+        take_lock: bool,
+        side_job: bool = False,
     ) -> bool:
         jobs = self.spool / "jobs"
         for suffix in ("proc", "exit"):
@@ -342,6 +360,7 @@ class HostWorker:
             "log": str(self.spool / "logs" / f"{job_id}.log"),
             "lock_path": str(self.lock_path),
             "take_lock": take_lock,
+            "side_job": side_job,
             "lock_wait_s": self.lock_wait_s,
             "launched_at": time.time(),
         }

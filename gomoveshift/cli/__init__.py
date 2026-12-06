@@ -248,6 +248,27 @@ def main():
     if refused is not None:
         return refused
 
+    # A render always wins (note 199): a heavy side job runs under the gate, which refuses
+    # it while a render runs and stops it the moment one starts; a render that takes no GPU
+    # lock claims the box here, stopping any side job first (at most its grace).
+    from .. import heavy_jobs
+
+    kind = heavy_jobs.command_kind(args)
+    if kind == "side" and not heavy_jobs.in_side_job():
+        return heavy_jobs.run_supervised(
+            [sys.executable, "-m", "gomoveshift", *argv], label=heavy_jobs.command_label(args)
+        )
+    claim = (
+        heavy_jobs.claim_for_render(heavy_jobs.command_label(args)) if kind == "render" else None
+    )
+    try:
+        return _dispatch(args)
+    finally:
+        heavy_jobs.release_render_claim(claim)
+
+
+def _dispatch(args):
+    """Run the parsed command's handler."""
     config = get_config()
     # Push operator-resolved cadence into schedule_constants so every
     # downstream lazy-import reader (state_invariants, quality_gates,

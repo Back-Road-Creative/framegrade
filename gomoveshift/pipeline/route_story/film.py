@@ -3079,4 +3079,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    from gomoveshift import heavy_jobs
+
+    heavy_jobs.claim_for_render("route-story film")  # a render: stops any side job (note 199)
     raise SystemExit(main())
