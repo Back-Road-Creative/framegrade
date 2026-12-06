@@ -19,6 +19,8 @@ import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from .. import drive_names
+
 MAX_FILES = 48
 MAX_BYTES = 20 * 1024 * 1024
 _SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._()-]{0,200}\.gpx", re.IGNORECASE)
@@ -48,12 +50,27 @@ def fetch(drive, days: list[date], dest: Path) -> tuple[list[Path], list[str]]:
     """Copy the day's GPX files from ``drive`` (``list_entries`` and
     ``read_request``, as ``RcloneDrive`` has) into ``dest``; returns
     ``(paths, warnings)``. A file with an unsafe name, or over ``MAX_BYTES``, is left
-    out with a warning; a read failure raises the reader's error."""
+    out with a warning; a read failure raises the reader's error, and so does a name
+    that more than one of the folder's files answers to (``DriveReadError``, before
+    anything is read or the old copies are cleared)."""
+    entries = drive.list_entries(".gpx")
+    chosen = for_days(entries, days)
+    # Each file is read by its name, so a name more than one file answers to (case
+    # ignored) would read one copy by chance: refuse the day's GPX before any read.
+    chosen_keys = {drive_names.name_key(e["name"]) for e in chosen}
+    clashes = [
+        group
+        for group in drive_names.ambiguous(e["name"] for e in entries)
+        if drive_names.name_key(group[0]) in chosen_keys
+    ]
+    if clashes:
+        from ..publishing.day_reels import DriveReadError
+
+        raise DriveReadError(drive_names.refusal("GPX on Drive", clashes))
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     for old in dest.glob("*.gpx"):
         old.unlink()
-    chosen = for_days(drive.list_entries(".gpx"), days)
     warnings, paths = [], []
     if len(chosen) > MAX_FILES:
         warnings.append(

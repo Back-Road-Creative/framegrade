@@ -33,6 +33,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from gomoveshift import drive_names
 from gomoveshift.paths import gms_secret_path
 from gomoveshift.pipeline._atomic_write import atomic_write_json
 from gomoveshift.pipeline._chunk_upload import UPLOAD_CHUNKSIZE, next_chunk_with_timeout
@@ -51,6 +52,14 @@ _SSL_RETRY_DELAYS = [10, 20, 30]  # seconds between retries (3 attempts total)
 
 class DriveUploadError(RuntimeError):
     """Raised when a Drive upload fails after all retry attempts."""
+
+
+class AmbiguousDriveNameError(DriveUploadError):
+    """More than one non-trashed Drive item answers to a name a step would pick.
+
+    Raised before anything is uploaded for the item (``gomoveshift.drive_names``):
+    taking the first match would update, reuse or upload beside a copy picked by
+    chance. Permanent: a retry cannot fix it until the extra copy is removed."""
 
 
 class DriveCredentialError(DriveUploadError):
@@ -916,6 +925,7 @@ class PipelineUploader:
             List of Drive links, one per input path.
         """
         drive = self._build_drive_service()
+        self._refuse_ambiguous_names(drive, folder_id, [Path(p).name for p in paths])
 
         def _upload_one_with_retry(path: str) -> str:
             last_exc = None
@@ -1041,6 +1051,7 @@ class PipelineUploader:
             dir_folder_id = self._get_or_create_folder_path(drive, folder_path)
             manifest.folder_id = dir_folder_id
             manifest.save(manifest_path)
+        self._refuse_ambiguous_names(drive, dir_folder_id, pending)
 
         # Upload pending files in parallel — each thread gets its own Drive
         # service to avoid sharing httplib2 transports (not thread-safe,
@@ -1098,6 +1109,12 @@ class PipelineUploader:
             q += f" and '{parent_id}' in parents"
         results = _drive_execute(drive.files().list(q=q, fields="files(id, name)", spaces="drive"))
         files = results.get("files", [])
+        if len(files) > 1:
+            # Never the first of several: each could hold a different day's uploads.
+            where = f"Drive folder {name!r}" + (f" in {parent_id}" if parent_id else "")
+            raise AmbiguousDriveNameError(
+                drive_names.refusal(where, [[str(f.get("name") or name) for f in files]])
+            )
         if files:
             return files[0]["id"]
         # Create folder
@@ -1125,9 +1142,14 @@ class PipelineUploader:
     def _find_existing_drive_file(
         self, drive, name: str, folder_id: str
     ) -> Optional[Dict[str, str]]:
-        """Return ``{"id", "size"}`` for a matching non-trashed file, or
-        ``None``. Fails open (falls back to create) on any error or
-        non-Drive-shaped response — docs/pipeline-internals.md."""
+        """Return ``{"id", "size"}`` for THE one matching non-trashed file, or
+        ``None`` when there is none (a non-Drive-shaped response reads as none).
+
+        Two or more matches raise :class:`AmbiguousDriveNameError`: reusing or
+        updating the first would pick a copy by chance. A failed lookup raises
+        :class:`DriveUploadError` instead of falling back to ``create()``, since a
+        create beside a file the lookup missed is how a second same-named copy is
+        made."""
         q = (
             f"name='{_escape_drive_query_value(name)}' "
             f"and '{folder_id}' in parents and trashed=false"
@@ -1136,15 +1158,71 @@ class PipelineUploader:
             results = _drive_execute(
                 drive.files().list(q=q, fields="files(id, size)", spaces="drive")
             )
-        except Exception:
-            return None
+        except Exception as exc:
+            raise DriveUploadError(
+                f"{name}: could not check Drive folder {folder_id} for an existing copy "
+                f"({exc}); not uploaded, so no second copy is made. Run again."
+            ) from exc
         files = results.get("files") if isinstance(results, dict) else None
         if not files or not isinstance(files, list):
             return None
-        first = files[0]
-        if not isinstance(first, dict) or "id" not in first:
-            return None
-        return first
+        found = [f for f in files if isinstance(f, dict) and "id" in f]
+        if len(found) > 1:
+            raise AmbiguousDriveNameError(
+                drive_names.refusal(f"{name} in Drive folder {folder_id}", [[name] * len(found)])
+            )
+        return found[0] if found else None
+
+    def _refuse_ambiguous_names(self, drive, folder_id: str, names: List[str]) -> None:
+        """The upload gate, before any byte is sent: list the folder once and raise
+        :class:`AmbiguousDriveNameError` naming every one of ``names`` that answers to
+        more than one item there (or to another of ``names``), case ignored. Nothing
+        of the batch is uploaded then. A listing that fails or cannot be read raises
+        too: an unchecked folder is never uploaded into."""
+        names = list(names)
+        if not names:
+            return
+        local = drive_names.ambiguous(names)
+        remote: Dict[str, List[str]] = {}
+        q = f"'{folder_id}' in parents and trashed=false"
+        token: Optional[str] = None
+        while True:
+            kwargs: Dict[str, object] = {
+                "q": q,
+                "fields": "nextPageToken, files(id, name)",
+                "spaces": "drive",
+                "pageSize": 1000,
+            }
+            if token:
+                kwargs["pageToken"] = token
+            try:
+                page = _drive_execute(drive.files().list(**kwargs))
+            except Exception as exc:
+                raise DriveUploadError(
+                    f"Drive folder {folder_id}: could not list it to check for same-named "
+                    f"copies ({exc}); nothing uploaded. Run again."
+                ) from exc
+            files = page.get("files") if isinstance(page, dict) else None
+            if not isinstance(files, list):
+                raise DriveUploadError(
+                    f"Drive folder {folder_id}: its listing could not be read; nothing "
+                    "uploaded, so no copy is picked unchecked."
+                )
+            for item in files:
+                if isinstance(item, dict) and isinstance(item.get("name"), str):
+                    remote.setdefault(drive_names.name_key(item["name"]), []).append(item["name"])
+            token = page.get("nextPageToken")
+            if not token:
+                break
+        groups = list(local)
+        for name in dict.fromkeys(names):
+            copies = remote.get(drive_names.name_key(name), [])
+            if len(copies) > 1:
+                groups.append(sorted(copies))
+        if groups:
+            raise AmbiguousDriveNameError(
+                drive_names.refusal(f"Drive folder {folder_id}", sorted(groups))
+            )
 
     def _ensure_shareable(self, drive, file_id: str) -> None:
         """Grant public-read access, tolerating an "already shared" error —
@@ -1293,6 +1371,7 @@ class PipelineUploader:
             folder_id = self._get_or_create_folder_path(drive, folder)
             manifest.folder_id = folder_id
             manifest.save(manifest_path)
+        self._refuse_ambiguous_names(drive, folder_id, [Path(p).name for p in pending_paths])
 
         for photo_path_str in pending_paths:
             photo_path = Path(photo_path_str)
@@ -1375,6 +1454,7 @@ class PipelineUploader:
             folder_path = f"{folder_path}/{drive_subfolder}"
 
         folder_id = self._get_or_create_folder_path(drive, folder_path)
+        self._refuse_ambiguous_names(drive, folder_id, [file_path.name])
 
         link = self._upload_file(drive, file_path, folder_id, make_shareable)
 
