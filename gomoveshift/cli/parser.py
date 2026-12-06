@@ -1847,6 +1847,12 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "this machine's Claude plan. api: one Claude Haiku API call (needs ANTHROPIC_API_KEY; billed).",
     )
     p.add_argument(
+        "--no-research",
+        action="store_true",
+        help="Skip the web research that runs before the draft (it names landmarks the notes "
+        "only describe and looks up what they cannot identify). --ai none skips it too.",
+    )
+    p.add_argument(
         "--facts",
         type=Path,
         default=None,

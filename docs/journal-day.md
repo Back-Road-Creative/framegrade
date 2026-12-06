@@ -237,6 +237,7 @@ and receipts.
 | Skip used photos | The used-media ledger (`docs/pipeline/192-used-media.md`): a photo within 5 pHash bits of one already posted, or a second shot of the same scene (16 bits, within 60 s), is left out, and the day's picks are recorded with their capture time | free |
 | Drop look-alikes | 64-bit DCT pHash: within 5 bits, or 16 bits when shot within 60 s (same rule as the photo sort); the better-scoring shot stays | free |
 | Places | EXIF GPS matched offline to the places the notes name, within 4 km (a GeoNames country dump such as `US.txt` or `IE.txt`, CC BY 4.0). A photo never gets a place the notes don't name | free |
+| Research | Before the draft, one `claude -p --model sonnet` call with `WebSearch,WebFetch` (Max plan, no API key) reads the notes and the photos' GPS: it names landmarks the notes only describe ("the waterfall") and tries to identify objects the notes can't. Every fact needs an `https://` source page; what no source identifies reaches the draft as "Do not name or explain X: no source identifies it". Facts are written to `research-facts.md`, added to the draft's facts (never replacing `--facts`), and a place-name fact with coordinates names the photos within 4 km. `--no-research` or `--ai none` skips it; a failure is a warning, never a block. Recorded as `research` in `run.json` | one `claude -p` call (spend step `journal_research`) |
 | Region and place line | When the notes give no region or place line (a recap day), the region each placed photo was taken in, from the same dump's admin codes (nearest entry within 15 km). The region most photos share fills it, any others join the hashtags, and the place line names them (`North Carolina`, `County Cork and County Kerry`), or reads just the country when no photo GPS matches. Each fill is a warning on the review page and a `place_notes` entry in `run.json` | free |
 | Place-name rule | A place line or area must be named in the notes, the facts file or the places the gazetteer found in the notes, and, where the gazetteer knows the name and the photos have GPS, lie within 4 km of a placed photo. A failing area is dropped; a failing place line is replaced by the region line (`North Carolina`), with the reason in `place_notes` | free |
 | Faces | OpenCV frontal-face cascade: a warning on the review page | free |
@@ -328,7 +329,8 @@ The reply also carries:
   A run that stops (no readable photos, a failed check) still writes it, headed
   `Blocked` with the reason; the command prints its path only when the page
   exists, and a page from an earlier run is removed first.
-- `run.json`: the same as data, plus the model's draft and usage, `facts_file`,
+- `research-facts.md`: the researched facts, one bullet each with its source (not written with `--no-research`, `--ai none` or when research failed).
+- `run.json`: the same as data, plus the model's draft and usage, `facts_file`, `research`,
   `place_notes` and `inserted_words`; each photo row also has its `sha256`,
   `gps_source`, `camera`, `place_source` and `pick_rule`.
 - `picks.json` (`gms.day_picks/v1`): every photo by file name and sha256,
