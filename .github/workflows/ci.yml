@@ -110,6 +110,18 @@ jobs:
           "$RUNNER_TEMP/ci-tools/bin/ruff" check . --output-format=github
           "$RUNNER_TEMP/ci-tools/bin/ruff" format . --check
 
+      # The release robot cuts a release only when changelog.d/ holds a fragment,
+      # so a package change merged without one never reaches the PC (PR 738).
+      - name: Release note present (pull requests)
+        if: matrix.shard == 1 && github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          python3 -I tools/tests/test_check_changelog_fragment.py
+          python3 -I tools/check_changelog_fragment.py --base "$BASE_SHA" --head-ref "$HEAD_REF"
+
       # pyproject.toml excludes gomoveshift/, tests/ and scripts/ from mypy, so
       # this step covers only the scripts and CI helpers.
       - name: Type check (tools, ci and bin only)
