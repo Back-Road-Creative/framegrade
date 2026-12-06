@@ -57,15 +57,6 @@ def attestable_privacy_classes(blur: Optional[bool] = None) -> dict:
     }
 
 
-def blur_faces_for_publish(rgb, label: str, blur: Optional[bool] = None):
-    """(frame, 0): blur is off (owner, 2026-12-05), so the frame goes out as it is.
-
-    Kept only for the night-private export and route-story callers until they stop
-    calling it; nothing is detected and nothing is blurred."""
-    del label, blur
-    return rgb, 0
-
-
 def should_withhold_photo(photo_path: str, blur: Optional[bool] = None) -> bool:
     """Selection gate: True means WITHHOLD this photo from the batch.
 
