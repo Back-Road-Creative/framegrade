@@ -156,9 +156,6 @@ def _resizer(tmp_path, **kw):
 
 @pytest.fixture
 def _no_blur(monkeypatch):
-    from gomoveshift.pipeline.photos import face_filter
-
-    monkeypatch.setattr(face_filter, "blur_faces_for_publish", lambda f, n: (f, False))
     monkeypatch.setattr(resizer_mod, "_write_privacy_attestation", lambda *a, **k: None)
 
 

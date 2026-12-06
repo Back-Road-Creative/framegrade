@@ -13,6 +13,7 @@ from typing import Callable, Optional
 
 from ..config import resolve_lf_mode
 from ..models import DrivePipelineResult
+from .blur_gate import blur_required
 from .day_grouper import group_episodes_by_day
 from .ingest import create_ingest_plan
 from .inserts import describe_drive_inserts
@@ -367,7 +368,7 @@ def _readiness_blockers(*, state, stages_dir: Path, source_dir: Path, project_di
             weather_hwaccel=config.drive.weather_hwaccel,
             # Refuse to start a blur run whose detectors would fall
             # back to CPU because the GPU onnxruntime build was clobbered.
-            blur_enabled=config.drive.blur_enabled and not config.drive.skip_blur,
+            blur_enabled=blur_required(config),
             # Surface missing Drive credentials at preflight instead of hours
             # into Phase D.
             check_credentials=True,

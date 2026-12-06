@@ -39,7 +39,6 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from . import day_reel_gate
@@ -251,20 +250,10 @@ def approval_of(conn, project: str) -> Optional[str]:
 
 
 def _privacy_problem(rows: Sequence[Mapping[str, Any]]) -> Optional[str]:
-    """The drain's privacy hold, read the way ``PrivacyAttestationLoader`` reads it:
-    every attestation beside the row's sidecar, worst state wins."""
-    from .dispatch import PRIVACY_ATTESTATION_GLOB, merge_privacy_attestations, privacy_hold_reason
-
-    sidecars = sorted({str(r["sidecar_path"]) for r in rows if r.get("sidecar_path")})
-    if not sidecars:
-        return None  # a row from before sidecar paths: the drain resolves it its own way
-    docs = []
-    for path in sorted(Path(sidecars[-1]).parent.glob(PRIVACY_ATTESTATION_GLOB)):
-        try:
-            docs.append(json.loads(path.read_text(encoding="utf-8")))
-        except (OSError, ValueError) as exc:
-            return f"privacy attestation {path.name} unreadable: {exc}"
-    return privacy_hold_reason(merge_privacy_attestations(docs))
+    """Always ``None``: blur disabled by owner 2026-12-05 (``dispatch.privacy_hold_reason``).
+    A missing or unverified blur attestation no longer holds a queued item."""
+    del rows
+    return None
 
 
 def item_problems(conn, project: str, short_index: int, record: Any = None) -> List[Problem]:

@@ -54,7 +54,7 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional
 from zoneinfo import ZoneInfo
 
 from ..paths import gms_data_home
-from .dispatch import TransientMediaError, _release_own_lease, _select_due, privacy_hold_reason
+from .dispatch import TransientMediaError, _release_own_lease, _select_due
 from .models import ShortPublishRecord
 from .queue import (
     AWAITING_MANUAL_PUBLISH_NEXT_ATTEMPT,
@@ -404,16 +404,8 @@ def sweep_queued(
 
     for row in due:
         delivery_id = row["id"]
-        if privacy_attestations is not None:
-            try:
-                hold = privacy_hold_reason(privacy_attestations(row))
-            except Exception as exc:  # noqa: BLE001 -- unreadable == unattested
-                hold = f"privacy attestation unreadable: {type(exc).__name__}: {exc}"
-            if hold is not None:
-                result.held_privacy += 1
-                result.holds.append(f"tiktok#{delivery_id}: privacy hold: {hold}")
-                logger.warning("tiktok pack: delivery %s held, privacy: %s", delivery_id, hold)
-                continue
+        # Blur is off (owner decision, 2026-12-05): no privacy attestation holds a row, and an
+        # unreadable one is no reason to wait either, so ``privacy_attestations`` is never read.
         expires = (now + timedelta(seconds=_SWEEP_LEASE_SECONDS)).isoformat()
         if not acquire_lease(conn, delivery_id, worker_id, expires, now=now.isoformat()):
             result.skipped_leased += 1

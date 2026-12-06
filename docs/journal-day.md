@@ -52,6 +52,21 @@ run stops. One plain notes file alone is read as before.
   with no country at all is blocked. The region is the model's when it is a
   real region of that country, else the one most placed photos were taken in.
 
+- **Photos from Drive.** `--photos-drive-folder ID --photos-date YYYY-MM-DD`
+  copies the day's phone photos into the photos folder (which must hold no
+  photo yet) before anything else reads it: full size, with the EXIF Drive
+  kept and the phone's own names. A file is the day's when its name starts
+  with the date (Samsung's `YYYYMMDD_HHMMSS.jpg`); for one capture time the
+  newest edit (`~2`, `~3`) is taken, never the original beside it. The folder
+  is read 3 levels down (a trip folder with a folder per day), at most 60
+  photos of at most 80 MB each, with the read-only `day-reels authorize`
+  sign-in (`journal_day/photos_drive.py`). None for the date stops the run.
+  A journal-page copy is resized and loses its capture time; these do not.
+- **Capture time from the name.** A photo whose EXIF has no capture time (a
+  stripped copy) takes the time its phone name gives (`YYYYMMDD_HHMMSS`, the
+  camera's local time), recorded as `time_source: "file name"` in `run.json`,
+  so the GPX track still places it.
+
 ## Placement and GPS, before the Approve
 
 - **Where a photo was: four sources, in this order.** The notes never place a
@@ -68,7 +83,8 @@ run stops. One plain notes file alone is read as before.
      when not given) and from `--gpx-drive-folder ID`, the Drive folder
      GPSLogger uploads to, read with the read-only `day-reels authorize`
      sign-in (only the files named for the day or changed that day or the
-     next). Overlapping files are merged; a point repeated across files keeps
+     next), read 3 levels down, so one trip folder with a folder per day can
+     hold both the photos and the tracks. Overlapping files are merged; a point repeated across files keeps
      the first file's (by name), said as a warning. The track wins over a
      voice-note time and over the photo's own EXIF fix.
   2. **A voice note**, only for a photo the track does not cover, and only with
@@ -155,6 +171,8 @@ order walked, are the post text's last paragraph (`post.txt`), shown as added
 words in the Approve preview's diff.
 
 ## The route reel (`--route-reel`, opt-in)
+
+A picked photo the map cannot place (no `OffsetTimeOriginal`, or taken outside the track) refuses the reel and is named; `--allow-photo-skip NAME` (once per photo) leaves it out on purpose.
 
 Renders the day's track as a 1080x1920 Route Story film
 (`pipeline/route_story/film.py`, preset `social`) into `route-reel/` beside the
@@ -290,8 +308,8 @@ The reply also carries:
   title card (also with `--reel-video`); a quote `day-reels` would refuse is
   an error here and no request is written.
   `--reel-place "County Donegal"` sets the reel's place line (checked against
-  the clip's GPS; a reel with no GPS, such as one from `photos reel`, shows it
-  only when it is a county or broader area). `--reel-at` sets the earliest
+  the clip's GPS, else the day's GPX at the clip's time (120 s), else the reel is refused; a
+  photo reel's stills with no GPS show it only when it is a county or broader area). `--reel-at` sets the earliest
   post time and `--reel-photo-post-at` the time the day's photo post went live
   when it was published outside the media bridge (from a browser); both are
   ISO-8601 with a UTC offset, and `day-reels` uses the photo post time only

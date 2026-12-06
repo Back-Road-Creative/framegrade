@@ -30,7 +30,6 @@ EXPECTED = {
     "approval_missing": True,
     "approval_old_format": True,
     "approval_other_render": True,
-    "receipt_red": True,
     "text_refused_at_render": True,
     "photo_post_missing": True,
     "day_not_public_then_public": True,
@@ -44,7 +43,6 @@ EXPECTED = {
     "first_comment_failing": True,
     "story_share_off": True,
     "youtube_split_slot": True,
-    "cached_day_master_blur": True,
     "text_too_small_or_unbacked": True,
     # #832 gives the place line a readable floor: too long is refused, never shrunk.
     "place_label_minimum_size": True,

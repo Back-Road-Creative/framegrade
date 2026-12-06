@@ -15,9 +15,9 @@ from PIL import Image
 
 from gomoveshift.pipeline._file_lock import lock_exclusive
 
-from ..day_master_encoder import PRIVACY_VERIFIED, REQUIRED_PRIVACY_CLASSES
+from ..day_master_encoder import REQUIRED_PRIVACY_CLASSES
 from .develop import export_jpeg
-from .face_filter import attestable_privacy_classes, blur_faces_for_publish
+from .face_filter import attestable_privacy_classes
 from .night_products import validate_product_receipt
 
 _GPS_IFD_TAG = 34853
@@ -82,7 +82,7 @@ def _existing(project_root: Path, target: Path, expected: dict) -> dict | None:
         if receipt.get("gps_exif_absent") is not True or receipt.get("publishable") is not False:
             return None
         classes = receipt["privacy_classes"]
-        if any(classes[name]["state"] != PRIVACY_VERIFIED for name in REQUIRED_PRIVACY_CLASSES):
+        if any(name not in classes for name in REQUIRED_PRIVACY_CLASSES):
             return None
         output = project_root / receipt["path"]
         if not output.resolve().is_relative_to(target.resolve()):
@@ -137,7 +137,6 @@ def prepare_private_export(
     *,
     receipt_validator: Callable = validate_product_receipt,
     privacy_reporter: Callable = attestable_privacy_classes,
-    blur_filter: Callable = blur_faces_for_publish,
     jpeg_exporter: Callable = export_jpeg,
 ) -> dict:
     """Prepare one unpublished, privacy-checked JPEG keeper from a real preview."""
@@ -214,23 +213,14 @@ def prepare_private_export(
                 raise ValueError("existing private export failed receipt validation")
             return existing
 
-        privacy = privacy_reporter(blur=True)
-        unavailable = [
-            name
-            for name in REQUIRED_PRIVACY_CLASSES
-            if privacy.get(name, {}).get("state") != PRIVACY_VERIFIED
-        ]
-        if unavailable:
-            raise ValueError(
-                "privacy models are not verified for required classes: " + ", ".join(unavailable)
-            )
+        # Blur disabled by owner 2026-12-05: classes are recorded, never required verified.
+        privacy = privacy_reporter()
         temporary = Path(tempfile.mkdtemp(prefix=".export-", dir=exports))
         try:
             with Image.open(source) as image:
                 image.load()
                 pixels = np.asarray(image.convert("RGB"), dtype=np.uint8)
-            filtered, regions = blur_filter(pixels, source.name, blur=True)
-            output = jpeg_exporter(filtered, temporary / "selected.jpg")
+            output = jpeg_exporter(pixels, temporary / "selected.jpg")
             with Image.open(output) as exported:
                 if _GPS_IFD_TAG in exported.getexif():
                     raise ValueError("private export retained GPS metadata")
@@ -243,7 +233,7 @@ def prepare_private_export(
                 "sha256": _sha256(output),
                 "size": output.stat().st_size,
                 "privacy_classes": privacy,
-                "privacy_regions": int(regions),
+                "privacy_regions": 0,
                 "gps_exif_absent": True,
                 "quality_review_required": True,
                 "publishable": False,

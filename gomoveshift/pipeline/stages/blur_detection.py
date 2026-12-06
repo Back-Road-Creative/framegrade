@@ -24,12 +24,7 @@ class BlurDetectionStage(BaseStage):
     def should_run(self, ctx) -> bool:
         if not super().should_run(ctx):
             return False
-        if not getattr(ctx.config.drive, "blur_enabled", False):
-            return False
-        if getattr(ctx.config.drive, "skip_blur", False):
-            logger.warning(
-                "  BLUR: skipped (--skip-blur) — footage may ship with unblurred faces/plates"
-            )
+        if not blur_gate.blur_required(ctx.config):  # always False while blur is off (2026-12-05)
             return False
         return True
 

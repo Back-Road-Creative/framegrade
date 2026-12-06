@@ -125,17 +125,15 @@ def test_preflight_photo_ingest_skips_blur_provider_when_disabled(tmp_path, monk
     mock_check.assert_not_called()
 
 
-def test_ingest_passes_skip_blur_through_to_preflight_provider_check(tmp_path, monkeypatch):
-    # ingest() must gate the SAME onnxruntime-provider check when it will run
-    # blur -- a clobbered venv silently blurring gallery exports on CPU is the
-    # identical failure the drive pipeline's preflight already refuses.
+def test_ingest_never_checks_the_blur_provider(tmp_path, monkeypatch):
+    # Blur is off (owner decision, 2026-12-05): a CPU-only onnxruntime is no reason to refuse
+    # an ingest that will not run a detector.
     _probes(monkeypatch)
     journey = _site(tmp_path)
     mock_check = MagicMock(side_effect=RuntimeError("CUDAExecutionProvider is not available"))
     monkeypatch.setattr(photo_preflight, "check_blur_inference_provider", mock_check)
-    with pytest.raises(PhotoIngestError, match="CUDAExecutionProvider"):
-        ingest(_card(tmp_path), journey, develop_fn=_never_develop, **DAY)
-    mock_check.assert_called_once_with()
+    ingest(_card(tmp_path), journey, develop_fn=_developed, **DAY)
+    mock_check.assert_not_called()
 
 
 def test_ingest_skip_blur_true_never_checks_provider(tmp_path, monkeypatch):

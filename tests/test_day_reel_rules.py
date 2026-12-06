@@ -164,7 +164,7 @@ def test_a_cadence_with_no_shorts_hours_names_no_slot():
         day_reel_schedule.next_slot(datetime.now(UTC), _cadence("UTC", ()))
 
 
-def _verified(blur):
+def _verified():
     return {name: {"state": "verified", "reason": "ran"} for name in PRIVACY_REQUIRED_CLASSES}
 
 
@@ -231,7 +231,7 @@ def _process(tmp_path, drive, *, live, now="2026-11-25T10:00:00+00:00", **over):
         trip_country_lookup=lambda link, d: "Ireland",
         photo_post_live=live,
         cadence=lambda: _cadence(),
-        place_check=lambda source, place: (place, ""),
+        place_check=lambda source, place: (place or "County Donegal", ""),
     )
     kwargs.update(over)
     return day_reels.process_requests(drive, **kwargs), seen
@@ -468,9 +468,9 @@ def test_the_place_is_checked_against_the_clips_gps_defaulting_to_the_county(
     assert bool(note) == noted
 
 
-def test_no_gps_or_no_county_burns_no_place_and_says_so():
-    shown, note = day_reels.checked_place(Path("r.mp4"), "Dungloe", locate=lambda path: None)
-    assert shown == "" and "no GPS" in note
+def test_no_gps_and_no_gpx_refuses_and_no_county_burns_no_place_and_says_so():
+    with pytest.raises(day_reels.PlaceNotFoundError, match="no GPS"):
+        day_reels.checked_place(Path("r.mp4"), "Dungloe", locate=lambda path: None)
 
     def failed(lat, lon):
         raise RuntimeError("nominatim down")
@@ -541,17 +541,18 @@ def test_a_local_drop_never_writes_a_card_switch(tmp_path):
 # --- R4: no country, no flag -----------------------------------------------------
 
 
-def test_a_reel_with_no_country_gets_no_flag(tmp_path, probe):
+def test_a_reel_with_no_country_is_refused_never_given_a_default_flag(tmp_path, probe):
     assert "movie=" not in day_reels.title_card_filter("Day 10")
     assert day_reels.flag_code(None) is None and day_reels.flag_code("Ireland") == "IE"
     live = datetime(2026, 11, 25, 6, tzinfo=UTC)
-    _, seen = _process(
+    outcomes, seen = _process(
         tmp_path,
         _Drive(r=_request()),
         live=lambda link: live,
         trip_country_lookup=lambda link, d: None,
     )
-    assert "country" not in seen[0]
+    assert [o.state for o in outcomes] == ["refused"] and "flag" in outcomes[0].reason
+    assert seen == []  # the pre-render gate (every reel carries its country's flag)
 
 
 def test_the_flag_comes_from_the_country_itself_for_any_country():

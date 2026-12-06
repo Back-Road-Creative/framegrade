@@ -519,36 +519,20 @@ def _sweep(conn, tmp_path, pack, records=None, calls=None, **kwargs):
     )
 
 
-def test_the_sweep_holds_a_row_whose_privacy_is_not_verified(conn, tmp_path, pack):
-    delivery_id = _enqueue(conn)
+def test_the_sweep_never_reads_the_privacy_attestation(conn, tmp_path, pack):
+    """Blur is off (owner decision, 2026-12-05): no attestation, missing or unreadable, holds a row."""
     seen = []
 
     def attest(row):
         seen.append(row)
-        return None  # no attestation covers this delivery
-
-    calls = []
-    result = _sweep(conn, tmp_path, pack, calls=calls, privacy_attestations=attest)
-
-    assert (result.packed, result.held_privacy) == (0, 1)
-    assert [r["id"] for r in seen] == [delivery_id] and "sidecar_path" in seen[0]
-    assert any("privacy hold" in h for h in result.holds)
-    assert calls == [] and not pack.exists()
-    row = _row(conn, delivery_id)
-    assert row["status"] == "queued" and row["lease_owner"] is None and row["attempt_count"] == 0
-
-
-def test_an_unreadable_privacy_attestation_holds_the_row_like_the_drain(conn, tmp_path, pack):
-    delivery_id = _enqueue(conn)
-
-    def attest(row):
         raise ValueError("bad json")
 
+    delivery_id = _enqueue(conn)
     result = _sweep(conn, tmp_path, pack, privacy_attestations=attest)
 
-    assert (result.packed, result.held_privacy) == (0, 1)
-    assert "unreadable" in result.holds[0]
-    assert _row(conn, delivery_id)["status"] == "queued" and not pack.exists()
+    assert (result.packed, result.held_privacy) == (1, 0)
+    assert seen == [] and result.holds == []
+    assert _row(conn, delivery_id)["status"] == "awaiting_manual_publish"
 
 
 def test_a_verified_privacy_attestation_lets_the_row_pack(conn, tmp_path, pack):

@@ -129,28 +129,24 @@ class TestEncoderWritesAnAttestation:
 
 
 class TestPrivacyHoldReason:
-    def test_all_four_verified_is_the_only_pass(self):
+    """Blur is off (owner decision, 2026-12-05): no attestation state holds a delivery."""
+
+    def test_all_four_verified_is_no_hold(self):
         assert dsp.privacy_hold_reason(_attestation()) is None
 
-    def test_an_inconclusive_required_class_holds(self):
-        reason = dsp.privacy_hold_reason(_attestation(people=dsp.PRIVACY_INCONCLUSIVE))
-        assert reason and "people" in reason and dsp.PRIVACY_INCONCLUSIVE in reason
+    def test_an_inconclusive_required_class_is_not_a_hold(self):
+        assert dsp.privacy_hold_reason(_attestation(people=dsp.PRIVACY_INCONCLUSIVE)) is None
 
-    def test_inconclusive_is_distinguishable_from_failed(self):
-        """A detector that ran and found nothing is not the same claim as a
-        detector that never ran; the hold must say which."""
-        inconclusive = dsp.privacy_hold_reason(_attestation(plates=dsp.PRIVACY_INCONCLUSIVE))
-        failed = dsp.privacy_hold_reason(_attestation(plates=dsp.PRIVACY_FAILED))
-        assert inconclusive != failed
-        assert dsp.PRIVACY_FAILED in failed
+    def test_a_failed_class_is_not_a_hold(self):
+        assert dsp.privacy_hold_reason(_attestation(plates=dsp.PRIVACY_FAILED)) is None
 
-    def test_a_missing_class_holds(self):
+    def test_a_missing_class_is_not_a_hold(self):
         doc = _attestation()
         del doc["classes"]["faces"]
-        assert "faces" in dsp.privacy_hold_reason(doc)
+        assert dsp.privacy_hold_reason(doc) is None
 
-    def test_no_attestation_at_all_holds(self):
-        assert dsp.privacy_hold_reason(None) is not None
+    def test_no_attestation_at_all_is_not_a_hold(self):
+        assert dsp.privacy_hold_reason(None) is None
 
     def test_merging_a_runs_days_keeps_the_worst_state_per_class(self):
         merged = dsp.merge_privacy_attestations(
@@ -163,86 +159,50 @@ class TestPrivacyHoldReason:
         assert dsp.merge_privacy_attestations([]) is None
 
 
-class TestDrainHoldsUnverifiedMedia:
-    def test_a_delivery_with_no_verified_attestation_is_not_published(self, conn):
+class TestDrainNeverHoldsForPrivacy:
+    def test_a_delivery_with_no_verified_attestation_is_published(self, conn):
         delivery_id = enqueue(conn, "proj", 0, "instagram", "hash-a")
         calls = []
         result = drain_queue(
             conn,
-            {"instagram": calls.append},
+            {"instagram": lambda row: calls.append(row)},
             now=NOW,
             privacy_attestations=lambda row: _attestation(people=dsp.PRIVACY_INCONCLUSIVE),
         )
-        assert calls == []
-        assert result.attempted == 0
-        assert result.held_privacy_unverified == 1
-        assert result.held_for_privacy_review is True
-        row = dict(conn.execute("SELECT * FROM deliveries WHERE id=?", (delivery_id,)).fetchone())
-        assert row["status"] == "queued"  # untouched, still non-terminal
-
-    def test_a_hold_never_marks_the_delivery_failed_permanent(self, conn):
-        enqueue(conn, "proj", 0, "instagram", "hash-a")
-        result = drain_queue(
-            conn,
-            {"instagram": lambda row: None},
-            now=NOW,
-            privacy_attestations=lambda row: None,
-        )
-        assert result.failed_permanent == 0
-        assert result.held_privacy_unverified == 1
-
-    def test_the_gate_runs_before_the_lease_is_taken(self, conn):
-        """Same reasoning the no-handler check states: never lock a row for the
-        full lease duration over a condition decidable without the lock."""
-        delivery_id = enqueue(conn, "proj", 0, "instagram", "hash-a")
-        drain_queue(
-            conn,
-            {"instagram": lambda row: None},
-            now=NOW,
-            privacy_attestations=lambda row: None,
-        )
-        row = dict(conn.execute("SELECT * FROM deliveries WHERE id=?", (delivery_id,)).fetchone())
-        assert row["lease_owner"] is None
-        assert row["attempt_count"] == 0
-
-    def test_a_held_delivery_publishes_once_the_attestation_is_verified(self, conn):
-        """Held for review, not destroyed: restoring the model and re-running
-        the drain must publish the very same row."""
-        delivery_id = enqueue(conn, "proj", 0, "instagram", "hash-a")
-        drain_queue(
-            conn,
-            {"instagram": lambda row: None},
-            now=NOW,
-            privacy_attestations=lambda row: _attestation(people=dsp.PRIVACY_INCONCLUSIVE),
-        )
-        result = drain_queue(
-            conn,
-            {"instagram": lambda row: None},
-            now=NOW,
-            privacy_attestations=lambda row: _attestation(),
-        )
+        assert len(calls) == 1
         assert result.succeeded == 1
         assert result.held_privacy_unverified == 0
+        assert result.held_for_privacy_review is False
         status = conn.execute(
             "SELECT status FROM deliveries WHERE id=?", (delivery_id,)
         ).fetchone()[0]
         assert status == "published"
 
-    def test_a_loader_that_blows_up_holds_rather_than_publishing(self, conn):
-        """Fail closed: an unreadable attestation is not a privacy pass."""
+    def test_a_missing_attestation_is_published(self, conn):
         enqueue(conn, "proj", 0, "instagram", "hash-a")
-        calls = []
+        result = drain_queue(
+            conn,
+            {"instagram": lambda row: None},
+            now=NOW,
+            privacy_attestations=lambda row: None,
+        )
+        assert result.succeeded == 1
+        assert result.held_privacy_unverified == 0
+
+    def test_a_loader_that_blows_up_does_not_hold(self, conn):
+        """The loader is never read, so an unreadable attestation is no reason to wait."""
+        enqueue(conn, "proj", 0, "instagram", "hash-a")
 
         def _boom(row):
             raise OSError("drive unmounted")
 
-        result = drain_queue(conn, {"instagram": calls.append}, now=NOW, privacy_attestations=_boom)
-        assert calls == []
-        assert result.held_privacy_unverified == 1
+        result = drain_queue(
+            conn, {"instagram": lambda row: None}, now=NOW, privacy_attestations=_boom
+        )
+        assert result.succeeded == 1
+        assert result.held_privacy_unverified == 0
 
-    def test_no_loader_injected_leaves_the_gate_inert(self, conn):
-        """``drain_queue`` is injected its collaborators (handlers, and now the
-        attestation loader); an un-wired caller must not silently change."""
+    def test_no_loader_injected_changes_nothing(self, conn):
         enqueue(conn, "proj", 0, "instagram", "hash-a")
         result = drain_queue(conn, {"instagram": lambda row: None}, now=NOW)
         assert result.succeeded == 1
@@ -263,9 +223,9 @@ class TestCliAttestationLoader:
         )
         loader = PrivacyAttestationLoader(tmp_path / "unused")
         row = {"sidecar_path": str(run_dir / "proj_publish_plan.json")}
-        assert dsp.privacy_hold_reason(loader(row)) is not None
+        assert dsp.privacy_hold_reason(loader(row)) is None  # blur off: read, never a hold
 
-    def test_an_output_dir_with_no_attestation_at_all_is_a_hold(self, tmp_path):
+    def test_an_output_dir_with_no_attestation_at_all_loads_nothing(self, tmp_path):
         from gomoveshift.cli.handlers.dispatch_queue import PrivacyAttestationLoader
 
         loader = PrivacyAttestationLoader(tmp_path)

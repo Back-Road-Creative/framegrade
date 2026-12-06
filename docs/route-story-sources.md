@@ -29,6 +29,13 @@ Every fetcher takes an injected `session` (anything shaped like `requests.Sessio
   RGB, same grid/stitch behaviour. An all-white or all-black region covering more than
   2% of the stitched array raises `SourceCoverageError`. Licence: public domain (USDA
   NAIP via USGS).
+- **`fetch_eox_s2cloudless_imagery`** — worldwide stand-in for NAIP outside the United
+  States (`bbox_in_us_coverage` decides which, from the bbox). EOX WMS 1.3.0
+  `https://tiles.maps.eox.at/wms`, layer `s2cloudless` (the **2016** edition only), bbox
+  `south,west,north,east`, JPEG, ~10 m/px, same grid/stitch and >2% blank check as NAIP.
+  Licence: CC BY 4.0; attribution "Sentinel-2 cloudless - https://s2maps.eu by EOX IT
+  Services GmbH (Contains modified Copernicus Sentinel data 2016)". The 2018+ layers are
+  non-commercial and must not be used.
 - **`fetch_gibs_truecolor`** / **`fetch_gibs_blue_marble`** — NASA GIBS WMS 1.3.0
   `GetMap`. WMS 1.3.0 with `CRS=EPSG:4326` orders the bbox `south,west,north,east`
   (lat/lon, not lon/lat) — the fetcher builds that axis order internally. The true-colour
@@ -42,7 +49,8 @@ Every fetcher takes an injected `session` (anything shaped like `requests.Sessio
   `mountain_pass=yes`, `place=city|town|village` and `waterway=river|stream` features,
   returned as a GeoJSON `FeatureCollection` sorted by `(kind, name, osm_id)`. Licence:
   ODbL 1.0, attribution "© OpenStreetMap contributors".
-- **`fetch_copernicus_dem`** — worldwide fallback DEM: Copernicus GLO-30 COGs on the
+- **`fetch_copernicus_dem`** — worldwide DEM (the primary terrain outside the United
+  States, the fallback inside it): Copernicus GLO-30 COGs on the
   public AWS bucket, one request per covering 1°×1° cell, cropped and stitched to the
   bbox. A missing cell (HTTP 404) means open ocean and raises `SourceCoverageError`.
   Licence: Copernicus DEM licence (free, attribution required).

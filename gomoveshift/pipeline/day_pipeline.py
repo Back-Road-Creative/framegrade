@@ -74,7 +74,7 @@ from .blur_gate import BlurGateError
 from .cleanup import purge_day_intermediates, purge_lf_intermediates, release_stale_lf_work
 from .color_filters import OUTPUT_FPS, cadence_kwargs
 from .day_grouper import DayBatch
-from .day_master_encoder import build_master_record, encode_day_master
+from .day_master_encoder import build_master_record, encode_day_master, master_fingerprint
 from .destination_resolver import landmark_seconds_mask
 from .edit_timeline import EditTimeline, Insert, ReceiptError, load_receipt
 from .ffmpeg_filters import crop_upscaled_from, get_video_dimensions, shorten_ost_for_shorts
@@ -1680,7 +1680,24 @@ def _render_day_shorts(
     return short_paths, short_ranges_emitted, short_ost_audit_entries
 
 
-def _lf_ost_fingerprint(location, montage_duration, crossfade_sec, segments=None) -> str:
+def _master_fp(master_path) -> str:
+    """The day master's ``size:mtime_ns``, folded into every final's fingerprint.
+
+    A final is cut from the master, so a rebuilt master (blur on -> off, a new
+    colour pass, a new encode rule) makes every final cut from the old one stale.
+    Galley 2026-12-06: a blur-off rerun rebuilt the master, but both long-forms
+    were the blurred finals, byte for byte, because nothing here read the master.
+    An absent master gives ``""``: the extract that follows fails on it anyway.
+    """
+    try:
+        return master_fingerprint(Path(master_path))
+    except OSError:
+        return ""
+
+
+def _lf_ost_fingerprint(
+    location, montage_duration, crossfade_sec, segments=None, *, master_fp: str
+) -> str:
     """Stable hash of the material render inputs for one regular LF.
 
     Persisted next to ``lf_NN.mp4`` as ``lf_NN.ost.sha256`` after a burn.
@@ -1698,7 +1715,9 @@ def _lf_ost_fingerprint(location, montage_duration, crossfade_sec, segments=None
     * the attenuate-only audio-filter policy (``AUDIO_FILTER_ALGO_VERSION`` +
       the ceiling/true-peak constants) — a run whose audio rule changed (the
       loudnorm=-20 boost → attenuate-only fix) re-derives the LF instead of
-      shipping the old (audible) audio.
+      shipping the old (audible) audio; and
+    * the day master it is cut from (``master_fp``, see ``_master_fp``) — a
+      rebuilt master re-burns. Required, so no caller can leave it out.
     """
     from . import encoding_constants as ec
 
@@ -1715,7 +1734,7 @@ def _lf_ost_fingerprint(location, montage_duration, crossfade_sec, segments=None
     )
     raw = (
         f"{location or ''}\x00{float(montage_duration):.4f}\x00{float(crossfade_sec):.4f}"
-        f"\x00{seg_sig}\x00{audio_sig}"
+        f"\x00{seg_sig}\x00{audio_sig}\x00{master_fp}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -1727,6 +1746,8 @@ def _superlong_ost_fingerprint(
     lower_thirds=None,
     lower_third_duration_sec: float = 0.0,
     lower_third_min_gap_sec: float = 0.0,
+    *,
+    master_fp: str,
 ) -> str:
     """Stable hash of the material render inputs for one superlong part.
 
@@ -1741,7 +1762,8 @@ def _superlong_ost_fingerprint(
     old-boundary bytes, same reasoning as the LF fingerprint's documented
     re-plan case — plus the burned title (``location``), the crossfade,
     and the lower-thirds text/timing, and the attenuate-only audio-filter
-    policy (``apply_ost`` applies it identically to both surfaces).
+    policy (``apply_ost`` applies it identically to both surfaces), and the
+    day master the part is cut from (``master_fp``, see ``_master_fp``).
     """
     from . import encoding_constants as ec
 
@@ -1755,7 +1777,7 @@ def _superlong_ost_fingerprint(
     raw = (
         f"{location or ''}\x00{float(crossfade_sec):.4f}\x00{range_sig}"
         f"\x00{lt_sig}\x00{float(lower_third_duration_sec):.4f}"
-        f"\x00{float(lower_third_min_gap_sec):.4f}\x00{audio_sig}"
+        f"\x00{float(lower_third_min_gap_sec):.4f}\x00{audio_sig}\x00{master_fp}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -2027,6 +2049,7 @@ def _produce_superlong_parts(
     _gated_work = superlong_gate_or_raise(day_dir.parent, date, _burn_work, state)
 
     # ── Pass 2: extract + burn every gated part ──
+    _sl_master_fp = _master_fp(master_path)
     for entry in _gated_work:
         part = entry["part"]
         record = entry["record"]
@@ -2045,6 +2068,7 @@ def _produce_superlong_parts(
             part_transitions,
             lt_duration_sec,
             lt_min_gap_sec,
+            master_fp=_sl_master_fp,
         )
         fp_path = sl_dir / f"sl_{part.part_index:02d}.ost.sha256"
         if (
@@ -2814,6 +2838,7 @@ def run_day_pipeline(
     from .validation import longform_validator as _lv
 
     picture_changed = _quality.day_picture_changed(master_path, date)
+    _lf_master_fp = _master_fp(master_source_for_extract)
 
     for lf_plan in lf_plans or []:
         idx = int(getattr(lf_plan, "index", len(regular_lf_paths) + 1))
@@ -2910,7 +2935,11 @@ def run_day_pipeline(
         # stops the run AFTER every LF is final; a plain gate→confirm→resume
         # would otherwise re-NVENC (~10-15min each) every unchanged LF.
         ost_fingerprint = _lf_ost_fingerprint(
-            lf_location, montage_duration, ost_crossfade_sec, segments
+            lf_location,
+            montage_duration,
+            ost_crossfade_sec,
+            segments,
+            master_fp=_lf_master_fp,
         )
         _lf_inserts = list((inserts_by_lf or {}).get(idx) or [])
         if _lf_inserts:  # a changed insert list re-burns, so a stale final never ships

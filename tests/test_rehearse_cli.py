@@ -39,7 +39,7 @@ def test_rehearse_cli_prints_a_passing_json_report(capsys, tmp_path, monkeypatch
 
 
 def test_drill_cli_runs_unit_drills_and_lists_pending_ones(capsys, monkeypatch):
-    assert cmd_drill(_args(fault="cached_day_master_blur"), _config()) == 0
+    assert cmd_drill(_args(fault="text_too_small_or_unbacked"), _config()) == 0
     shown = json.loads(capsys.readouterr().out)
     assert shown["ok"] is True and shown["drills"][0]["verdict"] == "PASS"
     assert cmd_drill(_args(fault="photo_foreign_gps_ignored"), _config()) == 0

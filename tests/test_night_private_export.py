@@ -55,25 +55,17 @@ def _privacy(state="verified"):
     return {name: {"state": state, "reason": "test"} for name in REQUIRED_PRIVACY_CLASSES}
 
 
-def test_private_export_blurs_copy_strips_exif_and_reuses_receipt(tmp_path):
+def test_private_export_copies_without_blur_strips_exif_and_reuses_receipt(tmp_path):
     row, attempt, preview = _row(tmp_path)
-    calls = []
-
-    def blur(pixels, label, blur):
-        calls.append((pixels.shape, label, blur))
-        return np.clip(pixels + 1, 0, 255).astype(np.uint8), 2
-
     kwargs = {
         "receipt_validator": lambda *_args: _receipt(preview),
         "privacy_reporter": lambda **_kwargs: _privacy(),
-        "blur_filter": blur,
     }
     first = module.prepare_private_export(row, 0, tmp_path, **kwargs)
     second = module.prepare_private_export(row, 0, tmp_path, **kwargs)
 
     assert first == second
-    assert len(calls) == 1
-    assert first["privacy_regions"] == 2
+    assert first["privacy_regions"] == 0  # blur is off (owner decision, 2026-12-05)
     assert first["gps_exif_absent"] is True
     assert first["publishable"] is False
     output = tmp_path / row["id"] / first["path"]
@@ -89,23 +81,21 @@ def test_private_export_blurs_copy_strips_exif_and_reuses_receipt(tmp_path):
     assert module.validate_private_export(row, first, tmp_path) is None
 
 
-def test_private_export_refuses_unattested_class_before_pixel_detection(tmp_path):
+def test_private_export_does_not_refuse_an_unattested_class(tmp_path):
+    """Blur is off (owner decision, 2026-12-05): the classes are recorded, never required."""
     row, _attempt, preview = _row(tmp_path)
-    blur = Mock()
     privacy = _privacy()
     privacy["people"] = {"state": "inconclusive", "reason": "model disabled"}
 
-    with pytest.raises(ValueError, match="people"):
-        module.prepare_private_export(
-            row,
-            0,
-            tmp_path,
-            receipt_validator=lambda *_args: _receipt(preview),
-            privacy_reporter=lambda **_kwargs: privacy,
-            blur_filter=blur,
-        )
+    receipt = module.prepare_private_export(
+        row,
+        0,
+        tmp_path,
+        receipt_validator=lambda *_args: _receipt(preview),
+        privacy_reporter=lambda **_kwargs: privacy,
+    )
 
-    blur.assert_not_called()
+    assert receipt["privacy_classes"]["people"]["state"] == "inconclusive"
 
 
 def test_private_export_refuses_video_without_a_still_preview(tmp_path):

@@ -121,19 +121,17 @@ def test_no_overlap_match_rejects_a_box_of_very_different_size():
 
 
 def test_every_mask_builder_holds_misses_before_gap_fill():
-    """Wiring guard: each of the three mask builders runs the per-object hold, and
+    """Wiring guard: each remaining mask builder runs the per-object hold, and
     runs it before ``fill_detection_gaps`` (which would otherwise union unrelated
     boxes first). A structural check: it fails if a call site drops the hold."""
     import inspect
 
     from gomoveshift.pipeline import day_master_encoder
-    from gomoveshift.pipeline.photos import night_private_video
     from gomoveshift.pipeline.stages import blur_detection
 
     for fn in (
         blur_detection.BlurDetectionStage,
         day_master_encoder._build_day_blur_mask,
-        night_private_video._render_private_video,
     ):
         src = inspect.getsource(fn)
         assert "hold_missed_detections(" in src, fn.__qualname__

@@ -1679,6 +1679,14 @@ def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
         "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"'.",
     )
     p.add_argument(
+        "--privacy-owner-reviewed",
+        action="store_true",
+        help="No detector record: the owner watched this exact render and approved it "
+        "(--approved-in-chat, required). Recorded per privacy class as 'owner_reviewed' "
+        "with those words and the file's sha256, which releases the privacy hold for "
+        "this render only. Not with --receipt.",
+    )
+    p.add_argument(
         "--await-approval",
         action="store_true",
         help="Queue a day reel that is still waiting for its approval anyway (it holds "
@@ -1964,6 +1972,21 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "(read-only, with the day-reels Drive sign-in) and used as --gpx-dir is.",
     )
     p.add_argument(
+        "--photos-drive-folder",
+        default=None,
+        metavar="FOLDER_ID",
+        help="Drive folder id the phone's photos are uploaded to (read up to 3 levels "
+        "down, read-only, with the day-reels Drive sign-in): the day's photos (named "
+        "YYYYMMDD_HHMMSS, the newest ~N edit of each) are copied full size into the photos "
+        "folder, which must hold no photo yet. Needs --photos-date.",
+    )
+    p.add_argument(
+        "--photos-date",
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="The day whose photos --photos-drive-folder copies (their names start with it).",
+    )
+    p.add_argument(
         "--voice-notes",
         type=Path,
         default=None,
@@ -2009,6 +2032,14 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         metavar="VIDEO",
         help="A clip of the day placed on the route in the route reel (optional).",
+    )
+    p.add_argument(
+        "--allow-photo-skip",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Route reel: leave this photo (by file name) out of the map on purpose "
+        "instead of refusing the reel; repeat per photo.",
     )
     p.add_argument(
         "--recording-date",

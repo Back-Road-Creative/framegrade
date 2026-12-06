@@ -45,11 +45,17 @@ def parse_ts(value: Optional[str]) -> Optional[datetime]:
             return None
 
 
-def check_scan_reaches_back(media: List[Dict[str, Any]], created_at: str) -> Optional[str]:
-    """A short page is the whole account; a full page must reach back to the
-    row's creation, or a post made by the failed attempt could sit past it."""
+def check_scan_reaches_back(
+    media: List[Dict[str, Any]], created_at: str, *, complete: bool = False
+) -> Optional[str]:
+    """A short page is the whole account, and so is any listing the lister says ran out
+    (``complete``); otherwise the media must reach back to the row's creation, or a post
+    made by the failed attempt could sit past it."""
     if len(media) < SCAN_LIMIT:
         return None
+    if complete:
+        stamps = [t for t in (parse_ts(m.get("timestamp")) for m in media) if t is not None]
+        return min(stamps).isoformat() if stamps else None
     stamps = [parse_ts(m.get("timestamp")) for m in media]
     if any(t is None for t in stamps):
         raise ScanUnprovableError("remote scan has media without a timestamp; cannot bound it")
@@ -75,12 +81,13 @@ def scan_for_post(
     created_at: str,
     caption: Optional[str],
     sha256: Optional[str],
+    complete: bool = False,
 ) -> ScanResult:
     """The media matching this delivery by caption prefix or sha256. Raises
     ``ScanUnprovableError`` when an empty result would not prove absence."""
     if not media:
         raise ScanUnprovableError("remote scan returned no media; cannot prove no duplicate")
-    oldest = check_scan_reaches_back(media, created_at)
+    oldest = check_scan_reaches_back(media, created_at, complete=complete)
     prefix = caption_prefix(caption)
     if not prefix:
         raise ScanUnprovableError("record has an empty Instagram caption; cannot scan by caption")
