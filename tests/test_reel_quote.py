@@ -9,6 +9,7 @@ copyrighted lyric is written into the repository.
 
 import json
 import random
+from pathlib import Path
 
 import pytest
 
@@ -16,6 +17,10 @@ from _quote_helpers import PLACEHOLDER_URL, quote_record, quote_source
 from gomoveshift.publishing import day_reels, reel_quote, reel_quote_pool
 
 URL = "https://example.org/songs/placeholder"
+#: A tiny GeoNames-layout fixture: no network, no real dump.
+GAZ = Path(__file__).parent / "fixtures" / "geonames_IE_quote_places.txt"
+#: The place rule for a clip in County Donegal (these lines name no place).
+IN_DONEGAL = reel_quote.place_check("County Donegal", GAZ)
 PAGE = (
     b"<html><body><h1>Placeholder Air</h1><p>The grey road runs on to the sea,<br>"
     b"and the gulls go home with me.</p><script>var x = 'the sea';</script></body></html>"
@@ -32,6 +37,7 @@ def cand(text, **over):
         "rights": "public_domain",
         "source_url": URL,
         "themes": ["sea", "road"],
+        "places": [],
     }
     rec.update(over)
     return rec
@@ -188,7 +194,9 @@ def test_pick_skips_an_unverified_winner_and_records_the_next():
                       rights="copyrighted", source_url="https://example.org/missing")  # fmt: skip
     verified = cand("The grey road runs on to the sea")
     pages = {URL: PAGE, "https://example.org/missing": b"<p>nothing here</p>"}
-    record, log = reel_quote.pick([unverified, verified], ["sea", "rain"], pages.__getitem__)
+    record, log = reel_quote.pick(
+        [unverified, verified], ["sea", "rain"], pages.__getitem__, places=IN_DONEGAL
+    )
     assert record["text"] == verified["text"] and record["verified"]["url"] == URL
     assert record["fits"] == ["sea"] and record["shows"] == ["rain", "sea"]
     assert reel_quote.problems(record["text"], reel_quote.request_source(record)) == []
@@ -202,7 +210,7 @@ def test_pick_refuses_a_line_that_cannot_fit_the_screen_with_its_attribution():
         "The grey road runs on to the sea",
         work="Placeholder Song Title So Long It Cannot Fit On The Reel",
     )
-    record, log = reel_quote.pick([wide], ["sea"], {URL: PAGE}.__getitem__)
+    record, log = reel_quote.pick([wide], ["sea"], {URL: PAGE}.__getitem__, places=IN_DONEGAL)
     assert record is None and any("does not fit the screen" in line for line in log)
 
 
@@ -213,7 +221,21 @@ def test_pick_cli_writes_a_record_journal_day_accepts(tmp_path, monkeypatch):
     monkeypatch.setattr(reel_quote, "fetch", {URL: PAGE}.__getitem__)
     monkeypatch.setattr(reel_quote_pool, "LINES", ())
     assert (
-        reel_quote._main(["pick", "--shows", "sea", "--candidates", str(cands), "--out", str(out)])
+        reel_quote._main(
+            [
+                "pick",
+                "--shows",
+                "sea",
+                "--county",
+                "County Donegal",
+                "--gazetteer",
+                str(GAZ),
+                "--candidates",
+                str(cands),
+                "--out",
+                str(out),
+            ]
+        )  # fmt: skip
         == 0
     )
     assert reel_quote.load_record(out)["text"] == "The grey road runs on to the sea"

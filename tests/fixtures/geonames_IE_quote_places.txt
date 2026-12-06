@@ -1,0 +1,16 @@
+1	Ireland	Ireland	Éire,Eire,Erin,Irlanda,Republic of Ireland	53.0	-8.0	A	PCLI	IE		00				0			Europe/Dublin	2024-01-01
+2	Ulster	Ulster	Cúige Uladh	54.8	-7.5	A	ADM1	IE		U				0			Europe/Dublin	2024-01-01
+3	Munster	Munster	Cúige Mumhan	52.3	-8.6	A	ADM1	IE		M				0			Europe/Dublin	2024-01-01
+4	Connacht	Connacht	Connaught	53.8	-8.9	A	ADM1	IE		C				0			Europe/Dublin	2024-01-01
+5	County Donegal	County Donegal	Donegal,Contae Dhún na nGall	54.92	-8.0	A	ADM2	IE		U	06			0			Europe/Dublin	2024-01-01
+6	County Kerry	County Kerry	Kerry,Contae Chiarraí	52.17	-9.62	A	ADM2	IE		M	11			0			Europe/Dublin	2024-01-01
+7	County Sligo	County Sligo	Sligo	54.17	-8.6	A	ADM2	IE		C	25			0			Europe/Dublin	2024-01-01
+8	Donegal	Donegal	Dún na nGall	54.6537	-8.1096	P	PPL	IE		U	06			0			Europe/Dublin	2024-01-01
+9	Ardara	Ardara	Ard an Rátha	54.7656	-8.4103	P	PPL	IE		U	06			0			Europe/Dublin	2024-01-01
+10	Glenties	Glenties	Na Gleannta	54.7969	-8.2828	P	PPL	IE		U	06			0			Europe/Dublin	2024-01-01
+11	Dooneen	Dooneen	An Dúinín	52.25	-9.85	P	PPLL	IE		M	11			0			Europe/Dublin	2024-01-01
+12	Tralee	Tralee	Trá Lí	52.2704	-9.7026	P	PPLA2	IE		M	11			0			Europe/Dublin	2024-01-01
+13	Innisfree	Innisfree	Inis Fraoigh	54.2493	-8.3714	T	ISL	IE		C	25			0			Europe/Dublin	2024-01-01
+14	Newtown	Newtown		54.9	-7.9	P	PPL	IE		U	06			0			Europe/Dublin	2024-01-01
+15	Newtown	Newtown		52.1	-9.5	P	PPL	IE		M	11			0			Europe/Dublin	2024-01-01
+16	Rockall	Rockall		57.596	-13.687	T	RK	IE		00				0			Europe/Dublin	2024-01-01
