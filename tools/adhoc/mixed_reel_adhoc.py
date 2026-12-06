@@ -95,6 +95,7 @@ def measure_speed(path: Path, info: dict) -> float:
         ],
         stdout=subprocess.PIPE,
     )  # fmt: skip
+    assert proc.stdout is not None  # noqa: S101 -- stdout=PIPE above
     size, prev, index, mags = width * height, None, 0, []
     while True:
         buf = proc.stdout.read(size)
@@ -173,7 +174,8 @@ def _plan_group(photos, keep_dir: Path):
     from gomoveshift.pipeline.photos.reel import ReelError
     from gomoveshift.pipeline.photos.reel_plan import make_plan
 
-    photos, dropped = list(photos), []
+    photos = list(photos)
+    dropped: list = []
     while photos:
         try:
             doc = make_plan(
@@ -249,7 +251,8 @@ def cmd_plan(args) -> int:
     groups, segments, not_used, refused = [], [], [], []
     for k in range(len(clips) + 1):
         members = gaps.get(k, [])
-        spots, last = [], None
+        spots: list = []
+        last = None
         for p in members:
             t = stamp(p.path)
             if last is None or (t - last).total_seconds() > SPOT_GAP_S:
