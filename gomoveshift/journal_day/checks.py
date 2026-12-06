@@ -293,6 +293,7 @@ def check(
     faced = sorted(set(placed) & set(draft.faces))
     if faced:
         errors.append(f"photos with a face placed: {', '.join(faced)}")
+    warnings += unplaced_said(placed, draft.faces, notes, candidates)
 
     words = "\n".join(
         [draft.heading, draft.social_text, draft.place_line]
@@ -331,6 +332,54 @@ def check(
             "mixed portrait and landscape photos: the instagram/ folder has 4:3 crops of the portrait ones"
         )
     return errors, warnings
+
+
+#: "I got a picture of it", "took a photo": a voice note saying he photographed something.
+PICTURE_SAID = re.compile(
+    r"\b(?:got|took|grabbed|snapped)\s+(?:a\s+|some\s+)?(?:picture|photo|pic|shot|snap)s?\b",
+    re.IGNORECASE,
+)
+_NOTE_HEAD = re.compile(r"^Voice note (\d{1,2}):(\d{2})$")
+#: the photo a "got a picture" note means: the nearest taken up to this long before the
+#: note starts (he takes it, then talks), or in its first minutes
+SAID_BEFORE_MIN, SAID_AFTER_MIN = 15, 2
+
+
+def said_photos(notes: str, candidates) -> dict[str, str]:
+    """``{photo id: his words}`` for each voice note (a ``Voice note HH:MM`` block, see
+    ``transcripts.notes_text``) whose words say he took a picture: the candidate taken
+    nearest before the note within :data:`SAID_BEFORE_MIN` minutes (or up to
+    :data:`SAID_AFTER_MIN` after it starts). A note with no photo in that window names
+    none; a time is never guessed."""
+    timed = [(p.taken.hour * 60 + p.taken.minute, p.id) for p in candidates if p.taken]
+    out: dict[str, str] = {}
+    blocks: list[tuple[int, list[str]]] = []
+    for line in notes.splitlines():
+        head = _NOTE_HEAD.match(line.strip())
+        if head:
+            blocks.append((int(head[1]) * 60 + int(head[2]), []))
+        elif blocks:
+            blocks[-1][1].append(line.strip())
+    for start, lines in blocks:
+        said = next((x for x in lines if PICTURE_SAID.search(x)), None)
+        near = [
+            (t, pid) for t, pid in timed
+            if start - SAID_BEFORE_MIN <= t <= start + SAID_AFTER_MIN and pid not in out
+        ]  # fmt: skip
+        if said and near:
+            out[max(near)[1]] = said
+    return out
+
+
+def unplaced_said(placed, faces, notes: str, candidates) -> list[str]:
+    """A warning for each picture he says he took (:func:`said_photos`) that the post
+    leaves out; one the model saw a face in is named as the reason."""
+    out = []
+    for pid, words in said_photos(notes, candidates).items():
+        if pid not in placed:
+            why = " (the model saw a face in it)" if pid in faces else ""
+            out.append(f'you said "{words}" but {pid} is not in the post{why}')
+    return out
 
 
 def allowed_text(draft, notes: str, facts: str = "", places: str = "") -> str:
