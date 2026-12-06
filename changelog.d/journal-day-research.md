@@ -1,3 +1,0 @@
-### Added
-
-- `gomoveshift journal-day` researches the day before it drafts: one `claude -p` call with web search finds the proper name of each landmark the notes only describe ("the waterfall", "the pass") from the photos' GPS, and tries to identify objects the notes say they do not know. Every fact carries an https source; what no source identifies is told to the draft as "Do not name or explain X". The facts are written to `research-facts.md`, added to the draft's FACTS beside `--facts`, listed under `research` in `run.json`, and a researched place with coordinates names the photos within 4 km. `--no-research` or `--ai none` skips it; a research failure is a warning and the run goes on.

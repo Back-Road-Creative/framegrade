@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.247] - 2026-12-06
+
+### Added
+
+- `gomoveshift journal-day` researches the day before it drafts: one `claude -p` call with web search finds the proper name of each landmark the notes only describe ("the waterfall", "the pass") from the photos' GPS, and tries to identify objects the notes say they do not know. Every fact carries an https source; what no source identifies is told to the draft as "Do not name or explain X". The facts are written to `research-facts.md`, added to the draft's FACTS beside `--facts`, listed under `research` in `run.json`, and a researched place with coordinates names the photos within 4 km. `--no-research` or `--ai none` skips it; a research failure is a warning and the run goes on.
+
 ## [0.3.246] - 2026-12-06
 
 ### Added
@@ -2902,7 +2908,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.246...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.247...HEAD
+[0.3.247]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.246...v0.3.247
 [0.3.246]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.245...v0.3.246
 [0.3.245]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.244...v0.3.245
 [0.3.244]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.243...v0.3.244
