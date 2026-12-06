@@ -342,7 +342,16 @@ _JOB_RECORD_WRITERS = [
     PKG / "hostworker" / "launch.py",
     PKG / "hostworker" / "runtime.py",
     PKG / "console" / "hostspool.py",
+    PKG / "health" / "resume.py",
 ]
+#: Records that keep an interpreter no reader runs: (file, key) -> what drops it.
+_STORED_NEVER_RUN = {
+    # resume.json: heal rebinds to the code root's service venv when it relaunches
+    # (heal.bind_to_code_root, test_health_heal::
+    # test_resume_runs_code_root_interpreter_not_the_recipe_writers) and from_recipe
+    # keeps argv[3:] only.
+    ("resume.py", "argv"): "heal.bind_to_code_root / from_recipe drop argv[0]",
+}
 
 
 def _names(node: ast.AST) -> set[str]:
@@ -374,11 +383,31 @@ def _record_problems(path: Path) -> list[str]:
 
 
 def test_no_queued_job_record_keeps_an_interpreter_or_a_framegrade_version():
-    problems = [p for path in _JOB_RECORD_WRITERS for p in _record_problems(path)]
+    problems = [
+        p
+        for path in _JOB_RECORD_WRITERS
+        for p in _record_problems(path)
+        if not any(p.startswith(f"{f}:") and f" {k!r} keeps" in p for f, k in _STORED_NEVER_RUN)
+    ]
     assert not problems, (
         "a queued job record keeps what runs it; resolve the interpreter when the job "
         f"starts (hostworker.runtime.current_release): {problems}"
     )
+
+
+def test_the_records_that_keep_an_interpreter_never_run_it():
+    """The exceptions are still there (else drop them) and their readers still drop it."""
+    from gomoveshift.health import heal
+
+    for (name, key), _why in _STORED_NEVER_RUN.items():
+        path = next(p for p in _JOB_RECORD_WRITERS if p.name == name)
+        assert any(f" {key!r} keeps" in p for p in _record_problems(path)), (name, key)
+    bound, _ = heal.bind_to_code_root(
+        ROOT / "nowhere", ["/old/.venv/bin/python", "-m", "gomoveshift", "drive"]
+    )
+    assert bound is None or bound[0] != "/old/.venv/bin/python"
+    source = (PKG / "cli" / "from_recipe.py").read_text()
+    assert "return [*recipe_argv[3:], *overrides]" in source
 
 
 def test_the_code_gate_catches_a_stored_interpreter(tmp_path):
