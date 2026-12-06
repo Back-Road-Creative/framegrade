@@ -328,6 +328,14 @@ The reply also carries:
   A run that stops (no readable photos, a failed check) still writes it, headed
   `Blocked` with the reason; the command prints its path only when the page
   exists, and a page from an earlier run is removed first.
+- `preview.html`: the journal entry and the photo posts as they will look, in one
+  self-contained file: a "Preview only, nothing published" banner, the heading
+  and each paragraph with its photos (embedded JPEGs, long edge 1000 px, with their
+  descriptions as captions), a mock Facebook and Instagram post (first photo, the
+  exact caption, the Facebook first comment), the facts used with their sources,
+  and the warnings and errors. It has no `file://` link, so it opens from a phone
+  or can be sent as it is. Every run writes it, a blocked one too (its path is
+  printed as `preview:` beside `review:`, and recorded in `run.json`).
 - `run.json`: the same as data, plus the model's draft and usage, `facts_file`,
   `place_notes` and `inserted_words`; each photo row also has its `sha256`,
   `gps_source`, `camera`, `place_source` and `pick_rule`.

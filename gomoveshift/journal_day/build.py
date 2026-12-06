@@ -4,6 +4,8 @@
 ``<out>/instagram/``         the same photos, portrait ones cropped to 4:3
 ``<out>/captions.json``      Facebook caption + first comment, Instagram caption
 ``<out>/review.html``        every photo, its scores, what was kept and why
+``<out>/preview.html``       the journal entry and the photo posts as they will look,
+                             in one self-contained file (photos embedded)
 ``<out>/run.json``           the same as data, the checks, and the AI cost
 ``<out>/picks.json``         every photo by sha256: picked or not, and the rule why
 ``<out>/gps.json``           every photo's GPS and its source (GPX track, voice note,
@@ -25,7 +27,7 @@ Nothing here knows a country: the country, region and hashtags come from
 ``regions`` (``--country``/``--region``, the gazetteer or the notes), and the
 day link from the journey slug and day number.
 
-When a check fails only ``review.html`` and ``run.json`` are written.
+When a check fails only ``review.html``, ``preview.html`` and ``run.json`` are written.
 """
 
 from __future__ import annotations
@@ -45,6 +47,7 @@ from . import ai, checks, places
 from . import enhance as en
 from . import gps as gp
 from . import photos as ph
+from . import preview as pv
 from . import regions as rg
 from . import track as tk
 from . import used_media as um
@@ -62,6 +65,7 @@ WALKS_NAME = "walks.json"
 WALKS_SCHEMA = "gms.day_walks/v1"
 SITE = "https://gomoveshift.com"
 REVIEW_PAGE = "review.html"
+PREVIEW_PAGE = pv.PREVIEW_PAGE
 
 
 @dataclass
@@ -584,17 +588,28 @@ def run(
     # A plan or review page from an earlier run never stands for this one.
     (out / REEL_PLAN_NAME).unlink(missing_ok=True)
     (out / REVIEW_PAGE).unlink(missing_ok=True)
+    (out / PREVIEW_PAGE).unlink(missing_ok=True)
     measured, skipped = _measure_day(folder, out, result)
     result.warnings += [f"skipped {s}" for s in skipped]
     if result.errors:  # a photo that could not be enhanced: never picked or published raw
         _review(out / REVIEW_PAGE, [], {}, result, {"backend": backend}, notes)
-        (out / "run.json").write_text(json.dumps({"errors": result.errors}, indent=2))
+        pv.write_preview(
+            out / PREVIEW_PAGE, result=result, photos=[], caps={}, trip=trip, day=day, facts=facts
+        )
+        (out / "run.json").write_text(
+            json.dumps({"errors": result.errors, "preview": PREVIEW_PAGE}, indent=2)
+        )
         return result
     if not measured:
         # A stop like any other check: the review page says why the day is blocked.
         result.errors.append(f"no readable photos in {folder}")
         _review(out / REVIEW_PAGE, [], {}, result, {"backend": backend}, notes)
-        (out / "run.json").write_text(json.dumps({"errors": result.errors}, indent=2))
+        pv.write_preview(
+            out / PREVIEW_PAGE, result=result, photos=[], caps={}, trip=trip, day=day, facts=facts
+        )
+        (out / "run.json").write_text(
+            json.dumps({"errors": result.errors, "preview": PREVIEW_PAGE}, indent=2)
+        )
         return result
 
     # Capture order first (EXIF time and offset, else file time, else input order):
@@ -867,10 +882,20 @@ def run(
     cost = draft.usage if draft else {}
     day_label = (rg.label(draft.country, draft.region) or draft.country) if draft else ""
     _review(out / REVIEW_PAGE, measured, numbering, result, {"backend": backend, **cost}, notes)
+    pv.write_preview(
+        out / PREVIEW_PAGE,
+        result=result,
+        photos=measured,
+        caps=caps,
+        trip=trip,
+        day=day,
+        facts=facts,
+    )
     record = {
         "day": day,
         "trip": trip,
         "backend": backend,
+        "preview": PREVIEW_PAGE,
         "usage": cost,
         "facts_file": facts_file,
         "errors": result.errors,

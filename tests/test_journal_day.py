@@ -1897,3 +1897,80 @@ def test_the_cleanup_prompt_interprets_dictated_notes_rather_than_transcribing_t
     # The guard rails stay: nothing invented, no brochure words.
     assert "Add nothing he did not write" in ai.SYSTEM
     assert "No brochure words" in rule
+
+
+# --- preview.html -----------------------------------------------------------
+
+
+def test_a_dry_run_writes_a_self_contained_preview(day, tmp_path):
+    out = tmp_path / "out"
+    result = build.run(
+        day.folder,
+        NOTES,
+        12,
+        out,
+        "ireland-2026-11",
+        gazetteer=day.gaz,
+        hints={"place": "Kilcrohane, Sheep's Head", "country": "Ireland", "county": "Cork"},
+        facts="The pier was rebuilt in 1890 <b>.",
+    )
+    assert result.errors == [], result.errors
+    page = (out / "preview.html").read_text(encoding="utf-8")
+    assert "file://" not in page
+    assert "Preview only" in page and "nothing published" in page
+    import html as _html
+
+    for para in result.draft.paragraphs:
+        assert _html.escape(para["text"]) in page
+    caps = json.loads((out / "captions.json").read_text())
+    assert _html.escape(caps["facebook"]["caption"]) in page
+    assert _html.escape(caps["instagram"]["caption"]) in page
+    assert _html.escape(caps["facebook"]["first_comment"]) in page
+    placed = sum(len(p["photos"]) for p in result.draft.paragraphs)
+    assert placed >= 1
+    assert page.count('<img src="data:image/jpeg;base64,') >= placed
+    assert "Facts used" in page and "1890 &lt;b&gt;" in page
+    record = json.loads((out / "run.json").read_text())
+    assert record["preview"] == "preview.html"
+
+
+def test_a_blocked_run_still_writes_the_preview(day, tmp_path):
+    def runner(cmd, **kw):
+        data = _model_json()
+        data["paragraphs"][0]["text"] = (
+            "We walked 2 km (about 1.2 miles); the pier dates from 1890."
+        )
+        return SimpleNamespace(
+            returncode=0, stdout=json.dumps({"result": json.dumps(data)}), stderr=""
+        )
+
+    out = tmp_path / "out"
+    result = build.run(
+        day.folder, NOTES, 12, out, "ireland-2026-11", backend="claude-cli", runner=runner
+    )
+    assert result.errors
+    page = (out / "preview.html").read_text(encoding="utf-8")
+    assert "file://" not in page and "1890" in page and "Blocked" in page
+
+
+def test_a_run_with_no_photos_still_writes_a_preview(tmp_path):
+    empty = tmp_path / "none"
+    empty.mkdir()
+    out = tmp_path / "out"
+    result = build.run(empty, NOTES, 12, out, "ireland-2026-11")
+    assert result.errors
+    assert "Blocked" in (out / "preview.html").read_text(encoding="utf-8")
+
+
+def test_the_summary_prints_the_preview_path(day, tmp_path, capsys):
+    from gomoveshift.cli.handlers import journal_day as h
+
+    out = tmp_path / "out"
+    result = build.run(day.folder, NOTES, 12, out, "ireland-2026-11")
+    args = SimpleNamespace(apply=False)
+    try:
+        h._report(build, site, args, out, result)
+    except Exception:  # the rest of the summary is not under test
+        pass
+    printed = capsys.readouterr().out
+    assert f"preview: {out / 'preview.html'}" in printed
