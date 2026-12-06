@@ -2952,6 +2952,49 @@ def _add_sync_site_parser(subparsers: argparse._SubParsersAction) -> None:
     )
 
 
+def _lat_lon(text: str) -> tuple[float, float]:
+    try:
+        lat_text, lon_text = text.split(",")
+        return float(lat_text), float(lon_text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected LAT,LON, e.g. 35.18,-83.38") from None
+
+
+def _add_privacy_road_parser(subparsers: argparse._SubParsersAction) -> None:
+    from ..pipeline.route_story.road_geometry import DEFAULT_REGION_LEVEL, DEFAULT_WITHIN_M
+
+    p = subparsers.add_parser(
+        "privacy-road",
+        help="Fetch a road's whole geometry from OpenStreetMap once and store it "
+        "as the trail film's privacy zone",
+        description="Asks OpenStreetMap's public Overpass server, once, for every "
+        "way with the road's name near a point or a town, and writes the lines "
+        "(with no name) to a local GeoJSON file for photos.route_reel_privacy_roads. "
+        "Keep the file local.",
+    )
+    p.add_argument("--road", required=True, help="The road's name as OpenStreetMap has it")
+    p.add_argument("--out", type=Path, required=True, help="GeoJSON file to write")
+    where = p.add_mutually_exclusive_group(required=True)
+    where.add_argument(
+        "--near", type=_lat_lon, metavar="LAT,LON", help="A point on or near the road"
+    )
+    where.add_argument("--town", help="The town the road is in or near")
+    p.add_argument("--region", help="The state, county or region holding --town")
+    p.add_argument(
+        "--region-level",
+        type=int,
+        default=DEFAULT_REGION_LEVEL,
+        help=f"OpenStreetMap admin_level of --region (default {DEFAULT_REGION_LEVEL}, "
+        "a US state; an Irish county is 6)",
+    )
+    p.add_argument(
+        "--within-m",
+        type=float,
+        default=DEFAULT_WITHIN_M,
+        help=f"Search radius around the point or town (default {DEFAULT_WITHIN_M:.0f} m)",
+    )
+
+
 def _add_route_story_prepare_parser(subparsers: argparse._SubParsersAction) -> None:
     from ..pipeline.route_story.prepare import (
         DEFAULT_EXAGGERATION,
@@ -4760,7 +4803,8 @@ command groups (run `gomoveshift <command> --help` for any of them):
   process a drive    drive, pipeline, batch, ingest, upload, cleanup, find-stops
   review and console server, console, doctor, health, status, library-hygiene
   analyze a video    analyze, process, scan, review-set
-  route story        route-story-prepare, route-story-proof, route-story-verify, route-story-film
+  route story        route-story-prepare, route-story-proof, route-story-verify, route-story-film,
+                     privacy-road
   publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, journal-captions, journal-secret, used-media, reel-audio, dispatch-queue, queue, publishing-status,
                      rehearse, drill, publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
@@ -4898,5 +4942,6 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_route_story_proof_parser(subparsers)
     _add_route_story_verify_parser(subparsers)
     _add_route_story_film_parser(subparsers)
+    _add_privacy_road_parser(subparsers)
 
     return parser

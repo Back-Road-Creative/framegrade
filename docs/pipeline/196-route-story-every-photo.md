@@ -9,7 +9,7 @@ passes, so the trail film shows the whole day with place names and the enhanced 
   without one, a plan over the preset's ceiling shrinks the map to fit it. Below
   `EVERY_PHOTO_MIN_MAP_SECONDS` (8 s) of map the run is refused before any render, naming the
   photos, clips and scenes that fill the length. It also turns on `--pre-trip-photos`: a photo
-  shot before the (trimmed) recording plays as a "Before the trail" bookend, never left out.
+  shot before the recording plays as a "Before the trail" bookend, never left out.
   The journal day's route reel always runs this way.
 - `--photo-captions-json FILE` (an object of photo file name -> caption) draws each placed still's
   place name on it. Every placed photo the film shows must have one, else the run is refused before
@@ -26,9 +26,7 @@ islands, bays and villages within 8 km of the track, and each stop as "X, County
 "Near X, County Y" or the county. A photo with no place name refuses the reel. The gazetteer is
 `--gazetteer` or `photos.gazetteer` in the config; with neither the route reel is refused.
 
-The route reel always trims 500 m off both ends of the track (`route_reel.STAY_TRIM_M`, passed
-as `--trim-start-m`/`--trim-end-m`), so the map never shows where the day started or ended
-(the stay); `photos.route_reel_privacy_zones` only adds interior zones. Photos shot in the
-trimmed ends play as bookends. `photos.route_reel_profile` may be one launch profile or a folder
+Nothing is trimmed off the track's ends; the stay is hidden by road privacy zones instead
+(`photos.route_reel_privacy_roads`, see 197). `photos.route_reel_profile` may be one launch profile or a folder
 of them: the day takes the smallest profile whose `local-bounds` covers its track
 (`route_reel.pick_profile`), and none covering it refuses the reel, named.

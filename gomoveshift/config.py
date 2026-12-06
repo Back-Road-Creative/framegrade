@@ -818,10 +818,14 @@ class PhotosConfig(BaseModel):
     # reel`` skips it). "" = none: no route reel unless ``--route-reel`` asks, and
     # then it is refused with "missing raster for <area>".
     route_reel_profile: str = ""
-    # Extra places hidden from every route reel, as "LAT,LON,RADIUS_M"
-    # (``route_privacy.PrivacyZone``). The day's first and last 500 m of track
-    # (where the walk starts and ends) are always dropped; these add to that.
+    # Circles hidden from every route reel, as "LAT,LON,RADIUS_M"
+    # (``route_privacy.PrivacyZone``). Nothing is trimmed off a track's ends.
     route_reel_privacy_zones: list[str] = Field(default_factory=list)
+    # Roads hidden from every route reel, as "FILE" or "FILE,BUFFER_M": a GeoJSON of
+    # the road's whole geometry (``gomoveshift privacy-road`` writes it once) and the
+    # buffer around it (default 1000 m), side roads and driveways included
+    # (``route_privacy.RoadZone``). Keep the files on this machine only.
+    route_reel_privacy_roads: list[str] = Field(default_factory=list)
     # The trip's GeoNames country file (e.g. IE.txt, US.txt; CC BY 4.0) that
     # ``journal-day`` uses when no ``--gazetteer`` is given: GPS place matching, the
     # region, and the route reel's place names (which refuse without one). "" = none.

@@ -362,12 +362,13 @@ def _route_reel_auto(args, config) -> bool:
 
 
 def _route_reel_inputs(args, config) -> None:
-    """Refuse a route reel before the build when its privacy zone or raster profile is
-    not configured (the rasters' coverage is checked once the track is read)."""
+    """Refuse a route reel before the build when a privacy road file is unreadable or
+    its raster profile is not configured (the rasters' coverage is checked once the track is read)."""
     from ...journal_day import route_reel as rr
 
     photos_cfg = getattr(config, "photos", None)
     args.route_reel_zones = rr.privacy_zones(getattr(photos_cfg, "route_reel_privacy_zones", []))
+    args.route_reel_roads = rr.privacy_roads(getattr(photos_cfg, "route_reel_privacy_roads", []))
     profile = getattr(args, "route_reel_profile", None) or (
         getattr(photos_cfg, "route_reel_profile", "") or None
     )
@@ -414,6 +415,7 @@ def _route_reel(args, out: Path, result):
             photos=result.picked,
             profile_path=args.route_reel_profile,
             zones_config=args.route_reel_zones,
+            roads_config=getattr(args, "route_reel_roads", []),
             area=area,
             seconds=getattr(args, "route_reel_seconds", None),
             clip=getattr(args, "route_reel_clip", None),
