@@ -1805,7 +1805,7 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         type=Path,
         default=None,
         help="GeoNames country file (e.g. US.txt, IE.txt) for GPS place matching, the "
-        "country and the region.",
+        "country and the region. Default: photos.gazetteer in the config.",
     )
     p.add_argument(
         "--heading", default=None, help="Heading when the notes have no '# ' first line."
@@ -2023,9 +2023,10 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--route-reel-profile",
         type=Path,
         default=None,
-        metavar="YAML",
+        metavar="YAML_OR_DIR",
         help="Route Story launch profile naming the credited map rasters for the day's "
-        "area. Default: photos.route_reel_profile in the config.",
+        "area, or a folder of them (the day takes the smallest whose local bounds cover "
+        "its track). Default: photos.route_reel_profile in the config.",
     )
     p.add_argument(
         "--route-reel-seconds",

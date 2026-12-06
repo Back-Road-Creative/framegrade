@@ -1632,7 +1632,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Show every placed photo: no look-alike pick, no stills share cap and "
         "no preset photo limit. Each still keeps --photo-seconds; the map gets what "
         "is left of --target-seconds, or shrinks to the preset's length ceiling. A "
-        "plan that still does not fit is refused before any render, never cut.",
+        "plan that still does not fit is refused before any render, never cut. "
+        "Photos shot before the recording (or in its trimmed-off start) play as "
+        "bookends, as with --pre-trip-photos.",
     )
     parser.add_argument(
         "--photo-captions-json",
@@ -1781,7 +1783,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Show a same-day photo shot just before the recording started "
         "as a bookend (default: excluded -- a driving film shouldn't open "
         "with pre-trip photos; excluded names are recorded in the receipt). "
-        "No effect together with --no-bookends, which excludes it either way",
+        "No effect together with --no-bookends, which excludes it either way; "
+        "--every-photo turns it on",
     )
     parser.add_argument(
         "--repair",
@@ -2108,7 +2111,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             classification = classify_bookend(photo, track_start_s, track_end_s)
             if classification is None:
                 continue
-            if classification == "before_recording" and not args.pre_trip_photos:
+            # --every-photo means every photo: a pre-trip photo (or one shot
+            # inside the trimmed-off start of the route) plays as a "Before
+            # the trail" bookend instead of being quietly left out.
+            if classification == "before_recording" and not (
+                args.pre_trip_photos or args.every_photo
+            ):
                 # Excluded by default: a deliberate exclusion, not unplaced
                 # media, so the default run still renders without
                 # --allow-unplaced. Named on the receipt so the operator sees
