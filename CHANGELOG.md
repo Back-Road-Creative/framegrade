@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.244] - 2026-12-06
+
+### Fixed
+
+- A Drive file is never picked by name when more than one file answers to that name. The Drive uploader took the first match when a folder held two same-named files (or folders); it now refuses the whole batch before any upload, case ignored, naming every clash. A failed lookup no longer falls back to creating a second copy. Day reel requests and GPSLogger GPX files that two Drive files answer to (the same name, a case variant, or for requests a Drive `name (1)` copy) are held unread, with one `day_reel_ambiguous_name` health incident that closes when the copy is gone. The journal day's Drive photos and GPX, read from a trip folder tree, refuse the day when one photo or track name is in two folders (case ignored), instead of keeping the first by path or the newest copy. A test fails if a new Drive lookup skips the gate.
+
 ## [0.3.243] - 2026-12-06
 
 ### Added
@@ -2836,7 +2842,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.243...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.244...HEAD
+[0.3.244]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.243...v0.3.244
 [0.3.243]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.242...v0.3.243
 [0.3.242]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.241...v0.3.242
 [0.3.241]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.240...v0.3.241
