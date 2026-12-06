@@ -27,15 +27,18 @@ own GPX, date, photos, output and privacy override whatever it holds.
 - **Text.** The renderer's portrait layout keeps its text inside
   ``reel_safe_zone`` (``route_story/layout.py``), and day-reels burns its title card
   and site line by the same zone, as for every other reel.
-- **Privacy.** The stay location is masked out of the route with the existing
-  ``route_privacy`` zones (``--privacy-zone``). The zones come from
-  ``photos.route_reel_privacy_zones`` in the config, never from code; with none
-  configured the reel is refused before anything renders. Every still also passes
-  the renderer's own blur and EXIF-strip gate.
+- **Privacy.** Every route reel drops the first and last ``STAY_TRIM_M`` of the
+  day's track (the renderer's ``--trim-start-m``/``--trim-end-m``, along the track),
+  so where the walk starts and ends, usually where he stays, is never drawn, on any
+  trip, with nothing to configure. ``photos.route_reel_privacy_zones``
+  (``LAT,LON,RADIUS_M``) adds interior zones on top (``--privacy-zone``). Every still
+  also passes the renderer's own blur and EXIF-strip gate.
 - **Rasters.** A profile is required (``--route-reel-profile`` or
-  ``photos.route_reel_profile``) and its local raster's bounds must cover the day's
-  track. Anything missing is refused early as ``missing raster for <area>: ...``,
-  never a silent skip.
+  ``photos.route_reel_profile``): one launch profile YAML, or a folder of them, of
+  which the day takes the one whose local raster covers its track (the smallest
+  such), so a new area is a new profile file, never a code change. A profile whose
+  local raster does not cover the track, or a folder with none that does, is refused
+  early as ``missing raster for <area>: ...``, never a silent skip.
 - **Photos.** A picked photo the map cannot place (no ``OffsetTimeOriginal``, or taken
   outside the track) refuses the reel, naming it; ``--allow-photo-skip NAME`` (once
   per photo) leaves that one out on purpose.
@@ -69,6 +72,10 @@ LABELS_NAME = "map-labels.json"
 CAPTIONS_NAME = "stop-captions.json"
 PIXELS_DIR = "pixels"
 ID_SUFFIX = "-route"
+#: Metres of track dropped at each end of the day (``--trim-start-m``/``--trim-end-m``):
+#: where the walk starts and ends, usually where he stays, is never drawn.
+STAY_TRIM_M = 500.0
+_PROFILE_SUFFIXES = {".yaml", ".yml"}
 #: A new track segment starts after a gap this long (the renderer draws no line
 #: across it).
 SEGMENT_GAP_S = 600
@@ -77,7 +84,7 @@ _PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".tif", ".tiff"}
 DAY_KEYS = ("gpx", "recorded-on", "photos-dir", "output", "receipt", "preset", "width",
             "height", "target-seconds", "map-seconds", "privacy-zone", "labels-json",
             "photo-captions-json", "every-photo", "still-source", "pixels-dir",
-            "no-best-pick", "keep")  # fmt: skip
+            "no-best-pick", "keep", "trim-start-m", "trim-end-m")  # fmt: skip
 
 
 class RouteReelError(ValueError):
@@ -110,13 +117,9 @@ def clamp_seconds(seconds: float | None) -> tuple[float | None, str]:
 
 
 def privacy_zones(raw) -> list[str]:
-    """The configured stay zones, each checked as ``LAT,LON,RADIUS_M``; refuses none."""
+    """The configured interior zones, each checked as ``LAT,LON,RADIUS_M``. None is
+    fine: the day's start and end are always trimmed (``STAY_TRIM_M``)."""
     zones = [str(z).strip() for z in raw or [] if str(z).strip()]
-    if not zones:
-        raise RouteReelError(
-            "no stay location to hide: set photos.route_reel_privacy_zones in config.yaml "
-            '(e.g. ["LAT,LON,RADIUS_M"]); a route reel is never made without it'
-        )
     for zone in zones:
         parts = zone.split(",")
         try:
@@ -160,6 +163,42 @@ def check_rasters(profile: dict, area: str, track_bbox, base: Path) -> list[str]
             f"(W,S,E,N) but the day's track runs {tw:.4f},{ts:.4f},{te:.4f},{tn:.4f}"
         )
     return [str(profile["national-credit"]), str(profile["local-credit"])]
+
+
+def profile_files(path: Path) -> list[Path]:
+    """The launch profiles a configured profile names: the file itself, or every
+    ``*.yaml``/``*.yml`` in the folder (sorted). Refuses a folder with none."""
+    path = Path(path)
+    if not path.is_dir():
+        return [path]
+    found = sorted(p for p in path.iterdir() if p.suffix.lower() in _PROFILE_SUFFIXES)
+    if not found:
+        raise RouteReelError(f"route reel profiles: no .yaml profile in {path}")
+    return found
+
+
+def pick_profile(path: Path, area: str, track_bbox) -> Path:
+    """The profile for the day: the file itself, or of a folder's profiles the one
+    whose ``local-bounds`` covers ``track_bbox`` (west, south, east, north), the
+    smallest such; ties go to the first by name. Refuses when none covers it."""
+    files = profile_files(path)
+    if len(files) == 1 and not Path(path).is_dir():
+        return files[0]
+    tw, ts, te, tn = track_bbox
+    covering = []
+    for file in files:
+        bounds = _bounds(load_profile(file, area).get("local-bounds"))
+        if bounds is None:
+            continue
+        west, south, east, north = bounds
+        if west <= tw and south <= ts and te <= east and tn <= north:
+            covering.append(((east - west) * (north - south), file.name, file))
+    if not covering:
+        raise RouteReelError(
+            f"missing raster for {area}: no profile in {path} has a local raster covering "
+            f"the day's track {tw:.4f},{ts:.4f},{te:.4f},{tn:.4f} (W,S,E,N); add one"
+        )
+    return min(covering)[2]
 
 
 def load_profile(path: Path | None, area: str) -> dict:
@@ -298,11 +337,15 @@ def plan(
     if not track:
         raise RouteReelError("no GPX track for the day: a route reel needs one")
     zones = privacy_zones(zones_config)
-    profile = load_profile(profile_path, area)
-    base = Path(profile_path).parent
+    if profile_path is None or not str(profile_path).strip():
+        load_profile(None, area)  # refuses: no profile configured
     lats = [p.lat for p in track.points]
     lons = [p.lon for p in track.points]
-    check_rasters(profile, area, (min(lons), min(lats), max(lons), max(lats)), base)
+    bbox = (min(lons), min(lats), max(lons), max(lats))
+    profile_path = pick_profile(Path(profile_path), area, bbox)
+    profile = load_profile(profile_path, area)
+    base = Path(profile_path).parent
+    check_rasters(profile, area, bbox, base)
     for key in ("national-raster", "local-raster"):
         if not Path(str(profile[key])).is_absolute():
             profile[key] = str(base / str(profile[key]))
@@ -345,7 +388,8 @@ def plan(
             "preset": PRESET,
             "width": WIDTH,
             "height": HEIGHT,
-            "privacy-zone": zones,
+            "trim-start-m": STAY_TRIM_M,
+            "trim-end-m": STAY_TRIM_M,
             "every-photo": True,
             "labels-json": str(labels_path),
             "photo-captions-json": str(captions_path),
@@ -353,6 +397,8 @@ def plan(
             "pixels-dir": str(folder / PIXELS_DIR),
         }
     )
+    if zones:
+        profile["privacy-zone"] = zones
     if length is not None:
         profile["target-seconds"] = length
     if clip is not None:

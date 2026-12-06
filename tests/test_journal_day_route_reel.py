@@ -119,9 +119,8 @@ def test_the_social_preset_limit_and_day_reels_limit_allow_it():
     assert (PRESETS[rr.PRESET].width, PRESETS[rr.PRESET].height) == (rr.WIDTH, rr.HEIGHT)
 
 
-def test_no_stay_zone_in_the_config_refuses_the_reel():
-    with pytest.raises(rr.RouteReelError, match="photos.route_reel_privacy_zones"):
-        rr.privacy_zones([])
+def test_privacy_zones_are_optional_but_checked():
+    assert rr.privacy_zones([]) == [] and rr.privacy_zones(None) == []
     with pytest.raises(rr.RouteReelError, match="LAT,LON,RADIUS_M"):
         rr.privacy_zones(["54.84,-8.45"])
     with pytest.raises(rr.RouteReelError, match="out of range"):
@@ -154,6 +153,8 @@ def test_the_plan_renders_9_16_with_the_configured_zone_and_the_days_photos(tmp_
     assert _flag(argv, "--target-seconds") == ["90.0"] and plan.seconds == 90.0
     # The config's zone replaces whatever the profile held; nothing hardcoded.
     assert _flag(argv, "--privacy-zone") == ZONES
+    # Where the walk starts and ends is never drawn, on any trip.
+    assert _flag(argv, "--trim-start-m") == _flag(argv, "--trim-end-m") == ["500.0"]
     assert _flag(argv, "--recorded-on") == ["2026-12-05"]
     assert _flag(argv, "--photos-dir") == [str(tmp_path / "out" / rr.DIR_NAME / "photos")]
     assert _flag(argv, "--national-raster") == [str(tmp_path / "world.jpg")]
@@ -212,18 +213,60 @@ def test_the_route_reel_is_off_unless_asked():
     assert args.route_reel is False and args.gpx_dir is None and args.time_zone is None
 
 
-def test_the_cli_refuses_a_route_reel_before_the_build_without_a_stay_zone(tmp_path):
+def test_the_cli_refuses_a_route_reel_before_the_build_without_profile_or_gazetteer(tmp_path):
     from gomoveshift.cli.handlers import journal_day as jd
 
     args = _cli_args(tmp_path, "--route-reel", "--gpx-dir", str(FIXTURE.parent))
-    config = SimpleNamespace(photos=SimpleNamespace(route_reel_privacy_zones=[], gpx_dir=""))
+    config = SimpleNamespace(
+        photos=SimpleNamespace(route_reel_privacy_zones=[], gpx_dir="", route_reel_profile="")
+    )
     jd._track_inputs(args, config, tmp_path / "out")
-    with pytest.raises(rr.RouteReelError, match="no stay location"):
-        jd._route_reel_inputs(args, config)
-    config.photos.route_reel_privacy_zones = ZONES
-    config.photos.route_reel_profile = ""
     with pytest.raises(rr.RouteReelError, match="missing raster for"):
         jd._route_reel_inputs(args, config)
+    config.photos.route_reel_profile = str(_profile(tmp_path))
+    with pytest.raises(ValueError, match="photos.gazetteer"):
+        jd._route_reel_inputs(args, config)
+    args.gazetteer = _gazetteer(tmp_path)
+    jd._route_reel_inputs(args, config)  # no zone needed: the day's ends are trimmed
+    assert args.route_reel_zones == []
+
+
+def test_the_gazetteer_comes_from_the_config_when_not_given(tmp_path, capsys):
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    gaz = _gazetteer(tmp_path)
+    args = _cli_args(tmp_path)
+    jd._gazetteer_input(args, SimpleNamespace(photos=SimpleNamespace(gazetteer=str(gaz))))
+    assert args.gazetteer == gaz and "(photos.gazetteer)" in capsys.readouterr().out
+    given = _cli_args(tmp_path, "--gazetteer", str(gaz))
+    jd._gazetteer_input(given, SimpleNamespace(photos=SimpleNamespace(gazetteer="/no/such.txt")))
+    assert given.gazetteer == gaz
+    missing = _cli_args(tmp_path)
+    with pytest.raises(ValueError, match="not a file"):
+        jd._gazetteer_input(missing, SimpleNamespace(photos=SimpleNamespace(gazetteer="/no.txt")))
+
+
+def test_a_profile_folder_gives_the_day_the_smallest_profile_covering_its_track(
+    tmp_path, day_track
+):
+    folder = tmp_path / "profiles"
+    folder.mkdir()
+    _profile(folder, bounds=(-11.0, 51.0, -5.0, 55.5)).rename(folder / "ireland.yaml")
+    _profile(folder, bounds=(-9.9, 51.5, -9.4, 51.8)).rename(folder / "cork.yaml")
+    _profile(folder, bounds=(-8.6, 54.7, -8.3, 54.9))  # donegal.yaml
+    (folder / "README.md").write_text("not a profile", encoding="utf-8")
+    photos = _photos(tmp_path)
+    plan = _plan(tmp_path, day_track, profile_path=folder, photos=photos, allow_photo_skip=SKIP)
+    i = plan.argv.index("--local-bounds")
+    assert plan.argv[i + 1 : i + 5] == ["-8.6", "54.7", "-8.3", "54.9"]
+    (folder / "donegal.yaml").unlink()
+    (folder / "ireland.yaml").unlink()
+    with pytest.raises(rr.RouteReelError, match=r"missing raster for .*no profile in"):
+        _plan(tmp_path, day_track, profile_path=folder, photos=photos, allow_photo_skip=SKIP)
+    empty = tmp_path / "none"
+    empty.mkdir()
+    with pytest.raises(rr.RouteReelError, match="no .yaml profile"):
+        rr.profile_files(empty)
 
 
 def test_the_gpx_folder_comes_from_the_config_when_not_given(tmp_path, capsys):

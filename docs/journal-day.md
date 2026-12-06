@@ -181,9 +181,10 @@ Renders the day's track as a 1080x1920 Route Story film
 (`pipeline/route_story/film.py`, preset `social`) into `route-reel/` beside the
 other outputs, with the day's photos taken while the track ran (each needs its
 own `OffsetTimeOriginal`) and any `--route-reel-clip` videos. A picked photo the
-map cannot place (no `OffsetTimeOriginal`, or taken outside the track) refuses
-the reel and is named; `--allow-photo-skip NAME` (once per photo) leaves it out
-on purpose.
+map cannot place (no `OffsetTimeOriginal`, or taken more than 6 h outside the
+track) refuses the reel and is named; one taken within 6 h before or after the
+track plays as a "Before the trail" / "After the trail" bookend.
+`--allow-photo-skip NAME` (once per photo) leaves a photo out on purpose.
 
 - **Every photo.** The film runs `--every-photo`: no look-alike pick, no stills
   share cap, no preset photo limit. Each photo keeps its seconds and the map
@@ -199,20 +200,24 @@ on purpose.
   track (box plus 8 km), each at its own coordinates. Every photo stop is
   captioned with where it was taken (its GPS, else the track at its capture
   time): `Narin, County Donegal` within 0.6 km of a named feature, `Near Narin,
-  County Donegal` within 3 km, else the county alone. A photo with no position
-  or no region, or no `--gazetteer`, refuses the reel, named.
+  County Donegal` within 3 km, else the county alone. The gazetteer is
+  `--gazetteer` or `photos.gazetteer` in the config (the trip's country file,
+  e.g. `IE.txt`). A photo with no position or no region, or no gazetteer,
+  refuses the reel, named.
 - **Enhanced stills.** Each photo shows its enhanced file (the one the website
   and photo reel use), read as is (`--still-source pregraded --pixels-dir`),
   never graded twice; the original is staged beside it only for its EXIF time.
   A photo with no enhanced file refuses the reel.
 
 The text keeps to the same reel safe zone as the other reels. The stay location
-is hidden with Route Story's privacy zones, from
-`photos.route_reel_privacy_zones` (`LAT,LON,RADIUS_M` each); with none the reel
-is refused. The rasters, credits and `local-bounds` come from a Route Story
-launch profile (`--route-reel-profile` or `photos.route_reel_profile`); with no
-profile, a raster file that is not on the machine, or local bounds that do not
-cover the track, the run stops before the build with `missing raster for
+is hidden by always trimming 500 m off both ends of the track: the map never
+shows where the day started or ended. `photos.route_reel_privacy_zones`
+(`LAT,LON,RADIUS_M` each) adds zones inside the route; none are needed. The
+rasters, credits and `local-bounds` come from a Route Story launch profile
+(`--route-reel-profile` or `photos.route_reel_profile`), or a folder of them, in
+which case the day takes the smallest profile whose local bounds cover its
+track. With no profile, a raster file that is not on the machine, or no profile
+covering the track, the run stops before the build with `missing raster for
 <area>: ...`. A dry run renders it; `--apply` hands it to day-reels as its own
 reel (`<trip>-dayN-route`), so it goes through the same approval, queue, digest
 and receipts.
