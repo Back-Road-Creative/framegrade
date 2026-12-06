@@ -54,9 +54,10 @@ def test_the_date_has_no_zero_padding_and_an_english_abbreviated_month():
     )
 
 
-def test_without_the_flag_the_country_only_refusal_stands():
-    with pytest.raises(br.BracketRouteRefusedError, match="--per-lf-location"):
-        br.common_region(KERRY, CORK)
+def test_without_the_flag_two_counties_earn_the_leg_not_the_country():
+    assert br.common_region(KERRY, CORK) == ("counties", "County Kerry to County Cork")
+    with pytest.raises(br.BracketRouteRefusedError, match="no common region"):
+        br.common_region(KERRY, CORK, ("county", "state"))
 
 
 def test_the_flag_never_widens_a_level_whose_cap_the_gap_exceeds():
@@ -96,9 +97,9 @@ def test_resolve_names_the_country_and_the_one_recording_date(tmp_path):
     assert route.gap_h == pytest.approx(41.6, abs=0.1)
 
 
-def test_resolve_without_the_flag_refuses_the_same_fixes(tmp_path):
-    with pytest.raises(br.BracketRouteRefusedError, match="--per-lf-location"):
-        _resolve(tmp_path, dated=False)
+def test_resolve_without_the_flag_names_the_county_leg_of_the_same_fixes(tmp_path):
+    route = _resolve(tmp_path, dated=False)
+    assert (route.level, route.label) == ("counties", "County Kerry to County Cork")
 
 
 def test_a_dated_label_needs_exactly_one_recording_date(tmp_path):
@@ -225,9 +226,11 @@ def test_enrichment_with_the_flag_burns_the_dated_label_on_every_lf(tmp_path, mo
     assert state.location == LABEL
 
 
-def test_enrichment_without_the_flag_still_refuses(tmp_path, monkeypatch):
-    with pytest.raises(br.BracketRouteRefusedError, match="--per-lf-location"):
-        _enrich(tmp_path, monkeypatch)
+def test_enrichment_without_the_flag_burns_the_county_leg(tmp_path, monkeypatch):
+    state, out = _enrich(tmp_path, monkeypatch)
+    leg = "County Kerry to County Cork"
+    assert out.per_lf_overrides == {1: leg, 2: leg}
+    assert state.bracket_route["level"] == "counties"
 
 
 # -- the title path, end to end ---------------------------------------------------------

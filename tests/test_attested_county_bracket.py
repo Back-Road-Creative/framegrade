@@ -113,8 +113,11 @@ def test_a_gap_inside_the_cap_needs_no_word_and_records_none(tmp_path):
 
 
 def test_a_word_never_joins_two_counties(tmp_path):
-    with pytest.raises(br.BracketRouteRefusedError):
-        _resolve(tmp_path, CORK, KERRY, attestation=WORD)
+    # Two counties earn the leg on the fixes alone (inside the country cap): the word
+    # backs no county claim here and is not kept on the record.
+    route = _resolve(tmp_path, CORK, KERRY, attestation=WORD)
+    assert (route.level, route.label) == ("counties", "County Cork to County Kerry")
+    assert "attestation" not in route.to_record()
 
 
 def test_a_word_never_stretches_past_72_hours(tmp_path):
@@ -417,7 +420,7 @@ def test_a_country_record_over_other_fixes_or_levels_still_refuses(tmp_path, old
 
 def test_fixes_in_two_counties_are_refused(tmp_path):
     plan = _plan(tmp_path, [_short(1)])
-    with pytest.raises(AttestRefusedError, match="bracket refused"):
+    with pytest.raises(AttestRefusedError, match="records only a county or state"):
         _attest(tmp_path, plan, CORK, KERRY)
 
 

@@ -639,8 +639,9 @@ def _cmd_attest_bracket_place(args, config, geocode_fn=None) -> int:
 
     if geocode_fn is None:
         from gomoveshift.pipeline.ingest.geocoding import _get_shared_geocoder
+        from gomoveshift.places import bracket_geocode_fn
 
-        geocode_fn = _get_shared_geocoder().reverse_geocode_detailed
+        geocode_fn = bracket_geocode_fn(_get_shared_geocoder())
     try:
         result = attest_bracket_place(
             Path(args.sidecar),

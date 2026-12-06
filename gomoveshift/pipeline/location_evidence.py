@@ -220,16 +220,20 @@ _AFTER_BRACKET_LEG_RE = re.compile(r"\s*(?:$|[,|—(]|\s[a-z0-9])")
 
 
 def bracket_backs_title(label: str, bracket) -> bool:
-    """``label`` opens with exactly the leg a valid ``states``-level bracket record
-    measured ("Virginia to Pennsylvania": the last fix before and the first fix after
-    the footage, in travel order, within the gap cap). The bracket backs that text
-    and no other "A to B" claim."""
-    from gomoveshift.pipeline.bracket_route import bracket_record_valid, recomputed_region
+    """``label`` opens with exactly the leg a valid ``states``- or ``counties``-level
+    bracket record measured ("Virginia to Pennsylvania", "County Kerry to County Cork":
+    the last fix before and the first fix after the footage, in travel order, within
+    the gap cap). The bracket backs that text and no other "A to B" claim."""
+    from gomoveshift.pipeline.bracket_route import (
+        LEG_LEVELS,
+        bracket_record_valid,
+        recomputed_region,
+    )
 
-    if not bracket_record_valid(bracket) or bracket.get("level") != "states":
+    if not bracket_record_valid(bracket) or bracket.get("level") not in LEG_LEVELS:
         return False
     leg = str(bracket.get("label") or "").strip()
-    if recomputed_region(bracket) != ("states", leg):
+    if recomputed_region(bracket) != (bracket["level"], leg):
         return False
     text = (label or "").strip()
     return text.startswith(leg) and bool(_AFTER_BRACKET_LEG_RE.match(text[len(leg) :]))

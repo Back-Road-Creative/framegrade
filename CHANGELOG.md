@@ -5,13 +5,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-### Changed
+## [0.3.244] - 2026-12-06
 
-- A day reel's YouTube title is never only a place name (owner, 2026-12-06): it opens with `Day N`, then the sights the title card names, else the caption's first line or first sentence after the place line (`day_reels.day_reel_title`); a title that would still be only a place falls back to `Day N, <place>, GoMoveShift`.
+### Fixed
 
-### Added
-
-- Quote place gate (owner, 2026-12-06): a day reel's quote that names a place other than the reel's own place line, county or country (any Irish county, or a name in `photos.gazetteer`) is refused before any render (`publishing/quote_places.py`, run in `day-reels`' pre-render gate and in `journal-day` before any model call and at the hand-over). A quote with capitalised words and no gazetteer set is refused, since it cannot be checked.
+- A Drive file is never picked by name when more than one file answers to that name. The Drive uploader took the first match when a folder held two same-named files (or folders); it now refuses the whole batch before any upload, case ignored, naming every clash. A failed lookup no longer falls back to creating a second copy. Day reel requests and GPSLogger GPX files that two Drive files answer to (the same name, a case variant, or for requests a Drive `name (1)` copy) are held unread, with one `day_reel_ambiguous_name` health incident that closes when the copy is gone. The journal day's Drive photos and GPX, read from a trip folder tree, refuse the day when one photo or track name is in two folders (case ignored), instead of keeping the first by path or the newest copy. A test fails if a new Drive lookup skips the gate.
 
 ## [0.3.243] - 2026-12-06
 
@@ -2844,7 +2842,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.243...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.244...HEAD
+[0.3.244]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.243...v0.3.244
 [0.3.243]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.242...v0.3.243
 [0.3.242]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.241...v0.3.242
 [0.3.241]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.240...v0.3.241

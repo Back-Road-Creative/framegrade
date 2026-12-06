@@ -1,0 +1,32 @@
+1	Munster	Munster		52.0	-8.5	A	ADM1	IE		M				0			Europe/Dublin	2026-01-01
+2	Ulster	Ulster		54.8	-7.5	A	ADM1	IE		U				0			Europe/Dublin	2026-01-01
+3	Kerry	Kerry		52.1	-9.75	A	ADM2	IE		M	KY			0			Europe/Dublin	2026-01-01
+4	Cork	Cork		51.9	-8.7	A	ADM2	IE		M	CO			0			Europe/Dublin	2026-01-01
+5	Donegal	Donegal		54.9	-7.95	A	ADM2	IE		U	DL			0			Europe/Dublin	2026-01-01
+10	Killarney	Killarney		52.0599	-9.5044	P	PPL	IE		M	KY			14219			Europe/Dublin	2026-01-01
+11	Waterville	Waterville		51.8333	-10.1667	P	PPL	IE		M	KY			540			Europe/Dublin	2026-01-01
+12	Kenmare	Kenmare		51.8801	-9.5835	P	PPL	IE		M	KY			2376			Europe/Dublin	2026-01-01
+13	Baltimore	Baltimore		51.4833	-9.3667	P	PPL	IE		M	CO			348			Europe/Dublin	2026-01-01
+14	Crookhaven	Crookhaven		51.469	-9.727	P	PPL	IE		M	CO			60			Europe/Dublin	2026-01-01
+15	Goleen	Goleen		51.4983	-9.7064	P	PPL	IE		M	CO			200			Europe/Dublin	2026-01-01
+16	Cork	Cork		51.8985	-8.4756	P	PPLA2	IE		M	CO			190384			Europe/Dublin	2026-01-01
+17	Donegal	Donegal		54.6538	-8.1096	P	PPL	IE		U	DL			2618			Europe/Dublin	2026-01-01
+18	Gweedore	Gweedore		55.05	-8.2333	P	PPL	IE		U	DL			4065			Europe/Dublin	2026-01-01
+30	Carrauntoohil	Carrauntoohil		51.9993	-9.7428	T	PK	IE		M	KY			0	1038		Europe/Dublin	2026-01-01
+31	Mizen Head	Mizen Head		51.45	-9.818	T	CAPE	IE		M	CO			0			Europe/Dublin	2026-01-01
+32	Barleycove Beach	Barleycove Beach		51.4597	-9.7737	T	BCH	IE		M	CO			0			Europe/Dublin	2026-01-01
+33	Lough Leane	Lough Leane		52.0333	-9.55	H	LK	IE		M	KY			0			Europe/Dublin	2026-01-01
+34	Skellig Michael	Skellig Michael		51.7711	-10.5386	T	ISL	IE		M	KY			0	218		Europe/Dublin	2026-01-01
+35	Errigal	Errigal		55.0333	-8.1167	T	MT	IE		U	DL			0	751		Europe/Dublin	2026-01-01
+36	Saint John's Church	Saint John's Church		52.059	-9.505	S	CH	IE		M	KY			0			Europe/Dublin	2026-01-01
+50	South Carolina	South Carolina		34.0	-81.0	A	ADM1	US		SC				0			America/New_York	2026-01-01
+51	Colleton County	Colleton County		32.83	-80.67	A	ADM2	US		SC	029			0			America/New_York	2026-01-01
+52	Charleston County	Charleston County		32.8	-79.95	A	ADM2	US		SC	019			0			America/New_York	2026-01-01
+53	Maryland	Maryland		39.0	-76.7	A	ADM1	US		MD				0			America/New_York	2026-01-01
+54	City of Baltimore	City of Baltimore		39.29	-76.61	A	ADM2	US		MD	510			0			America/New_York	2026-01-01
+60	Walterboro	Walterboro		32.9052	-80.6668	P	PPLA2	US		SC	029			5398			America/New_York	2026-01-01
+61	Edisto Beach	Edisto Beach		32.4799	-80.3248	P	PPL	US		SC	029			414			America/New_York	2026-01-01
+62	Adams Run	Adams Run		32.7155	-80.3537	P	PPL	US		SC	019			400			America/New_York	2026-01-01
+63	Baltimore	Baltimore		39.2904	-76.6122	P	PPLA2	US		MD	510			585708			America/New_York	2026-01-01
+70	Edisto Island	Edisto Island		32.5713	-80.3009	T	ISL	US		SC	019			0			America/New_York	2026-01-01
+71	Ashepoo River	Ashepoo River		32.55	-80.45	H	STM	US		SC	029			0			America/New_York	2026-01-01
