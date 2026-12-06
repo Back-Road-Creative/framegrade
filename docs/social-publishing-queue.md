@@ -1288,6 +1288,15 @@ Google Photos map pin; with no still placed by GPS it follows the no-GPS rule ab
 county when the notes name no place and no photo has GPS), so it shows that county, or no line
 when the geocoder can't show it is one; the reel still posts.
 
+**Quote places.** A quote never names a place the reel is not (owner, 2026-12-06): before any
+render `_process_one` runs `quote_places.quote_place_problems` and refuses ("not rendered: quote
+names 'Dooneen', a place this reel is not") a quote whose capitalised words match an Irish county
+or a name in `photos.gazetteer`, unless that name is the reel's checked place line, its county or
+its country. A capitalised common word that opens a line (`Down by the ...`) is not read as a
+place. A quote with capitalised words and no gazetteer set is refused, since it cannot be checked.
+`journal-day` runs the same check before any model call (with `--reel-place`) and again at the
+hand-over.
+
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
 most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),
 holds and fades out 5 s later. It is centred, in the same font on a translucent black box that
@@ -1358,8 +1367,14 @@ other platforms. A render YouTube would not take as a Short (landscape, or longe
 is refused whole, never queued without YouTube (the outcome line says `not queued: ...`). Any
 route that builds a reel's bundle (`build_asset_sidecar`: day-reels and `enqueue-asset`) refuses
 a vertical or square video of 180 s or less whose platforms leave out Facebook, Instagram or
-YouTube, before anything is written. The Short's title is the caption's first line without hashtags (at most
-100 characters), its tags are the caption's hashtags, and its description is the caption, then
+YouTube, before anything is written. A day reel's Short title (`day_reel_title`) opens with the
+card's `Day N` and is never only a place name (owner, 2026-12-06: "County Donegal" is "a horrible
+title"): a card that names the day's sights (`Day 21: Assaranca Waterfall and Granny's Pass`) gives
+those words, then the place line; otherwise the caption's first line when it names more than a
+place, else its first sentence after the place line; a title that would still be only a place
+falls back to `Day N, <place>, GoMoveShift` (at most 100 characters). Other Shorts take the
+caption's first line without hashtags (at most
+100 characters). Its tags are the caption's hashtags, and its description is the caption, then
 `Read the full day: <link>`, then `#Shorts`. The link is the request's optional `"journal_url"`
 (an `https://gomoveshift.com/` page); without one it is the live journal day the reel was filmed
 on, read from the site's public `/journal-trips.json` (day *n* is the trip's `start` + *n* - 1,

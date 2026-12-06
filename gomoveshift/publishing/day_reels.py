@@ -38,7 +38,7 @@ from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_tex
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
 from ..pipeline.text_format import cap_hashtags
 from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
-from . import day_reel_gate, day_reel_schedule, queue_time
+from . import day_reel_gate, day_reel_schedule, queue_time, quote_places
 from .asset_plan import build_asset_sidecar, write_asset_bundle
 from .enqueue_from_plan import (
     DeliveryPlanConflictError,
@@ -383,6 +383,61 @@ def youtube_title(caption: str, recording_date: str) -> str:
         return text
     cut = text[: MAX_YOUTUBE_TITLE_CHARS - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
     return cut + "\u2026"
+
+
+_CARD_DAY = re.compile(r"^\s*(Day\s+\d+)\b[\s:·,\-\u2013\u2014|]*(.*)$", re.IGNORECASE)
+_SENTENCE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _bare_place(text: str, place: str) -> bool:
+    """``text`` is only a place name: the reel's place line, a county or a region."""
+    from ..journal_day.regions import IRISH_COUNTIES
+
+    norm = " ".join(text.casefold().replace("county ", "").split()).strip(" ,.;:")
+    bare = {" ".join(place.casefold().replace("county ", "").split()).strip(" ,.;:")}
+    bare |= {c.casefold() for c in IRISH_COUNTIES}
+    return not norm or norm in bare
+
+
+def day_reel_title(card: str, place: str, caption: str, recording_date: str) -> str:
+    """The day reel's YouTube title (owner, 2026-12-06: a reel titled only "County
+    Donegal" is "a horrible title"). It always opens with the card's ``Day N``:
+
+    - a card that names more than the day ("Day 21: Assaranca Waterfall and Granny's
+      Pass") gives ``Day 21: Assaranca Waterfall and Granny's Pass``, then the place
+      line when it fits and is not already said;
+    - otherwise the caption's first sentence after its place line
+      (``Day 20: The cows came down to the road to see me off.``).
+
+    A title that would be only a place name (the place line, a county) never goes
+    out: it falls back to ``Day N, <place>, GoMoveShift``. Same limits as
+    :func:`youtube_title` (100 characters, no angle brackets, no hashtags)."""
+    match = _CARD_DAY.match(card or "")
+    day = " ".join(match.group(1).split()).title() if match else ""
+    headline = match.group(2).strip() if match else (card or "").strip()
+    lines = [
+        " ".join(_HASHTAG.sub("", ln).split())
+        for ln in (caption or "").strip().splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    lines = [ln for ln in lines if ln]
+    if headline and not _bare_place(headline, place):
+        text = f"{day}: {headline}" if day else headline
+        if place and place.casefold() not in text.casefold():
+            joined = f"{text}, {place}"
+            text = joined if len(joined) <= MAX_YOUTUBE_TITLE_CHARS else text
+    elif lines and not _bare_place(lines[0], place) and len(lines) > 1:
+        # a place line that names the day's sights ("Assaranca Waterfall, County Donegal")
+        text = f"{day}: {lines[0]}" if day else lines[0]
+    elif lines:
+        prose = " ".join(lines[1:] if len(lines) > 1 else lines)
+        first = _SENTENCE.split(prose)[0]
+        text = f"{day}: {first}" if day else first
+    else:
+        text = ""
+    if not text or _bare_place(text.split(":", 1)[-1], place):
+        text = ", ".join(x for x in (day, place, "GoMoveShift") if x)
+    return youtube_title(text, recording_date)
 
 
 def youtube_tags(caption: str) -> Tuple[str, ...]:
@@ -3517,9 +3572,12 @@ def process_requests(
     meta_photo_post: Optional[Callable[[str], Optional[datetime]]] = None,
     picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
     gpx_dir: Optional[Path] = None,
+    gazetteer: Optional[Path] = None,
 ) -> list:
     """Handle every request in the folder once. ``gpx_dir`` (``photos.gpx_dir``) is the
-    day's GPX a phone clip with no GPS is placed from (:func:`checked_place`). Returns one :class:`Outcome`
+    day's GPX a phone clip with no GPS is placed from (:func:`checked_place`).
+    ``gazetteer`` (``photos.gazetteer``) is the place list a quote is checked against
+    (:func:`quote_places.quote_place_problems`). Returns one :class:`Outcome`
     per request. A dry run (``apply=False``) reads and validates requests
     only: no download, no render, no file written. ``journal_link`` returns the
     reel's journal day link, or None or ``JournalLinkMissingError`` (saying why) to hold it.
@@ -3649,6 +3707,7 @@ def process_requests(
             day_public=day_public,
             picture_steps=picture_steps,
             gpx_dir=gpx_dir,
+            gazetteer=gazetteer,
         )
         try:
             with gpu_lock():
@@ -3985,6 +4044,7 @@ def _process_one(
     day_public: Optional[Callable[[str], bool]] = None,
     picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
     gpx_dir: Optional[Path] = None,
+    gazetteer: Optional[Path] = None,
 ) -> Outcome:
     """One reel: download, place check, privacy render, queue at ``scheduled_at_utc``
     (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
@@ -4041,6 +4101,9 @@ def _process_one(
         missing = required_text_problems(
             title=title_card_text(request, link), place=place, flag=country is not None
         )  # the pre-render gate: before the stabilise, the privacy pass and the encode
+        missing += quote_places.quote_place_problems(
+            request.quote, place=place, country=country, gazetteer=gazetteer
+        )  # a quote never names a place the reel is not (owner, 2026-12-06)
         if missing:
             return _refuse(ledger, request, "not rendered: " + "; ".join(missing))
         source_sha = _file_sha256(source)
@@ -4095,7 +4158,7 @@ def _process_one(
     plain = without_bio(request.caption)
     doc = build_asset_sidecar(
         output,
-        title=youtube_title(plain, request.recording_date),
+        title=day_reel_title(title_card_text(request, link), place, plain, request.recording_date),
         description=youtube_description(plain, link),
         tags=youtube_tags(plain),
         recording_date=request.recording_date,
