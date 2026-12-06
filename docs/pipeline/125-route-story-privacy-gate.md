@@ -2,6 +2,8 @@
 
 ### What
 
+> **Blur disabled by owner 2026-12-05.** Step 2 below no longer runs: no detection or blur is applied; the gate copies the photo, strips GPS and records every class `inconclusive`.
+
 `apply_privacy_gate(photos, *, blur, work_dir)` runs before any Route Story still is composited
 or exported. For every `PhotoMoment` it:
 

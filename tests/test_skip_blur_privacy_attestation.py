@@ -82,9 +82,8 @@ def test_each_reason_names_the_flag_that_caused_it(tmp_path):
 def test_the_written_document_is_what_the_publish_gate_reads(tmp_path):
     """Not a parallel format: the real gate, on the real bytes."""
     dme.write_skip_blur_attestation(tmp_path, DATE)
-    reason = privacy_hold_reason(_doc(tmp_path))
-    assert reason is not None
-    assert "people" in reason or "faces" in reason
+    # Blur is off (owner decision, 2026-12-05): the record is read and never holds a post.
+    assert privacy_hold_reason(_doc(tmp_path)) is None
 
 
 def test_it_carries_the_schema_and_date_the_other_writers_use(tmp_path):

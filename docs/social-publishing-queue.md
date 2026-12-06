@@ -235,6 +235,19 @@ exactly the file that produced the row, never a directory guess.
   The plan builder (`plan_builder.build_publish_plan`) first drops a Short's unreviewable
   tags with `reviewable_short_tags`, the filter `queue sync-plan-tags` applies, and logs
   a warning for a Short that still fails.
+- **Which posts get stories**: every one. Owner, 2026-12-05: every Facebook and
+  Instagram post and reel gets its stories, every time. The recurring story pass
+  (`dispatch-queue`) and `queue share-story` select by delivery state, never by project
+  name: any published, non-shadow Facebook or Instagram video delivery qualifies (day
+  reels `day-reel-*`, `queue enqueue-asset` reels `asset:<sha8>`, long-form Shorts such
+  as `nctopa-*` and `ireland-*`). Photo deliveries are left to the photo ledger
+  (`meta_surfaces.photo_contents`), by upload kind. Once the feed delivery is confirmed
+  published, the pass posts the Instagram story and checks Facebook's own card (posting
+  it once if Meta made none), within `meta_surfaces.STORY_POST_WINDOW` (12 hours) of the
+  feed post going live. A plan's first short is keyed by the bare project name, a later
+  one `<project>#<short_index>`. A post whose publish plan cannot be read is reported
+  (`stories: <project>#<n> skipped`) and the pass goes on. `tests/test_reel_stories_hand_closed.py`
+  walks every name shape and fails if a project-name filter returns.
 - **The same content never queues twice under two names**: the queue's own
   uniqueness knows a row only by `(project, short_index, platform)`, and a day reel is
   `day-reel-<drive file id>`, so it and the drive Short of the same footage both went
@@ -546,8 +559,8 @@ For Instagram it refuses (one `REFUSED:` line, exit 1, nothing written) unless a
    been read (`MEDIA_SCAN_CAP`); only a scan that hits the cap short of `created_at` refuses;
 4. the sidecar record loads and its media verifies and resolves to the same Instagram rendition
    path the drain uploads (`ensure_instagram_rendition`; never the over-cap master);
-5. `dispatch.privacy_hold_reason` returns no hold on the run's merged attestations; an absent
-   attestation refuses, exactly as the drain holds it.
+5. `dispatch.privacy_hold_reason` returns no hold (blur disabled by owner 2026-12-05); an absent
+   attestation no longer refuses.
 
 The Graph reads are `InstagramReelsAdapter.check_container_status` and `list_recent_media`
 (read-only); tests inject fakes.
@@ -1031,10 +1044,13 @@ prints that hash and writes nothing; `--apply --confirm <hash>` proceeds only wh
 value matches the hash recomputed from the CURRENT content, else refuses with "content changed
 since review" (exit 2).
 
-**Privacy is fail-closed, never self-attested** -- no `--attest-privacy-verified` flag exists.
-`--receipt <film.receipt.json>` reads the film's own `privacy` block as-is; without it, every
-required class (`dispatch.PRIVACY_REQUIRED_CLASSES`) is written `inconclusive`, holding the
-delivery like any other unattested one.
+**Blur disabled by owner 2026-12-05.** No render detects, masks or blurs, so the publish gate
+does not hold for privacy: `dispatch.privacy_hold_reason` always returns `None` (a missing,
+`inconclusive` or `failed` attestation is not a hold), and `queue_time._privacy_problem` likewise.
+Already-queued rows with no attestation file are no longer held. Non-privacy holds are unchanged.
+`--receipt <film.receipt.json>` still records the film's own `privacy` block as-is; without it,
+every required class (`dispatch.PRIVACY_REQUIRED_CLASSES`) is written `inconclusive`, which no
+longer holds the delivery. No `--attest-privacy-verified` flag exists.
 
 **The owner's review of one render** -- `--privacy-owner-reviewed` with `--approved-in-chat
 '<the owner's words>'` (required; not with `--receipt`) is for a clip with no detector record
@@ -1220,7 +1236,12 @@ and recorded in the render evidence. It is checked against the clip's own GPS (i
 tag, read before the blur strips it) by the Shorts' rule (`settlement_trace_problem`, #730/#733):
 a named town stands only within 0.5 km of the fix, the clip's own county stands, a bare country
 never does. Anything else, or no `"place"` at all, burns the clip's county (reverse geocoded);
-with no county found, no line. A clip with no GPS fix (a `photos reel` render) can't check a
+with no county found, no line, and no render. A phone clip with no GPS tag takes its fix from the
+day's GPX tracks (`photos.gpx_dir`) at the clip's recording time, a point within 120 s
+(`GPX_MATCH_MAX_S`); the outcome line says `place found by GPX <s>s from <time>`. With neither the
+reel is refused before any render (`PlaceNotFoundError`); the county is never typed in. One pre-render
+gate (`required_text_problems`) also refuses a reel with no flag, title card, place line or site text,
+naming each, and the real renderer burns with the same check on. A photo reel's stills with no GPS can't check a
 town, so a `"place"` stands without a fix only when it names a county or a broader area inside
 a country (a state, province or region): the geocoder's own kind for the name before the first
 comma decides (`names_county_or_broader`, kinds `forward_geocode.BROAD_AREA_KINDS`), never a
@@ -1283,11 +1304,10 @@ frame; it encodes and queues nothing.
 link>` when the link names a day (`#day-N`); a link without a day anchor is posted bare.
 Instagram gets no comment (links there are not clickable).
 
-**Privacy is the night private-video blur pass, never self-attested.** If any required class is
-not `verified` by `attestable_privacy_classes(blur=True)`, the request is held for the next hour
-with nothing downloaded. Otherwise the reel is downloaded, blurred by `_render_private_video`
-(cabin check included) under the shared GPU lock, checked for location tags, and only the
-blurred file is spooled through `asset_plan.build_asset_sidecar(..., caption=...)`. A failed
+**Blur disabled by owner 2026-12-05.** The reel is never held for privacy classes. It is
+downloaded, passed through `_render_private_video` (now an ffmpeg stream copy that strips
+metadata; no detection, mask or blur) under the shared GPU lock, checked for location tags, and
+only the rendered file is spooled through `asset_plan.build_asset_sidecar(..., caption=...)`. A failed
 render or leftover location tag refuses it for good; the original is deleted after the render.
 A ledger under `<gms_data_home>/day_reels/requests/` makes each request file run once.
 The GPU lock is tried once (a share slot beside our own render included), never waited on.

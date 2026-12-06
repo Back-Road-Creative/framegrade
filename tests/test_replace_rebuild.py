@@ -225,11 +225,11 @@ def test_duration_drift_refused(w):
     assert len(result.refused) == 2 and "duration" in result.refused[0].reason
 
 
-def test_real_privacy_gate_refuses_unattested_run(w):
+def test_real_privacy_gate_never_refuses(w):
+    """Blur is off (owner decision, 2026-12-05): an unattested run rebuilds."""
     w.row(1)
     result = w.run(privacy_fn=replace_rebuild.privacy_refusal)  # no attestation on disk
-    assert len(result.refused) == 2
-    assert "privacy" in result.refused[0].reason
+    assert result.refused == []
 
 
 def test_non_derived_review_hash_refused_visibly(tmp_path):

@@ -266,38 +266,18 @@ def merge_privacy_attestations(
 
 
 def privacy_hold_reason(attestation: Optional[Mapping[str, Any]]) -> Optional[str]:
-    """``None`` when every required privacy class is attested ``verified``, or
-    ``owner_reviewed`` with the owner's words and the render's sha256;
-    otherwise the one-line reason this delivery is HELD.
+    """Always ``None``: blur disabled by owner 2026-12-05.
 
-    Fail-closed at both ends: an absent attestation and an absent class are
-    holds, not passes, because "nobody wrote it down" and "the detector
-    cleared it" are the two claims this gate exists to keep apart. The state
-    string is carried through verbatim so ``inconclusive`` (no detector ran)
-    never reads like ``failed`` (one ran and the class is uncovered)."""
-    if not attestation:
-        return "no privacy attestation covers this delivery"
-    classes = attestation.get("classes") or {}
-    problems = []
-    for name in PRIVACY_REQUIRED_CLASSES:
-        entry = classes.get(name)
-        if entry is None:
-            problems.append(f"{name}=unattested")
-            continue
-        state = entry.get("state")
-        if state == PRIVACY_VERIFIED:
-            continue
-        if state == PRIVACY_OWNER_REVIEWED:
-            missing = [f for f in OWNER_REVIEW_FIELDS if not str(entry.get(f) or "").strip()]
-            if not missing:
-                continue
-            problems.append(f"{name}={state} (no {', '.join(missing)})")
-            continue
-        reason = entry.get("reason")
-        problems.append(f"{name}={state}" + (f" ({reason})" if reason else ""))
-    if not problems:
-        return None
-    return "required privacy classes not verified: " + "; ".join(problems)
+    The owner turned privacy blur off for every video and photo, so no run can
+    attest a class ``verified`` any more. A delivery is therefore no longer held
+    for a missing attestation (no file, no ``--receipt``) or for a class that is
+    ``inconclusive`` or ``failed``. Every hold that is not about blur (place
+    label, schedule, media validity) lives elsewhere and is unchanged.
+
+    The signature stays so every caller (drain, queue-time, recover, replace
+    and rebuild, TikTok pack) goes through this one place."""
+    del attestation
+    return None
 
 
 def compute_next_attempt_at(
@@ -1366,12 +1346,9 @@ def drain_queue(
     or a single handler's exception — all recorded on ``DrainResult`` so one
     bad delivery never aborts the pass for the rest.
 
-    ``privacy_attestations`` resolves a delivery row to the privacy attestation
-    covering its media; a row whose required classes are not all ``verified``
-    is HELD, never attempted. Injected like ``handlers`` rather than read from
-    disk here — the writer lives under ``pipeline/`` and importing it would
-    drag the encoder into the drain loop. Left ``None``, the gate is inert, so
-    wiring the loader in is what arms it.
+    ``privacy_attestations`` is accepted and ignored: blur disabled by owner
+    2026-12-05, so no delivery is held for a missing or unverified blur
+    attestation.
 
     ``held_scopes`` is the validate gate: ``(platform, project)`` pairs whose
     rows are HELD the same way, because the validator names a problem on that
@@ -1556,28 +1533,8 @@ def drain_queue(
             _raise_held_incident(row, now, reason, incidents_dir)
             continue
 
-        # Same reasoning, one rung earlier in the same "check before locking"
-        # sequence: publication is the irreversible step, so media whose
-        # required privacy classes were never verified is refused HERE rather
-        # than at the encode, and refused without taking a lease it would only
-        # hold for the full duration. A hold is not a failure — no transition,
-        # no attempt bump — so the delivery publishes normally once the model
-        # is restored and the day re-run.
-        if not photo_read and privacy_attestations is not None:
-            try:
-                hold = privacy_hold_reason(privacy_attestations(row))
-            except Exception as exc:  # noqa: BLE001 -- unreadable == unattested
-                # Fail closed. An attestation that can't be read is not a
-                # privacy pass; the row stays exactly where it is.
-                hold = f"privacy attestation unreadable: {_detail(exc)}"
-            if hold is not None:
-                result.held_privacy_unverified += 1
-                result.errors.append(f"{platform}#{delivery_id}: privacy hold: {hold}")
-                logger.warning(
-                    "dispatch: delivery %s held, privacy not verified: %s", delivery_id, hold
-                )
-                _raise_held_incident(row, now, f"privacy hold: {hold}", incidents_dir)
-                continue
+        # No privacy hold here: blur disabled by owner 2026-12-05. ``privacy_attestations``
+        # is still accepted so callers need not change, but it is never read.
 
         if not photo_read and place_label_problem is not None:
             try:

@@ -122,7 +122,7 @@ def test_missing_stage_attestation_writes_inconclusive_and_warns(tmp_path, caplo
     assert doc["date"] == "2026-03-14"
     assert set(doc["classes"]) == set(REQUIRED_PRIVACY_CLASSES)
     assert all(v["state"] == "inconclusive" for v in doc["classes"].values())
-    assert "inconclusive" in _hold(plan)
+    assert _hold(plan) is None  # blur off (owner, 2026-12-05): recorded, never a hold
     assert any(
         r.levelno == logging.WARNING and "day_2026-03-14" in r.getMessage() for r in caplog.records
     )
@@ -135,16 +135,16 @@ def test_none_stages_base_marks_every_day_inconclusive(tmp_path):
         plan = _emit_publish_plan_sidecar(
             output_base=out, stages_base=None, **_kwargs(["2026-03-14"])
         )
-    assert "inconclusive" in _hold(plan)
+    assert _hold(plan) is None
 
 
-def test_two_days_one_unattested_holds(tmp_path):
+def test_two_days_one_unattested_never_holds(tmp_path):
     out, stages = tmp_path / "out", tmp_path / "stages"
     out.mkdir()
     _stage_attestation(stages, "2026-03-14")
     plan = _run(out, stages, ["2026-03-14", "2026-03-15"])
     assert len(_att_files(out)) == 2
-    assert _hold(plan) is not None
+    assert _hold(plan) is None  # blur off (owner, 2026-12-05)
 
 
 def test_stale_attestation_from_another_day_is_removed(tmp_path):
@@ -190,4 +190,4 @@ def test_asset_bundle_attestation_beside_the_plan_is_kept(tmp_path):
     _stage_attestation(stages, "2026-03-14")
     plan = _run(out, stages, ["2026-03-14"])
     assert asset.is_file()
-    assert "inconclusive" in _hold(plan)
+    assert _hold(plan) is None

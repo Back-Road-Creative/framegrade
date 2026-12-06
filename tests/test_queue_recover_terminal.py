@@ -179,14 +179,21 @@ def test_unreadable_sidecar_refused(conn, tmp_path):
 
 
 @pytest.mark.parametrize("attestation", [None, _attested("failed"), _attested("inconclusive")])
-def test_privacy_unattested_or_unverified_refused(conn, tmp_path, attestation):
+def test_privacy_unattested_or_unverified_is_not_a_refusal(conn, tmp_path, attestation):
+    """Blur is off (owner decision, 2026-12-05): no attestation state refuses a recovery."""
     did = _terminal_row(conn)
     graph = FakeGraph(media=[{"id": "o", "caption": "other"}])
     deps = _deps(tmp_path, graph)[0]
     deps = RecoveryDeps(
         deps.graph, deps.record_loader, (lambda row: attestation), deps.rendition_path
     )
-    _refuses(conn, did, deps, "privacy")
+    new_id = recover_terminal(conn, did, "operator 2026-10-12 7:45 PM ET", deps, NOW)
+    assert (
+        conn.execute(
+            "SELECT recovers_delivery_id FROM deliveries WHERE id=?", (new_id,)
+        ).fetchone()[0]
+        == did
+    )
 
 
 def _passing(tmp_path):
@@ -215,7 +222,7 @@ def test_pass_inserts_one_linked_row_and_leaves_old_row_identical(conn, tmp_path
     assert ev["container"] == {"id": "17900000000000001", "state": "EXPIRED"}
     assert ev["duplicate_scan"]["scanned"] == 1 and ev["duplicate_scan"]["matches"] == 0
     assert ev["rendition_path"].endswith("s3_ig.mp4")
-    assert ev["privacy"] == "verified"
+    assert ev["privacy"] == "not_gated"
     log = conn.execute("SELECT * FROM response_log").fetchall()
     assert len(log) == 1 and log[0]["action"] == "recover_terminal"
     assert "operator 2026-10-12" in log[0]["reason"]

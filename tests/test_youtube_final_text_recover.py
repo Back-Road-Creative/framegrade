@@ -101,7 +101,14 @@ def test_a_passed_slot_is_refused(conn, tmp_path):
     _refuses(conn, did, deps, "has passed")
 
 
-def test_a_privacy_hold_is_refused(conn, tmp_path):
+def test_an_unverified_privacy_attestation_is_not_a_refusal(conn, tmp_path):
+    """Blur is off (owner decision, 2026-12-05): no attestation state refuses a recovery."""
     did = _refused_row(conn)
     deps = _with_check(_deps(tmp_path, privacy=_attested("inconclusive")), _agrees)
-    _refuses(conn, did, deps, "privacy hold")
+    new_id = recover_terminal(conn, did, "operator 2026-11-12", deps, now=NOW)
+    assert (
+        conn.execute(
+            "SELECT recovers_delivery_id FROM deliveries WHERE id=?", (new_id,)
+        ).fetchone()[0]
+        == did
+    )

@@ -230,7 +230,7 @@ def _source_fingerprint(path) -> Optional[str]:
 def _write_provenance(out_dir: Path, week_start: str, entries: list) -> None:
     """Write the batch's source-identity record.
 
-    The published copy is not the source: it is centre-cropped, blurred,
+    The published copy is not the source: it is centre-cropped,
     re-encoded and renamed. Given a Drive link and a complaint, nothing on disk
     led back to the original -- the same gap the video side closed for
     long-forms, shorts and thumbnails.
@@ -342,11 +342,7 @@ class PhotoResizer:
                 f"photo_paths length ({len(photo_paths)})"
             )
 
-        import numpy as np
         from PIL import Image
-
-        # Fail closed: an unimportable blur must abort the batch, never publish past it.
-        from .face_filter import blur_faces_for_publish
 
         # None (the default) = ship the source's own aspect, byte-identical to
         # the aspect-preserving path below; resolved before the first mkdir.
@@ -402,12 +398,8 @@ class PhotoResizer:
                             f"{prepared.size[0]}x{prepared.size[1]}"
                         )
 
-                    # Faces are blurred HERE, on the copy about to be published —
-                    # the source photo in the site checkout is never rewritten.
-                    frame, blurred = blur_faces_for_publish(np.array(prepared), photo_path.name)
-                    if blurred:
-                        prepared = Image.fromarray(frame)
-                    elif (
+                    # No blur: disabled by owner 2026-12-05. The copy is the photo as shot.
+                    if (
                         crop_ratio is None
                         and orig_w <= self.target_width
                         and self.upscale != "ml"
@@ -477,7 +469,7 @@ class PhotoResizer:
                         subsampling=SOCIAL_JPEG_SUBSAMPLING,
                     )
 
-                # Atomic: only a fully written, GPS-clean, blurred file becomes the artifact.
+                # Atomic: only a fully written, GPS-clean file becomes the artifact.
                 _assert_no_gps(tmp_path)
                 os.replace(tmp_path, out_path)
                 resized.append(out_path)

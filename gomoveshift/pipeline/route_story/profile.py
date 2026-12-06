@@ -148,7 +148,9 @@ def build_film_argv(parser: argparse.ArgumentParser, profile: dict) -> list[str]
             continue
 
         if is_append:
-            for item in value:
+            # A lone string is one entry (``source-video: clip.mp4``), never
+            # a string iterated character by character.
+            for item in [value] if isinstance(value, str) else value:
                 argv.append(flag)
                 if isinstance(item, list):
                     argv.extend(str(v) for v in item)

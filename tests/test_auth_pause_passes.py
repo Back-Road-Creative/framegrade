@@ -335,6 +335,10 @@ _NO_PLATFORM_CALL = {
         "public day; no platform token"
     ),
     "publishing/queue_short_text.py:_generate": "the local text generator",
+    "cli/handlers/dispatch_queue.py:_reel_story_contents": (
+        "reads the local queue and publish-plan sidecars to list stories; the story "
+        "pass that calls Meta routes its own refusals"
+    ),
     "publishing/queue_time.py:dry_run": (
         "queue check --dry-run: the local queue database and plan sidecars, read-only"
     ),

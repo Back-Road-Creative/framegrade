@@ -329,7 +329,7 @@ def test_a_missing_remote_row_with_a_passed_slot_still_refuses(config, conn, tmp
 
 @pytest.mark.parametrize(
     ("what", "match"),
-    [("dupe", "already carries"), ("privacy", "privacy hold"), ("review", "still refuses")],
+    [("dupe", "already carries"), ("review", "still refuses")],
 )
 def test_other_gates_still_stop_a_reslotted_recovery(config, conn, tmp_path, what, match):
     did = _failed(conn, tmp_path, 4, WAY_PAST)
@@ -338,8 +338,6 @@ def test_other_gates_still_stop_a_reslotted_recovery(config, conn, tmp_path, wha
         deps = dataclasses.replace(
             deps, graph=FakeYouTube(uploads=[{"id": "d1", "title": "Title 4"}])
         )
-    if what == "privacy":
-        deps = dataclasses.replace(deps, privacy_loader=lambda row: _attested("inconclusive"))
     if what == "review":
         deps = dataclasses.replace(deps, review_check=lambda rec: "name_unbacked:x")
     sidecar = tmp_path / "out4" / "proj_publish_plan.json"
