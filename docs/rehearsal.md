@@ -153,7 +153,6 @@ control run booked. Unit drills check one piece of code directly.
 | `approval_missing` | the owner never approves | nothing posts without the approval, and the phone is asked for it before the slot (#793 nudge) | PASS |
 | `approval_old_format` | approval carries the old free-text evidence | `record-approval` refuses evidence that is not the day page or chat; nothing posts; asked again | PASS |
 | `approval_other_render` | approval names another render's sha256 | an approval covers only the render it names | PASS |
-| `receipt_red` | the render's privacy receipt has a failed class | a red receipt never queues (held as unverified privacy) and the hold reaches the phone after 2 h, before the slot | PASS |
 | `text_refused_at_render` | a quote word too long for the minimum text size (#794) | the burn refuses rather than shrinking; the refusal reaches the phone | PASS |
 | `photo_post_missing` | the day's photo post never goes live | the reel waits for its photo post and the hold reaches the phone after 2 h | PASS |
 | `day_not_public_then_public` | the journal day is private at queue time, public 2 h later | the reel waits, then queues and posts at its slot | PASS |

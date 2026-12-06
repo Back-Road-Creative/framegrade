@@ -86,7 +86,9 @@ def test_the_written_document_is_what_the_publish_gate_reads(resizer, photos, mo
     assert privacy_hold_reason(_attestation(resizer)) is None
 
 
-def test_an_unattested_class_is_a_hold_the_gate_can_state(resizer, photos, monkeypatch):
+def test_an_unattested_class_is_recorded_but_holds_nothing(resizer, photos, monkeypatch):
+    """Blur is off (owner, 2026-12-05): the record still says which class went
+    unattested, and no delivery is held for it."""
     classes = dict(ALL_VERIFIED)
     classes["people"] = {
         "state": PRIVACY_INCONCLUSIVE,
@@ -95,9 +97,9 @@ def test_an_unattested_class_is_a_hold_the_gate_can_state(resizer, photos, monke
     _stub_classes(monkeypatch, classes)
     resizer.resize_batch(photos, "2026-02-23")
 
-    hold = privacy_hold_reason(_attestation(resizer))
-    assert hold is not None
-    assert "people" in hold
+    attestation = _attestation(resizer)
+    assert attestation["classes"]["people"]["state"] == PRIVACY_INCONCLUSIVE
+    assert privacy_hold_reason(attestation) is None
 
 
 def test_the_attestation_is_written_before_the_first_photo_is_exported(
@@ -159,4 +161,4 @@ def test_a_second_batch_in_the_same_week_rewrites_its_own_record(resizer, photos
     degraded["plates"] = {"state": PRIVACY_INCONCLUSIVE, "reason": "plate model missing"}
     _stub_classes(monkeypatch, degraded)
     resizer.resize_batch(photos, "2026-02-23")
-    assert privacy_hold_reason(_attestation(resizer)) is not None
+    assert _attestation(resizer)["classes"]["plates"]["state"] == PRIVACY_INCONCLUSIVE

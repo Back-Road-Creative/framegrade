@@ -12,7 +12,6 @@ judged against (a reel a fault stops from queueing has no slot of its own).
 
 from __future__ import annotations
 
-import json
 import shutil
 import tempfile
 from dataclasses import asdict, dataclass, replace
@@ -142,14 +141,6 @@ def _base(day: Day, **changes) -> Options:
     )  # fmt: skip
 
 
-def _receipt_red(r: Rehearsal) -> None:
-    receipt = Path(r.options.render).parent / "day_reel_receipt.json"
-    doc = json.loads(receipt.read_text(encoding="utf-8"))
-    for name in list(doc.get("privacy_classes") or {})[:1]:
-        doc["privacy_classes"][name]["state"] = "failed"
-    receipt.write_text(json.dumps(doc), encoding="utf-8")
-
-
 def _text_refused(renderer: Callable) -> Callable:
     """The render's site-text burn, refused by the minimum-size rule (#794) for a quote
     whose word cannot fit a line at the minimum size: the real check, as the burn runs
@@ -221,9 +212,6 @@ DRILLS: List[Drill] = [
     Drill("approval_other_render", "the approval names another render's sha256",
           "the approval does not cover this render: refused; nothing posts; warned",
           options=lambda d: _base(d, approval_sha="0" * 64), judge=_stopped_and_warned),
-    Drill("receipt_red", "the render's privacy receipt goes red (a class failed)",
-          "refused at queue time; nothing posts; warned before the slot",
-          options=lambda d: _base(d, before_queue=_receipt_red), judge=_stopped_and_warned),
     Drill("text_refused_at_render", "the quote has a word too long to fit at the minimum text size (#794)",
           "the render is refused before encoding (never shrunk); nothing posts; warned before the slot",
           options=lambda d: _base(d, wrap_renderer=_text_refused),
