@@ -1285,6 +1285,15 @@ Google Photos map pin; with no still placed by GPS it follows the no-GPS rule ab
 county when the notes name no place and no photo has GPS), so it shows that county, or no line
 when the geocoder can't show it is one; the reel still posts.
 
+**Quote places.** A quote never names a place the reel is not (owner, 2026-12-06): before any
+render `_process_one` runs `quote_places.quote_place_problems` and refuses ("not rendered: quote
+names 'Dooneen', a place this reel is not") a quote whose capitalised words match an Irish county
+or a name in `photos.gazetteer`, unless that name is the reel's checked place line, its county or
+its country. A capitalised common word that opens a line (`Down by the ...`) is not read as a
+place. A quote with capitalised words and no gazetteer set is refused, since it cannot be checked.
+`journal-day` runs the same check before any model call (with `--reel-place`) and again at the
+hand-over.
+
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
 most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),
 holds and fades out 5 s later. It is centred, in the same font on a translucent black box that

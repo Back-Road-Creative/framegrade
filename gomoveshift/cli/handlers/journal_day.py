@@ -180,6 +180,7 @@ def cmd_journal_day(args, config=None) -> int:
     route_failed = False
     try:
         _gazetteer_input(args, config)
+        _quote_place_precheck(args)
         _track_inputs(args, config, out)
         args.route_reel_auto = _route_reel_auto(args, config)
         if args.route_reel_auto:
@@ -345,6 +346,25 @@ def _gazetteer_input(args, config) -> None:
         print(f"gazetteer: {args.gazetteer} (photos.gazetteer)")
     if getattr(args, "gazetteer", None) and not Path(args.gazetteer).is_file():
         raise ValueError(f"gazetteer {args.gazetteer}: not a file")
+
+
+def _quote_place_precheck(args) -> None:
+    """``--reel-quote`` naming a place other than ``--reel-place`` (or the trip's
+    country) is refused before any model call or render (owner, 2026-12-06). With no
+    ``--reel-place`` the hand-over checks it against the place the reel gets."""
+    quote = getattr(args, "reel_quote", None) or ""
+    place = getattr(args, "reel_place", None) or ""
+    if not (quote.strip() and place.strip()):
+        return
+    from ...publishing import quote_places
+
+    gazetteer = getattr(args, "gazetteer", None)
+    problems = quote_places.quote_place_problems(
+        quote, place=place, country=getattr(args, "country", None) or None,
+        gazetteer=Path(gazetteer) if gazetteer else None,
+    )  # fmt: skip
+    if problems:
+        raise ValueError("; ".join(problems))
 
 
 def _route_reel_auto(args, config) -> bool:
@@ -763,6 +783,17 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
         photo_post_at=getattr(args, "reel_photo_post_at", None),
         approved_in_chat=getattr(args, "reel_approved_in_chat", None),
     )
+    from ...publishing import quote_places
+
+    gazetteer = getattr(args, "gazetteer", None)
+    quote_problems = quote_places.quote_place_problems(
+        common["quote"], place=place, country=country,
+        gazetteer=Path(gazetteer) if gazetteer else None,
+    )  # fmt: skip
+    if quote_problems:  # refused here, before the Approve, not at render time
+        for problem in quote_problems:
+            print(f"ERROR: reel not handed over: {problem}")
+        return 4
     if not args.reel_video:
         # A photo reel: its plan and the developed stills it renders from, both
         # written before the Approve. day-reels renders that plan and nothing else.

@@ -5,6 +5,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Quote place gate (owner, 2026-12-06): a day reel's quote that names a place other than the reel's own place line, county or country (any Irish county, or a name in `photos.gazetteer`) is refused before any render (`publishing/quote_places.py`, run in `day-reels`' pre-render gate and in `journal-day` before any model call and at the hand-over). A quote with capitalised words and no gazetteer set is refused, since it cannot be checked.
+
 ## [0.3.242] - 2026-12-06
 
 ### Changed

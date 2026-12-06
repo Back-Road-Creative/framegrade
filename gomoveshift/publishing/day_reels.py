@@ -38,7 +38,7 @@ from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_tex
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
 from ..pipeline.text_format import cap_hashtags
 from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
-from . import day_reel_gate, day_reel_schedule, queue_time
+from . import day_reel_gate, day_reel_schedule, queue_time, quote_places
 from .asset_plan import build_asset_sidecar, write_asset_bundle
 from .enqueue_from_plan import (
     DeliveryPlanConflictError,
@@ -3462,9 +3462,12 @@ def process_requests(
     meta_photo_post: Optional[Callable[[str], Optional[datetime]]] = None,
     picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
     gpx_dir: Optional[Path] = None,
+    gazetteer: Optional[Path] = None,
 ) -> list:
     """Handle every request in the folder once. ``gpx_dir`` (``photos.gpx_dir``) is the
-    day's GPX a phone clip with no GPS is placed from (:func:`checked_place`). Returns one :class:`Outcome`
+    day's GPX a phone clip with no GPS is placed from (:func:`checked_place`).
+    ``gazetteer`` (``photos.gazetteer``) is the place list a quote is checked against
+    (:func:`quote_places.quote_place_problems`). Returns one :class:`Outcome`
     per request. A dry run (``apply=False``) reads and validates requests
     only: no download, no render, no file written. ``journal_link`` returns the
     reel's journal day link, or None or ``JournalLinkMissingError`` (saying why) to hold it.
@@ -3584,6 +3587,7 @@ def process_requests(
             day_public=day_public,
             picture_steps=picture_steps,
             gpx_dir=gpx_dir,
+            gazetteer=gazetteer,
         )
         try:
             with gpu_lock():
@@ -3920,6 +3924,7 @@ def _process_one(
     day_public: Optional[Callable[[str], bool]] = None,
     picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
     gpx_dir: Optional[Path] = None,
+    gazetteer: Optional[Path] = None,
 ) -> Outcome:
     """One reel: download, place check, privacy render, queue at ``scheduled_at_utc``
     (its calendar slot: there is no "now" default). ``slot_note`` (how the slot was
@@ -3976,6 +3981,9 @@ def _process_one(
         missing = required_text_problems(
             title=title_card_text(request, link), place=place, flag=country is not None
         )  # the pre-render gate: before the stabilise, the privacy pass and the encode
+        missing += quote_places.quote_place_problems(
+            request.quote, place=place, country=country, gazetteer=gazetteer
+        )  # a quote never names a place the reel is not (owner, 2026-12-06)
         if missing:
             return _refuse(ledger, request, "not rendered: " + "; ".join(missing))
         source_sha = _file_sha256(source)
