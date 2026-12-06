@@ -33,7 +33,9 @@ def test_cap_hashtags_keeps_first_five_wherever_they_stand():
 
 
 def test_day_reel_instagram_caption_is_capped():
-    caption = "Fanad Head in the wind.\n\n#Ireland #Donegal #Fanad #Lighthouse #Atlantic #Coast #Wild"
+    caption = (
+        "Fanad Head in the wind.\n\n#Ireland #Donegal #Fanad #Lighthouse #Atlantic #Coast #Wild"
+    )
     out = day_reels.reel_caption(caption)
     assert len(hashtags_in(out)) == INSTAGRAM_MAX_HASHTAGS
     assert out.endswith(day_reels.BIO_LINE)
