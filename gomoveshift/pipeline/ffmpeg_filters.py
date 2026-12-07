@@ -10,6 +10,7 @@ import logging
 import subprocess
 from pathlib import Path
 
+from .. import reel_safe_zone
 from .encoding_constants import (
     SHORTS_AUDIO_BITRATE,
     SHORTS_AUDIO_LUFS,
@@ -61,7 +62,25 @@ _validate_font_path(FONT_PATH)
 
 LOC_FONT_SIZE = 48
 LOC_LINE_HEIGHT = 58  # fontsize + spacing
-LOC_MAX_WIDTH = DEFAULT_OUTPUT_WIDTH - 80  # 40px margin each side
+OST_BACKING_PAD = 14
+#: Every Short text sits on a dark backing box so it reads over any scene and passes
+#: ``reel_safe_zone.check_filter_graph`` (opacity >= ``BACKING_MIN``), the rule day reels meet.
+OST_BACKING = f"box=1:boxcolor=black@0.55:boxborderw={OST_BACKING_PAD}"
+# The place line wraps inside every platform's safe zone (was a fixed 40 px margin, which
+# ran long lines under the button column): the zone, less the backing box, the 3 px border
+# and the 4 px shadow each side, then undoing the safe-zone check's own +3 % / +2 px
+# allowance on measured width, less a 4 px rounding margin.
+LOC_MAX_WIDTH = (
+    int(
+        (
+            reel_safe_zone.zone(DEFAULT_OUTPUT_WIDTH, DEFAULT_OUTPUT_HEIGHT).inner_width
+            - 2 * (OST_BACKING_PAD + 3 + 4)
+            - 2
+        )
+        / 1.03
+    )
+    - 4
+)
 
 # Canonical on-screen brand / CTA text. SINGLE source so the three burn
 # surfaces — long-form (ost_applier), shorts (build_ost_filter below) and the
@@ -379,6 +398,7 @@ def build_ost_filter(
             f"fontcolor=white:"
             f"borderw=3:bordercolor=black:"
             f"shadowcolor=black@0.6:shadowx=4:shadowy=4:"
+            f"{OST_BACKING}:"
             f"x=(w-text_w)/2:y={y_pos}:"
             f"alpha='{loc_alpha}'"
         )
@@ -412,6 +432,7 @@ def build_ost_filter(
             f"fontcolor=white:"
             f"borderw=2:bordercolor=black:"
             f"shadowcolor=black@0.6:shadowx=3:shadowy=3:"
+            f"{OST_BACKING}:"
             f"x=(w-text_w)/2:y=280:"
             f"alpha='{yt_alpha}'"
         )
@@ -438,6 +459,7 @@ def build_ost_filter(
             f"fontcolor=white:"
             f"borderw=2:bordercolor=black:"
             f"shadowcolor=black@0.6:shadowx=3:shadowy=3:"
+            f"{OST_BACKING}:"
             f"x=(w-text_w)/2:y=280:"
             f"alpha='{ws_alpha}'"
         )
