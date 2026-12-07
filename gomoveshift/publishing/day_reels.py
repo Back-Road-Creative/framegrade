@@ -31,7 +31,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, Sequence, Tuple
 
 from .. import drive_names, reel_safe_zone
 from ..instagram_hashtags import trim_instagram_caption
@@ -1559,6 +1559,15 @@ class TextLayout:
     quote_top: Optional[int] = None
     quote_width: float = _QUOTE_MAX_WIDTH
     quote_align: str = "centre"
+    #: When one stack position cannot clear the whole reel's subject, the stack moves
+    #: between time segments: ``(start, end, layout)`` per segment (``end`` ``None``:
+    #: to the reel's end), each ``layout`` carrying that segment's ``stack_lift``,
+    #: ``stack_align`` and ``place_lines``; the fields above are the first segment's.
+    #: Empty: one position the whole reel.
+    stack_segments: Tuple[Tuple[float, Optional[float], "TextLayout"], ...] = ()
+    #: ``(start, end)`` seconds a plan is checking the stack's rows against (the title
+    #: card's, the quote's): only the segments on screen then count. ``None``: all.
+    stack_window: Optional[Tuple[float, float]] = None
 
 
 def _lay(layout: Optional["TextLayout"], lift: int = 0, **more) -> "TextLayout":
@@ -1986,8 +1995,10 @@ def place_filter(
     frame: Tuple[int, int] = (1080, 1920),
     lift: int = 0,
     layout: Optional["TextLayout"] = None,
+    enable: str = "",
 ) -> str:
-    """The drawtext filter(s) that burn the request's ``place`` for the whole reel:
+    """The drawtext filter(s) that burn the request's ``place`` for the whole reel
+    (``enable``: a ``:enable='...'`` suffix that limits it to those seconds):
     one line (two for a long name, :func:`place_lines`) stacked above the site, on
     the quote's black backing box, aligned with the site's."""
     layout = _lay(layout, lift)
@@ -1996,17 +2007,30 @@ def place_filter(
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(line)}'"
         f":fontsize='min(w,h)*{size}':fontcolor=white"
         + _backing(size, frame, _PLACE_OUTLINE)
-        + f":x='{x}':y='{bottom}-text_h'"
+        + f":x='{x}':y='{bottom}-text_h'{enable}"
         for line, _, x, bottom, _ in _place_rows(place, frame, layout)
     )
 
 
 def _stack_rows(place: str, frame: Tuple[int, int], layout: "TextLayout") -> Tuple[int, int]:
     """``(top, bottom)`` pixels of the place-over-site stack (no place: a one-line one,
-    so the quote keeps its usual room)."""
-    site = site_box(frame, layout=layout)
-    top = place_box(place or "x", frame, layout=layout)[1]
-    return min(top, site[1]), site[1] + site[3]
+    so the quote keeps its usual room). A stack that moves between segments
+    (``layout.stack_segments``) gives the rows its segments on screen during
+    ``layout.stack_window`` span together (all of them with no window)."""
+    segments = [(0.0, None, layout)]
+    if layout.stack_segments:
+        segments = list(layout.stack_segments)
+        if layout.stack_window is not None:
+            w0, w1 = layout.stack_window
+            shown = [g for g in segments if g[0] < w1 and (g[1] is None or g[1] > w0)]
+            segments = shown or segments
+    tops, bottoms = [], []
+    for _, _, seg in segments:
+        site = site_box(frame, layout=seg)
+        top = place_box(place or "x", frame, layout=seg)[1]
+        tops.append(min(top, site[1]))
+        bottoms.append(site[1] + site[3])
+    return min(tops), max(bottoms)
 
 
 def text_boxes(
@@ -2429,6 +2453,25 @@ def quote_filter(
     return ",".join(parts)
 
 
+def _stack_enable(start: float, end: Optional[float]) -> str:
+    """The ``:enable`` suffix that shows a stack segment from ``start`` to ``end`` (the
+    reel's end when ``None``): :func:`_window` reads it back for the subject gate."""
+    if end is None:
+        return f":enable='gte(t,{start:g})'"
+    return f":enable='between(t,{start:g},{end:g})'"
+
+
+def _site_filter(frame: Tuple[int, int], layout: "TextLayout", enable: str = "") -> str:
+    """The drawtext filter that burns :data:`SITE_TEXT` where ``layout`` puts the stack."""
+    _, x, bottom = _site_xy(frame, layout)
+    return (
+        f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(SITE_TEXT)}'"
+        f":fontsize='min(w,h)*{_SITE_FONT_SIZE}':fontcolor=white"
+        + _backing(_SITE_FONT_SIZE, frame, _SITE_OUTLINE)
+        + f":x='{x}':y='{bottom}-text_h'{enable}"
+    )
+
+
 def site_text_filter(
     title: str = "",
     place: str = "",
@@ -2450,13 +2493,6 @@ def site_text_filter(
     ``place``, its line (:func:`place_filter`) before the site. Each where
     ``layout`` (:func:`plan_text_layout`) puts it; with none, in its usual place."""
     layout = _lay(layout, lift, title_top=title_top, quote_top=quote_top)
-    _, x, bottom = _site_xy(frame, layout)
-    site = (
-        f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(SITE_TEXT)}'"
-        f":fontsize='min(w,h)*{_SITE_FONT_SIZE}':fontcolor=white"
-        + _backing(_SITE_FONT_SIZE, frame, _SITE_OUTLINE)
-        + f":x='{x}':y='{bottom}-text_h'"
-    )
     flag_size = None
     if flag is not None:
         from PIL import Image
@@ -2465,6 +2501,8 @@ def site_text_filter(
             flag_w = max(2, round(frame[0] * _FLAG_W / 2) * 2)
             flag_size = (flag_w, max(2, round(flag_w * image.height / image.width)))
     check_text_boxes(text_boxes(frame, title, place, quote, None, flag_size, layout=layout), frame)
+    for _, _, seg in layout.stack_segments:  # each position the stack moves to
+        check_text_boxes(text_boxes(frame, "", place, layout=seg), frame)
     parts = [title_card_filter(title, flag, frame, layout=layout)] if title else []
     if quote:
         after = TITLE_CARD_SECONDS if title else 0
@@ -2473,9 +2511,13 @@ def site_text_filter(
                 quote, after, frame[0], frame[1], quote_opacity, layout=layout, at=quote_at
             )
         )
-    if place:
-        parts.append(place_filter(place, frame, layout=layout))
-    return ",".join([*parts, site])
+    stacks = []
+    for start, end, seg in layout.stack_segments or ((0.0, None, layout),):
+        on = _stack_enable(start, end) if layout.stack_segments else ""
+        if place:
+            stacks.append(place_filter(place, frame, layout=seg, enable=on))
+        stacks.append(_site_filter(frame, seg, on))
+    return ",".join([*parts, *stacks])
 
 
 # --- keeping text off the subject --------------------------------------------------------
@@ -2656,9 +2698,9 @@ def _near(moved: int, frame: Tuple[int, int]) -> int:
     return abs(moved) // max(1, round(frame[1] * _BAND_NEAR))
 
 
-def _plan_stack(place: str, frame: Tuple[int, int], subject) -> Tuple["TextLayout", int]:
-    """The place-over-site stack's lift, alignment and place lines with the least of
-    the whole reel's ``subject`` under it (in its usual place when nothing is)."""
+def _stack_candidates(place: str, frame: Tuple[int, int]) -> list:
+    """Every ``(rank, layout, rects)`` the place-over-site stack may take: each
+    alignment, wrap and lift inside the safe zone, at its usual readable size."""
     variants = [()]
     if place:
         usual = place_lines(place, frame)[1]
@@ -2682,7 +2724,62 @@ def _plan_stack(place: str, frame: Tuple[int, int], subject) -> Tuple["TextLayou
                 if _inside(moved, frame):
                     layout = TextLayout(stack_lift=lift, stack_align=align, place_lines=lines)
                     candidates.append(((_near(lift, frame), wrap, a, lift), layout, moved))
-    return _choose(candidates, subject)
+    return candidates
+
+
+def _plan_stack(place: str, frame: Tuple[int, int], subject) -> Tuple["TextLayout", int]:
+    """The place-over-site stack's lift, alignment and place lines with the least of
+    the whole reel's ``subject`` under it (in its usual place when nothing is)."""
+    return _choose(_stack_candidates(place, frame), subject)
+
+
+def _stack_cuts(samples, cuts) -> list:
+    """Seconds a moving stack may change position at, ascending: the caller's ``cuts``
+    (the reel's shot boundaries) when given, else the moments the subject's samples
+    start and stop being on screen (each sample's second, one step after it, two
+    steps before it), so a cut lands in the gaps between subjects."""
+    step = 1 / _SUBJECT_FPS
+    if cuts:
+        found = {float(c) for c in cuts}
+    else:
+        found = {
+            t + k * step for t in {s.t for s in samples if s.box is not None} for k in (-2, 0, 1)
+        }
+    return sorted(round(c, 3) for c in found if c > 0)
+
+
+def _plan_stack_segments(place: str, frame: Tuple[int, int], samples, cuts=()) -> list:
+    """``[(start, end, layout, cost)]`` covering the reel from 0 to its end (``end``
+    ``None``), the stack's position per segment. A single segment when one position
+    clears the whole reel's subject (:func:`_plan_stack`, exactly as before). Otherwise
+    each segment runs as far as one position clears its own subject (the hull of its
+    samples with a sampling step either side), then the next begins: at the
+    caller's ``cuts`` when given, else wherever the samples change. A segment no
+    position clears keeps the least-subject one (its ``cost`` over 0), which the gate refuses."""
+    candidates = _stack_candidates(place, frame)
+    layout, cost = _choose(candidates, _subject_hull(samples, 0, None))
+    if cost == 0:
+        return [(0.0, None, layout, 0)]
+    options = _stack_cuts(samples, cuts)
+    segments = []
+    start = 0.0
+    while True:
+        later = [c for c in options if c > start]
+        rest, cost = _choose(candidates, _subject_hull(samples, start, None))
+        if cost == 0 or not later:  # one position clears everything left (or no cut is left)
+            segments.append((start, None, rest, cost))
+            return segments
+        best = None  # (end, layout) of the furthest cut one position clears
+        for c in later:
+            chosen, cost = _choose(candidates, _subject_hull(samples, start, c))
+            if cost:
+                break
+            best = (c, chosen, 0)
+        if best is None:  # not even the nearest cut clears: the least subject, then the gate
+            chosen, cost = _choose(candidates, _subject_hull(samples, start, later[0]))
+            best = (later[0], chosen, cost)
+        segments.append((start, best[0], best[1], best[2]))
+        start = best[0]
 
 
 def _plan_title(title, frame, flag, stack: "TextLayout", place: str, subject):
@@ -2784,6 +2881,7 @@ def plan_text_layout(
     flag: Optional[Tuple[int, int]] = None,
     detail: Optional[Callable[["TextLayout"], Mapping[int, float]]] = None,
     quote_at: Optional[float] = None,
+    cuts: Sequence[float] = (),
 ) -> Tuple["TextLayout", dict]:
     """``(layout, record)``: where each line goes so it misses the clip's subject.
 
@@ -2808,22 +2906,56 @@ def plan_text_layout(
         "subject": {"whole_reel": list(whole) if whole else None},
         "bands": {},
     }
-    layout, cost = _plan_stack(place, frame, whole)
+    segments = _plan_stack_segments(place, frame, samples, cuts)
+    layout, cost = segments[0][2], sum(seg[3] for seg in segments)
+    if len(segments) > 1:  # no one position clears the reel: the stack moves between shots
+        layout = replace(
+            layout,
+            stack_segments=tuple((start, end, seg) for start, end, seg, _ in segments),
+        )
     record["bands"]["site"] = {
-        "box": list(site_box(frame, layout=layout)),
+        "box": list(site_box(frame, layout=segments[0][2])),
         "align": layout.stack_align,
     }
     if place:
         record["bands"]["place"] = {
-            "box": list(place_box(place, frame, layout=layout)),
+            "box": list(place_box(place, frame, layout=segments[0][2])),
             "lines": len(layout.place_lines or place_lines(place, frame)[1]),
             "align": layout.stack_align,
         }
     record["bands"]["stack_subject_px"] = cost
+    if len(segments) > 1:
+        record["bands"]["stack_segments"] = [
+            {
+                "start": start,
+                "end": end,
+                "subject": list(_subject_hull(samples, start, end) or ()) or None,
+                "site": {"box": list(site_box(frame, layout=seg)), "align": seg.stack_align},
+                **(
+                    {
+                        "place": {
+                            "box": list(place_box(place, frame, layout=seg)),
+                            "lines": len(seg.place_lines or place_lines(place, frame)[1]),
+                        }
+                    }
+                    if place
+                    else {}
+                ),
+                "subject_px": px,
+            }
+            for start, end, seg, px in segments
+        ]
     if title:
         seconds = _subject_hull(samples, 0, TITLE_CARD_SECONDS)
         record["subject"]["title"] = list(seconds) if seconds else None
-        layout, cost = _plan_title(title, frame, flag, layout, place, seconds)
+        layout, cost = _plan_title(
+            title,
+            frame,
+            flag,
+            replace(layout, stack_window=(0.0, TITLE_CARD_SECONDS)),
+            place,
+            seconds,
+        )
         boxes = _title_boxes(title, frame, flag, layout)
         record["bands"]["title"] = {
             "box": list(boxes["title"]),
@@ -2839,8 +2971,9 @@ def plan_text_layout(
         seconds = _subject_hull(samples, start, end)
         record["subject"]["quote"] = list(seconds) if seconds else None
         layout, cost, score = _plan_quote(
-            quote, frame, layout, place, seconds, detail or _even_detail(quote, frame, place)
-        )
+            quote, frame, replace(layout, stack_window=(start, end)), place, seconds,
+            detail or _even_detail(quote, frame, place),
+        )  # fmt: skip
         record["bands"]["quote"] = {
             "box": list(text_boxes(frame, quote=quote, layout=layout)["quote"]),
             "lines": len(quote_lines(quote, layout.quote_width)),
@@ -2849,7 +2982,7 @@ def plan_text_layout(
             "detail": round(score),
             "subject_px": cost,
         }
-    return layout, record
+    return replace(layout, stack_window=None), record
 
 
 def _window(filter_args: str, end: Optional[float]) -> Tuple[float, Optional[float]]:
@@ -2860,6 +2993,9 @@ def _window(filter_args: str, end: Optional[float]) -> Tuple[float, Optional[flo
         lt = re.fullmatch(r"lt\(t,([0-9.]+)\)", expr)
         if lt:
             return 0.0, float(lt.group(1))
+        gte = re.fullmatch(r"gte\(t,([0-9.]+)\)", expr)
+        if gte:
+            return float(gte.group(1)), end
         between = re.fullmatch(r"between\(t,([0-9.]+),([0-9.]+)\)", expr)
         if between:
             return float(between.group(1)), float(between.group(2))
