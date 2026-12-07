@@ -230,3 +230,94 @@ def test_gate_leaves_a_queue_with_no_drive_rows_untouched_and_never_parses_now()
         {"id": 2, "platform": "facebook", "project_name": "asset:photo-1"},
     ]
     assert dc.gate(None, due, "2026-08-23T00:01:00+00:0") is due
+
+
+# ---- long-form Shorts queued under their base project (no ``_lfNN`` in the name) ----
+
+
+def _sidecar(tmp_path, project, shorts):
+    """A publish-plan sidecar: ``shorts`` is ``{short_index: record fields}``."""
+    import json
+
+    path = tmp_path / f"{project}_publish_plan.json"
+    path.write_text(
+        json.dumps(
+            {
+                "shorts": [
+                    {"project_name": project, "short_index": i, **f} for i, f in shorts.items()
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _base_row(conn, path, project, idx, platform, slot):
+    rid = _row(conn, project, idx, platform, slot)
+    conn.execute("UPDATE deliveries SET sidecar_path=? WHERE id=?", (str(path), rid))
+    conn.commit()
+    return rid
+
+
+def test_classify_reads_the_sidecar_record(tmp_path):
+    p = _sidecar(
+        tmp_path, "nctopa-rec1",
+        {18: {"lf_index": 3, "parent_lf_video_id": "abc"}, 4: {"lf_index": 0, "parent_lf_video_id": ""}},
+    )  # fmt: skip
+    assert dc.classify("nctopa-rec1", p, 18) == dc.DRIVE
+    assert dc.classify("nctopa-rec1", p, 4) == dc.OTHER
+    assert dc.classify("nctopa-rec1") == dc.OTHER
+    assert dc.classify("asset:1a2b", p, 18) == dc.TRIP
+
+
+def test_classify_unreadable_sidecar_is_other_unless_told_otherwise(tmp_path):
+    missing = tmp_path / "gone_publish_plan.json"
+    assert dc.classify("proj", missing, 1) == dc.OTHER
+    assert dc.classify("proj", missing, 1, unreadable=dc.DRIVE) == dc.DRIVE
+
+
+def test_refuses_platform_by_record():
+    assert dc.refuses_platform("base", "facebook", record={"lf_index": 3})
+    assert dc.refuses_platform("base", "facebook", record={"parent_lf_video_id": "x"})
+    assert not dc.refuses_platform("base", "facebook", record={"lf_index": 0})
+    assert not dc.refuses_platform("base", "facebook", record={})
+    assert not dc.refuses_platform("base", "instagram", record={"lf_index": 3})
+
+
+def test_plan_cancels_base_project_drive_short_on_facebook(conn, tmp_path):
+    p = _sidecar(tmp_path, "base", {18: {"lf_index": 3}, 5: {"lf_index": 0}})
+    drive = _base_row(conn, p, "base", 18, "facebook", "2026-12-07T15:00:00+00:00")
+    _base_row(conn, p, "base", 5, "facebook", "2026-12-07T18:00:00+00:00")
+    assert [(m.delivery_id, m.new_slot) for m in dc.plan(conn, NOW)] == [(drive, None)]
+
+
+def test_gate_caps_base_project_drive_shorts_on_instagram(conn, tmp_path):
+    p = _sidecar(tmp_path, "base", {1: {"lf_index": 1}, 2: {"lf_index": 1}, 3: {"lf_index": 0}})
+    a = _base_row(conn, p, "base", 1, "instagram", "2026-12-06T09:00:00+00:00")
+    b = _base_row(conn, p, "base", 2, "instagram", "2026-12-06T10:00:00+00:00")
+    c = _base_row(conn, p, "base", 3, "instagram", "2026-12-06T11:00:00+00:00")
+    assert [r["id"] for r in dc.gate(conn, _due(conn, [a, b, c]), NOW)] == [a, c]
+
+
+def test_gate_lets_a_row_whose_sidecar_is_unreadable_post(conn, tmp_path):
+    # A plan on an unmounted drive must not hold the Short: it posts as before the cap.
+    a = _base_row(conn, tmp_path / "gone.json", "base", 1, "instagram", "2026-12-06T09:00:00+00:00")
+    assert [r["id"] for r in dc.gate(conn, _due(conn, [a]), NOW)] == [a]
+
+
+def test_plan_never_touches_a_row_whose_sidecar_is_unreadable(conn, tmp_path):
+    _base_row(conn, tmp_path / "gone.json", "base", 1, "facebook", "2026-12-07T15:00:00+00:00")
+    assert dc.plan(conn, NOW) == []
+
+
+def test_sidecar_is_read_once_per_run(conn, tmp_path, monkeypatch):
+    p = _sidecar(tmp_path, "base", {1: {"lf_index": 1}, 2: {"lf_index": 1}})
+    ids = [_base_row(conn, p, "base", i, "facebook", "2026-12-06T09:00:00+00:00") for i in (1, 2)]
+    reads = []
+    real = dc.Path.read_text
+    monkeypatch.setattr(
+        dc.Path, "read_text", lambda self, *a, **k: reads.append(self) or real(self, *a, **k)
+    )
+    dc.gate(conn, _due(conn, ids), NOW)
+    assert len(reads) == 1

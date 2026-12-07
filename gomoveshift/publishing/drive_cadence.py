@@ -31,13 +31,16 @@ Two layers, prevention first:
    goes through -- and refuses any drive row that would break the cap or spacing now,
    whatever wrote its slot.
 
-A row is a drive Short by its project name alone (``<project>_lfNN``, the one name the
-drive pipeline's Phase D gives every long-form's Shorts), never by title or by hand.
+A row is a drive Short by its project name (``<project>_lfNN``) or, because the queue holds
+long-form Shorts under their base project (``nctopa-2026-03-05-rec0063``), by its record in
+the row's publish-plan sidecar: a positive ``lf_index`` or a ``parent_lf_video_id`` (see
+:func:`classify`). Never by title or by hand.
 Days are UTC calendar days, the same clock ``dispatch._apply_daily_caps`` counts in.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -68,14 +71,71 @@ _SEARCH_DAYS = 400
 SEPARATION = timedelta(hours=2)
 
 
-def classify(project_name: Any) -> str:
-    """``drive``, ``trip`` or ``other`` from the queue row's project name."""
+#: Per run: ``sidecar path -> {(project_name, short_index): is a drive record}``, or ``None``
+#: when the file could not be read. Every function below makes its own, so a long-lived
+#: process never serves a stale sidecar.
+SidecarCache = Dict[str, Optional[Dict[Any, bool]]]
+
+
+def _record_is_drive(record: Mapping[str, Any]) -> bool:
+    """A long-form Short's record: a ``parent_lf_video_id``, or an ``lf_index`` of 1 or more.
+    Asset records carry ``lf_index`` 0 and an empty parent, so they are not drive."""
+    if record.get("parent_lf_video_id"):
+        return True
+    lf_index = record.get("lf_index")
+    return isinstance(lf_index, int) and not isinstance(lf_index, bool) and lf_index > 0
+
+
+def _sidecar_records(path: str, cache: SidecarCache) -> Optional[Dict[Any, bool]]:
+    if path not in cache:
+        try:
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            cache[path] = {
+                (rec.get("project_name"), rec.get("short_index")): _record_is_drive(rec)
+                for rec in raw["shorts"]
+                if isinstance(rec, dict)
+            }
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            logger.warning("drive cadence: cannot read the publish plan %s", path)
+            cache[path] = None
+    return cache[path]
+
+
+def classify(
+    project_name: Any,
+    sidecar_path: Any = None,
+    short_index: Any = None,
+    *,
+    cache: Optional[SidecarCache] = None,
+    unreadable: str = OTHER,
+) -> str:
+    """``drive``, ``trip`` or ``other`` from the queue row.
+
+    A ``_lfNN`` project name is drive and a trip prefix is trip, as before. Any other row
+    with a ``sidecar_path`` is looked up there (``project_name`` + ``short_index``) and is
+    drive when its record has an ``lf_index`` / ``parent_lf_video_id``. A sidecar that
+    cannot be read, or has no such record, answers ``unreadable`` (default ``other``, with a
+    warning in the log: a plan on an unmounted drive must not hold every Short that names
+    it, so the row posts as it did before the cap, and ``plan`` never moves or cancels a
+    row it cannot confirm). A row with no ``sidecar_path`` is ``other``."""
     name = str(project_name or "")
     if _DRIVE_PROJECT.search(name):
         return DRIVE
     if name.startswith(_TRIP_PREFIXES):
         return TRIP
-    return OTHER
+    if not sidecar_path:
+        return OTHER
+    records = _sidecar_records(str(sidecar_path), cache if cache is not None else {})
+    if records is None or (name, short_index) not in records:
+        return unreadable
+    return DRIVE if records[(name, short_index)] else OTHER
+
+
+def _kind(row: Mapping[str, Any], cache: SidecarCache, unreadable: str = OTHER) -> str:
+    return classify(
+        row["project_name"], row.get("sidecar_path"), row.get("short_index"),
+        cache=cache, unreadable=unreadable,
+    )  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -112,12 +172,22 @@ OWNER_CADENCE = DriveCadence(
 
 
 def refuses_platform(
-    project_name: Any, platform: str, cadence: DriveCadence = OWNER_CADENCE
+    project_name: Any,
+    platform: str,
+    cadence: DriveCadence = OWNER_CADENCE,
+    *,
+    record: Optional[Mapping[str, Any]] = None,
 ) -> bool:
     """True when ``enqueue-plan`` must not write this row at all: a drive Short on a
-    platform whose cap is 0."""
+    platform whose cap is 0. ``record`` is the Short's own sidecar record, which makes a
+    base-project row a drive Short the same way :func:`classify` does."""
     cap = cadence.caps.get(platform)
-    return classify(project_name) == DRIVE and cap is not None and cap.per_window == 0
+    if cap is None or cap.per_window != 0:
+        return False
+    name = str(project_name or "")
+    if name.startswith(_TRIP_PREFIXES):
+        return False
+    return bool(_DRIVE_PROJECT.search(name)) or (record is not None and _record_is_drive(record))
 
 
 # --------------------------------------------------------------------------- reading
@@ -253,8 +323,14 @@ def gate(
 
     With no drive row due on a capped platform the gate returns ``due`` as it came and
     never reads ``now``: callers pass ``now`` as an opaque string, so a queue with no
-    drive Shorts behaves exactly as it did before this gate existed."""
-    if not any(classify(r["project_name"]) == DRIVE and r["platform"] in cadence.caps for r in due):
+    drive Shorts behaves exactly as it did before this gate existed.
+
+    A due row is a drive Short by name or by its sidecar record (:func:`classify`). A due
+    row whose sidecar cannot be read, or holds no record for it, is treated as a drive
+    Short: it is held on a capped platform rather than slip past the cap (the safe side).
+    A published or uploaded row whose sidecar is gone is not counted against the cap."""
+    cache: SidecarCache = {}
+    if not any(_kind(r, cache) == DRIVE and r["platform"] in cadence.caps for r in due):
         return due
     moment = _utc(now)
     out: List[Dict[str, Any]] = []
@@ -264,14 +340,14 @@ def gate(
     for row in sorted(due, key=lambda r: (_utc(r.get("scheduled_at")) or moment, r["id"])):
         platform = row["platform"]
         cap = cadence.caps.get(platform)
-        if classify(row["project_name"]) != DRIVE or cap is None:
+        if _kind(row, cache) != DRIVE or cap is None:
             out.append(row)
             continue
         if platform not in days_by_platform:
             days_by_platform[platform] = [
                 _when(r, moment).date()
                 for r in _rows(conn, platform)
-                if classify(r["project_name"]) == DRIVE
+                if _kind(r, cache, OTHER) == DRIVE
                 and _committed(r, moment)
                 and r["id"] not in due_ids
             ]
@@ -332,9 +408,10 @@ def plan(
     is cancelled. Read-only."""
     moment = _utc(now)
     moves: List[Move] = []
+    cache: SidecarCache = {}
     for platform, cap in sorted(cadence.caps.items()):
         rows = _rows(conn, platform)
-        drives = [r for r in rows if classify(r["project_name"]) == DRIVE]
+        drives = [r for r in rows if _kind(r, cache, OTHER) == DRIVE]
         if not drives:
             continue
         fixed = [r for r in drives if _committed(r, moment)]

@@ -29,13 +29,14 @@ def _record(
     plan_hash="hash-a",
     scheduled_at="2026-09-07T16:00:00+00:00",
     by_platform=None,
+    lf_index=1,
 ):
     schedule = {"scheduled_at_utc": scheduled_at, "display_timezone": "America/New_York"}
     if by_platform:
         schedule["scheduled_at_utc_by_platform"] = by_platform
     return {
         "project_name": project_name,
-        "lf_index": 1,
+        "lf_index": lf_index,
         "short_index": short_index,
         "reviewed_plan_hash": plan_hash,
         "routes": {"selected": list(selected)},
@@ -77,7 +78,9 @@ class TestOrderKeyword:
 
 class TestStaggerHoursKeyword:
     def test_fills_facebook_and_instagram_when_absent(self, tmp_path, conn):
-        sidecar = _write_sidecar(tmp_path, [_record(scheduled_at="2026-09-07T16:00:00+00:00")])
+        sidecar = _write_sidecar(
+            tmp_path, [_record(scheduled_at="2026-09-07T16:00:00+00:00", lf_index=0)]
+        )
         enqueue_from_plan_sidecar(conn, sidecar, stagger_hours=2)
         fb = conn.execute(
             "SELECT scheduled_at FROM deliveries WHERE platform='facebook'"
@@ -93,6 +96,7 @@ class TestStaggerHoursKeyword:
                 _record(
                     scheduled_at="2026-09-07T16:00:00+00:00",
                     by_platform={"facebook": "2026-09-07T20:00:00+00:00"},
+                    lf_index=0,
                 )
             ],
         )
@@ -134,3 +138,11 @@ class TestNoDoublePublish:
             "AND platform='youtube'"
         ).fetchone()[0]
         assert rows == 1
+
+
+class TestDriveCapSkipsFacebook:
+    def test_base_project_long_form_short_gets_no_facebook_row(self, tmp_path, conn):
+        sidecar = _write_sidecar(tmp_path, [_record(lf_index=3)])
+        enqueue_from_plan_sidecar(conn, sidecar)
+        platforms = {r["platform"] for r in conn.execute("SELECT platform FROM deliveries")}
+        assert platforms == {"youtube", "instagram"}

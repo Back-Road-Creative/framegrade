@@ -267,7 +267,12 @@ def test_validate_payloads_refuses_six_instagram_hashtags_only():
         validate_payloads(_payloads(ig=SIX))
 
 
-def test_enqueue_refuses_a_plan_whose_instagram_caption_has_six(tmp_path):
+def test_enqueue_refuses_a_plan_whose_instagram_caption_has_six(tmp_path, monkeypatch):
+    from gomoveshift.publishing import drive_cadence
+
+    # lf_index 1 makes these drive Shorts, which the owner's cadence keeps off Instagram;
+    # this test is about the hashtag cap, so the drive cap is lifted here.
+    monkeypatch.setattr(drive_cadence, "refuses_platform", lambda *a, **k: False)
     from gomoveshift.publishing.enqueue_from_plan import (
         PublishPlanSidecarError,
         enqueue_from_plan_sidecar,
