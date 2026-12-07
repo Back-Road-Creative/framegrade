@@ -557,6 +557,7 @@ def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
         recording_date=args.recording_date or "",
         used=ledger,
         facts_file=str(facts_path or ""),
+        research=not getattr(args, "no_research", False),
         **_build_options(args),
     )
 

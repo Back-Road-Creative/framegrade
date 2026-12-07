@@ -44,7 +44,10 @@ run stops. One plain notes file alone is read as before.
 - **Facts.** `--facts` names the verified-facts file. Left out, the run uses
   `verified-facts.md` beside the (first) `--notes` path, or inside it when it
   is a folder, when there is one. The file used (or
-  none) is printed and recorded as `facts_file` in `run.json`.
+  none) is printed and recorded as `facts_file` in `run.json`. A question the
+  notes ask ("we'll have to figure out what that is") is answered in the entry
+  from these facts and the research; with no answer there, the question is left
+  out, never written up as unknown.
 - **Country and region.** `--country` (`Ireland`, `United States`, ...) and
   `--region` (an Irish county, a US state, a province; `--county` still works)
   set them by hand. Otherwise the country is the gazetteer's for the photos'
@@ -237,12 +240,14 @@ and receipts.
 | Skip used photos | The used-media ledger (`docs/pipeline/192-used-media.md`): a photo within 5 pHash bits of one already posted, or a second shot of the same scene (16 bits, within 60 s), is left out, and the day's picks are recorded with their capture time | free |
 | Drop look-alikes | 64-bit DCT pHash: within 5 bits, or 16 bits when shot within 60 s (same rule as the photo sort); the better-scoring shot stays | free |
 | Places | EXIF GPS matched offline to the places the notes name, within 4 km (a GeoNames country dump such as `US.txt` or `IE.txt`, CC BY 4.0). A photo never gets a place the notes don't name | free |
+| Research | Before the draft, one `claude -p --model sonnet` call with `WebSearch,WebFetch` (Max plan, no API key) reads the notes and the photos' GPS: it names landmarks the notes only describe ("the waterfall") and tries to identify objects the notes can't. Every fact needs an `https://` source page; what no source identifies reaches the draft as "Do not name or explain X: no source identifies it". Facts are written to `research-facts.md`, added to the draft's facts (never replacing `--facts`), and a place-name fact with coordinates names the photos within 4 km. `--no-research` or `--ai none` skips it; a failure is a warning, never a block. Recorded as `research` in `run.json` | one `claude -p` call (spend step `journal_research`) |
 | Region and place line | When the notes give no region or place line (a recap day), the region each placed photo was taken in, from the same dump's admin codes (nearest entry within 15 km). The region most photos share fills it, any others join the hashtags, and the place line names them (`North Carolina`, `County Cork and County Kerry`), or reads just the country when no photo GPS matches. Each fill is a warning on the review page and a `place_notes` entry in `run.json` | free |
 | Place-name rule | A place line or area must be named in the notes, the facts file or the places the gazetteer found in the notes, and, where the gazetteer knows the name and the photos have GPS, lie within 4 km of a placed photo. A failing area is dropped; a failing place line is replaced by the region line (`North Carolina`), with the reason in `place_notes` | free |
 | Faces | OpenCV frontal-face cascade: a warning on the review page | free |
 | Tidy notes, place photos | One model call (below), at most 16 candidate photos | one call or none |
 | `--keep-photos` | For photos the owner already chose (the worker's GMS cleanup passes his journal-page day): every photo in file-name order, with no ledger skip, look-alike drop, re-pick or re-sort. Each keeps the paragraph the model gave it where that holds the order, else moves up to the next photo's. Places and time order still come from each photo's own time; the checks (faces, at most 10) still apply | free |
 | `--reel-only` | With `--apply` and `--reel-stills`: hands over only the day's photo reel, for the day an earlier `--apply` saved from the same folder (its `captions.json` and `run.json`). No model call, no website save, no captions. The stills get their GPS as the full run gives it (the GPX track and voice notes over the Google fixes, with the same `--gpx-dir`, `--gpx-drive-folder`, `--voice-notes` and `--time-zone`). A reel already in the local inbox for the day is left as it is (exit 0), so the worker's GMS reel step can re-run without a second reel. A blocked reel plan exits 2 | free |
+| Licence plates | Each photo's enhanced file has its licence plates blurred before anything reads it, so every post photo, Instagram crop and reel still is blurred. Plates only, with the video pipeline's YOLO plate model; no face, person or vehicle blur (off since 2026-12-05). Each blurred photo is a warning on the review page. No plate model: the photo is an error, never published unblurred | free (local model) |
 | Checks | Refuse added numbers, names or brochure words; both units; photo labels; faces the model saw; caption layout. Warn on every content word the notes and facts don't have | free |
 
 `--ai` picks the one call (default `claude-cli`):
@@ -253,7 +258,7 @@ and receipts.
   that follow it, and only marked photos are used; with no such lines, the best
   photos are spread through the paragraphs in time order. Use `--place`,
   `--country`, `--region` and `--area` for the captions.
-- `claude-cli`: one `claude -p --model haiku` call on the machine's own Claude
+- `claude-cli`: one `claude -p --model sonnet` call on the machine's own Claude
   plan, with the photos as one labelled contact sheet. No API account.
 - `api`: one Claude Haiku call through the Anthropic SDK
   (`pip install anthropic`, `ANTHROPIC_API_KEY`, and the model id in
@@ -294,10 +299,38 @@ The reply also carries:
 - **Suggested facts**: at most 3, each a fact and the `https://` page it came
   from, that would enrich the day. They are never put in the text; the review
   page lists them so the owner can add the ones he trusts to the facts file.
-- **Photo descriptions**: one short description (at most 125 characters) per
-  placed photo, for the journal's alt text. Each is held to the text's rules
-  (no added numbers, names or brochure words, and the place-name rule); a
-  failing one is dropped with a warning and that photo goes without.
+- **Photo labels**: one plain label (at most 6 words, no commas) per placed
+  photo, for the journal's alt text: where it was taken, or one plain subject
+  ("Granny's Pass", "Sheep on the road"). It never lists what the photo shows.
+  Each is held to the text's rules (no added numbers, names or brochure words,
+  and the place-name rule); a failing one is replaced with the photo's place
+  label, or dropped when the photo has no place, with a warning.
+
+**Pictures he says he took.** A voice note saying "I got a picture of it" (got,
+took, grabbed or snapped a picture, photo, pic, shot or snap) names the photo taken
+nearest before that note starts (up to 15 minutes before, or 2 minutes into it).
+The brief lists those photos and the model must place each one; a reply that
+leaves one out (and saw no recognisable face in it) is sent back once with the
+labels, and one still left out is a warning. A face means one close enough to
+recognise: a small, distant figure, such as a farmer down the road, is not one.
+
+**Sent back once.** Beside dictated sentences and a said picture left out, a
+draft is sent back once (and the second kept, with the usual warnings) when:
+
+- a sentence has 3 or more words his notes and facts never use (Day 21's "so the
+  car waited while they passed", "the valley opening out under low grey cloud"):
+  the note quotes each sentence and its new words, and asks the model to take out
+  what he did not say;
+- a place his notes name short ("The Pass") has a full name in the facts
+  ("Granny's Pass") the text never uses. The brief lists these under FULL NAMES.
+
+The brief also lists the sentences his notes ask something in ("we'll have to
+figure out what that is", or any question mark) under QUESTIONS HE ASKS, to be
+answered from the facts or left out.
+
+A photo label that is a word his notes use in lower case ("Sheep", when the notes
+say "moving his sheep") is not held to the place-distance rule: Day 21's matched a
+place named Sheep 277 km away and was dropped.
 
 ## What it writes (`--out`, default `journal-day-N` beside the photos)
 
@@ -328,7 +361,8 @@ The reply also carries:
   A run that stops (no readable photos, a failed check) still writes it, headed
   `Blocked` with the reason; the command prints its path only when the page
   exists, and a page from an earlier run is removed first.
-- `run.json`: the same as data, plus the model's draft and usage, `facts_file`,
+- `research-facts.md`: the researched facts, one bullet each with its source (not written with `--no-research`, `--ai none` or when research failed).
+- `run.json`: the same as data, plus the model's draft and usage, `facts_file`, `research`,
   `place_notes` and `inserted_words`; each photo row also has its `sha256`,
   `gps_source`, `camera`, `place_source` and `pick_rule`.
 - `picks.json` (`gms.day_picks/v1`): every photo by file name and sha256,
@@ -454,8 +488,9 @@ One command then does the rest, with nothing posted by hand:
    and its posts carry words built from the website entry.
 2. **Reel, Facebook, Instagram and YouTube Shorts.** With
    `--reel-video <file>`, `--apply` leaves the reel in the day-reels local inbox
-   (`$GMS_DATA_HOME/day_reels/inbox`). The next hourly `day-reels --apply` blurs
-   faces and plates, burns the site name and a 3 s `Day N` title card
+   (`$GMS_DATA_HOME/day_reels/inbox`). The next hourly `day-reels --apply` burns the
+   site name (it blurs nothing in the video, since 2026-12-05; plates in journal
+   photos are blurred by journal-day itself) and a 3 s `Day N` title card
    (`--reel-title "Day 15 Recap"` changes the words, which must name the day;
    the card can't be turned off), and queues it for all three with the day link
    as the Facebook and YouTube first comment. No route can queue a reel to fewer
