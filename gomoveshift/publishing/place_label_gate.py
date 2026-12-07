@@ -136,6 +136,18 @@ def _first_part(label: str) -> str:
     return label.strip()
 
 
+def _strip_drive_lead(body: str) -> str:
+    """``body`` without the generator's drive lead (``social_generator.DRIVE_TITLE_LEAD``,
+    "Driving through {location}"): "Driving through County Cork" names "County Cork".
+    ``lead_repair`` re-titles place-only reels with that lead (2026-12-07)."""
+    from ..pipeline.social_generator import DRIVE_TITLE_LEAD
+
+    prefix = DRIVE_TITLE_LEAD.split("{location}", 1)[0]
+    if prefix and body.lower().startswith(prefix.lower()):
+        return body[len(prefix) :].strip()
+    return body
+
+
 def title_places(record: PublishRecord) -> List[str]:
     """Every place the record's YouTube title names, as the record spells it: each of
     the record's own candidate places (``anti_spam_gate._place_candidates``) the title
@@ -158,7 +170,7 @@ def title_places(record: PublishRecord) -> List[str]:
         body = stamped.group("body").strip()
         if not _PLACE_FREE_RE.match(body):
             body = _WEEKDAY_TAIL_RE.sub("", _SECONDS_LEAD_RE.sub("", body)).strip()
-            place = _first_part(body)
+            place = _first_part(_strip_drive_lead(body))
             if place and _key(place) not in {_key(p) for p in found}:
                 found.append(place)
     return found
@@ -229,6 +241,15 @@ def find_clip_sources(
     return None, "no shorts audit found (" + ", ".join(tried) + ")"
 
 
+def _regions(record: PublishRecord) -> Sequence[str]:
+    """The regions the clip's GPS voted: the record's own, or for an asset reel cut from
+    a drive Short, the drive render's record of the same file
+    (``asset_plan.drive_short_regions``)."""
+    from .asset_plan import drive_short_regions
+
+    return tuple(record.sampled_regions) or drive_short_regions(record.media.path)
+
+
 def _backed_without_trace(place: str, record: PublishRecord) -> bool:
     """A county or state the clip's GPS voted, or a valid bracket-route label: the
     render's own region gates already tie these to the clip."""
@@ -236,7 +257,7 @@ def _backed_without_trace(place: str, record: PublishRecord) -> bool:
 
     key = _key(place)
     backed = set()
-    for region in record.sampled_regions:
+    for region in _regions(record):
         county, _, state = (part.strip() for part in region.partition(","))
         backed.update({_key(region), _key(county), _key(state)})
     if bracket_record_valid(record.bracket_route):
@@ -247,7 +268,7 @@ def _backed_without_trace(place: str, record: PublishRecord) -> bool:
 
 def _scope(record: PublishRecord) -> Tuple[str, str]:
     """The clip's voted ``(county, state)``: the query scope the render used."""
-    for region in record.sampled_regions:
+    for region in _regions(record):
         county, _, state = (part.strip() for part in region.partition(","))
         if county:
             return county, state
