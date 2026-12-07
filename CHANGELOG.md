@@ -5,6 +5,19 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.253] - 2026-12-07
+
+### Added
+
+- `journal-day --retitle "New heading"` changes only the heading of a run kept in `--out` (`post.txt` first line, `run.json` `draft.heading`, `review.json`) with no model call; with `--apply` it saves the kept draft.
+
+### Fixed
+
+- The long-form drive Short cap (Instagram 1 a day, YouTube 1 every other day, Facebook none) now applies to Shorts queued under their base project name. It only matched `_lfNN` project names, which the queue never holds, so nothing was capped. A row now counts as a drive Short when its publish-plan sidecar record has an `lf_index` or `parent_lf_video_id`; a row whose sidecar cannot be read is logged and posts as before. Long-form Shorts queued for Facebook are no longer given a row there.
+- A reel's Facebook and Instagram stories are now made from its Instagram copy (at most 1080x1920, 30 fps, 24 Mbps) instead of the full-size master. A 4K, 60 fps master was refused by Instagram's story upload on every try, so the coast reel's story never posted. If the copy can't be made, the reel gets no story and the log says why.
+- `journal-day --reel-quote` without `--reel-quote-source` (and `--reel-stills` with `--reel-video`) is refused first thing, before the notes are read, the model runs or the day is saved on the site.
+- A `journal-day` rerun into the same `--out` folder keeps the last draft (`draft.json`) while the notes and photos are unchanged. A facts line you add clears a flagged sentence with no model call; sentences still flagged are rewritten alone and every other sentence stays as it was, so a rerun no longer brings a new batch of invented words. `--fresh-draft` writes the text from scratch. The preview says "draft: kept from previous run", "draft: kept, N sentences rewritten" or "draft: written fresh".
+
 ## [0.3.252] - 2026-12-07
 
 ### Added
@@ -2966,7 +2979,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.252...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.253...HEAD
+[0.3.253]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.252...v0.3.253
 [0.3.252]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.251...v0.3.252
 [0.3.251]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.250...v0.3.251
 [0.3.250]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.249...v0.3.250
