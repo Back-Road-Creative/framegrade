@@ -18,14 +18,17 @@ import pytest
 from gomoveshift.cli.handlers import dispatch_queue
 from gomoveshift.publishing import meta_story_clients as clients_mod
 from gomoveshift.publishing import meta_surfaces as ms
+from gomoveshift.publishing import story_variant
 from gomoveshift.publishing.queue import AUTH_BLOCKED_PAUSE_REASON, enqueue, open_queue_db
 
 
 @pytest.fixture(autouse=True)
 def _rendition_is_the_master(monkeypatch):
     """The fake reels here are a few zero bytes: no ffmpeg rendition is made of them
-    (``test_reel_story_in_spec_source`` covers the rendition step)."""
+    (``test_reel_story_in_spec_source`` covers the rendition step, ``test_day_reel_sights``
+    the story file spec)."""
     monkeypatch.setattr(dispatch_queue, "ensure_instagram_rendition", lambda path, **_: path)
+    monkeypatch.setattr(story_variant, "story_spec_problems", lambda _path: [])
 
 
 GRAPH = "https://graph.facebook.com/v21.0"

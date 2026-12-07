@@ -1357,7 +1357,13 @@ approved with the quote; the code guarantees it lands there.
 longer than 59 s posts the same reel sped up evenly (`story_variant.story_video`: `setpts` and
 `atempo`, pitch kept), made once beside the reel (`<reel>.story.mp4`, `.story.json` with the reel's
 sha256) and remade when the reel changes. A reel needing more than 2x is refused before render
-(`story_variant.story_length_problems`).
+(`story_variant.story_length_problems`). A reel that fits in time but not in Meta's story file
+spec (`story_variant.story_spec_problems`: over 95 MB, or not 8-bit 4:2:0 H.264/HEVC) gets the
+same story version at speed 1.0: H.264 yuv420p, bitrate capped so the file fits
+(`story_variant.story_video_bitrate`), AAC 128 kb/s 48 kHz. Instagram stories take "File size:
+100MB maximum" (reels 300 MB), so a reel that posts can still be refused as a story: the
+Baltimore reel (Dec 7, 37 s, 103.5 MB 10-bit HEVC) died at rupload with ProcessingFailedError.
+A story version still over the cap is refused and nothing is kept.
 
 
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at

@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from gomoveshift.cli.handlers import dispatch_queue
+from gomoveshift.publishing import story_variant
 from gomoveshift.publishing.queue import enqueue, open_queue_db
 
 
@@ -46,6 +47,7 @@ def test_a_reels_story_is_made_from_its_instagram_rendition(tmp_path, monkeypatc
         return rendition
 
     monkeypatch.setattr(dispatch_queue, "ensure_instagram_rendition", fake_rendition)
+    monkeypatch.setattr(story_variant, "story_spec_problems", lambda _path: [])
     contents = dispatch_queue._reel_story_contents(_queue(tmp_path), _plan(master))
     assert asked == [master]
     assert [c.video_path for c in contents] == [rendition]

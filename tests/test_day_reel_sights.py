@@ -310,10 +310,83 @@ def test_story_speed_fits_the_limit_and_refuses_past_2x():
     assert "2x" in problem
 
 
-def test_a_short_reel_is_its_own_story(tmp_path):
+def _probe_and_encode(tmp_path, monkeypatch, *, stream="h264,yuv420p", story=b"story"):
+    """``subprocess.run`` for the story: ffprobe answers ``stream`` for the video stream,
+    40 s for a duration and one audio stream; ffmpeg writes ``story``. Returns the calls."""
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        if cmd[0] == "ffprobe" and "stream=codec_name,pix_fmt" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, f"{stream}\n", "")
+        if cmd[0] == "ffprobe" and "format=duration" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "40.0\n", "")
+        if cmd[0] == "ffprobe":
+            return subprocess.CompletedProcess(cmd, 0, "1\n", "")
+        (tmp_path / "r.story.mp4").write_bytes(story)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return calls
+
+
+def test_a_short_reel_in_the_story_spec_is_its_own_story(tmp_path, monkeypatch):
     reel = tmp_path / "r.mp4"
     reel.write_bytes(b"x")
+    calls = _probe_and_encode(tmp_path, monkeypatch)
     assert story_variant.story_video(reel, 40.0) == (reel, 40.0)
+    assert not [c for c in calls if c[0] == "ffmpeg"]
+
+
+def test_a_short_reel_over_the_story_size_cap_gets_a_story_that_fits(tmp_path, monkeypatch):
+    """The Baltimore reel (Dec 7): 37 s, 103.5 MB. Instagram stories take 100 MB at most
+    ("File size: 100MB maximum"), and rupload answered ProcessingFailedError."""
+    monkeypatch.setattr(story_variant, "STORY_MAX_BYTES", 10)
+    reel = tmp_path / "r.mp4"
+    reel.write_bytes(b"x" * 20)
+    calls = _probe_and_encode(tmp_path, monkeypatch)
+    path, seconds = story_variant.story_video(reel, 37.0)
+    assert path.name == "r.story.mp4" and seconds == pytest.approx(40.0)
+    encode = next(c for c in calls if c[0] == "ffmpeg")
+    assert "libx264" in encode and "yuv420p" in encode and "-maxrate" in encode
+    assert not any("setpts=PTS/" in part for part in encode), "never sped up when it fits"
+    assert not any("atempo" in part for part in encode)
+
+
+def test_a_10_bit_reel_gets_an_8_bit_story(tmp_path, monkeypatch):
+    reel = tmp_path / "r.mp4"
+    reel.write_bytes(b"x")
+    calls = _probe_and_encode(tmp_path, monkeypatch, stream="hevc,yuv420p10le")
+    path, _seconds = story_variant.story_video(reel, 37.0)
+    assert path.name == "r.story.mp4"
+    encode = next(c for c in calls if c[0] == "ffmpeg")
+    assert encode[encode.index("-pix_fmt") + 1] == "yuv420p"
+
+
+def test_a_reel_that_cannot_be_probed_gets_a_story_made_to_the_spec(tmp_path, monkeypatch):
+    reel = tmp_path / "r.mp4"
+    reel.write_bytes(b"x")
+    calls = _probe_and_encode(tmp_path, monkeypatch, stream="")
+    assert story_variant.story_video(reel, 37.0)[0].name == "r.story.mp4"
+    assert [c for c in calls if c[0] == "ffmpeg"]
+
+
+def test_a_story_version_still_over_the_size_cap_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(story_variant, "STORY_MAX_BYTES", 10)
+    reel = tmp_path / "r.mp4"
+    reel.write_bytes(b"x" * 20)
+    _probe_and_encode(tmp_path, monkeypatch, story=b"y" * 20)
+    with pytest.raises(RuntimeError, match="over"):
+        story_variant.story_video(reel, 37.0)
+    assert not (tmp_path / "r.story.mp4").exists()
+
+
+def test_the_story_bitrate_keeps_the_longest_story_under_the_size_cap():
+    """The cap that holds the file under STORY_MAX_BYTES at 59 s, never past Meta's 25 Mbps."""
+    bps = story_variant.story_video_bitrate(story_variant.STORY_MAX_SECONDS)
+    audio = story_variant.STORY_AUDIO_BPS
+    assert (bps + audio) * story_variant.STORY_MAX_SECONDS / 8 < story_variant.STORY_MAX_BYTES
+    assert story_variant.story_video_bitrate(5.0) <= story_variant.STORY_MAX_VIDEO_BPS < 25_000_000
 
 
 def test_a_long_reel_gets_a_sped_up_story_made_once(tmp_path, monkeypatch):
