@@ -175,7 +175,8 @@ def test_title_body_arms_change_the_stamped_title_as_specified(monkeypatch):
             facts, "titles", 100, title_body_arm=arm, candidates=["Wythe County"]
         )
         body = title.split(": ", 1)[1]
-        assert body.startswith("Wythe County") != (arm == "clip_led"), (arm, body)
+        # the location slot leads with the drive (never the place alone)
+        assert body.startswith("Driving through Wythe County") != (arm == "clip_led"), (arm, body)
         assert ("seconds" in body) == (arm == "clip_led"), (arm, body)
     posts = _all(_gen(), _facts(), shorts_arms_enabled=True)
     assert not any("yt_title_body" in p.experiment_arms for p in posts)
@@ -225,7 +226,10 @@ def test_no_arm_renders_byte_identical_to_origin_main():
     caption is a measured-fact shape with no filler tail (fact captions). The YouTube
     descriptions changed too: a Short with a title place opens with it, a stamped one with a
     facts-only lead (fact descriptions). The Instagram first comment carries at most
-    ``INSTAGRAM_MAX_HASHTAGS`` hashtags (Instagram's limit since December 2025)."""
+    ``INSTAGRAM_MAX_HASHTAGS`` hashtags (Instagram's limit since December 2025). A title
+    leads with the drive before its place ("Driving through ..."), and the Facebook and
+    Instagram openers that were the place alone say the drive too (owner, 2026-12-06: a
+    reel is never titled or led with a place alone)."""
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
     places = {key.split("|")[0] for key in golden}
     assert len(places) == 3 and any("Llanfair" in p for p in places)
@@ -595,20 +599,22 @@ def test_stamped_body_colliding_with_the_ledger_is_skipped_by_the_arm(monkeypatc
     facts = TitleFacts(DATE, 1, 41, True)
     gen = _gen()
     stamp = title_stamp(DATE, 1)
-    taken = {f"{stamp}: 41 seconds, {gen.location_short}".lower(), gen.location_short.lower()}
+    lead = f"Driving through {gen.location_short}"  # the location slot (never the place alone)
+    taken = {f"{stamp}: 41 seconds, {lead}".lower(), lead.lower()}
     monkeypatch.setattr(lm, "load_published_titles", lambda: taken)
     assert gen._arm_title_bodies(facts, None, "clip_led", 100) == []
-    taken2 = {f"{stamp}: {gen.location_short}".lower(), gen.location_short.lower()}
+    taken2 = {f"{stamp}: {lead}".lower(), lead.lower()}
     monkeypatch.setattr(lm, "load_published_titles", lambda: taken2)
     bodies = gen._arm_title_bodies(facts, None, "place_led", 100)
     assert bodies == [b for b in SHORTS_TITLE_BODY_ARMS["place_led"] if b != "{location}"]
 
 
 def test_a_stamped_arm_body_that_would_be_cut_mid_word_is_skipped():
-    place = "Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch Community Council"
+    place = "Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch"
     gen = SocialGenerator(location=place, project_name="p", series_part=1, spooled_texts={})
     facts = TitleFacts(DATE, 1, 41, True)
-    stamp_len = len("Sep 14, 1st stretch: ")
+    # the location slot leads with the drive, so it fills more of the 100 than the place
+    stamp_len = len("Sep 14, 1st stretch: Driving through ")
     assert stamp_len + len(place) <= 100 < stamp_len + len(place) + len(", on a Monday")
     assert gen._arm_title_bodies(facts, None, "place_led", 100) == ["{location}"]  # fits whole
     assert gen._arm_title_bodies(facts, None, "clip_led", 100) == []  # no clip_led body fits

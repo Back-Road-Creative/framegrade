@@ -64,8 +64,9 @@ def _live(conn, tmp_path, title, *, status="published", project="other-drive"):
     return row
 
 
-def _sunday_short(tmp_path, title="County Kerry"):
-    """The Sunday long-form's Short: reviewable, its own media, the same place."""
+def _sunday_short(tmp_path, title="Driving through County Kerry"):
+    """The Sunday long-form's Short: reviewable, its own media, the same place. Its title
+    leads with the drive, never the place alone (owner, 2026-12-06)."""
     record = dataclasses.replace(
         _reviewable(title), project_name="sunday-drive", short_index=2, media=_media_for(2)
     )
@@ -108,26 +109,28 @@ def test_the_distinctness_rule_is_unchanged():
 
 
 def test_a_refused_short_heals_from_its_own_facts_and_enqueues(conn, tmp_path):
-    _live(conn, tmp_path, "County Kerry 🚗")
+    _live(conn, tmp_path, "Driving through County Kerry 🚗")
     sidecar = _sunday_short(tmp_path)
     result = enqueue_from_plan_sidecar(conn, sidecar)
     assert result.refused == ()
     assert [e[:3] for e in result.enqueued] == [("sunday-drive", 2, "youtube")]
     # The generator's stamp, from the Short's own day and its place in it.
-    assert _title(sidecar) == "Aug 20, 1st stretch: County Kerry"
+    assert _title(sidecar) == "Aug 20, 1st stretch: Driving through County Kerry"
     row = find_delivery(conn, "sunday-drive", 2, "youtube")
-    assert row["content_title_key"] == "aug 20, 1st stretch: county kerry"
+    assert row["content_title_key"] == "aug 20, 1st stretch: driving through county kerry"
     title, description = sent_texts(_reviewable(_title(sidecar)))
-    assert not near_identical(title, "County Kerry 🚗")
+    assert not near_identical(title, "Driving through County Kerry 🚗")
     assert description == "Drive through County Kerry, Aug 20, 1st stretch"
     assert _incidents(tmp_path) == []
 
 
 def test_a_short_that_cannot_heal_is_refused_and_alerted_exactly_once(conn, tmp_path, v1):
-    _live(conn, tmp_path, "County Kerry 🚗")
+    _live(conn, tmp_path, "Driving through County Kerry 🚗")
     # Another drive filmed that day already went out under the same stamp, so every
     # stamped text the Short's facts allow shares its first three words with it.
-    _live(conn, tmp_path, "Aug 20, 1st stretch: County Kerry", project="third-drive")
+    _live(
+        conn, tmp_path, "Aug 20, 1st stretch: Driving through County Kerry", project="third-drive"
+    )
     sidecar = _sunday_short(tmp_path)
     before = sidecar.read_bytes()
     result = enqueue_from_plan_sidecar(conn, sidecar)
@@ -154,7 +157,7 @@ def test_a_short_that_cannot_heal_is_refused_and_alerted_exactly_once(conn, tmp_
 
 
 def test_a_refused_short_reruns_after_a_version_change_and_queues(conn, tmp_path, monkeypatch, v1):
-    _live(conn, tmp_path, "County Kerry 🚗")
+    _live(conn, tmp_path, "Driving through County Kerry 🚗")
     sidecar = _sunday_short(tmp_path)
     with monkeypatch.context() as old_code:
         old_code.setattr(youtube_text_heal, "candidates", lambda record, ordinal: [])
@@ -169,7 +172,7 @@ def test_a_refused_short_reruns_after_a_version_change_and_queues(conn, tmp_path
     assert rerun.outcome == "queued"
     row = find_delivery(conn, "sunday-drive", 2, "youtube")
     assert row["status"] == "queued" and row["scheduled_at"]
-    assert _title(sidecar) == "Aug 20, 1st stretch: County Kerry"
+    assert _title(sidecar) == "Aug 20, 1st stretch: Driving through County Kerry"
     (incident,) = _incidents(tmp_path)
     assert incident["resolved_at"] and "v2" in incident["resolution_reason"]
     assert refusal_rerun.rerun_refusals(conn, version="v2") == []
@@ -177,7 +180,7 @@ def test_a_refused_short_reruns_after_a_version_change_and_queues(conn, tmp_path
 
 
 def test_a_refusal_from_before_this_change_runs_once(conn, tmp_path, no_heal, v1):
-    _live(conn, tmp_path, "County Kerry 🚗")
+    _live(conn, tmp_path, "Driving through County Kerry 🚗")
     enqueue_from_plan_sidecar(conn, _sunday_short(tmp_path))
     conn.execute(f"DROP TABLE {refusal_rerun.TABLE}")  # refused by code that kept no record
     (rerun,) = refusal_rerun.rerun_refusals(conn)
@@ -186,7 +189,7 @@ def test_a_refusal_from_before_this_change_runs_once(conn, tmp_path, no_heal, v1
 
 
 def test_the_owners_reject_and_a_closed_incident_never_rerun(conn, tmp_path, no_heal, v1):
-    _live(conn, tmp_path, "County Kerry 🚗")
+    _live(conn, tmp_path, "Driving through County Kerry 🚗")
     enqueue_from_plan_sidecar(conn, _sunday_short(tmp_path))
     # The owner rejected the Short (on another platform's row, the same Short).
     rejected = enqueue(conn, "sunday-drive", 2, "facebook", "HASH1")
@@ -211,8 +214,8 @@ def test_the_owners_reject_and_a_closed_incident_never_rerun(conn, tmp_path, no_
 def _queued_collision(conn, tmp_path):
     """A row queued straight through the queue (as before the enqueue guard) that
     says the same place as a queued row with an earlier slot."""
-    _live(conn, tmp_path, "County Kerry", status="queued")
-    sidecar = _sunday_short(tmp_path, "County Kerry 🚗")
+    _live(conn, tmp_path, "Driving through County Kerry", status="queued")
+    sidecar = _sunday_short(tmp_path, "Driving through County Kerry 🚗")
     return sidecar, enqueue(conn, "sunday-drive", 2, "youtube", "h", sidecar_path=str(sidecar))
 
 
@@ -221,8 +224,8 @@ def test_the_drain_sweep_heals_a_collision_instead_of_holding_it(conn, tmp_path)
     assert youtube_distinct.hold_near_duplicate_rows(conn) == []
     row = conn.execute("SELECT * FROM deliveries WHERE id=?", (late,)).fetchone()
     assert row["status"] == "queued" and row["error_class"] is None
-    assert _title(sidecar) == "Aug 20, 1st stretch: County Kerry 🚗"
-    assert row["content_title_key"] == "aug 20, 1st stretch: county kerry 🚗"
+    assert _title(sidecar) == "Aug 20, 1st stretch: Driving through County Kerry 🚗"
+    assert row["content_title_key"] == "aug 20, 1st stretch: driving through county kerry 🚗"
 
 
 def test_a_held_row_is_released_once_after_a_new_release(conn, tmp_path, monkeypatch, v1):
@@ -235,7 +238,7 @@ def test_a_held_row_is_released_once_after_a_new_release(conn, tmp_path, monkeyp
     assert (rerun.key, rerun.outcome) == (refusal_rerun.hold_key(late), "healed")
     row = conn.execute("SELECT * FROM deliveries WHERE id=?", (late,)).fetchone()
     assert row["status"] == "queued" and row["error_class"] is None
-    assert _title(sidecar) == "Aug 20, 1st stretch: County Kerry 🚗"
+    assert _title(sidecar) == "Aug 20, 1st stretch: Driving through County Kerry 🚗"
 
 
 def test_a_held_row_that_still_collides_stays_held_and_runs_once(conn, tmp_path, no_heal, v1):
@@ -249,7 +252,7 @@ def test_a_held_row_that_still_collides_stays_held_and_runs_once(conn, tmp_path,
 
 
 def test_a_parked_row_for_another_reason_is_never_released(conn, tmp_path, v1):
-    sidecar = _sunday_short(tmp_path, "Aug 20, 1st stretch: County Kerry")
+    sidecar = _sunday_short(tmp_path, "Aug 20, 1st stretch: Driving through County Kerry")
     row = enqueue(conn, "sunday-drive", 2, "youtube", "h", sidecar_path=str(sidecar))
     transition(conn, row, "queued", "needs_operator", error_class="InterruptedAttempt")
     assert refusal_rerun.rerun_refusals(conn, version="v2") == []
@@ -270,7 +273,7 @@ def _cork(project, parent, index):
         retained_seconds=60.0, gaps=[], places=[], unsettled_seconds=0.0,
         bins=[_Bin(60.0, "County Cork", "Munster", None)], boundary_proofs={}, windows_key="k",
     ).record()  # fmt: skip
-    record = _reviewable("Sep 19, 1st stretch: County Cork")
+    record = _reviewable("Sep 19, 1st stretch: Driving through County Cork")
     return dataclasses.replace(
         record,
         project_name=project,
@@ -299,7 +302,7 @@ def test_a_same_day_twin_heals_with_its_own_weekday(conn, tmp_path):
     assert result.refused == () and len(result.enqueued) == 1
     # The stamp is kept (it is this drive's own); the body takes the recording weekday,
     # which the description now carries too.
-    assert _title(sidecar) == "Sep 19, 1st stretch: County Cork, on a Friday"
+    assert _title(sidecar) == "Sep 19, 1st stretch: Driving through County Cork, on a Friday"
 
 
 def test_the_drain_pass_runs_the_rerun_and_prints_each_item(
@@ -307,7 +310,7 @@ def test_the_drain_pass_runs_the_rerun_and_prints_each_item(
 ):
     from gomoveshift.cli.handlers import dispatch_queue
 
-    _live(conn, tmp_path, "County Kerry 🚗")
+    _live(conn, tmp_path, "Driving through County Kerry 🚗")
     with monkeypatch.context() as old_code:
         old_code.setattr(youtube_text_heal, "candidates", lambda record, ordinal: [])
         enqueue_from_plan_sidecar(conn, _sunday_short(tmp_path))

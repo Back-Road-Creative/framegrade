@@ -43,6 +43,7 @@ from ..publishing.experiments import (
     hashtag_mode_for,
     record_shorts_arms,
 )
+from ..reel_title import choose_feature, feature_lead, lead_problem
 from ._series_utils import _strip_series_suffix, parse_lf_label
 from .content_validator import ContentValidationError, ContentValidator
 from .final_text_record import reviewable_short_tags
@@ -671,6 +672,11 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
+#: A drive Short's title when the classifier named no terrain: the footage is a drive,
+#: so the drive is what it shows (owner, 2026-12-06: never the place alone).
+#: ``short_title_review`` backs exactly these words for the final-text review.
+DRIVE_TITLE_LEAD = "Driving through {location}"
+
 STAMPED_BODY_TEMPLATES = [  # place verified
     "{location}",
     "{location}, on a {weekday}",
@@ -836,12 +842,12 @@ YOUTUBE_CAPTION_TEMPLATES = [
 
 FACEBOOK_CAPTION_TEMPLATES = [
     "Passing through {location}.",
-    "Out in {location}.",
+    "Out on the road in {location}.",
     "Driving {location}.",
 ]
 
 INSTAGRAM_CAPTION_TEMPLATES = [
-    "\U0001f4cd {location}",
+    "\U0001f4cd Driving through {location}",
     "{location}, POV",
     "Driving in {location}",
 ]
@@ -1183,6 +1189,10 @@ class SocialGenerator:
         # Titles this batch already used, by title kind ("titles", "tiktok"), shared
         # with every per-short variant: a fact title never repeats within a batch.
         self._used_titles: "dict[str, set[str]]" = {}
+        #: Each fact title this generator built -> the measured place it names
+        #: ("Driving through Tryon" -> "Tryon"): the description, the place record and
+        #: the variety walk follow the place, the title leads with what the Short shows.
+        self._title_place_of: "dict[str, str]" = {}
 
     def _project_seed(self, suffix: str = "") -> int:
         """Get a deterministic seed for this project + series part."""
@@ -1292,8 +1302,11 @@ class SocialGenerator:
         stamp = title_stamp(facts.date, facts.ordinal)
         place = place or self.location_short
         named = facts.place_ok and bool(place)
+        feature = self._title_feature([place, *candidates])
         if named:
-            fact_title = self._fact_title(seed_suffix, max_len, [place, *candidates])
+            fact_title = self._fact_title(
+                seed_suffix, max_len, [place, *candidates], feature=feature
+            )
             if fact_title:
                 return fact_title
             logger.info(
@@ -1304,7 +1317,7 @@ class SocialGenerator:
             )
         slots = defaultdict(
             str,
-            location=place if named else "",
+            location=self._drive_lead(feature, place) if named else "",
             secs=str(facts.secs),
             weekday=weekday_name(facts.date),
         )
@@ -1325,7 +1338,40 @@ class SocialGenerator:
                 return candidate
         return f"{stamp}: {bodies[start].format_map(slots)}"[:max_len]
 
-    def _fact_title(self, seed_suffix: str, max_len: int, bodies: "Sequence[str]") -> str:
+    def _title_places(self, bodies: "Sequence[str]" = ()) -> "list[str]":
+        """Every place this Short's title may name: the measured bodies, its own label,
+        county and regions (``reel_title.lead_problem`` takes them out to see what is left)."""
+        return [
+            str(p)
+            for p in [*bodies, self.location_short, self.location, self.county,
+                      *(self._own_regions or [])]
+            if p
+        ]  # fmt: skip
+
+    def _title_feature(self, bodies: "Sequence[str]" = ()) -> str:
+        """What this drive Short shows, for its title (owner, 2026-12-06: a reel is never
+        titled with a place alone): the terrain the classifier named for the footage
+        ("Coastal roads"), measured before the Approve. ``""`` when it named none: the
+        title then leads with the drive itself (:meth:`_drive_lead`)."""
+        if self.terrain_type not in _CAPTION_TERRAINS:
+            return ""
+        found = choose_feature(
+            scene=[self.terrain_desc.capitalize()], places=self._title_places(bodies)
+        )
+        return found.text if found else ""
+
+    @staticmethod
+    def _drive_lead(feature: str, place: str) -> str:
+        """The title's place line: what the Short shows, then the place. The terrain
+        feature when the classifier named one ("Coastal roads, Tryon"), else the drive
+        itself (``DRIVE_TITLE_LEAD``: "Driving through Tryon")."""
+        if feature:
+            return feature_lead(feature, place)
+        return DRIVE_TITLE_LEAD.format(location=place)
+
+    def _fact_title(
+        self, seed_suffix: str, max_len: int, bodies: "Sequence[str]", feature: str = ""
+    ) -> str:
         """The first of ``bodies`` (measured places, most specific first) that fits
         ``max_len`` whole and is not a published title, not already used by this
         batch's ``seed_suffix`` titles and shares no first-3-word prefix with one
@@ -1343,15 +1389,25 @@ class SocialGenerator:
         used_prefixes = {k for k in map(title_prefix_key, [*used, *published_titles]) if k}
         # The queue gate refuses a title whose whole opener key a spooled text already holds.
         spooled = set(self._spooled_opener_keys().get("youtube", []))
-        for body in dict.fromkeys(b.strip() for b in bodies if b and b.strip()):
+        places = self._title_places(bodies)
+        for place in dict.fromkeys(b.strip() for b in bodies if b and b.strip()):
+            # The place alone is never the title: it leads with what the Short shows.
+            body = self._drive_lead(feature, place)
+            if lead_problem(body, places) is not None:
+                continue
             if len(body) > max_len or body in taken:
                 continue
             if text_opener_key(body) in spooled:
                 continue
             if title_prefix_key(body) in used_prefixes:
                 continue
+            self._title_place_of[body] = place
             return body
         return ""
+
+    def _place_of(self, title: str) -> str:
+        """The measured place a fact title of this generator names, else ``title``."""
+        return self._title_place_of.get(title, title)
 
     def _arm_title_bodies(
         self, facts: TitleFacts, place: Optional[str], arm: Optional[str], max_len: int
@@ -1366,8 +1422,12 @@ class SocialGenerator:
         from .longform_metadata import load_published_titles
 
         stamp = title_stamp(facts.date, facts.ordinal)
+        feature = self._title_feature([place])
         slots = defaultdict(
-            str, location=place, secs=str(facts.secs), weekday=weekday_name(facts.date)
+            str,
+            location=self._drive_lead(feature, place),
+            secs=str(facts.secs),
+            weekday=weekday_name(facts.date),
         )
         published = {t.strip().lower() for t in load_published_titles()}
         usable = []
@@ -2583,9 +2643,11 @@ class SocialGenerator:
             pois_before = dict(self._used_pois)
             # The place the fact title actually names (a later measured place when the
             # first was taken); a stamped fallback title names none.
+            named_place = self._place_of(title)
             desc_title_place = (
-                title
-                if title_place is not None and (title == title_place.body or title in title_kinds)
+                named_place
+                if title_place is not None
+                and (named_place == title_place.body or named_place in title_kinds)
                 else None
             )
             youtube_description = self._build_youtube_description(
@@ -2675,11 +2737,13 @@ class SocialGenerator:
                 place_variety=(
                     {
                         **variety,
-                        "title": PlaceChoice(title, REASON_VARIED, title_kinds[title]).to_dict(),
+                        "title": PlaceChoice(
+                            named_place, REASON_VARIED, title_kinds[named_place]
+                        ).to_dict(),
                     }
                     if title_place is not None
-                    and title != title_place.body
-                    and title in title_kinds
+                    and named_place != title_place.body
+                    and named_place in title_kinds
                     else variety
                 ),
             )
@@ -2771,6 +2835,7 @@ class SocialGenerator:
         clone._own_roads = list(roads) if roads else []
         clone._used_pois = self._used_pois
         clone._used_titles = self._used_titles
+        clone._title_place_of = self._title_place_of
         parent_places = list(self._place_strings())
         dest = getattr(self.resolved_location, "destination", None)
         if dest:

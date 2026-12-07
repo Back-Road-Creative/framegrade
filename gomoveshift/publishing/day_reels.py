@@ -354,6 +354,18 @@ def parse_request(name: str, text: str) -> DayReelRequest:
             day_reel_gate.chat_evidence(approved_in_chat)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"{name}: approved_in_chat {exc}") from None
+    # The caption's first line opens the reel on Facebook and Instagram: never only a
+    # place (owner, 2026-12-06). Judged as it is sent, led by the day's sights when the
+    # request names them (``lead_with_sights``); refused at the hand-over, before the
+    # Approve and the render.
+    from ..reel_title import caption_lead_problem
+
+    sent = lead_with_sights(caption, sights if isinstance(sights, str) else "")
+    lead = caption_lead_problem(
+        sent, [p for p in (place, country) if isinstance(p, str)], where="caption's first line"
+    )
+    if lead:
+        raise ValueError(f"{name}: {lead}")
 
     return DayReelRequest(
         name=name,
