@@ -5,6 +5,38 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.259] - 2026-12-07
+
+### Added
+
+- `enqueue-asset --owner-platforms '<chat evidence>'`: a reel the owner sent to fewer than all three platforms in a chat (owner, 2026-12-07: "1 short only") queues to only the `--platform` values given, and the dry run prints that choice with the owner's words. Without it a reel to fewer than all three is still refused; free text in its place is refused and nothing is written. A finished render the owner watched can now go out as a YouTube Short alone without re-rendering it through `day-reels`.
+
+### Fixed
+
+- `queue enqueue-asset` now refuses a reel that does not carry a measured county place line and
+  the site text, before anything is written or queued. A drive Short must have a GPS-voted
+  county in its drive record and a `clip_gps` place line in the drive's shorts audit (a placeless,
+  bracket or inherited label is refused); a standalone phone reel must have its render receipt
+  showing a place; any other vertical file with no record is refused. No county, no reel, and
+  the owner-approval flags do not override it.
+- A resume no longer reuses a cached day master that an earlier run blurred once blur is off.
+  The master still carried its `.blurred` marker, so the reuse check passed and every long-form
+  and reel cut from it stayed blurred. With blur off, a marked master is now re-encoded without
+  blur, and the encode drops the marker.
+- Byte-identical copies of a Drive file with one name (same `md5Checksum` and size, the usual re-upload) now count as one file. The upload gate, the existing-copy lookup, and the journal-day photo and GPX reads use the oldest copy (then the smallest id) and log the extra copies' names and ids at WARNING, so a run no longer waits for the owner to delete them by hand. Copies whose contents differ, or that have no `md5Checksum` (a Google-native file), are still refused and named. Day-reel request names are unchanged: their listing carries no hash.
+- Drive Short text now clears every platform's interface and has a dark backing box. Shorts are
+  posted again as Facebook, Instagram and YouTube reels, but their place line, YouTube line and
+  `gomoveshift.com` were burned with no box. A long place line wrapped at a fixed 40 px margin and
+  ran under the right-hand button column. Each line now sits on a box, the place line wraps inside
+  the safe zone, and every Short's text is checked against the safe zone before ffmpeg runs; a Short
+  that fails the check is refused and not encoded. Shorts burned before this change re-render on
+  resume.
+- The hourly story pass no longer reads the publish plan of every reel ever posted. A post
+  whose story window closed (`meta_surfaces.STORY_LIFETIME`) is left out before its plan is
+  read, so a Sep 10 reel with a missing plan stops being reported as a story error every hour.
+  `queue share-story` still finds any live post. The docs now give the story window as
+  24 hours, matching `STORY_POST_WINDOW`.
+
 ## [0.3.258] - 2026-12-07
 
 ### Fixed
@@ -3023,7 +3055,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.258...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.259...HEAD
+[0.3.259]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.258...v0.3.259
 [0.3.258]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.257...v0.3.258
 [0.3.257]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.256...v0.3.257
 [0.3.256]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.255...v0.3.256
