@@ -19,9 +19,11 @@ link as the first comment. See ``docs/journal-day.md``.
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 SOPS_ENTRY = "journal_secret"  # the entry name in the SOPS file
 
@@ -136,11 +138,98 @@ def _trip_and_day(site, args) -> tuple[str, int, str]:
     return trip, day, "from the site's trip list and the photos' dates"
 
 
+def _early_reel_check(args) -> None:
+    """The reel flags that need no file, network or model, checked first (owner,
+    2026-12-07: a quote with no ``--reel-quote-source`` was refused only after the day
+    was saved on the site). Raises ``ValueError``; the late checks stay as well."""
+    text = " ".join((getattr(args, "reel_quote", None) or "").split())
+    if text and getattr(args, "reel_quote_source", None) is None:
+        raise ValueError(
+            "--reel-quote needs --reel-quote-source (the record from "
+            "'python -m gomoveshift.publishing.reel_quote pick'): a quote is shown "
+            "only verified, attributed and within its rights"
+        )
+    stills = list(getattr(args, "reel_stills", None) or [])
+    if stills and getattr(args, "reel_video", None):
+        raise ValueError("--reel-stills and --reel-video: give one reel, not two")
+    if stills and getattr(args, "reel_video_id", None):
+        raise ValueError("--reel-stills and --reel-video-id: give one reel, not two")
+    seconds = getattr(args, "reel_seconds", None)
+    if seconds is not None and not (math.isfinite(seconds) and seconds > 0):
+        raise ValueError(f"--reel-seconds must be a positive number (got {seconds})")
+
+
+def _retitle_kept_draft(args, out: Path) -> tuple[Path | None, str]:
+    """``--retitle``: put the new heading in the kept draft's ``post.txt`` (first line),
+    ``run.json`` (``draft.heading``) and ``review.json``, with no model call. Returns
+    ``(picks folder, "")`` or ``(None, why not)``."""
+    heading = " ".join((args.retitle or "").split()).lstrip("#").strip()
+    if not heading:
+        return None, "--retitle needs the new heading"
+    run_path = out / "run.json"
+    try:
+        run = json.loads(run_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        run = None
+    draft = run.get("draft") if isinstance(run, dict) else None
+    folders = sorted(out.glob("Day * post picks")) if out.is_dir() else []
+    if not isinstance(draft, dict) or len(folders) != 1 or not (folders[0] / "post.txt").is_file():
+        return (
+            None,
+            f"--retitle: no kept draft in {out} (run.json draft and one 'Day N post picks')",
+        )
+    picks = folders[0]
+    old = str(draft.get("heading", ""))
+    post = (picks / "post.txt").read_text(encoding="utf-8").split("\n")
+    post[0] = f"# {heading}"
+    (picks / "post.txt").write_text("\n".join(post), encoding="utf-8")
+    draft["heading"] = heading
+    run_path.write_text(json.dumps(run, indent=2, ensure_ascii=False), encoding="utf-8")
+    review_path = picks / "review.json"
+    if review_path.is_file():
+        review = json.loads(review_path.read_text(encoding="utf-8"))
+        review["changes"] = [
+            [op, heading if old and words == old else words]
+            for op, words in review.get("changes") or []
+        ]
+        review_path.write_text(json.dumps(review, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"retitled: {old!r} -> {heading!r} (post.txt, run.json, review.json; no model call)")
+    return picks, ""
+
+
+def _retitle(args, site, build) -> int:
+    if not (args.out or args.day):
+        print("ERROR: --retitle needs --out (the folder of the run) or --day")
+        return 2
+    out = Path(args.out) if args.out else Path(args.photos).parent / f"journal-day-{args.day}"
+    picks, why = _retitle_kept_draft(args, out)
+    if picks is None:
+        print(f"ERROR: {why}")
+        return 2
+    if not args.apply:
+        print("dry run: nothing published. Run again with --apply to save the new heading.")
+        return 0
+    try:
+        args.trip, args.day, _ = _trip_and_day(site, args)
+    except site.JournalError as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    kept = SimpleNamespace(picks=picks, picked=[], errors=[], warnings=[], draft=None)
+    return _report(build, site, args, out, kept)
+
+
 def cmd_journal_day(args, config=None) -> int:
     # Lazy: the CLI imports every handler at start-up.
     from ...journal_day import build, site, transcripts
     from ...journal_day import used_media as um
 
+    try:
+        _early_reel_check(args)
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    if getattr(args, "retitle", None) is not None:
+        return _retitle(args, site, build)
     try:
         _photos_from_drive(args)
     except (ValueError, OSError, RuntimeError) as exc:
