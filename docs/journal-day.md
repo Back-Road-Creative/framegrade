@@ -314,6 +314,24 @@ leaves one out (and saw no recognisable face in it) is sent back once with the
 labels, and one still left out is a warning. A face means one close enough to
 recognise: a small, distant figure, such as a farmer down the road, is not one.
 
+**Sent back once.** Beside dictated sentences and a said picture left out, a
+draft is sent back once (and the second kept, with the usual warnings) when:
+
+- a sentence has 3 or more words his notes and facts never use (Day 21's "so the
+  car waited while they passed", "the valley opening out under low grey cloud"):
+  the note quotes each sentence and its new words, and asks the model to take out
+  what he did not say;
+- a place his notes name short ("The Pass") has a full name in the facts
+  ("Granny's Pass") the text never uses. The brief lists these under FULL NAMES.
+
+The brief also lists the sentences his notes ask something in ("we'll have to
+figure out what that is", or any question mark) under QUESTIONS HE ASKS, to be
+answered from the facts or left out.
+
+A photo label that is a word his notes use in lower case ("Sheep", when the notes
+say "moving his sheep") is not held to the place-distance rule: Day 21's matched a
+place named Sheep 277 km away and was dropped.
+
 ## What it writes (`--out`, default `journal-day-N` beside the photos)
 
 - `Day N post picks/`: `01.jpg`... (2048 px, no EXIF, so no GPS leaves) and

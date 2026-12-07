@@ -338,7 +338,7 @@ def _model_json():
                 "photos": ["P1", "p2"],
             },
             {
-                "text": "By afternoon the wind had risen, so we turned back for tea.",
+                "text": "When the wind rose later on, we headed back for tea.",
                 "photos": ["P3"],
             },
         ],
@@ -1944,7 +1944,7 @@ def test_a_transcribed_draft_is_retried_once_and_the_clean_one_used(day):
     cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
     draft = ai.via_cli(NOTES, cands, run=runner)
     assert len(runner.calls) == 2 and draft.warnings == []
-    assert draft.paragraphs[1]["text"].startswith("By afternoon")
+    assert draft.paragraphs[1]["text"].startswith("When the wind")
     prompt = runner.calls[1][2]
     assert "Now I'm headed on to The Pass." in prompt and "past-tense" in prompt
 
@@ -2109,3 +2109,72 @@ def test_a_photo_label_that_is_a_named_place_is_checked_whole(tmp_path):
         "Big Waterfall", allowed, gaz, here, skip_first_word=True, text_check=False
     )
     assert far and "Waterfall" in far[0]
+
+
+def test_a_photo_label_that_is_a_common_word_in_the_notes_is_no_place(tmp_path):
+    # Day 21: the label "Sheep" matched a place named Sheep 277 km away and was dropped,
+    # though the notes say "moving his sheep": a word he uses in lower case is no name.
+    gaz = tmp_path / "IE.txt"
+    gaz.write_text("1\tSheep\tSheep\t\t52.10\t-9.90\n", encoding="utf-8")
+    here = [(54.79, -8.40)]
+    allowed = "The local farmer was moving his sheep."
+    assert (
+        places.check_place_names(
+            "Sheep", allowed, gaz, here, skip_first_word=True, text_check=False
+        )
+        == []
+    )
+
+
+def test_a_place_the_notes_name_short_gets_its_full_name_from_the_facts():
+    notes = "Leaving the waterfall headed towards The Pass. Now I'm headed to the Pass."
+    facts = "- Granny's Pass, a mountain road through the Slievetooey range near Ardara."
+    assert checks.full_names(notes, facts) == {"the Pass": "Granny's Pass"}
+    assert checks.unnamed_places("Then we drove to the Pass.", notes, facts) == ["Granny's Pass"]
+    assert checks.unnamed_places("Then up Granny's Pass.", notes, facts) == []
+    assert checks.full_names("We walked the waterfall.", facts) == {}
+
+
+def test_a_question_in_the_notes_is_listed_for_the_draft_to_answer():
+    notes = (
+        "Voice note 13:50\nPeople stuck coins in the cracks. We'll have to figure out "
+        "what that is, it's right out in front.\nIt was lovely."
+    )
+    assert checks.asked(notes) == [
+        "We'll have to figure out what that is, it's right out in front."
+    ]
+    assert checks.asked("Why is it called that? I loved it.") == ["Why is it called that?"]
+    assert checks.asked("It was a lazy Sunday.") == []
+    b = ai.brief(notes, [], facts="- Coin trees are an old custom.")
+    assert "QUESTIONS HE ASKS" in b and "figure out what that is" in b
+
+
+def _with_text(text):
+    data = _model_json()
+    data["faces"] = []
+    data["paragraphs"][1]["text"] = text
+    return data
+
+
+def test_a_sentence_that_adds_a_scene_is_sent_back_once(day):
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    notes = NOTES + "\nThe local farmer was moving his sheep."
+    added = "The local farmer was moving his sheep, so the car waited while they passed by."
+    clean = "The local farmer was moving his sheep."
+    runner = _cli(_with_text(added), _with_text(clean))
+    draft = ai.via_cli(notes, cands, run=runner)
+    assert len(runner.calls) == 2 and draft.paragraphs[1]["text"] == clean
+    assert "waited" in runner.calls[1][2] and "he did not say" in runner.calls[1][2]
+    assert checks.added_sentences([{"text": clean}], notes) == []
+
+
+def test_a_short_place_name_is_sent_back_for_its_full_name(day):
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    notes = NOTES + "\nNow I'm headed to The Pass."
+    facts = "- Granny's Pass, a mountain road near Ardara."
+    runner = _cli(
+        _with_text("Then I headed to the Pass."), _with_text("Then I headed to Granny's Pass.")
+    )
+    draft = ai.via_cli(notes, cands, facts=facts, run=runner)
+    assert len(runner.calls) == 2 and "Granny's Pass" in draft.paragraphs[1]["text"]
+    assert "Granny's Pass" in runner.calls[1][2]

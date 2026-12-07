@@ -371,6 +371,76 @@ def said_photos(notes: str, candidates) -> dict[str, str]:
     return out
 
 
+#: "we'll have to figure out what that is", "why is it called that?": a question his
+#: notes leave open, for the draft to answer from the facts (or leave out)
+_ASKED = re.compile(
+    r"\?|\b(?:figure out|find out|look (?:it |that |this )?up|wonder(?:ed)? (?:what|why|who|how)|no idea (?:what|why|who))\b",
+    re.IGNORECASE,
+)
+
+
+def asked(notes: str) -> list[str]:
+    """The sentences of his notes that ask something (:data:`_ASKED`), so the brief can
+    list each for the draft to answer from the facts."""
+    text = "\n".join(x for x in notes.splitlines() if not _NOTE_HEAD.match(x.strip()))
+    out = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        sentence = sentence.strip()
+        if sentence and _ASKED.search(sentence) and sentence not in out:
+            out.append(sentence)
+    return out
+
+
+_SHORT_NAME = re.compile(r"\b[Tt]he ((?:[A-Z][\w'’]*)(?: [A-Z][\w'’]*)*)")
+
+
+def full_names(notes: str, facts: str) -> dict[str, str]:
+    """``{"the Pass": "Granny's Pass"}``: a place his notes name short ("The Pass") that
+    the facts name in full, one or more capitalised words before the same name. JP
+    2026-12-06: places are named."""
+    out: dict[str, str] = {}
+    for short in dict.fromkeys(m[1] for m in _SHORT_NAME.finditer(notes)):
+        full = re.search(r"((?:[A-Z][\w'’]*\s+)+)" + re.escape(short) + r"\b", facts)
+        if full and not full[1].strip().lower() == "the":
+            out[f"the {short}"] = f"{full[1].strip()} {short}"
+    return out
+
+
+def unnamed_places(text: str, notes: str, facts: str) -> list[str]:
+    """The full names (:func:`full_names`) the text never uses."""
+    return [full for full in full_names(notes, facts).values() if full not in text]
+
+
+#: a sentence with this many words the notes and facts never use adds something he
+#: did not say ("so the car waited while they passed"); it is sent back once
+ADDED_SENTENCE_WORDS = 3
+
+
+def added_sentences(paragraphs, notes: str, facts: str = "") -> list[tuple[str, list[str]]]:
+    """``(sentence, new words)`` for each sentence with :data:`ADDED_SENTENCE_WORDS` or
+    more content words (see :func:`inserted_words`) the notes and facts never use."""
+    known = {_bare_word(w) for w in _words(f"{notes}\n{facts}")}
+    out = []
+    for para in paragraphs:
+        for sentence in _sentences(para.get("text") or ""):
+            new: list[str] = []
+            for word in _words(sentence):
+                bare = _bare_word(word)
+                if (
+                    bare
+                    and bare not in known
+                    and bare not in STOPWORDS
+                    and bare not in _UNIT_WORDS
+                    and not _NUMBER.fullmatch(bare)
+                    and re.search(r"[^\W\d_]", bare)
+                    and bare not in new
+                ):
+                    new.append(bare)
+            if len(new) >= ADDED_SENTENCE_WORDS:
+                out.append((sentence, new))
+    return out
+
+
 def unplaced_said(placed, faces, notes: str, candidates) -> list[str]:
     """A warning for each picture he says he took (:func:`said_photos`) that the post
     leaves out; one the model saw a face in is named as the reason."""
