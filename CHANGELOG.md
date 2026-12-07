@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.254] - 2026-12-07
+
+### Fixed
+
+- A long multi-shot day reel no longer refuses because the place and site lines had nowhere to sit clear of every shot's subject together. The stack stays on screen the whole reel but moves between time segments, each placed clear of its own segment's subject; the title and quote keep clear of the segments on screen with them, and the receipt's `text_layout` records each segment.
+
 ## [0.3.253] - 2026-12-07
 
 ### Added
@@ -2979,7 +2985,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.253...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.254...HEAD
+[0.3.254]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.253...v0.3.254
 [0.3.253]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.252...v0.3.253
 [0.3.252]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.251...v0.3.252
 [0.3.251]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.250...v0.3.251
