@@ -411,21 +411,40 @@ def record_places(record: Any) -> list[str]:
     return out
 
 
-def record_problem(record: Any) -> Optional[str]:
+#: The texts each platform's row posts. A row is judged on its own texts only: another
+#: platform's post may already be live, and its text can no longer change (2026-12-07:
+#: Instagram row 313 was held at its slot for a YouTube title live since Dec 2).
+_PLATFORM_TEXTS = {
+    "youtube": ("YouTube title", "YouTube description"),
+    "facebook": ("Facebook",),
+    "instagram": ("Instagram",),
+}
+
+
+def record_problem(record: Any, platform: Optional[str] = None) -> Optional[str]:
     """Why a queued reel (a ``PublishRecord`` or its sidecar dict) may not publish: its
     YouTube title, or the first line of its YouTube description, Facebook description or
-    Instagram caption, names only a place. ``None`` for a post that is not a reel."""
+    Instagram caption, names only a place. ``None`` for a post that is not a reel.
+
+    ``platform`` (a delivery row's) judges only the texts that platform posts
+    (:data:`_PLATFORM_TEXTS`); without it, or for a platform not listed there, every
+    text is judged, as at enqueue."""
     if not is_reel(record):
         return None
+    wanted = _PLATFORM_TEXTS.get(str(platform or "").lower())
     payloads = _get(record, "payloads")
     youtube = _get(payloads, "youtube")
+    title = _get(youtube, "title")
     captions = [
         ("YouTube description", _get(youtube, "description")),
         ("Facebook", _get(payloads, "facebook", "description")),
         ("Instagram", _get(payloads, "instagram", "caption")),
     ]
+    if wanted is not None:
+        title = title if "YouTube title" in wanted else None
+        captions = [(p, c) for p, c in captions if p in wanted]
     return post_problem(
-        title=_get(youtube, "title"),
+        title=title,
         captions=[(p, c) for p, c in captions if isinstance(c, str)],
         places=record_places(record),
     )
