@@ -72,6 +72,9 @@ LOC_MAX_WIDTH = DEFAULT_OUTPUT_WIDTH - 80  # 40px margin each side
 BRAND_TEXT = "gomoveshift.com"
 WEBSITE_TEXT = "gomoveshift.com"
 YOUTUBE_CTA_TEXT = "Full drive on YouTube"
+#: A Short burns the website CTA only when longer than this (``build_ost_filter``): the
+#: CTA's 3.5 s plus its 0.5 s end margin plus 1 s of lead.
+WEBSITE_CTA_MIN_SHORT_SECONDS = 5.0
 
 
 SHORTS_MAX_TEXT_LEN = 40  # max chars for mobile readability at fontsize=48
@@ -417,7 +420,7 @@ def build_ost_filter(
     ws_text = WEBSITE_TEXT
     ws_duration = 3.5
     ws_end_margin = 0.5
-    if duration > (ws_duration + ws_end_margin + 1.0):
+    if duration > WEBSITE_CTA_MIN_SHORT_SECONDS:
         ws_end = duration - ws_end_margin
         ws_start = ws_end - ws_duration
         ws_escaped = escape_ffmpeg_text(ws_text)

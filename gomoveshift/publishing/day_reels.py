@@ -4500,6 +4500,7 @@ def _process_one(
         caption=reel_caption(lead_with_sights(request.caption, request.sights)),
         facebook_caption=plain,
         first_comment=journal_first_comment(platforms, link),
+        place_gate=False,  # its own place line and site text: required_text_problems
     )
     sidecar_path, _ = write_asset_bundle(work, doc, {"classes": privacy})
     receipt = {"request": request.name, "video_file_id": request.video_file_id}
