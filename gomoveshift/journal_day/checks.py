@@ -30,6 +30,49 @@ BROCHURE = (
     "boasts",
 )
 
+# Spoken-dictation tells: narrating the moment, talking to the assistant, filler.
+# A written journal says none of these; a hit sends the draft back once.
+RUN_WORDS = 8  # a shared run this long with NOTES is a copy, not a rewrite
+_DICTATION = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"\bI(?:'|\u2019)?m (?:out )?(?:right )?here\b",  # "I'm out here"
+        r"\b(?:now|currently),? I(?:'|\u2019)?m\b",  # "now I'm headed"
+        r"\bright now\b",
+        r"\bI(?:'|\u2019)?m (?:standing|sitting|looking|walking|driving|heading|headed)\b",
+        r"\bI (?:got|took|grabbed) (?:a|some) (?:picture|photo|shot|video)s? of\b",
+        r"\b(?:we|you)(?:'|\u2019)?ll have to (?:figure|look|check|find)\b",
+        r"\b(?:um+|uh+|you know|gonna|wanna)\b",
+    )
+)
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+(?:'[a-z]+)?", text.lower().replace("\u2019", "'"))
+
+
+def transcribed(paragraphs, notes: str) -> list[str]:
+    """Sentences that read as dictation, not written prose.
+
+    A sentence is flagged when it shares a run of ``RUN_WORDS`` words with
+    NOTES, or carries a spoken tell (present-progressive narration of the moment,
+    a remark to the assistant, filler). ``paragraphs`` are draft paragraphs
+    (``{"text": ...}``) or plain strings. [] when the draft reads as written."""
+    note_words = _words(notes)
+    runs = {tuple(note_words[i : i + RUN_WORDS]) for i in range(len(note_words) - RUN_WORDS + 1)}
+    out: list[str] = []
+    for para in paragraphs:
+        text = para.get("text", "") if isinstance(para, dict) else str(para)
+        for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
+            if not sentence:
+                continue
+            w = _words(sentence)
+            copied = any(tuple(w[i : i + RUN_WORDS]) in runs for i in range(len(w) - RUN_WORDS + 1))
+            if copied or any(t.search(sentence) for t in _DICTATION):
+                out.append(sentence)
+    return out
+
+
 # Number + unit. Order matters: longer spellings first so "miles" is not read as "mi".
 _UNIT = re.compile(
     r"(\d[\d,]*(?:\.\d+)?)\s*(kilometres|kilometers|kilometre|kilometer|km|metres|meters|metre|meter|m"
@@ -250,6 +293,7 @@ def check(
     faced = sorted(set(placed) & set(draft.faces))
     if faced:
         errors.append(f"photos with a face placed: {', '.join(faced)}")
+    warnings += unplaced_said(placed, draft.faces, notes, candidates)
 
     words = "\n".join(
         [draft.heading, draft.social_text, draft.place_line]
@@ -290,6 +334,124 @@ def check(
     return errors, warnings
 
 
+#: "I got a picture of it", "took a photo": a voice note saying he photographed something.
+PICTURE_SAID = re.compile(
+    r"\b(?:got|took|grabbed|snapped)\s+(?:a\s+|some\s+)?(?:picture|photo|pic|shot|snap)s?\b",
+    re.IGNORECASE,
+)
+_NOTE_HEAD = re.compile(r"^Voice note (\d{1,2}):(\d{2})$")
+#: the photo a "got a picture" note means: the nearest taken up to this long before the
+#: note starts (he takes it, then talks), or in its first minutes
+SAID_BEFORE_MIN, SAID_AFTER_MIN = 15, 2
+
+
+def said_photos(notes: str, candidates) -> dict[str, str]:
+    """``{photo id: his words}`` for each voice note (a ``Voice note HH:MM`` block, see
+    ``transcripts.notes_text``) whose words say he took a picture: the candidate taken
+    nearest before the note within :data:`SAID_BEFORE_MIN` minutes (or up to
+    :data:`SAID_AFTER_MIN` after it starts). A note with no photo in that window names
+    none; a time is never guessed."""
+    timed = [(p.taken.hour * 60 + p.taken.minute, p.id) for p in candidates if p.taken]
+    out: dict[str, str] = {}
+    blocks: list[tuple[int, list[str]]] = []
+    for line in notes.splitlines():
+        head = _NOTE_HEAD.match(line.strip())
+        if head:
+            blocks.append((int(head[1]) * 60 + int(head[2]), []))
+        elif blocks:
+            blocks[-1][1].append(line.strip())
+    for start, lines in blocks:
+        said = next((x for x in lines if PICTURE_SAID.search(x)), None)
+        near = [
+            (t, pid) for t, pid in timed
+            if start - SAID_BEFORE_MIN <= t <= start + SAID_AFTER_MIN and pid not in out
+        ]  # fmt: skip
+        if said and near:
+            out[max(near)[1]] = said
+    return out
+
+
+#: "we'll have to figure out what that is", "why is it called that?": a question his
+#: notes leave open, for the draft to answer from the facts (or leave out)
+_ASKED = re.compile(
+    r"\?|\b(?:figure out|find out|look (?:it |that |this )?up|wonder(?:ed)? (?:what|why|who|how)|no idea (?:what|why|who))\b",
+    re.IGNORECASE,
+)
+
+
+def asked(notes: str) -> list[str]:
+    """The sentences of his notes that ask something (:data:`_ASKED`), so the brief can
+    list each for the draft to answer from the facts."""
+    text = "\n".join(x for x in notes.splitlines() if not _NOTE_HEAD.match(x.strip()))
+    out = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        sentence = sentence.strip()
+        if sentence and _ASKED.search(sentence) and sentence not in out:
+            out.append(sentence)
+    return out
+
+
+_SHORT_NAME = re.compile(r"\b[Tt]he ((?:[A-Z][\w'’]*)(?: [A-Z][\w'’]*)*)")
+
+
+def full_names(notes: str, facts: str) -> dict[str, str]:
+    """``{"the Pass": "Granny's Pass"}``: a place his notes name short ("The Pass") that
+    the facts name in full, one or more capitalised words before the same name. JP
+    2026-12-06: places are named."""
+    out: dict[str, str] = {}
+    for short in dict.fromkeys(m[1] for m in _SHORT_NAME.finditer(notes)):
+        full = re.search(r"((?:[A-Z][\w'’]*\s+)+)" + re.escape(short) + r"\b", facts)
+        if full and not full[1].strip().lower() == "the":
+            out[f"the {short}"] = f"{full[1].strip()} {short}"
+    return out
+
+
+def unnamed_places(text: str, notes: str, facts: str) -> list[str]:
+    """The full names (:func:`full_names`) the text never uses."""
+    return [full for full in full_names(notes, facts).values() if full not in text]
+
+
+#: a sentence with this many words the notes and facts never use adds something he
+#: did not say ("so the car waited while they passed"); it is sent back once
+ADDED_SENTENCE_WORDS = 3
+
+
+def added_sentences(paragraphs, notes: str, facts: str = "") -> list[tuple[str, list[str]]]:
+    """``(sentence, new words)`` for each sentence with :data:`ADDED_SENTENCE_WORDS` or
+    more content words (see :func:`inserted_words`) the notes and facts never use."""
+    known = {_bare_word(w) for w in _words(f"{notes}\n{facts}")}
+    out = []
+    for para in paragraphs:
+        for sentence in _sentences(para.get("text") or ""):
+            new: list[str] = []
+            for word in _words(sentence):
+                bare = _bare_word(word)
+                if (
+                    bare
+                    and bare not in known
+                    and bare not in STOPWORDS
+                    and bare not in _UNIT_WORDS
+                    and not _NUMBER.fullmatch(bare)
+                    and re.search(r"[^\W\d_]", bare)
+                    and bare not in new
+                ):
+                    new.append(bare)
+            if len(new) >= ADDED_SENTENCE_WORDS:
+                out.append((sentence, new))
+    return out
+
+
+def unplaced_said(placed, faces, notes: str, candidates) -> list[str]:
+    """A warning for each picture he says he took (:func:`said_photos`) that the post
+    leaves out; one the model saw a face in is named as the reason."""
+    out = []
+    for pid, words in said_photos(notes, candidates).items():
+        if pid not in placed:
+            why = " (the model saw a face in it)" if pid in faces else ""
+            out.append(f'you said "{words}" but {pid} is not in the post{why}')
+    return out
+
+
 def allowed_text(draft, notes: str, facts: str = "", places: str = "") -> str:
     """Everything a name in the draft may come from: the notes, the facts file,
     the places matched to the photos, and the (already checked) country, region
@@ -298,10 +460,20 @@ def allowed_text(draft, notes: str, facts: str = "", places: str = "") -> str:
     return "\n".join([notes, facts, places, draft.country, draft.area, *regions])
 
 
+MAX_ALT_WORDS = 6
+
+
 def alt_problems(alt: str, notes: str, facts: str, allowed: str) -> list[str]:
     """A photo description held to the text's rules: no number, name or
-    brochure word the notes and facts don't have."""
+    brochure word the notes and facts don't have. It is a label (where the photo
+    was taken, or a few plain words), never a list of what can be seen: JP
+    2026-12-06, a description that itemises the photo "reads like AI"."""
     out = []
+    words = alt.split()
+    if len(words) > MAX_ALT_WORDS:
+        out.append(f"{len(words)} words; a label is at most {MAX_ALT_WORDS}")
+    if re.search(r"[,;]", alt):
+        out.append("lists what the photo shows; a label names the place or one thing")
     extra = added_numbers(alt, f"{notes}\n{facts}")
     if extra:
         out.append(f"numbers not in the notes or facts: {', '.join(extra)}")

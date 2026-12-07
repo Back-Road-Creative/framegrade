@@ -5,6 +5,39 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.250] - 2026-12-06
+
+### Changed
+
+- A journal draft is sent back once when a sentence adds words the notes and facts never use, or when it names a place short that the facts name in full ("Granny's Pass"); the brief lists the questions the notes ask, to be answered from the facts.
+- A photo label that is a common word in the notes ("Sheep") is no longer dropped as a far-away place.
+
+## [0.3.249] - 2026-12-06
+
+### Added
+
+- A photo the voice notes say he took ("I got a picture of it") is always placed in the post; a small, distant figure no longer counts as a face.
+- Every journal photo has its licence plates blurred (plates only, the video pipeline's plate model) before it is posted or used in a reel; no plate model means no photo.
+
+## [0.3.248] - 2026-12-06
+
+### Added
+
+- A journal-day draft that still reads as dictation (a long run copied from the notes, "I'm out here", "now I'm headed", "I got a picture of it", filler) is sent back once with the sentences named. If it comes back the same it is kept, with a warning on the review page listing the sentences.
+
+- Journal photo descriptions are now short labels (at most 6 words, no commas): the place a photo was taken, or one plain subject. A description that lists what the photo shows is replaced with the photo's place label, with a warning.
+- A question the notes ask ("we'll have to figure out what that is") is answered in the entry from the facts, never left as "nobody knew".
+
+### Changed
+
+- The journal-day draft now defaults to the `sonnet` model on the `claude-cli` backend (it was `haiku`, which kept returning near-verbatim dictation). The rules ask for past-tense, written-desk prose and a `social_text` that covers the whole day in order.
+
+## [0.3.247] - 2026-12-06
+
+### Added
+
+- `gomoveshift journal-day` researches the day before it drafts: one `claude -p` call with web search finds the proper name of each landmark the notes only describe ("the waterfall", "the pass") from the photos' GPS, and tries to identify objects the notes say they do not know. Every fact carries an https source; what no source identifies is told to the draft as "Do not name or explain X". The facts are written to `research-facts.md`, added to the draft's FACTS beside `--facts`, listed under `research` in `run.json`, and a researched place with coordinates names the photos within 4 km. `--no-research` or `--ai none` skips it; a research failure is a warning and the run goes on.
+
 ## [0.3.246] - 2026-12-06
 
 ### Added
@@ -2902,7 +2935,11 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.246...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.250...HEAD
+[0.3.250]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.249...v0.3.250
+[0.3.249]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.248...v0.3.249
+[0.3.248]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.247...v0.3.248
+[0.3.247]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.246...v0.3.247
 [0.3.246]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.245...v0.3.246
 [0.3.245]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.244...v0.3.245
 [0.3.244]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.243...v0.3.244

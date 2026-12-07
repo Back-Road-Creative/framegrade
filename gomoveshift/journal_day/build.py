@@ -302,8 +302,16 @@ def _check_alts(
                 for name in claimed
             ]
         if problems:
-            del draft.alts[pid]
-            warnings.append(f"{pid}: photo description dropped ({'; '.join(problems)})")
+            label = (photo.place or "").strip() if photo is not None else ""
+            if label:
+                draft.alts[pid] = label
+                warnings.append(
+                    f"{pid}: photo description replaced with its place label "
+                    f"{label!r} ({'; '.join(problems)})"
+                )
+            else:
+                del draft.alts[pid]
+                warnings.append(f"{pid}: photo description dropped ({'; '.join(problems)})")
     return warnings
 
 
@@ -543,6 +551,8 @@ def _measure_day(folder: Path, out: Path, result: Result) -> tuple[list, list[st
                 result.errors.append(str(exc))
             continue
         kept.append(enhanced)
+        if blurred := en.plates_blurred(enhanced):
+            result.warnings.append(f"{path.name}: licence plates blurred ({blurred})")
         try:
             measured.append(ph.measure(path, enhanced))
         except Exception as exc:
@@ -746,6 +756,7 @@ def run(
             draft, candidates, f"{notes}\nDay {day}", facts, place_names
         )
         result.errors += errors
+        result.warnings += draft.warnings
         result.warnings += warnings
         result.warnings += _check_alts(draft, candidates, gazetteer, notes, facts, allowed)
         inserted = checks.inserted_words(notes, _final_text(draft), facts)
