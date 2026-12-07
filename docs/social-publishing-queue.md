@@ -243,10 +243,13 @@ exactly the file that produced the row, never a directory guess.
   as `nctopa-*` and `ireland-*`). Photo deliveries are left to the photo ledger
   (`meta_surfaces.photo_contents`), by upload kind. Once the feed delivery is confirmed
   published, the pass posts the Instagram story and checks Facebook's own card (posting
-  it once if Meta made none), within `meta_surfaces.STORY_POST_WINDOW` (12 hours) of the
+  it once if Meta made none), within `meta_surfaces.STORY_POST_WINDOW` (24 hours) of the
   feed post going live. A plan's first short is keyed by the bare project name, a later
   one `<project>#<short_index>`. A post whose publish plan cannot be read is reported
-  (`stories: <project>#<n> skipped`) and the pass goes on. `tests/test_reel_stories_hand_closed.py`
+  (`stories: <project>#<n> skipped`) and the pass goes on. The recurring pass leaves out,
+  before reading any plan, a post whose every feed post went live more than
+  `meta_surfaces.STORY_LIFETIME` (the window plus 2 hours) ago, so a months-old reel is
+  neither read nor reported; `queue share-story` still finds any live post. `tests/test_reel_stories_hand_closed.py`
   walks every name shape and fails if a project-name filter returns.
 - **The same content never queues twice under two names**: the queue's own
   uniqueness knows a row only by `(project, short_index, platform)`, and a day reel is
