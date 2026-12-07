@@ -519,6 +519,15 @@ MOTION_SMOOTH_WINDOW = 15
 MOTION_MAX_RESIDUAL_RATIO = 0.75
 # An input already steadier than this (px RMS at 160 px wide) has nothing to fix.
 MOTION_MIN_INPUT_RESIDUAL = 0.3
+# Pace unevenness: RMS (px per frame, at MOTION_FRAME_W) of the difference between
+# the camera's speed once jitter is smoothed away (MOTION_SMOOTH_WINDOW) and its
+# speed over a long window (MOTION_PACE_WINDOW, ~2 s at 30 fps). A constant-speed
+# pan or a static camera scores ~0; a pan that surges and eases scores high.
+MOTION_PACE_WINDOW = 61
+# An input whose pace is more even than this (px/frame) has no pan to even out.
+# Set from synthetic surges (a 1 -> 4 px/frame surge scores ~1.0; a constant pan
+# ~0.01); not yet calibrated on real footage, tune from the recorded input_pace.
+MOTION_MIN_INPUT_PACE = 0.25
 # Black edge band: outer fraction of each side, and the luma at or below which a
 # pixel counts as black. Output coverage above the bound means the stabiliser
 # zoomed too little and exposed its fill.
@@ -567,6 +576,19 @@ def read_grey_frames(
     ]
 
 
+def _camera_trajectory(frames, what: str):
+    """Running sum of per-pair phase-correlation shifts: an (n - 1, 2) camera path."""
+    import cv2
+    import numpy as np
+
+    if len(frames) < MOTION_MIN_FRAMES:
+        raise ValueError(f"need {MOTION_MIN_FRAMES} frames to measure {what}, got {len(frames)}")
+    grey = [np.asarray(f, dtype=np.float32) for f in frames]
+    window = cv2.createHanningWindow((grey[0].shape[1], grey[0].shape[0]), cv2.CV_32F)
+    steps = [cv2.phaseCorrelate(a, b, window)[0] for a, b in zip(grey, grey[1:])]
+    return np.cumsum(np.asarray(steps, dtype=np.float64), axis=0)
+
+
 def shake_residual(frames) -> float:
     """RMS (px) of the camera trajectory's deviation from its smoothed self.
 
@@ -574,22 +596,28 @@ def shake_residual(frames) -> float:
     sum of per-pair phase-correlation shifts; the smoothed version is a moving
     average with odd-reflected edges, so a constant-velocity pan has ~0 residual.
     """
-    import cv2
     import numpy as np
 
-    if len(frames) < MOTION_MIN_FRAMES:
-        raise ValueError(f"need {MOTION_MIN_FRAMES} frames to measure shake, got {len(frames)}")
-    grey = [np.asarray(f, dtype=np.float32) for f in frames]
-    window = cv2.createHanningWindow((grey[0].shape[1], grey[0].shape[0]), cv2.CV_32F)
-    steps = [cv2.phaseCorrelate(a, b, window)[0] for a, b in zip(grey, grey[1:])]
-    traj = np.cumsum(np.asarray(steps, dtype=np.float64), axis=0)
-    pad = min(MOTION_SMOOTH_WINDOW // 2, len(traj) - 1)
-    padded = np.pad(traj, ((pad, pad), (0, 0)), mode="reflect", reflect_type="odd")
-    kernel = np.ones(2 * pad + 1) / (2 * pad + 1)
-    smooth = np.stack(
-        [np.convolve(padded[:, k], kernel, mode="valid") for k in range(traj.shape[1])], axis=1
-    )
+    traj = _camera_trajectory(frames, "shake")
+    smooth = moving_average(traj, MOTION_SMOOTH_WINDOW)
     return float(np.sqrt(np.mean(np.sum((traj - smooth) ** 2, axis=1))))
+
+
+def pace_unevenness(frames) -> float:
+    """RMS (px/frame) of how far the camera's speed strays from its long-run speed.
+
+    Shake residual only sees fast jitter, so a pan the camera operator rushed in
+    spots reads as steady. Here the trajectory is smoothed over the short jitter
+    window and over the long :data:`MOTION_PACE_WINDOW`; the speed of each is the
+    frame-to-frame step, and the RMS of their difference is the surge. A
+    constant-speed pan and a static camera both score ~0.
+    """
+    import numpy as np
+
+    traj = _camera_trajectory(frames, "pace")
+    quick = np.diff(moving_average(traj, MOTION_SMOOTH_WINDOW), axis=0)
+    slow = np.diff(moving_average(traj, MOTION_PACE_WINDOW), axis=0)
+    return float(np.sqrt(np.mean(np.sum((quick - slow) ** 2, axis=1))))
 
 
 def border_coverage(frames) -> float:
@@ -609,36 +637,65 @@ def border_coverage(frames) -> float:
 
 @dataclass(frozen=True)
 class MotionGateResult:
-    """Outcome of judging a stabilise output on camera motion."""
+    """Outcome of judging a stabilise output on camera motion.
+
+    ``trigger`` names the measure that said the input needed work: ``"jitter"``,
+    ``"pace"``, ``"jitter+pace"``, or ``""`` when the input was already steady.
+    """
 
     input_residual: float
     output_residual: float
     border_coverage: float
     passed: bool
     reason: str = ""
+    input_pace: float = 0.0
+    output_pace: float = 0.0
+    trigger: str = ""
 
 
 def gate_on_motion(
-    input_residual: float, output_residual: float, coverage: float
+    input_residual: float,
+    output_residual: float,
+    coverage: float,
+    input_pace: float = 0.0,
+    output_pace: float = 0.0,
 ) -> MotionGateResult:
-    """Keep the output only when shake dropped enough and borders stayed small."""
+    """Keep the output only when each measure that called for work dropped enough
+    and borders stayed small. Work is called for when jitter is at least
+    :data:`MOTION_MIN_INPUT_RESIDUAL` OR pace unevenness is at least
+    :data:`MOTION_MIN_INPUT_PACE`."""
+    jitter = input_residual >= MOTION_MIN_INPUT_RESIDUAL
+    pace = input_pace >= MOTION_MIN_INPUT_PACE
+    trigger = "+".join(n for n, on in (("jitter", jitter), ("pace", pace)) if on)
     reasons = []
-    if input_residual < MOTION_MIN_INPUT_RESIDUAL:
+    if not trigger:
         reasons.append(
             f"input shake residual {input_residual:.3f}px is below "
-            f"{MOTION_MIN_INPUT_RESIDUAL}px; nothing to stabilise"
+            f"{MOTION_MIN_INPUT_RESIDUAL}px and pace unevenness {input_pace:.3f}px/frame is "
+            f"below {MOTION_MIN_INPUT_PACE}px/frame; nothing to stabilise"
         )
-    elif output_residual > input_residual * MOTION_MAX_RESIDUAL_RATIO:
+    if jitter and output_residual > input_residual * MOTION_MAX_RESIDUAL_RATIO:
         reasons.append(
             f"shake residual {output_residual:.3f}px did not drop to "
             f"{MOTION_MAX_RESIDUAL_RATIO:.0%} of input {input_residual:.3f}px"
         )
+    if pace and output_pace > input_pace * MOTION_MAX_RESIDUAL_RATIO:
+        reasons.append(
+            f"pace unevenness {output_pace:.3f}px/frame did not drop to "
+            f"{MOTION_MAX_RESIDUAL_RATIO:.0%} of input {input_pace:.3f}px/frame"
+        )
     if coverage > MOTION_MAX_BORDER_COVERAGE:
         reasons.append(f"black border coverage {coverage:.3f} exceeds {MOTION_MAX_BORDER_COVERAGE}")
     if not reasons:
-        return MotionGateResult(input_residual, output_residual, coverage, True)
+        reason = f"input needed work on {trigger.replace('+', ' and ')}"
+        return MotionGateResult(
+            input_residual, output_residual, coverage, True, reason,
+            input_pace, output_pace, trigger,
+        )  # fmt: skip
     reason = "; ".join(reasons) + "; discarding stabilised output"
-    return MotionGateResult(input_residual, output_residual, coverage, False, reason)
+    return MotionGateResult(
+        input_residual, output_residual, coverage, False, reason, input_pace, output_pace, trigger
+    )
 
 
 def judge_stabilisation(
@@ -649,10 +706,17 @@ def judge_stabilisation(
     ffmpeg_bin: str = "ffmpeg",
     read_frames: Callable[..., list] = read_grey_frames,
 ) -> MotionGateResult:
-    """Measure shake residual (input and output) and output border coverage, then gate."""
+    """Measure shake residual and pace unevenness (input and output) and output border
+    coverage, then gate."""
     before = read_frames(input_path, run=run, ffmpeg_bin=ffmpeg_bin)
     after = read_frames(output_path, run=run, ffmpeg_bin=ffmpeg_bin)
-    return gate_on_motion(shake_residual(before), shake_residual(after), border_coverage(after))
+    return gate_on_motion(
+        shake_residual(before),
+        shake_residual(after),
+        border_coverage(after),
+        pace_unevenness(before),
+        pace_unevenness(after),
+    )
 
 
 @dataclass(frozen=True)
@@ -770,11 +834,24 @@ def apply_picture_steps(
 
 #: ``stabilise_clip``'s method tag in the record it returns.
 CLIP_STABILISE_METHOD = "opencv"
-#: The moving average spans 2 * radius + 1 frames (31: about a second of footage).
+#: Stage 1 of the camera path: a moving average of 2 * radius + 1 frames (31: about
+#: a second of footage) takes out shake.
 CLIP_SMOOTH_RADIUS = 15
+#: Stage 2: a second moving average over the stage-1 path, 2 * radius + 1 frames (61:
+#: about 2 s), takes out speed surges, so a pan the camera operator rushed in spots
+#: runs closer to constant speed. A constant-speed pan is its own average, so it is
+#: left alone.
+CLIP_PACE_RADIUS = 30
 #: Every frame is scaled up this much about its centre, so a correction inside the
-#: margin never shows an edge (4 %, as benchmarked).
+#: margin never shows an edge (4 %, as benchmarked). It is the floor: a clip whose
+#: corrections do not fit raises it (:func:`zoom_for`) up to :data:`CLIP_ZOOM_MAX`,
+#: and :func:`clamp_to_margin` corrects only as far as the chosen zoom allows.
 CLIP_ZOOM = 1.04
+#: The most a clip is ever zoomed (8 %).
+CLIP_ZOOM_MAX = 1.08
+#: The zoom is raised in these steps, only until this share of frames fits.
+CLIP_ZOOM_STEP = 0.005
+CLIP_FIT_SHARE = 0.95
 #: Motion is tracked at no more than this width; shifts are scaled back up.
 CLIP_ANALYSIS_WIDTH = 1280
 CLIP_MAX_CORNERS = 400
@@ -798,6 +875,75 @@ def moving_average(traj, window: int):
     return np.stack(
         [np.convolve(padded[:, k], kernel, mode="valid") for k in range(traj.shape[1])], axis=1
     )
+
+
+def smooth_camera_path(path):
+    """The camera path the clip is steered onto: a ~1 s moving average (shake) then a
+    ~2 s one over that (pace). ``path`` is ``(n, 3)`` of cumulative dx, dy, roll."""
+    stage1 = moving_average(path, 2 * CLIP_SMOOTH_RADIUS + 1)
+    return moving_average(stage1, 2 * CLIP_PACE_RADIUS + 1)
+
+
+def _warp_matrix(dx: float, dy: float, da: float, zoom: float, w: int, h: int):
+    """The 3x3 warp ``_warp_encode`` applies: the correction, then the zoom."""
+    import math
+
+    import cv2
+    import numpy as np
+
+    z = np.vstack([cv2.getRotationMatrix2D((w / 2, h / 2), 0, zoom), [0, 0, 1]])
+    m = np.array([[math.cos(da), -math.sin(da), dx], [math.sin(da), math.cos(da), dy], [0, 0, 1]])
+    return z @ m
+
+
+def correction_is_edge_free(correction, w: int, h: int, zoom: float = CLIP_ZOOM) -> bool:
+    """True when the frame warped by ``(dx, dy, roll)`` inside ``zoom`` still covers
+    the whole output: every output corner samples from inside the source frame."""
+    import numpy as np
+
+    dx, dy, da = (float(v) for v in correction)
+    inverse = np.linalg.inv(_warp_matrix(dx, dy, da, zoom, w, h))
+    corners = np.array([[0, 0, 1], [w, 0, 1], [0, h, 1], [w, h, 1]], dtype=np.float64).T
+    src = (inverse @ corners)[:2]
+    tol = 1e-6
+    return bool(
+        (src[0] >= -tol).all() and (src[0] <= w + tol).all()
+        and (src[1] >= -tol).all() and (src[1] <= h + tol).all()
+    )  # fmt: skip
+
+
+def zoom_for(corrections, w: int, h: int) -> float:
+    """The smallest zoom from :data:`CLIP_ZOOM` up to :data:`CLIP_ZOOM_MAX` (in
+    :data:`CLIP_ZOOM_STEP` steps) at which :data:`CLIP_FIT_SHARE` of the frames'
+    corrections fit; the cap when none does. A clip that fits at 4 % stays at 4 %."""
+    rows = [tuple(r) for r in corrections]
+    zoom = CLIP_ZOOM
+    while zoom < CLIP_ZOOM_MAX - 1e-9:
+        if sum(correction_is_edge_free(r, w, h, zoom) for r in rows) >= CLIP_FIT_SHARE * len(rows):
+            return round(zoom, 6)
+        zoom += CLIP_ZOOM_STEP
+    return CLIP_ZOOM_MAX
+
+
+def clamp_to_margin(corrections, w: int, h: int, zoom: float = CLIP_ZOOM):
+    """Scale each frame's ``(dx, dy, roll)`` down, keeping its direction, until the
+    warp stays inside the zoom margin: a surge needing more than the margin is
+    corrected as far as fits, never showing an edge."""
+    import numpy as np
+
+    out = np.array(corrections, dtype=np.float64, copy=True)
+    for k, row in enumerate(out):
+        if correction_is_edge_free(row, w, h, zoom):
+            continue
+        lo, hi = 0.0, 1.0
+        for _ in range(30):
+            mid = (lo + hi) / 2
+            if correction_is_edge_free(row * mid, w, h, zoom):
+                lo = mid
+            else:
+                hi = mid
+        out[k] = row * lo
+    return out
 
 
 @dataclass(frozen=True)
@@ -861,7 +1007,8 @@ def _decode_argv(src: Path, ffmpeg_bin: str, pix_fmt: str, vf: str = "") -> list
 
 def clip_corrections(src: StrPath, geometry: ClipGeometry, *, popen=None, ffmpeg_bin="ffmpeg"):
     """Per-frame ``(dx, dy, roll)`` that moves each frame onto the smoothed camera
-    path, in full-size pixels and radians. One row per decoded frame."""
+    path, in full-size pixels and radians. One row per decoded frame. Not yet clamped
+    to the zoom margin: :func:`stabilise_clip` picks the zoom, then clamps."""
     import math
 
     import cv2
@@ -893,14 +1040,16 @@ def clip_corrections(src: StrPath, geometry: ClipGeometry, *, popen=None, ffmpeg
     if prev is None:
         raise RuntimeError(f"{Path(src).name}: no frames to stabilise")
     path = np.vstack([np.zeros((1, 3)), np.cumsum(np.asarray(steps).reshape(-1, 3), axis=0)])
-    correction = moving_average(path, 2 * CLIP_SMOOTH_RADIUS + 1) - path
+    correction = smooth_camera_path(path) - path
     correction[:, :2] *= geometry.width / aw
     return correction
 
 
-def _warp_encode(src, out, geometry, corrections, spec, *, popen, ffmpeg_bin) -> None:
+def _warp_encode(
+    src, out, geometry, corrections, spec, *, popen, ffmpeg_bin, zoom=CLIP_ZOOM
+) -> None:
     """Decode ``src`` again as 16-bit YUV 4:4:4, warp each plane by its frame's
-    correction inside :data:`CLIP_ZOOM`, and encode to ``out`` with the source's audio."""
+    correction inside ``zoom``, and encode to ``out`` with the source's audio."""
     import math
 
     import cv2
@@ -914,7 +1063,7 @@ def _warp_encode(src, out, geometry, corrections, spec, *, popen, ffmpeg_bin) ->
               "-pix_fmt", _CLIP_WARP_PIX_FMT, "-s", f"{w}x{h}", "-r", geometry.rate,
               *_color_flags(spec), "-i", "-", "-i", str(src), "-map", "0:v", "-map", "1:a?",
               *intermediate_video_args(spec), "-c:a", "copy", str(out)]  # fmt: skip
-    zoom = np.vstack([cv2.getRotationMatrix2D((w / 2, h / 2), 0, CLIP_ZOOM), [0, 0, 1]])
+    zoom = np.vstack([cv2.getRotationMatrix2D((w / 2, h / 2), 0, zoom), [0, 0, 1]])
     sink = popen(encode, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         frames = _frames(decode, w * h * 3 * 2, popen)
@@ -958,7 +1107,8 @@ def stabilise_clip(
 
     Returns ``(path, record)``: the stabilised file in ``out_dir`` when kept, else
     ``src`` itself, and the record of what was measured and why (``method``,
-    ``applied``, ``input_residual``, ``output_residual``, ``border_coverage``,
+    ``applied``, ``input_residual``, ``output_residual``, ``input_pace``,
+    ``output_pace``, ``trigger`` (which measure called for work), ``zoom``, ``border_coverage``,
     ``reason``). A clip that cannot be read or encoded raises ``RuntimeError`` and
     leaves nothing behind; the day reel's caller turns that into the clip as shot.
     """
@@ -971,8 +1121,12 @@ def stabilise_clip(
     try:
         geometry = probe_clip_geometry(src, run=run)
         corrections = clip_corrections(src, geometry, popen=popen, ffmpeg_bin=ffmpeg_bin)
+        zoom = zoom_for(corrections, geometry.width, geometry.height)
+        corrections = clamp_to_margin(corrections, geometry.width, geometry.height, zoom)
         spec = probe_stream_spec(src, run=run)
-        _warp_encode(src, out, geometry, corrections, spec, popen=popen, ffmpeg_bin=ffmpeg_bin)
+        _warp_encode(
+            src, out, geometry, corrections, spec, popen=popen, ffmpeg_bin=ffmpeg_bin, zoom=zoom
+        )
         gate = judge(src, out, run=run)
     except Exception as exc:
         out.unlink(missing_ok=True)
@@ -984,6 +1138,10 @@ def stabilise_clip(
         "applied": gate.passed,
         "input_residual": round(gate.input_residual, 4),
         "output_residual": round(gate.output_residual, 4),
+        "input_pace": round(gate.input_pace, 4),
+        "output_pace": round(gate.output_pace, 4),
+        "trigger": gate.trigger,
+        "zoom": zoom,
         "border_coverage": round(gate.border_coverage, 4),
         "reason": gate.reason,
     }
