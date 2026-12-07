@@ -1736,7 +1736,11 @@ YouTube description, Facebook description or Instagram caption, names only a pla
 left: the feature the reel shows. Enqueue refuses the same rows first (incident
 `reel_title_refused`), and the media bridge's Facebook, Instagram and YouTube consumers
 send nothing for such a reel and say why. `tests/test_reel_title_gate.py` holds every reel
-title builder and upload client to the check.
+title builder and upload client to the check. The drain judges each row on the text its own
+platform posts (YouTube: title and description; Facebook: description; Instagram: caption;
+any other platform: every text). Another platform's post may already be live and can't be
+rewritten, so a hold on its text would never clear: on 2026-12-07 Instagram row 313 missed
+its slot for a YouTube title live since Dec 2. Enqueue still judges every text.
 
 A reel queued before that rule is re-titled instead of held past its slot. At the start of
 every `dispatch-queue` pass, beside the Instagram hashtag repair and before the drain,

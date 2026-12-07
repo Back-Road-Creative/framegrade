@@ -92,14 +92,16 @@ def place_label_problem(record: PublishRecord) -> Optional[str]:
     return None
 
 
-def reel_title_problem(record: PublishRecord) -> Optional[str]:
+def reel_title_problem(record: PublishRecord, platform: Optional[str] = None) -> Optional[str]:
     """Why a queued reel's title or caption lead may not publish: it names only a place
     (``reel_title.record_problem``: the YouTube title and the first line of the YouTube,
-    Facebook and Instagram text). The drain holds it like a bare-country label, on every
-    platform, until its text is rewritten (``queue sync-short-text``) or it is cancelled."""
+    Facebook and Instagram text). The drain holds it like a bare-country label until its
+    text is rewritten (``queue sync-short-text``) or it is cancelled. With ``platform``
+    (the row's) only the text that platform posts is judged: another platform's live post
+    can't be rewritten, so a hold on its text would never clear."""
     from ..reel_title import record_problem
 
-    problem = record_problem(record)
+    problem = record_problem(record, platform)
     if problem is None:
         return None
     return f"{problem}; rewrite its text (queue sync-short-text) or cancel it"
@@ -324,23 +326,26 @@ def row_place_label_check(
     if destination_fn is None:
         from ..pipeline.gps_enrichment import _resolve_short_destination as destination_fn
     cached_places = lru_cache(maxsize=256)(lambda query: tuple(places_fn(query) or ()))
-    # One Short is queued once per platform; its verdict is the same for each row.
-    verdicts: Dict[Tuple[str, int, Optional[str]], Optional[str]] = {}
+    # One Short is queued once per platform; each row is judged on its own platform's text.
+    verdicts: Dict[Tuple[str, int, Optional[str], Optional[str]], Optional[str]] = {}
 
     def check(row: Mapping[str, Any]) -> Optional[str]:
         sidecar = row["sidecar_path"] if "sidecar_path" in row.keys() else None
-        key = (row["project_name"], row["short_index"], sidecar)
+        platform = row["platform"] if "platform" in row.keys() else None
+        key = (row["project_name"], row["short_index"], sidecar, platform)
         if key not in verdicts:
-            verdicts[key] = _check(row, sidecar)
+            verdicts[key] = _check(row, sidecar, platform)
         return verdicts[key]
 
-    def _check(row: Mapping[str, Any], sidecar: Optional[str]) -> Optional[str]:
+    def _check(
+        row: Mapping[str, Any], sidecar: Optional[str], platform: Optional[str]
+    ) -> Optional[str]:
         try:
             record = load_record(row["project_name"], row["short_index"])
         except Exception as exc:  # noqa: BLE001 -- the handler reports an unreadable record
             logger.debug("place label gate: record for delivery %s unreadable: %s", row["id"], exc)
             return None
-        problem = place_label_problem(record) or reel_title_problem(record)
+        problem = place_label_problem(record) or reel_title_problem(record, platform)
         if problem is None and full and _is_short(record):
             problem = full_place_problem(
                 record,

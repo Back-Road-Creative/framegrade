@@ -468,3 +468,44 @@ def test_the_surface_list_names_real_files():
     for module in REEL_TITLE_SURFACES:
         assert (ROOT / module).is_file(), module
     assert re.search(r"def lead_problem\(", (ROOT / "reel_title.py").read_text(encoding="utf-8"))
+
+
+# --- each row is judged on the text it posts ------------------------------------------
+# 2026-12-07: Instagram row 313 (#18) was held at its 10:00 slot because the reel's
+# YouTube title, live since Dec 2, named only a place. Its own caption named the road.
+# A live post's text can't be rewritten, so a hold on it never clears.
+
+
+def test_a_row_is_judged_only_on_the_text_its_platform_posts():
+    record = _raw_record(
+        "County Cork", fb="Coastal roads through County Cork", ig="Coastal roads, County Cork"
+    )
+    assert rt.record_problem(record, platform="instagram") is None
+    assert rt.record_problem(record, platform="facebook") is None
+    assert "YouTube title" in rt.record_problem(record, platform="youtube")
+    assert "YouTube title" in rt.record_problem(record)  # enqueue still judges every text
+    assert "Instagram" in rt.record_problem(
+        _raw_record("Coastal roads, County Cork", ig="County Cork"), platform="instagram"
+    )
+    assert rt.record_problem(record, platform="tiktok")  # no text of its own judged yet
+
+
+def test_the_drain_holds_only_the_row_whose_own_text_is_a_place_alone(monkeypatch):
+    from gomoveshift.publishing import place_label_gate
+
+    monkeypatch.setattr(place_label_gate, "place_label_problem", lambda _r: None)
+
+    record = SimpleNamespace(
+        format="short", media=SimpleNamespace(width=1080, height=1920, duration_seconds=20.0,
+                                              path="/x/clip.mp4"),
+        sampled_regions=("County Donegal",), bracket_route=None, route_record=None,
+        payloads=SimpleNamespace(
+            youtube=SimpleNamespace(title="County Donegal", description="Cows on the road."),
+            facebook=None,
+            instagram=SimpleNamespace(caption="Cows on the road, County Donegal"),
+        ),
+    )  # fmt: skip
+    check = place_label_gate.row_place_label_check(lambda p, i: record, full=False)
+    row = {"id": 1, "project_name": "p", "short_index": 0, "sidecar_path": "s"}
+    assert check({**row, "platform": "instagram"}) is None
+    assert "names only a place" in check({**row, "id": 2, "platform": "youtube"})
