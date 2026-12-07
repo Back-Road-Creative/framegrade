@@ -1900,6 +1900,14 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--candidates", type=int, default=16, help="How many photos the AI step sees (default 16)."
     )
     p.add_argument(
+        "--fresh-draft",
+        action="store_true",
+        help="Write the journal text fresh. Without it, a rerun into the same --out folder "
+        "keeps the last draft (draft.json) while the notes and photos are unchanged: it is "
+        "re-checked against your notes and facts, and only the sentences still flagged are "
+        "rewritten.",
+    )
+    p.add_argument(
         "--keep-photos",
         action="store_true",
         help="Use every photo in the folder, in file-name order: no re-pick, re-sort or "

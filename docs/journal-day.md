@@ -267,6 +267,15 @@ and receipts.
   tokens; `run.json` records the exact usage and cost (a model id with no
   known price records the tokens and no cost).
 
+**Reruns keep the draft** (`claude-cli` and `api`). The first run saves the model's reply to
+`<out>/draft.json` with a hash of the notes and the photo ids. A rerun into the same `--out`
+with the same notes and photos does not write the text again: it re-checks the saved draft
+against the notes and the current facts. Nothing flagged (add a facts line for a flagged
+word and rerun) is zero model calls; flagged sentences alone go to the model for a rewrite
+and every other sentence stays byte for byte. Changed notes or photos, or `--fresh-draft`,
+write fresh. The preview and `run.json` (`draft_status`) say which happened: `draft: kept
+from previous run`, `draft: kept, N sentence(s) rewritten` or `draft: written fresh`.
+
 Every model call (each attempt of either backend, and every photo-caption
 call) also adds one line to the spend ledger (`gomoveshift/spend.py`):
 `<seo.storage_path>/ledger/spend.jsonl`, next to the queue database

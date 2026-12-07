@@ -539,6 +539,81 @@ def via_cli(
     )
 
 
+def draft_data(draft: Draft, candidates) -> dict:
+    """The model-reply shape of ``draft`` (the inverse of ``_draft_from``), so a later run
+    can re-check it and keep its sentences as they were."""
+    inv = {pid: lab for lab, pid in labels(candidates).items()}
+
+    def lab(pid: str) -> str:
+        return inv.get(pid, pid.lstrip("?"))
+
+    return {
+        "heading": draft.heading,
+        "paragraphs": [
+            {"text": p["text"], "photos": [lab(x) for x in p["photos"]]} for p in draft.paragraphs
+        ],
+        "place_line": draft.place_line,
+        "social_text": draft.social_text,
+        "country": draft.country,
+        "region": draft.region,
+        "area": draft.area,
+        "feature": draft.feature,
+        "faces": [lab(x) for x in draft.faces],
+        "photo_alts": [{"photo": lab(k), "alt": v} for k, v in draft.alts.items()],
+        "suggested_facts": draft.suggested_facts,
+    }
+
+
+def _rewrite_prompt(sentences: list[str], notes: str, facts: str) -> str:
+    return (
+        "You tidy a traveller's own trip notes into a journal day. These sentences of the "
+        "draft read as dictated speech, or use words his notes and facts never do. REWRITE "
+        "ONLY THESE SENTENCES: each as one past-tense written sentence in his voice, "
+        "saying only what NOTES say (a fact or spelling from FACTS may be used), keeping "
+        "every number with both units. Add nothing he did not write.\n\n"
+        f"NOTES:\n{notes.strip()}\n\n"
+        + (f"FACTS:\n{facts.strip()}\n\n" if facts.strip() else "")
+        + 'Answer with the JSON object only: {"sentences": [{"old": <the sentence as given>, '
+        '"new": <its rewrite>}, ...]}\n\nSENTENCES_JSON:'
+        + json.dumps(sentences, ensure_ascii=False)
+    )
+
+
+def rewrite_sentences(
+    sentences: list[str], notes: str, facts: str = "", *, backend: str, client=None,
+    run=subprocess.run, claude="claude", model=None,
+) -> dict[str, str]:  # fmt: skip
+    """One model call: ``{old sentence: new sentence}`` for ``sentences`` only. A
+    sentence the reply does not return is left out of the answer (the caller keeps it)."""
+    prompt = _rewrite_prompt(sentences, notes, facts)
+    if backend == "api":
+        model = model or os.environ.get(MODEL_ENV, "").strip()
+        if not model:
+            raise RuntimeError(f"the api backend needs {MODEL_ENV} set to a Haiku model id")
+        if client is None:
+            import anthropic
+
+            client = anthropic.Anthropic()
+        response = client.messages.create(
+            model=model, max_tokens=4000, messages=[{"role": "user", "content": prompt}]
+        )
+        text = next(b.text for b in response.content if b.type == "text")
+        spend.record_usage("journal_draft", model, _api_usage(model, response.usage))
+    else:
+        text, _ = _cli_once("", [], "", None, run, claude, "", model or DRAFT_MODEL, prompt=prompt)
+    start, end = text.find("{"), text.rfind("}")
+    try:
+        items = json.loads(text[start : end + 1]).get("sentences") or []
+    except ValueError:
+        return {}
+    wanted = set(sentences)
+    return {
+        i["old"]: " ".join(i["new"].split())
+        for i in items
+        if isinstance(i, dict) and i.get("old") in wanted and str(i.get("new", "")).strip()
+    }
+
+
 def _kept_draft(kept, candidates, backend: str, usage: dict) -> Draft:
     """The last draft that fit the shape, kept (not blocked) with a warning."""
     data, flagged = kept
@@ -549,20 +624,22 @@ def _kept_draft(kept, candidates, backend: str, usage: dict) -> Draft:
 
 
 def _cli_once(
-    notes, candidates, facts, hints, run, claude, retry: str, model: str = DRAFT_MODEL
-) -> tuple[str, dict]:
+    notes, candidates, facts, hints, run, claude, retry: str, model: str = DRAFT_MODEL,
+    prompt: str | None = None,
+) -> tuple[str, dict]:  # fmt: skip
     with tempfile.TemporaryDirectory(prefix="journal-day-") as tmp:
-        sheet = Path(tmp) / "photos.jpg"
-        contact_sheet(candidates).save(sheet, "JPEG", quality=85)
-        prompt = (
-            SYSTEM
-            + f"\n\nThe photos are one contact sheet at {sheet}; each tile is labelled P1, P2, ... top-left. "
-            "Read it, then answer.\n\nThe JSON object has exactly these keys: "
-            + json.dumps(SCHEMA["properties"])
-            + "\n\n"
-            + brief(notes, candidates, facts, hints)
-            + (f"\n\n{retry}" if retry else "")
-        )
+        if prompt is None:  # a sentence rewrite sends its own words and no photos
+            sheet = Path(tmp) / "photos.jpg"
+            contact_sheet(candidates).save(sheet, "JPEG", quality=85)
+            prompt = (
+                SYSTEM
+                + f"\n\nThe photos are one contact sheet at {sheet}; each tile is labelled P1, P2, ... top-left. "
+                "Read it, then answer.\n\nThe JSON object has exactly these keys: "
+                + json.dumps(SCHEMA["properties"])
+                + "\n\n"
+                + brief(notes, candidates, facts, hints)
+                + (f"\n\n{retry}" if retry else "")
+            )
         proc = run(
             [
                 claude,
