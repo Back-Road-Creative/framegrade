@@ -196,7 +196,7 @@ def test_journal_day_plans_the_reel_and_keeps_its_stills(tmp_path):
     out = tmp_path / "out"
     result = build.run(
         folder, "# Day 12\n\nA calm day by the shore.", 12, out, "ireland-2026-11",
-        hints={"country": "Ireland", "county": "Cork"},
+        hints={"country": "Ireland", "county": "Cork", "feature": "The shore"},
         reel_stills=["IMG_0.jpg", "IMG_1.jpg"], reel_quote="Slow down.", reel_seconds=0.4,
     )  # fmt: skip
     assert result.errors == [], result.errors

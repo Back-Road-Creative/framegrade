@@ -144,7 +144,7 @@ def test_the_previous_days_last_short_counts_as_previous():
     assert posts[0].place_variety["title"]["reason"] == REASON_DISTINCT
     # the first Short of a project with nothing before it names the town as well
     first = _run([[]], [_route()], ordinals=(1,))
-    assert first[0].youtube_title == "Tryon"
+    assert first[0].youtube_title == "Driving through Tryon"
 
 
 def test_a_town_the_review_would_refuse_is_never_chosen():

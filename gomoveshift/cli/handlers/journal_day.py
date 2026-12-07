@@ -169,6 +169,7 @@ def cmd_journal_day(args, config=None) -> int:
         "country": args.country or "",
         "region": args.region or "",
         "area": args.area or "",
+        "feature": getattr(args, "feature", None) or "",
     }
     site_root = getattr(getattr(config, "photos", None), "site_root", "") or ""
     hints["base_region"], base_how = site.journey_base_region(site_root, args.trip, args.day)
