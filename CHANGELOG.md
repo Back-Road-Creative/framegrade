@@ -5,6 +5,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.250] - 2026-12-06
+
+### Changed
+
+- A journal draft is sent back once when a sentence adds words the notes and facts never use, or when it names a place short that the facts name in full ("Granny's Pass"); the brief lists the questions the notes ask, to be answered from the facts.
+- A photo label that is a common word in the notes ("Sheep") is no longer dropped as a far-away place.
+
 ## [0.3.249] - 2026-12-06
 
 ### Added
@@ -2928,7 +2935,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.249...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.250...HEAD
+[0.3.250]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.249...v0.3.250
 [0.3.249]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.248...v0.3.249
 [0.3.248]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.247...v0.3.248
 [0.3.247]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.246...v0.3.247
