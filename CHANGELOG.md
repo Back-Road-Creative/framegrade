@@ -5,6 +5,16 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.258] - 2026-12-07
+
+### Fixed
+
+- A reel's Facebook and Instagram stories no longer post the reel file as it is when it breaks
+  Meta's story file spec. A reel over 95 MB, or not 8-bit 4:2:0 H.264/HEVC, now gets a story
+  version at full speed (H.264 yuv420p, bitrate capped so it fits). Instagram stories take 100 MB
+  at most, against 300 MB for reels. The Baltimore reel (37 s, 103.5 MB 10-bit HEVC) posted as a
+  reel but failed as a story with ProcessingFailedError.
+
 ## [0.3.257] - 2026-12-07
 
 ### Added
@@ -3013,7 +3023,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.257...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.258...HEAD
+[0.3.258]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.257...v0.3.258
 [0.3.257]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.256...v0.3.257
 [0.3.256]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.255...v0.3.256
 [0.3.255]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.254...v0.3.255
