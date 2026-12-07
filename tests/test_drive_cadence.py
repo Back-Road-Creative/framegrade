@@ -271,10 +271,10 @@ def test_classify_reads_the_sidecar_record(tmp_path):
     assert dc.classify("asset:1a2b", p, 18) == dc.TRIP
 
 
-def test_classify_unreadable_sidecar_is_drive_unless_told_otherwise(tmp_path):
+def test_classify_unreadable_sidecar_is_other_unless_told_otherwise(tmp_path):
     missing = tmp_path / "gone_publish_plan.json"
-    assert dc.classify("proj", missing, 1) == dc.DRIVE
-    assert dc.classify("proj", missing, 1, unreadable=dc.OTHER) == dc.OTHER
+    assert dc.classify("proj", missing, 1) == dc.OTHER
+    assert dc.classify("proj", missing, 1, unreadable=dc.DRIVE) == dc.DRIVE
 
 
 def test_refuses_platform_by_record():
@@ -300,9 +300,10 @@ def test_gate_caps_base_project_drive_shorts_on_instagram(conn, tmp_path):
     assert [r["id"] for r in dc.gate(conn, _due(conn, [a, b, c]), NOW)] == [a, c]
 
 
-def test_gate_holds_a_row_whose_sidecar_is_unreadable(conn, tmp_path):
-    a = _base_row(conn, tmp_path / "gone.json", "base", 1, "facebook", "2026-12-06T09:00:00+00:00")
-    assert dc.gate(conn, _due(conn, [a]), NOW) == []
+def test_gate_lets_a_row_whose_sidecar_is_unreadable_post(conn, tmp_path):
+    # A plan on an unmounted drive must not hold the Short: it posts as before the cap.
+    a = _base_row(conn, tmp_path / "gone.json", "base", 1, "instagram", "2026-12-06T09:00:00+00:00")
+    assert [r["id"] for r in dc.gate(conn, _due(conn, [a]), NOW)] == [a]
 
 
 def test_plan_never_touches_a_row_whose_sidecar_is_unreadable(conn, tmp_path):

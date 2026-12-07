@@ -471,9 +471,9 @@ Trip posts (day reels, `asset:` rows, the media bridge's photo posts) are never 
 its publish-plan sidecar (found by `sidecar_path` + `short_index`) has a `parent_lf_video_id`
 or an `lf_index` of 1 or more. The queue normally holds long-form Shorts under the base
 project (`nctopa-2026-03-05-rec0063`, short 18), so the sidecar record is the real test; asset
-records (`lf_index` 0, empty parent) and `day-reel-` / `asset:` names stay trip. The gate
-treats a due row whose sidecar can't be read as a drive Short and holds it; the plan never
-moves or cancels a row it can't confirm. Sidecars are read once per run.
+records (`lf_index` 0, empty parent) and `day-reel-` / `asset:` names stay trip. A row whose
+sidecar can't be read (a plan on an unmounted drive) is logged and treated as not a drive
+Short: the gate lets it post as before the cap, and the plan never moves or cancels it. Sidecars are read once per run.
 
 * **Before every drain** (`dispatch-queue`, also printed by a dry run) each queued drive row
   over the cap moves to the first day it fits, at its own time of day (later by the hour while it would sit

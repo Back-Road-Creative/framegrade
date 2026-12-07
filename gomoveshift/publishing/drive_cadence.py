@@ -107,17 +107,17 @@ def classify(
     short_index: Any = None,
     *,
     cache: Optional[SidecarCache] = None,
-    unreadable: str = DRIVE,
+    unreadable: str = OTHER,
 ) -> str:
     """``drive``, ``trip`` or ``other`` from the queue row.
 
     A ``_lfNN`` project name is drive and a trip prefix is trip, as before. Any other row
     with a ``sidecar_path`` is looked up there (``project_name`` + ``short_index``) and is
     drive when its record has an ``lf_index`` / ``parent_lf_video_id``. A sidecar that
-    cannot be read, or has no such record, answers ``unreadable`` (default ``drive``: the
-    gate then holds the row rather than let an unreadable plan slip past the cap; ``plan``
-    passes ``other`` so it never moves or cancels a row it cannot confirm). A row with no
-    ``sidecar_path`` is ``other``."""
+    cannot be read, or has no such record, answers ``unreadable`` (default ``other``, with a
+    warning in the log: a plan on an unmounted drive must not hold every Short that names
+    it, so the row posts as it did before the cap, and ``plan`` never moves or cancels a
+    row it cannot confirm). A row with no ``sidecar_path`` is ``other``."""
     name = str(project_name or "")
     if _DRIVE_PROJECT.search(name):
         return DRIVE
@@ -131,7 +131,7 @@ def classify(
     return DRIVE if records[(name, short_index)] else OTHER
 
 
-def _kind(row: Mapping[str, Any], cache: SidecarCache, unreadable: str = DRIVE) -> str:
+def _kind(row: Mapping[str, Any], cache: SidecarCache, unreadable: str = OTHER) -> str:
     return classify(
         row["project_name"], row.get("sidecar_path"), row.get("short_index"),
         cache=cache, unreadable=unreadable,
