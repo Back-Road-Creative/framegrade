@@ -633,7 +633,7 @@ def _enqueue_records(
             channel.add(text)
 
         for platform in routes["selected"]:
-            if drive_cadence.refuses_platform(project_name, platform):
+            if drive_cadence.refuses_platform(project_name, platform, record=record):
                 # The owner's drive cap is 0 on this platform: no row, so no slot to miss.
                 logger.info(
                     "enqueue-plan: %s[%d] not queued on %s (no drive Shorts there)",
