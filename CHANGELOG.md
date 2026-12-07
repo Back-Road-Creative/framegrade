@@ -5,6 +5,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.257] - 2026-12-07
+
+### Added
+
+- A day reel's request can name the platforms it goes to: `"platforms"` is a non-empty list of distinct names from `facebook`, `instagram`, `youtube`, and the reel is queued, approved and posted to only those (absent means all three, as before). Anything else refuses the request naming the bad value and queues nothing. `journal-day --reel-platform {facebook,instagram,youtube}` (repeatable) writes it into the request. The photo-post gap and reel spacing are unchanged, and a Facebook or Instagram story follows only a reel's own post there, so a YouTube-only reel has none (owner, 2026-12-07: "1 short only").
+
+### Fixed
+
+- A reel queued from one of a drive's Shorts keeps the county the drive measured, and the
+  upload check reads "Driving through County Cork" as County Cork. Both held the re-rendered
+  Baltimore reel (2026-12-07) for a place its own drive had measured.
+
 ## [0.3.256] - 2026-12-07
 
 ### Fixed
@@ -3001,7 +3013,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.256...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.257...HEAD
+[0.3.257]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.256...v0.3.257
 [0.3.256]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.255...v0.3.256
 [0.3.255]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.254...v0.3.255
 [0.3.254]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.253...v0.3.254
