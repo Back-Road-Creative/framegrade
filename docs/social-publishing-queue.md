@@ -1102,6 +1102,14 @@ only with both, and the drain's `PrivacyAttestationLoader` turns it back to `inc
 that sha256 is a file in the row's own publish plan (`dispatch.bind_owner_reviews`), so a changed
 or different render stays held. Worst-wins ranks it below `verified` and above `inconclusive`.
 
+**A reel to fewer than all three platforms** -- a reel (vertical or square, a Short's length)
+goes to Facebook, Instagram and YouTube; `--platform` naming fewer is refused unless
+`--owner-platforms 'chat message <id> by owner at <ISO time>: "<words>"'` carries the owner's
+own choice (the `--approved-in-chat` form, `day_reel_gate.chat_evidence`; free text is refused
+and nothing is written). The reel then goes only to the `--platform` values given, and the dry
+run prints the choice with those words. A story follows only a Facebook or Instagram post, so a
+YouTube-only reel gets none.
+
 **The bundle is a normal sidecar directory** -- `<project>_publish_plan.json` plus an attestation
 file matching `dispatch.PRIVACY_ATTESTATION_GLOB`, written into `--bundle-dir` (default: next to
 the video) so the existing drain serves it unchanged. There is no rollback
