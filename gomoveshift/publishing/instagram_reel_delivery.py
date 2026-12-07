@@ -43,6 +43,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable, NoReturn
 
+from .. import reel_title
 from ..instagram_hashtags import InstagramHashtagCapError, assert_instagram_hashtags_within_cap
 from .ig_media_scan import parse_ts
 from .instagram_adapter import (
@@ -414,6 +415,10 @@ class InstagramReelDelivery:
             assert_instagram_hashtags_within_cap(proof.caption)
         except InstagramHashtagCapError as exc:
             self._settle(identifier, NOT_SENT, str(exc), proof=proof)
+        # A caption whose first line is only a place is never sent (owner, 2026-12-06).
+        lead = reel_title.caption_lead_problem(proof.caption, where="Instagram first line")
+        if lead:
+            self._settle(identifier, NOT_SENT, lead, proof=proof)
         if row is None:
             self._duplicate_check(identifier, proof)
         try:

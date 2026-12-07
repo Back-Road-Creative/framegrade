@@ -35,6 +35,8 @@ from gomoveshift.publishing.queue import enqueue, open_queue_db
 
 PROJECT = "legacy-drive"
 NOW = "2026-10-03T12:00:00+00:00"
+#: Names what the reel shows: a place-only title is refused at plan time (#911).
+TITLE = "Dawn light on the Ridge road"
 EIGHT = "#Ridge #POVDriving #RoadTrip #Scenic #Drive #Travel #Explore #Views"
 WORDS = "Cresting the ridge at dawn.\nFilmed Sept 2026."
 LEGACY_IG = f"{WORDS}\n\n{EIGHT}"
@@ -56,10 +58,10 @@ def _record(asset: Path) -> ShortPublishRecord:
         parent_lf_video_id="yt_parent",
         parent_lf_publish_at=at,
         payloads=PlatformPayloads(
-            youtube=YouTubePayload(title="Ridge", description="placeholder", category="19"),
+            youtube=YouTubePayload(title=TITLE, description="placeholder", category="19"),
             instagram=InstagramPayload(caption="placeholder"),
             facebook=FacebookPayload(description="placeholder"),
-            tiktok=TikTokPayload(title="Ridge", privacy_level="SELF_ONLY", caption=LEGACY_FB),
+            tiktok=TikTokPayload(title=TITLE, privacy_level="SELF_ONLY", caption=LEGACY_FB),
         ),
         consent_hash="c" * 64,
         reviewed_plan_hash="d" * 64,

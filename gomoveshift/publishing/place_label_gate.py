@@ -92,6 +92,19 @@ def place_label_problem(record: PublishRecord) -> Optional[str]:
     return None
 
 
+def reel_title_problem(record: PublishRecord) -> Optional[str]:
+    """Why a queued reel's title or caption lead may not publish: it names only a place
+    (``reel_title.record_problem``: the YouTube title and the first line of the YouTube,
+    Facebook and Instagram text). The drain holds it like a bare-country label, on every
+    platform, until its text is rewritten (``queue sync-short-text``) or it is cancelled."""
+    from ..reel_title import record_problem
+
+    problem = record_problem(record)
+    if problem is None:
+        return None
+    return f"{problem}; rewrite its text (queue sync-short-text) or cancel it"
+
+
 #: A Short's media is ``short_<rank>.<ext>`` (``route_remeasure._RANK``).
 _RANK_RE = re.compile(r"short_(\d+)\.", re.IGNORECASE)
 #: The clip range and the media's duration may differ by an encode's rounding only.
@@ -327,7 +340,7 @@ def row_place_label_check(
         except Exception as exc:  # noqa: BLE001 -- the handler reports an unreadable record
             logger.debug("place label gate: record for delivery %s unreadable: %s", row["id"], exc)
             return None
-        problem = place_label_problem(record)
+        problem = place_label_problem(record) or reel_title_problem(record)
         if problem is None and full and _is_short(record):
             problem = full_place_problem(
                 record,

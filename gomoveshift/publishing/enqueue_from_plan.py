@@ -29,6 +29,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Collection, Optional, Tuple, Union
 
+from .. import reel_title
 from ..instagram_hashtags import InstagramHashtagCapError, assert_instagram_hashtags_within_cap
 from . import day_reel_gate, drive_cadence, queue_time
 from .dynamic_schedule import staggered_by_platform
@@ -566,6 +567,16 @@ def _enqueue_records(
             _refuse(
                 conn, path, project_name, short_index, reason, refused, shadow=shadow,
                 approved_in_chat=approved_in_chat,
+            )  # fmt: skip
+            continue
+        # A reel whose title or caption lead is only a place never takes a slot: held here,
+        # with its incident, before the drain's own hold (owner, 2026-12-06).
+        title_reason = reel_title.record_problem(record)
+        if title_reason:
+            _refuse(
+                conn, path, project_name, short_index, title_reason, refused, shadow=shadow,
+                approved_in_chat=approved_in_chat, kind=reel_title.REEL_TITLE_REFUSED_KIND,
+                why="its title or caption names only a place, not what the reel shows",
             )  # fmt: skip
             continue
         context = f"project={project_name!r} short_index={short_index}"

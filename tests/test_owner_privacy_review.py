@@ -88,11 +88,15 @@ def video(tmp_path):
     return path
 
 
+#: Leads with what the reel shows: a place-only line is refused at plan time (#911).
+DESCRIPTION = "Sheep on the road in County Donegal."
+
+
 def _args(video, **over):
     fields = {
         "video": str(video), "platform": ["facebook", "instagram", "youtube"],
         "at": "2026-12-06T12:00:00+00:00", "display_timezone": "UTC", "metadata": None,
-        "title": "Irish sheep", "description": "County Donegal.", "tag": ["ireland"],
+        "title": "Irish sheep", "description": DESCRIPTION, "tag": ["ireland"],
         "receipt": None, "bundle_dir": None, "confirm": None, "apply": False, "shadow": False,
         "approved_in_chat": None, "await_approval": False, "privacy_owner_reviewed": False,
     }  # fmt: skip
@@ -106,7 +110,7 @@ def _config(tmp_path):
 
 def _confirm(video):
     sha = hashlib.sha256(video.read_bytes()).hexdigest()
-    return asset_plan.review_hash("Irish sheep", "County Donegal.", ["ireland"], sha)
+    return asset_plan.review_hash("Irish sheep", DESCRIPTION, ["ireland"], sha)
 
 
 def test_the_flag_without_the_owner_words_is_refused(tmp_path, video):
