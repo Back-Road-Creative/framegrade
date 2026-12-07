@@ -17,6 +17,14 @@ from gomoveshift.cli.handlers import dispatch_queue
 from gomoveshift.publishing import meta_surfaces as ms
 from gomoveshift.publishing.queue import enqueue, open_queue_db
 
+
+@pytest.fixture(autouse=True)
+def _rendition_is_the_master(monkeypatch):
+    """The fake reels here are a few zero bytes: no ffmpeg rendition is made of them
+    (``test_reel_story_in_spec_source`` covers the rendition step)."""
+    monkeypatch.setattr(dispatch_queue, "ensure_instagram_rendition", lambda path, **_: path)
+
+
 CAPTION = "Day 18 on the long road north past the bay"
 LINKS = {
     "facebook": "https://www.facebook.com/reel/900",
