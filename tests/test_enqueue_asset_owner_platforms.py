@@ -3,6 +3,7 @@ platforms in a chat (cli/handlers/enqueue_asset.py, asset_plan.build_asset_sidec
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from gomoveshift.cli.handlers.enqueue_asset import cmd_enqueue_asset
+from gomoveshift.publishing.day_reels import STANDALONE_RECEIPT_SCHEMA
 from gomoveshift.publishing.queue import open_queue_db
 
 OWNER_CHOSE = 'chat message m-1 by owner at 2026-12-07T09:55:00-05:00: "1 short only"'
@@ -39,6 +41,14 @@ def _vertical_ffprobe(monkeypatch):
 def reel(tmp_path):
     path = tmp_path / "reel.mp4"
     path.write_bytes(b"day reel bytes")
+    # Every reel carries a measured county place line (asset_reel_place): this one has
+    # its standalone render receipt beside it.
+    receipt = {
+        "schema": STANDALONE_RECEIPT_SCHEMA,
+        "output_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "place_shown": "County Donegal",
+    }
+    path.with_name(f"{path.stem}.receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
     return path
 
 
