@@ -403,6 +403,10 @@ _NO_TOKEN_CATCH = {
     "publishing/instagram_hashtag_repair.py:repair_sidecar": (
         "rewrites a local plan sidecar's Instagram hashtags; no platform call"
     ),
+    "publishing/lead_repair.py:repair_sidecar": (
+        "rewrites a local plan sidecar's place-only reel leads; its YouTube review is the "
+        "local final-text check (no network) and it calls no platform"
+    ),
     "publishing/meta_surfaces.py:_enroll_copy": (
         "the local story ledger and its own rows, recording a copy story; it calls no platform"
     ),

@@ -1631,7 +1631,7 @@ Facebook.
 "alerts": [{kind, project, short_index, day_link, slot_at, reason, cause, at, platforms,
 approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
 `queue_check_failed` / `day_not_public` / `photo_post_unknown` / `photo_post_waiting` / `reslotted_late` /
-`rerendered_after_approval` / `receipt_red` / `instagram_hashtags_trimmed`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
+`rerendered_after_approval` / `receipt_red` / `instagram_hashtags_trimmed` / `reel_leads_retitled`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
 `chat` / `plan_review` / null. A `receipt_red` alert (a red proof receipt, one per red platform of an item
 that has posted, `cause` naming the failed field) is about a posted item, so it stays its 7 days. An
 `instagram_hashtags_trimmed` alert is one pass's summary of the Instagram hashtag repair
@@ -1737,6 +1737,24 @@ left: the feature the reel shows. Enqueue refuses the same rows first (incident
 `reel_title_refused`), and the media bridge's Facebook, Instagram and YouTube consumers
 send nothing for such a reel and say why. `tests/test_reel_title_gate.py` holds every reel
 title builder and upload client to the check.
+
+A reel queued before that rule is re-titled instead of held past its slot. At the start of
+every `dispatch-queue` pass, beside the Instagram hashtag repair and before the drain,
+`publishing/lead_repair.py` reads every sidecar a non-terminal delivery points at (recovery
+rows and asset reels included; the nightly `sync-short-text` reaches neither) and, for each
+text whose platform still has a queued row, replaces the place in a place-only lead with the
+generator's own drive lead (`social_generator.DRIVE_TITLE_LEAD`): "Sep 19, 3rd stretch:
+County Cork, on a Friday" becomes "Sep 19, 3rd stretch: Driving through County Cork, on a
+Friday". It uses only a place the post names (sampled regions, bracket label, route record,
+the stamped body's place), never a bare country, and writes only when the new lead passes
+the reel-title rule, the YouTube final-text review (for a YouTube title) and
+`load_publish_plan` on the exact bytes. The sidecar keeps its format and its
+`reviewed_plan_hash`, so a queued row keeps its `plan_hash`; a post already live keeps its
+text. Each change prints a `LEAD_REPAIR` line (`(dry run)` without `--apply`, which writes
+nothing), and a pass that changed something or left a lead held raises one
+`reel_leads_retitled` alert (project `reel-lead-repair`, the summary's digest as `slot_at`,
+pushed once, kept 7 days) and one `response_log` row. A lead it can't fix stays held and is
+named there. `tests/test_lead_repair.py` covers it.
 
 For a Short (media `short_<rank>`) the gate then reruns the render's full place rule
 (`place_label_gate.full_place_problem`) on every place its title names and on the burned
