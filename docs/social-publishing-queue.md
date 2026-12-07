@@ -1138,8 +1138,10 @@ The request is a JSON file in one private Drive folder: `{"schema": "gms.day_ree
 waits for its slot), an optional `"journal_url"` (must end in `#day-N`), an optional
 `"title_card"`, an optional `"place"`, an optional `"country"`, an optional `"quote"` and an
 optional `"photo_post_at"` (below).
-A `"platforms"` list is no longer needed and is ignored if present (every reel goes to all
-three). Unknown fields or bad values refuse it. A request name that more than one file in the
+An optional `"platforms"` list (a non-empty list of distinct names from `facebook`, `instagram`,
+`youtube`) sends the reel to only those platforms (owner, 2026-12-07: "1 short only", the Day 21
+reel to YouTube Shorts alone); absent, it goes to all three. Anything else in it refuses the
+request, naming the bad value, and nothing is queued. Unknown fields or bad values refuse it. A request name that more than one file in the
 folder answers to (the same name twice, a case variant, or a Drive `name (1).json` copy) is held
 unread, every copy of it, with one `day_reel_ambiguous_name` health incident naming them; no
 ledger is written, so it goes once the extra copy is removed (`gomoveshift/drive_names.py`).
@@ -1427,15 +1429,18 @@ says `rendered on the CPU`; the evidence has `render_device: cpu`. A CPU render 
 refuses the reel as on the GPU; one that could not run or finish in 20 minutes holds it for the
 next hour.
 
-**Every day reel goes to Facebook, Instagram and YouTube**, whatever `platforms` lists: a
-request naming fewer platforms is not narrowed (owner rule, 2026-11-30). It is a YouTube Short
-whether or not `platforms` lists `"youtube"`: the
-render is saved as `short_01.mp4` (the YouTube filename guard) and queued for YouTube beside the
-other platforms. A render YouTube would not take as a Short (landscape, or longer than 180 s)
-is refused whole, never queued without YouTube (the outcome line says `not queued: ...`). Any
+**A day reel goes to Facebook, Instagram and YouTube** unless its request's `platforms` names a
+subset (owner, 2026-12-07; before that a shorter list was ignored, 2026-11-30). The Approve, the
+hold for a missing row and the discard cover the platforms the reel was queued for, never fewer.
+Its 3-hour gap after the photo post and 2-hour spacing are the same. A Facebook or Instagram
+story follows only a reel's published Facebook or Instagram post, so a YouTube-only reel has
+none. The render is saved as `short_01.mp4` (the YouTube filename guard) and queued for each
+named platform. A render YouTube would not take as a Short (landscape, or longer than 180 s)
+is refused whole (the outcome line says `not queued: ...`). Any
 route that builds a reel's bundle (`build_asset_sidecar`: day-reels and `enqueue-asset`) refuses
 a vertical or square video of 180 s or less whose platforms leave out Facebook, Instagram or
-YouTube, before anything is written. A day reel's Short title (`day_reel_title`) opens with the
+YouTube, before anything is written, unless the caller names the subset (only a day reel's
+request does). A day reel's Short title (`day_reel_title`) opens with the
 day's `Day N` and is never only a place name (owner, 2026-12-06: "County Donegal" is "a horrible
 title"): the request's `sights` give `Day N: <sights>, <place>`; otherwise the caption's first line when it names more than a
 place, else its first sentence after the place line; a title that would still be only a place

@@ -152,6 +152,7 @@ def build_asset_sidecar(
     caption: Optional[str] = None,
     first_comment: Optional[Mapping[str, str]] = None,
     facebook_caption: Optional[str] = None,
+    required_platforms: Sequence[str] = REEL_PLATFORMS,
 ) -> dict:
     """Build a ``{"shorts": [record]}`` document ``load_publish_plan``
     accepts for a single standalone asset. Raises ``ValueError`` on an
@@ -176,7 +177,8 @@ def build_asset_sidecar(
     link: a standalone asset has no full drive. A platform left out gets no
     comment. Raises ``ValueError`` for a platform not in ``platforms`` or a
     blank text. Raises ``ValueError`` for a reel (:func:`is_reel`) whose
-    ``platforms`` leave out any of :data:`REEL_PLATFORMS`."""
+    ``platforms`` leave out any of ``required_platforms`` (default
+    :data:`REEL_PLATFORMS`; a day reel whose owner named a subset passes it)."""
     unknown = sorted(set(platforms) - KNOWN_PLATFORMS)
     if unknown:
         raise ValueError(f"build_asset_sidecar: unknown platform(s): {unknown}")
@@ -194,7 +196,7 @@ def build_asset_sidecar(
 
     media = fingerprint_media(Path(video))
     if is_reel(media):
-        missing = [p for p in REEL_PLATFORMS if p not in platforms]
+        missing = [p for p in required_platforms if p not in platforms]
         if missing:
             raise ValueError(
                 "build_asset_sidecar: a reel goes to Facebook, Instagram and YouTube; "

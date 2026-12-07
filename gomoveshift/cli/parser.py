@@ -2009,6 +2009,15 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"'.",
     )
     p.add_argument(
+        "--reel-platform",
+        action="append",
+        choices=("facebook", "instagram", "youtube"),
+        default=None,
+        help="Send the reel only to this platform (day-reel request 'platforms'); repeat "
+        "for more. Without it the reel goes to Facebook, Instagram and YouTube. The "
+        "3-hour gap after the day's photo post and the 2-hour spacing still apply.",
+    )
+    p.add_argument(
         "--reel-stills",
         nargs="+",
         default=None,

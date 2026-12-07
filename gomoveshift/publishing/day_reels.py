@@ -53,17 +53,13 @@ from .story_variant import story_length_problems
 logger = logging.getLogger(__name__)
 
 REQUEST_SCHEMA = "gms.day_reel_request/v1"
-#: Every day reel goes to all three (owner, R10/R16); a request names no platforms.
+#: A day reel goes to all three (owner, R10/R16) unless its request names a subset
+#: (owner, 2026-12-07: the Day 21 reel went to YouTube Shorts only, "1 short only").
 PLATFORMS = ("facebook", "instagram", "youtube")
-#: Every day reel also goes to YouTube as a Short, whether or not the request
-#: lists it (owner, 2026-11-25). A reel YouTube would not treat as a Short
-#: (landscape, or longer than ``MAX_SHORT_SECONDS``) is refused, not queued
-#: without YouTube (owner, 2026-11-30).
+#: A reel YouTube would not treat as a Short (landscape, or longer than
+#: ``MAX_SHORT_SECONDS``) is refused, never queued without YouTube unasked
+#: (owner, 2026-11-30).
 YOUTUBE = "youtube"
-#: Every day reel goes to Facebook AND Instagram, whatever the request lists
-#: (owner, 2026-11-30: "every reel goes out to Facebook, Instagram, and
-#: YouTube"); a request that names fewer cannot narrow it.
-FEED_PLATFORMS = ("facebook", "instagram")
 #: YouTube Shorts: vertical or square, up to three minutes.
 MAX_SHORT_SECONDS = 180.0
 #: ``videos.insert`` limits: title 100 characters, tags 500 in total.
@@ -85,7 +81,8 @@ _FIELDS = {
     "video_file_id",
     "caption",
     "recording_date",
-    # Accepted and ignored: every reel goes to Facebook, Instagram and YouTube (R10).
+    # The platforms the reel goes to, a non-empty list of distinct names from
+    # ``PLATFORMS``; absent means all three (R10).
     "platforms",
     "at",
     "journal_url",
@@ -182,6 +179,9 @@ class DayReelRequest:
     #: (``day_reel_gate.CHAT_EVIDENCE``), recorded verbatim with the queued rows and
     #: bound to the render queued; None when the approval is still to come.
     approved_in_chat: Optional[str] = None
+    #: Where the reel goes, in ``PLATFORMS`` order: all three unless the request names
+    #: a subset (owner, 2026-12-07).
+    platforms: Tuple[str, ...] = PLATFORMS
 
     @property
     def quote_shown(self) -> str:
@@ -371,6 +371,7 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         not isinstance(reel_plan_sha256, str) or not _SHA256.fullmatch(reel_plan_sha256)
     ):
         raise ValueError(f"{name}: reel_plan_sha256 must be 64 lower-case hex digits")
+    platforms = _requested_platforms(name, doc["platforms"]) if "platforms" in doc else PLATFORMS
     approved_in_chat = doc.get("approved_in_chat")
     if approved_in_chat is not None:
         try:
@@ -408,7 +409,25 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         quote_source=quote_source if quote else None,
         reel_plan_sha256=reel_plan_sha256 or "",
         approved_in_chat=approved_in_chat,
+        platforms=platforms,
     )
+
+
+def _requested_platforms(name: str, value) -> Tuple[str, ...]:
+    """A request's ``platforms``: a non-empty list of distinct names from
+    :data:`PLATFORMS`, returned in that order. Raises ``ValueError`` naming the
+    bad value, so nothing is queued on a typo."""
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"{name}: platforms must be a non-empty list of {list(PLATFORMS)}")
+    for item in value:
+        if not isinstance(item, str) or item not in PLATFORMS:
+            raise ValueError(
+                f"{name}: platforms has {item!r}; each must be one of {list(PLATFORMS)}"
+            )
+    if len(set(value)) != len(value):
+        dup = next(p for p in value if value.count(p) > 1)
+        raise ValueError(f"{name}: platforms names {dup!r} more than once")
+    return tuple(p for p in PLATFORMS if p in value)
 
 
 def without_bio(caption: str) -> str:
@@ -809,14 +828,14 @@ def journal_first_comment(platforms, journal_url: str) -> dict:
 
 
 def _short_platforms(request: DayReelRequest, media) -> Tuple[Tuple[str, ...], str]:
-    """Facebook, Instagram and YouTube for every reel, whatever the request
-    lists. Returns ``(platforms, refusal)``: a render YouTube would not take
-    as a Short (landscape, or over ``MAX_SHORT_SECONDS``) is refused whole,
-    never queued to fewer than the three (owner, 2026-11-30)."""
+    """The platforms the request names, all three when it names none. Returns
+    ``(platforms, refusal)``: a render YouTube would not take as a Short
+    (landscape, or over ``MAX_SHORT_SECONDS``) is refused whole, never queued
+    to fewer platforms than the request names (owner, 2026-11-30)."""
     problem = short_problem(media)
     if problem:
         return (), f"not queued: {problem}"
-    return FEED_PLATFORMS + (YOUTUBE,), ""
+    return request.platforms, ""
 
 
 def short_problem(media) -> str:
@@ -1086,6 +1105,7 @@ def _local_request_doc(
     sights: str = "",
     shots: Optional[list] = None,
     quote_shot: str = "",
+    platforms: Optional[list] = None,
 ) -> dict:
     doc = {
         "schema": REQUEST_SCHEMA,
@@ -1120,13 +1140,15 @@ def _local_request_doc(
         doc["photo_post_at"] = photo_post_at
     if approved_in_chat is not None:
         doc["approved_in_chat"] = approved_in_chat
+    if platforms is not None:
+        doc["platforms"] = list(platforms)
     return doc
 
 
 def drop_local_request(inbox: Path, video: Path, *, reel_id: str, **fields) -> Path:
     """Put a reel and its request in the local inbox for the next ``day-reels``
-    run. It goes to every platform (Facebook, Instagram, YouTube) and opens
-    with its Day N card; ``title_card`` only changes the words. ``place``,
+    run. It goes to every platform (Facebook, Instagram, YouTube) unless
+    ``platforms`` names fewer, and opens with its Day N card; ``title_card`` only changes the words. ``place``,
     ``at`` and ``photo_post_at`` (the owner's word on when the day's photo post
     went live, for one posted from a browser) go into the request as given. The
     video is copied first and the request written last, atomically, so a run
@@ -3939,7 +3961,9 @@ def process_requests(
             continue
         if not apply:
             outcomes.append(
-                Outcome(name, "would-process", f"{request.video_file_id} -> {list(PLATFORMS)}")
+                Outcome(
+                    name, "would-process", f"{request.video_file_id} -> {list(request.platforms)}"
+                )
             )
             continue
 
@@ -4463,6 +4487,7 @@ def _process_one(
         tags=youtube_tags(plain),
         recording_date=request.recording_date,
         platforms=platforms,
+        required_platforms=platforms,
         scheduled_at_utc=scheduled_at_utc,
         project_name=f"day-reel-{request.video_file_id}",
         caption=reel_caption(lead_with_sights(request.caption, request.sights)),

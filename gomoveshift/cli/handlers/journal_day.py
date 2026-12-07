@@ -12,8 +12,8 @@ website through the signed journal API (the signing key comes from
 bridge then finds the saved day on the site and drafts its Facebook AND Instagram
 photo posts for the phone approval, as the phone journal's save does. With
 ``--reel-video``, ``--apply`` also leaves the day's reel for the next
-``day-reels`` run, which posts it to Facebook, Instagram and YouTube with the day
-link as the first comment. See ``docs/journal-day.md``.
+``day-reels`` run, which posts it to Facebook, Instagram and YouTube (or only the
+``--reel-platform`` ones) with the day link as the first comment. See ``docs/journal-day.md``.
 """
 
 from __future__ import annotations
@@ -671,6 +671,7 @@ def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
         reel_at=getattr(args, "reel_at", None),
         reel_photo_post_at=getattr(args, "reel_photo_post_at", None),
         reel_approved_in_chat=getattr(args, "reel_approved_in_chat", None),
+        reel_platforms=getattr(args, "reel_platform", None),
         recording_date=args.recording_date or "",
         used=ledger,
         facts_file=str(facts_path or ""),
@@ -807,6 +808,7 @@ def _hand_over_route_reel(build, args, out, route, day_public: bool) -> int:
             country=country,
             place=rg.label(country, region) if region else "",
             approved_in_chat=getattr(args, "reel_approved_in_chat", None),
+            platforms=getattr(args, "reel_platform", None),
         )
     except (OSError, ValueError) as exc:
         print(f"ERROR: route reel not handed over: {exc}")
@@ -959,6 +961,7 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
         at=getattr(args, "reel_at", None),
         photo_post_at=getattr(args, "reel_photo_post_at", None),
         approved_in_chat=getattr(args, "reel_approved_in_chat", None),
+        platforms=getattr(args, "reel_platform", None),
     )
     from ...publishing import reel_sights
 
@@ -1001,10 +1004,10 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
     if getattr(args, "reel_approved_in_chat", None):
         print(f"reel: approved in chat, recorded when it is queued: {args.reel_approved_in_chat}")
     if day_public:
-        print(
-            f"reel: handed to day-reels ({request.name}); it goes to Facebook, Instagram and "
-            "YouTube"
+        named = ", ".join(
+            p.capitalize() for p in (getattr(args, "reel_platform", None) or day_reels.PLATFORMS)
         )
+        print(f"reel: handed to day-reels ({request.name}); it goes to {named}")
     else:
         print(
             f"reel: handed to day-reels ({request.name}); it holds until day {args.day} is "
