@@ -78,6 +78,9 @@ RERENDERED = "rerendered_after_approval"
 #: Queued or planned posts whose Instagram hashtags were cut to Instagram's cap before
 #: posting (``instagram_hashtag_repair``): one summary alert per repair pass.
 INSTAGRAM_TAGS_TRIMMED = "instagram_hashtags_trimmed"
+#: Queued reels whose place-only lead was re-titled with the drive lead before posting, or
+#: that stay held because it could not be (``lead_repair``): one summary alert per pass.
+LEADS_RETITLED = "reel_leads_retitled"
 ALERT_KINDS = (
     QUEUED_UNAPPROVED,
     SLOT_MISSED,
@@ -88,10 +91,11 @@ ALERT_KINDS = (
     RESLOTTED_LATE,
     RERENDERED,
     INSTAGRAM_TAGS_TRIMMED,
+    LEADS_RETITLED,
 )
 #: Kinds that summarise a pass rather than stand for one queued item: kept until
 #: :data:`ALERT_TTL`, never dropped as their (absent) item "finished".
-SUMMARY_KINDS = (INSTAGRAM_TAGS_TRIMMED,)
+SUMMARY_KINDS = (INSTAGRAM_TAGS_TRIMMED, LEADS_RETITLED)
 #: Kinds pushed to the phone the pass they are recorded. A reel waiting only for its
 #: approval is the day page's to show (:data:`QUEUED_UNAPPROVED`), and a re-slot already
 #: goes out as the reel's hold push (``day_reel_gate.note_hold``).
@@ -101,6 +105,7 @@ PUSH_KINDS = (
     PHOTO_POST_WAITING,
     RERENDERED,
     INSTAGRAM_TAGS_TRIMMED,
+    LEADS_RETITLED,
 )
 
 HAND = "hand"

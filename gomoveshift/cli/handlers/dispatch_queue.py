@@ -379,6 +379,24 @@ def _run_instagram_hashtag_repair(conn, *, apply: bool) -> None:
         print(line if apply else f"(dry run) {line}")
 
 
+def _run_lead_repair(conn, *, apply: bool) -> None:
+    """Re-title every queued reel whose lead names only a place with the generator's drive
+    lead (``publishing/lead_repair.py``), BEFORE the drain: the reel-title hold would keep
+    it from posting, and the nightly re-write can't reach recovery rows or asset reels. One
+    ``LEAD_REPAIR`` line per change or item left held; one summary alert for the pass.
+    Never fatal: the drain still holds whatever stays place-only. Without ``apply`` the
+    changes are printed and nothing is written."""
+    from ...publishing import lead_repair
+
+    try:
+        report = lead_repair.repair_queue(conn, apply=apply)
+    except Exception as exc:  # noqa: BLE001
+        print(f"LEAD_REPAIR skipped ({exc.__class__.__name__}: {exc})")
+        return
+    for line in report.lines():
+        print(line if apply else f"(dry run) {line}")
+
+
 def _run_refusal_rerun(conn) -> None:
     """Run every Short refused at enqueue or held as near-identical that this release has
     not judged once more (``publishing/refusal_rerun.py``). One ``REFUSAL_RERUN`` line per
@@ -547,6 +565,7 @@ def _dispatch_queue(args, config) -> int:
 
         if not args.apply:
             _run_instagram_hashtag_repair(conn, apply=False)
+            _run_lead_repair(conn, apply=False)
             _run_drive_cadence(conn, apply=False)
             if "youtube" in routed:
                 _run_queue_repair(conn, config, apply=False)
@@ -565,6 +584,9 @@ def _dispatch_queue(args, config) -> int:
         # the repairs, the loader): a plan queued before Instagram's 5-hashtag cap is cut
         # to it, so its approved posts go out instead of being refused by the IG gates.
         _run_instagram_hashtag_repair(conn, apply=True)
+        # A reel queued before the reel-title rule leads with a place only: re-titled with
+        # the drive lead here, so the drain posts it instead of holding it past its slot.
+        _run_lead_repair(conn, apply=True)
 
         # BEFORE the drain: a draft a human published in the app parks at
         # awaiting_manual_publish with next_attempt_at=9999, so the drain
