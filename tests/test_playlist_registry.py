@@ -480,3 +480,12 @@ def test_only_ensure_playlist_creates_or_renames():
             if "playlists().insert" in body or "playlists().update" in body:
                 writers.add(node.name)
     assert writers == {"ensure_playlist"}
+
+
+def test_a_trip_name_that_already_says_road_trip_is_not_doubled():
+    trip = reg.Trip(
+        "ireland-2025-09", date(2025, 9, 1), date(2025, 9, 30), "Ireland Road Trip", "ireland"
+    )
+    assert reg.trip_title(trip) == "Ireland Road Trip – Sep 2025"
+    lower = reg.Trip("rockies-2025", date(2025, 8, 1), date(2025, 8, 9), "Rockies road trip", None)
+    assert reg.trip_title(lower) == "Rockies road trip – Aug 2025"

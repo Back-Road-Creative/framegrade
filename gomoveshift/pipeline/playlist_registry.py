@@ -182,7 +182,12 @@ def month_span(start: date, end: date) -> str:
 
 
 def trip_title(trip: Trip) -> str:
-    return f"{trip.name} Road Trip {_EN_DASH} {month_span(trip.start, trip.end)}"
+    """``<name> Road Trip – <months>``; a journey already named "... Road Trip" keeps
+    its own words instead of reading "Road Trip Road Trip"."""
+    name = trip.name.strip()
+    if not name.lower().endswith("road trip"):
+        name = f"{name} Road Trip"
+    return f"{name} {_EN_DASH} {month_span(trip.start, trip.end)}"
 
 
 def county_title(county: str) -> str:
