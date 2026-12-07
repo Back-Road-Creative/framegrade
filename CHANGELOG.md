@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.256] - 2026-12-07
+
+### Fixed
+
+- The drain's reel-title hold judges each queued row only on the text its own platform posts. An Instagram or Facebook reel is no longer held for a YouTube title that is already live and can't be rewritten (Instagram row 313 missed its 2026-12-07 slot that way). Enqueue still judges every text.
+
 ## [0.3.255] - 2026-12-07
 
 ### Changed
@@ -2995,7 +3001,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.255...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.256...HEAD
+[0.3.256]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.255...v0.3.256
 [0.3.255]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.254...v0.3.255
 [0.3.254]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.253...v0.3.254
 [0.3.253]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.252...v0.3.253
