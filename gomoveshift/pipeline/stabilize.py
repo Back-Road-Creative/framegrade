@@ -611,13 +611,20 @@ def pace_unevenness(frames) -> float:
     window and over the long :data:`MOTION_PACE_WINDOW`; the speed of each is the
     frame-to-frame step, and the RMS of their difference is the surge. A
     constant-speed pan and a static camera both score ~0.
+
+    The score is the worst :data:`MOTION_PACE_WINDOW`-long stretch, not the whole
+    clip: an operator rushes a pan for a second or two, and a whole-clip RMS would
+    water that rush down by the length of the steady footage around it.
     """
     import numpy as np
 
     traj = _camera_trajectory(frames, "pace")
     quick = np.diff(moving_average(traj, MOTION_SMOOTH_WINDOW), axis=0)
     slow = np.diff(moving_average(traj, MOTION_PACE_WINDOW), axis=0)
-    return float(np.sqrt(np.mean(np.sum((quick - slow) ** 2, axis=1))))
+    err = np.sum((quick - slow) ** 2, axis=1)
+    span = min(MOTION_PACE_WINDOW, len(err))
+    worst = np.max(np.convolve(err, np.ones(span) / span, mode="valid"))
+    return float(np.sqrt(worst))
 
 
 def border_coverage(frames) -> float:

@@ -46,6 +46,17 @@ def test_surge_pan_has_pace_unevenness_above_the_bar():
     assert stabilize.pace_unevenness(_frames(_surge_offsets())) >= stabilize.MOTION_MIN_INPUT_PACE
 
 
+def test_a_short_rush_in_a_long_steady_pan_still_counts():
+    """A 20-frame rush inside a 10 s steady pan is what an operator does; averaging
+    over the whole clip would water it down below the bar, so the worst stretch counts."""
+    speeds = [1] * 140 + [4] * 20 + [1] * 140
+    offsets = [(int(x), 0) for x in np.concatenate([[0], np.cumsum(speeds)])]
+    long_clip = stabilize.pace_unevenness(_frames(offsets))
+    short_clip = stabilize.pace_unevenness(_frames(_surge_offsets()))
+    assert long_clip >= stabilize.MOTION_MIN_INPUT_PACE
+    assert long_clip >= 0.8 * short_clip
+
+
 @pytest.mark.parametrize("offsets", [_constant_pan(), _static()], ids=["constant-pan", "static"])
 def test_steady_footage_has_no_pace_unevenness(offsets):
     assert stabilize.pace_unevenness(_frames(offsets)) < stabilize.MOTION_MIN_INPUT_PACE
