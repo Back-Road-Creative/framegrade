@@ -261,6 +261,19 @@ def brief(notes: str, candidates, facts: str = "", hints: dict | None = None) ->
     ]
     if said_rows:
         parts.append("PICTURES HE SAYS HE TOOK (place each one):\n" + "\n".join(said_rows))
+    questions = checks.asked(notes)
+    if questions:
+        parts.append(
+            "QUESTIONS HE ASKS (answer each in a sentence or two from FACTS, stated only as "
+            "FACTS state it; if FACTS do not answer one, leave it out):\n"
+            + "\n".join(f'"{q}"' for q in questions)
+        )
+    names = checks.full_names(notes, facts)
+    if names:
+        parts.append(
+            "FULL NAMES (NOTES name these places short; write the full name):\n"
+            + "\n".join(f"{short} = {full}" for short, full in names.items())
+        )
     if facts.strip():
         parts.append(
             "FACTS (settled spellings and facts for this journey; use one only where it "
@@ -361,9 +374,43 @@ def _said_note(missing: list[str]) -> str:
     )
 
 
-def _redo_note(flagged: list[str], missing: list[str]) -> str:
+def _added_note(added) -> str:
+    quoted = "; ".join(f'"{s}" (new: {", ".join(w)})' for s, w in added[:10])
+    return (
+        "These sentences use words his notes and facts never do: "
+        + quoted
+        + ". Take out anything he did not say (an action, a scene, the weather, a "
+        "detail); keep a word only where it rewords what NOTES say. "
+        "Answer again with the whole JSON object, following every rule."
+    )
+
+
+def _names_note(unnamed: list[str]) -> str:
+    return (
+        "Your previous answer named a place short; use its full name: "
+        + ", ".join(unnamed)
+        + ". Answer again with the whole JSON object, following every rule."
+    )
+
+
+def _problems(data: dict, candidates, notes: str, facts: str) -> dict:
+    """What sends a draft back once: dictated sentences, a said picture left out, a
+    sentence adding what he did not say, a place named short."""
+    text = "\n".join(p.get("text") or "" for p in data["paragraphs"])
+    return {
+        "flagged": checks.transcribed(data["paragraphs"], notes),
+        "missing": _missing_said(data, candidates, notes),
+        "added": checks.added_sentences(data["paragraphs"], notes, facts),
+        "unnamed": checks.unnamed_places(f"{data.get('heading', '')}\n{text}", notes, facts),
+    }
+
+
+def _redo_note(flagged: list[str], missing: list[str], added=(), unnamed=()) -> str:
     return " ".join(
-        ([_prose_note(flagged)] if flagged else []) + ([_said_note(missing)] if missing else [])
+        ([_prose_note(flagged)] if flagged else [])
+        + ([_said_note(missing)] if missing else [])
+        + ([_added_note(added)] if added else [])
+        + ([_names_note(list(unnamed))] if unnamed else [])
     )
 
 
@@ -434,11 +481,10 @@ def via_api(notes, candidates, facts="", hints=None, client=None, model=None) ->
         data, problems = _parsed(text)
         note = _retry_note(problems) if data is None else ""
         if data is not None:
-            flagged = checks.transcribed(data["paragraphs"], notes)
-            missing = _missing_said(data, candidates, notes)
-            if not flagged and not missing:
+            found = _problems(data, candidates, notes, facts)
+            if not any(found.values()):
                 return _draft_from(data, candidates, "api", usage)
-            kept, note = (data, flagged), _redo_note(flagged, missing)
+            kept, note = (data, found["flagged"]), _redo_note(**found)
         if attempt == 0:
             content = [*content, {"type": "text", "text": note}]
     if kept:
@@ -475,11 +521,10 @@ def via_cli(
         data, problems = _parsed(text)
         retry = _retry_note(problems) if data is None else ""
         if data is not None:
-            flagged = checks.transcribed(data["paragraphs"], notes)
-            missing = _missing_said(data, candidates, notes)
-            if not flagged and not missing:
+            found = _problems(data, candidates, notes, facts)
+            if not any(found.values()):
                 return _draft_from(data, candidates, "claude-cli", usage)
-            kept, retry = (data, flagged), _redo_note(flagged, missing)
+            kept, retry = (data, found["flagged"]), _redo_note(**found)
     if kept:
         return _kept_draft(kept, candidates, "claude-cli", usage)
     raise RuntimeError(
