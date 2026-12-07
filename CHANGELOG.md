@@ -5,6 +5,16 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.255] - 2026-12-07
+
+### Changed
+
+- The clip stabiliser now evens out an uneven pan, not only shake: a second, roughly 2 s smoothing of the camera path settles speed surges toward a constant pace. Each correction is clamped to the zoom margin (4 %, raised in steps to at most 8 % only when the corrections do not fit), so no edge shows. The judge measures pace unevenness next to the shake residual and treats a clip as needing work when either is over its bar; a steady clip is still left as shot. The stabilise record gains `input_pace`, `output_pace`, `trigger` and `zoom`.
+
+### Fixed
+
+- A queued reel whose title or caption first line names only a place ("Sep 19, 3rd stretch: County Cork") is now re-titled with the generator's drive lead ("Sep 19, 3rd stretch: Driving through County Cork") at the start of each dispatch pass, instead of being held until its slot passes. It covers restored (recovery) rows and asset reels, which the nightly text re-write skipped. It writes only when the new lead passes the reel-title rule, the YouTube review and every plan gate, never touches a post already live, and sends one summary alert per pass naming each change and anything still held. `dispatch-queue` without `--apply` prints the changes and writes nothing.
+
 ## [0.3.254] - 2026-12-07
 
 ### Fixed
@@ -2985,7 +2995,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.254...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.255...HEAD
+[0.3.255]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.254...v0.3.255
 [0.3.254]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.253...v0.3.254
 [0.3.253]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.252...v0.3.253
 [0.3.252]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.251...v0.3.252
