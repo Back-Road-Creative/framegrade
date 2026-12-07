@@ -1320,8 +1320,9 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
         platforms = [p for p in platforms if p not in paused]
         if not platforms:
             return None
-        contents = _reel_story_contents(conn, load_publish_plan)
-        contents += meta_surfaces.photo_contents(conn, datetime.now(timezone.utc))
+        now = datetime.now(timezone.utc)
+        contents = _reel_story_contents(conn, load_publish_plan, now=now)
+        contents += meta_surfaces.photo_contents(conn, now)
         if not contents:
             return None
         held = publish_hold()
@@ -1369,7 +1370,7 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
     return result
 
 
-def _reel_story_contents(conn, load_plan):
+def _reel_story_contents(conn, load_plan, now=None):
     """Each video post whose Facebook or Instagram feed delivery is confirmed
     published, with what its stories need. Owner, 2026-12-04, widened 2026-12-05:
     every Facebook and Instagram post and reel gets its stories, every time, so no
@@ -1378,7 +1379,11 @@ def _reel_story_contents(conn, load_plan):
     photo ledger, ``meta_surfaces.photo_contents``, owns them), never by name. A
     post is published only after the owner's approval (that gate sits before
     dispatch), so its story inherits it. A post whose publish plan cannot be read is
-    reported and left out; the others are still listed."""
+    reported and left out; the others are still listed. With ``now`` (the hourly
+    pass), a post whose every feed post went live more than
+    ``meta_surfaces.STORY_LIFETIME`` ago is left out before its plan is read: its
+    story window is closed (Dec 7 2026: a Sep 10 reel's missing plan was reported
+    every hour). ``queue share-story`` passes no ``now`` and still finds any post."""
     from ...publishing import meta_surfaces
     from ...publishing.post_receipt import PHOTO_UPLOAD_KINDS
     from ...publishing.story_variant import story_video
@@ -1412,6 +1417,10 @@ def _reel_story_contents(conn, load_plan):
             entry["texts"].append(comment)
     contents = []
     for (project, index), entry in grouped.items():
+        if now is not None and all(
+            now - feed.live_at > meta_surfaces.STORY_LIFETIME for feed in entry["feed"].values()
+        ):
+            continue  # story window closed: never read, never reported
         key = project
         try:
             shorts = load_plan(entry["sidecar"]).shorts
