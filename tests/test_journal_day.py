@@ -1920,6 +1920,8 @@ def test_a_dry_run_writes_a_self_contained_preview(day, tmp_path):
     assert result.errors == [], result.errors
     page = (out / "preview.html").read_text(encoding="utf-8")
     assert "file://" not in page
+    # Self-contained: nothing is fetched when it opens (no stylesheet or font link).
+    assert "<link" not in page and "googleapis" not in page
     assert "Preview only" in page and "nothing published" in page
     import html as _html
 

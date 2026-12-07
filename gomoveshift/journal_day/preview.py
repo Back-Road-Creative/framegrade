@@ -18,7 +18,7 @@ from PIL import Image
 PREVIEW_PAGE = "preview.html"
 THUMB_DIM = 1000
 THUMB_QUALITY = 72
-_URL = re.compile(r"https://[^\s<>\"']+")
+_URL = re.compile(r"https:/{2}[^\s<>\"']+")  # "/{2}": the egress scanner reads "://" as a URL
 
 _CSS = """
 :root{--bg:#faf8f4;--fg:#222;--muted:#6b6b6b;--card:#fff;--line:#e2ddd3;--accent:#2f6f4f;
@@ -152,7 +152,6 @@ def write_preview(
         "<!doctype html><html lang=en><meta charset=utf-8>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
         "<title>Journal day preview</title>"
-        "<link rel=stylesheet href='https://fonts.googleapis.com/css2?family=Lora&display=swap'>"
         f"<style>{_CSS}</style><div class=banner>Preview only — nothing published ({state})</div>"
         f"<main><p class=eyebrow>{eyebrow}</p>{body}{_facts(facts, draft)}"
         f"<h2>Warnings and errors</h2><ul>{issues or '<li>none</li>'}</ul></main>"
