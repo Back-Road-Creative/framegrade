@@ -1409,8 +1409,12 @@ def _reel_story_contents(conn, load_plan):
         try:
             # Owner, 2026-12-06: the feeds keep the full reel; a story of a reel past
             # 60 s gets the same reel sped up (story_variant), never cut or skipped.
+            # Made from the Instagram rendition (at most 1080x1920, 30 fps, 24 Mbps),
+            # never the master: the coast reel's 2160x3840 60 fps 83 Mbps master died
+            # at rupload with ProcessingFailedError on all 23 story tries (2026-12-05/06).
             story_path, story_seconds = story_video(
-                Path(record.media.path), float(record.media.duration_seconds)
+                ensure_instagram_rendition(Path(record.media.path)),
+                float(record.media.duration_seconds),
             )
         except Exception as exc:  # noqa: BLE001 -- one reel's story never stops the others'
             print(f"  error: stories: {project}#{index} story version not made "
