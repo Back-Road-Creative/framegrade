@@ -10,6 +10,7 @@ import subprocess
 from datetime import datetime, timezone
 
 import pytest
+from _quote_helpers import quote_source
 
 from gomoveshift.publishing import day_reels, reel_sights, story_variant
 from gomoveshift.publishing.reel_sights import (
@@ -143,13 +144,25 @@ def test_the_quote_is_centred_in_its_shot_never_across_a_cut():
 
 def test_a_request_with_shots_and_a_quote_must_name_the_quotes_shot():
     with pytest.raises(ValueError, match="quote_shot"):
-        day_reels.parse_request("r.json", _doc(quote="Ride on", shots=SHOTS))
+        day_reels.parse_request(
+            "r.json", _doc(quote="Ride on", quote_source=quote_source(), shots=SHOTS)
+        )
     with pytest.raises(ValueError, match="not one of the reel's shots"):
-        day_reels.parse_request("r.json", _doc(quote="Ride on", shots=SHOTS, quote_shot="beach"))
+        day_reels.parse_request(
+            "r.json",
+            _doc(quote="Ride on", quote_source=quote_source(), shots=SHOTS, quote_shot="beach"),
+        )
     with pytest.raises(ValueError, match="needs both"):
         day_reels.parse_request("r.json", _doc(shots=SHOTS, quote_shot="sheep drive"))
     request = day_reels.parse_request(
-        "r.json", _doc(quote="Ride on", shots=SHOTS, quote_shot="sheep drive", sights=SIGHTS)
+        "r.json",
+        _doc(
+            quote="Ride on",
+            quote_source=quote_source(),
+            shots=SHOTS,
+            quote_shot="sheep drive",
+            sights=SIGHTS,
+        ),
     )
     assert request.quote_shot == "sheep drive" and len(request.shots) == 5
 
@@ -252,7 +265,13 @@ def test_day_reels_places_the_quote_over_its_shot(tmp_path, monkeypatch):
 
     _probe(monkeypatch)
     live = datetime(2026, 11, 25, 6, tzinfo=timezone.utc)
-    r = _request(sights=SIGHTS, shots=SHOTS, quote="Ride on", quote_shot="sheep drive")
+    r = _request(
+        sights=SIGHTS,
+        shots=SHOTS,
+        quote="Ride on",
+        quote_shot="sheep drive",
+        quote_source=quote_source(),
+    )
     outcomes, seen = _process(tmp_path, _Drive(r=r), live=lambda link: live)
     assert [o.state for o in outcomes] == ["enqueued"], outcomes[0].reason
     assert seen[0]["quote_at"] == pytest.approx(87.95, abs=0.01)

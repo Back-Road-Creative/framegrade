@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional, Protocol
 
+from gomoveshift.instagram_hashtags import assert_instagram_hashtags_within_cap
 from gomoveshift.publishing.models import (
     FORMAT_CAROUSEL,
     FORMAT_PHOTO,
@@ -253,4 +254,9 @@ class PhotoCarouselAdapter:
         caption = getattr(payload, "caption", None)
         if caption is None:
             caption = getattr(payload, "description", "")
+        if self._platform == "instagram":
+            # Refused before any container, never trimmed (the builders trim).
+            assert_instagram_hashtags_within_cap(
+                caption, where=f"instagram photo short_index={record.short_index}"
+            )
         return caption

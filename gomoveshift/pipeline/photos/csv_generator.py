@@ -17,8 +17,10 @@ from typing import Dict, List, Optional
 from ..csv_generator import (
     GOLDEN_COLUMNS,
     _assert_metricool_rows_have_schedule,
+    _assert_metricool_rows_within_instagram_hashtag_cap,
     _drive_link_for_metricool,
     _escape_csv_cell,
+    instagram_csv_cells,
     truncate_for_platforms,
     validate_csv,
 )
@@ -36,7 +38,7 @@ class PhotoPost:
     caption: str  # Main caption (all platforms, 250 chars max)
     tiktok_caption: str  # TikTok title (90 chars max)
     hashtags: str  # Space-separated hashtag string
-    first_comment: str  # Instagram first comment (hook + hashtags)
+    first_comment: str  # Instagram first comment (journey link; no hashtags)
     photo_filename: str  # For matching to Drive links
     first_comment_hook: str = ""  # Engagement question prepended to first comment
 
@@ -52,7 +54,7 @@ class PhotoPost:
         }
 
     def build_first_comment(self) -> str:
-        """Build first comment text: engagement hook + hashtags."""
+        """Build first comment text: engagement hook + the journey link."""
         if self.first_comment_hook:
             return f"{self.first_comment_hook}\n\n{self.first_comment}"
         return self.first_comment
@@ -95,6 +97,12 @@ class PhotoCSVGenerator:
         tags = (post.hashtags or "").strip()
         if tags and tags not in text:
             text = f"{text}\n\n{tags}".strip()
+        instagram = str(self.platforms.get("Instagram", "")).upper() == "TRUE"
+        # The shared Text is the Instagram caption: within its hashtag cap with
+        # the first comment, the post's own tags kept before any other.
+        text, first_comment = instagram_csv_cells(
+            text, post.build_first_comment(), instagram=instagram, keep_first=tags.split()
+        )
         text = truncate_for_platforms(
             text, twitter_enabled=str(self.platforms.get("Twitter", "")).upper() == "TRUE"
         )
@@ -144,8 +152,9 @@ class PhotoCSVGenerator:
         # Pinterest
         row["Pinterest Board"] = "Travel Photography"
 
-        # First comment (engagement hook + hashtags)
-        row["First Comment Text"] = _escape_csv_cell(post.build_first_comment())
+        # First comment (engagement hook + journey link; the hashtags ride in
+        # Text, and Instagram counts both together)
+        row["First Comment Text"] = _escape_csv_cell(first_comment)
 
         return row
 
@@ -200,6 +209,8 @@ class PhotoCSVGenerator:
         # than on its planned drop (validate_csv only flags MALFORMED dates, so
         # a blank cell passed every prior check). Same gate the shorts CSV uses.
         _assert_metricool_rows_have_schedule(rows)
+        # Instagram hashtag gate: caption + first comment within Instagram's cap.
+        _assert_metricool_rows_within_instagram_hashtag_cap(rows)
 
         encoding = "utf-8-sig" if excel_compat else "utf-8"
         with open(csv_path, "w", newline="", encoding=encoding) as f:

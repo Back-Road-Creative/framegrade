@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.251] - 2026-12-07
+
+### Added
+
+- `gomoveshift journal-day` writes `<out>/preview.html` on every run, a blocked one included: the journal entry with its photos in place, a mock Facebook and Instagram post, the facts used and the warnings, in one self-contained file (photos embedded, no `file://` links) that opens from a phone. The summary prints `preview: <path>` beside `review:`, and `run.json` records it.
+
 ## [0.3.250] - 2026-12-06
 
 ### Changed
@@ -2935,7 +2941,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.250...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.251...HEAD
+[0.3.251]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.250...v0.3.251
 [0.3.250]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.249...v0.3.250
 [0.3.249]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.248...v0.3.249
 [0.3.248]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.247...v0.3.248

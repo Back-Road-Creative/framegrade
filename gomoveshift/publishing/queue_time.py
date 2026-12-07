@@ -75,6 +75,9 @@ PHOTO_POST_WAITING = "photo_post_waiting"
 RESLOTTED_LATE = "reslotted_late"
 #: A reel re-rendered after its approval: carried over (a re-encode) or to approve again.
 RERENDERED = "rerendered_after_approval"
+#: Queued or planned posts whose Instagram hashtags were cut to Instagram's cap before
+#: posting (``instagram_hashtag_repair``): one summary alert per repair pass.
+INSTAGRAM_TAGS_TRIMMED = "instagram_hashtags_trimmed"
 ALERT_KINDS = (
     QUEUED_UNAPPROVED,
     SLOT_MISSED,
@@ -84,11 +87,21 @@ ALERT_KINDS = (
     PHOTO_POST_WAITING,
     RESLOTTED_LATE,
     RERENDERED,
+    INSTAGRAM_TAGS_TRIMMED,
 )
+#: Kinds that summarise a pass rather than stand for one queued item: kept until
+#: :data:`ALERT_TTL`, never dropped as their (absent) item "finished".
+SUMMARY_KINDS = (INSTAGRAM_TAGS_TRIMMED,)
 #: Kinds pushed to the phone the pass they are recorded. A reel waiting only for its
 #: approval is the day page's to show (:data:`QUEUED_UNAPPROVED`), and a re-slot already
 #: goes out as the reel's hold push (``day_reel_gate.note_hold``).
-PUSH_KINDS = (SLOT_MISSED, PHOTO_POST_UNKNOWN, PHOTO_POST_WAITING, RERENDERED)
+PUSH_KINDS = (
+    SLOT_MISSED,
+    PHOTO_POST_UNKNOWN,
+    PHOTO_POST_WAITING,
+    RERENDERED,
+    INSTAGRAM_TAGS_TRIMMED,
+)
 
 HAND = "hand"
 PIPELINE = "pipeline"
@@ -951,8 +964,9 @@ def alerts(
         return []
     keep, gone = [], []
     for row in rows:
-        if _when(row["at"]) + ALERT_TTL <= moment or _finished(
-            conn, row["project_name"], row["short_index"]
+        if _when(row["at"]) + ALERT_TTL <= moment or (
+            row["kind"] not in SUMMARY_KINDS
+            and _finished(conn, row["project_name"], row["short_index"])
         ):
             gone.append(row["id"])
             continue

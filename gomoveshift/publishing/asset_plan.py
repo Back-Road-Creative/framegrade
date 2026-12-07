@@ -23,6 +23,7 @@ import json
 from pathlib import Path
 from typing import Mapping, Optional, Sequence, Tuple
 
+from ..instagram_hashtags import trim_instagram_caption
 from .dispatch import PRIVACY_INCONCLUSIVE, PRIVACY_OWNER_REVIEWED, PRIVACY_REQUIRED_CLASSES
 from .media_fingerprint import fingerprint_media
 from .models import KNOWN_PLATFORMS
@@ -112,9 +113,12 @@ def _youtube_payload(title: str, description: str, tags: Sequence[str]) -> dict:
     return {"title": title, "description": description, "tags": list(tags), "category": ""}
 
 
-def _instagram_payload(title: str, description: str) -> dict:
-    caption = f"{title}\n\n{description}" if description else title
-    return {"caption": caption}
+def _instagram_payload(title: str, description: str, caption: Optional[str] = None) -> dict:
+    """Instagram's payload: ``caption`` when given, else title + description, with its
+    hashtags cut to Instagram's cap (``INSTAGRAM_MAX_HASHTAGS``, the first written kept)."""
+    if caption is None:
+        caption = f"{title}\n\n{description}" if description else title
+    return {"caption": trim_instagram_caption(caption)}
 
 
 def _facebook_payload(description: str) -> dict:
@@ -161,7 +165,8 @@ def build_asset_sidecar(
 
     ``caption``, when given, is the whole post text for Instagram (its
     ``caption``) and Facebook (its ``description``), byte for byte, instead
-    of the title + description composition. A day reel's caption is one
+    of the title + description composition -- except that Instagram's copy has
+    its hashtags cut to Instagram's cap (``INSTAGRAM_MAX_HASHTAGS``). A day reel's caption is one
     owner-written line, not a title with a body. ``facebook_caption``, when
     given, is Facebook's text instead of ``caption`` (a day reel's Instagram
     caption carries a bio line Facebook must not).
@@ -202,9 +207,7 @@ def build_asset_sidecar(
     if "youtube" in platforms:
         payloads["youtube"] = _youtube_payload(title, description, tags)
     if "instagram" in platforms:
-        payloads["instagram"] = (
-            {"caption": caption} if caption is not None else _instagram_payload(title, description)
-        )
+        payloads["instagram"] = _instagram_payload(title, description, caption)
     if "facebook" in platforms:
         text = facebook_caption if facebook_caption is not None else caption
         payloads["facebook"] = _facebook_payload(text if text is not None else description)

@@ -43,7 +43,8 @@ from pathlib import Path
 from PIL import Image
 
 from .. import spend
-from ..pipeline.text_format import cap_hashtags
+from ..instagram_hashtags import cap_instagram_hashtags
+from ..publishing.reel_quote import shown_text
 from . import ai, checks, places
 from . import enhance as en
 from . import gps as gp
@@ -116,8 +117,18 @@ def place_payload(draft: ai.Draft) -> dict:
     return {k: v for k, v in place.items() if v}
 
 
+def instagram_hashtags(country: str, regions=(), area: str = "") -> str:
+    """:func:`hashtags` within Instagram's cap (``INSTAGRAM_MAX_HASHTAGS``), order kept.
+    The country tag stays (the caption check wants it first), then the area, then the
+    regions in order: the most specific places before the extra regions."""
+    tags = rg.hashtags(country, regions, area)
+    keep = [rg.tag(country), rg.tag(area), *tags]
+    return " ".join(cap_instagram_hashtags(tags, keep_first=[t for t in keep if t]))
+
+
 def captions(draft: ai.Draft, trip: str, day: int, numbering: dict | None = None) -> dict:
     tags = hashtags(draft.country, [draft.region, *draft.more_regions], draft.area)
+    ig_tags = instagram_hashtags(draft.country, [draft.region, *draft.more_regions], draft.area)
     body = f"{draft.place_line}\n\n{draft.social_text}".strip()
     alts = {
         f"{n:02d}.jpg": draft.alts[pid]
@@ -129,9 +140,7 @@ def captions(draft: ai.Draft, trip: str, day: int, numbering: dict | None = None
             "caption": f"{body}\n\n{tags}",
             "first_comment": f"Day {day} in full: {journal_url(trip, day)}",
         },
-        "instagram": {
-            "caption": cap_hashtags(f"{body}\n\nFull story at the link in our bio.\n\n{tags}")
-        },
+        "instagram": {"caption": f"{body}\n\nFull story at the link in our bio.\n\n{ig_tags}"},
         "journal_url": journal_url(trip, day),
         "place": place_payload(draft),
         "alts": alts,
@@ -645,6 +654,7 @@ def run(
     reel_video_id: str = "",
     recording_date: str = "",
     reel_quote: str = "",
+    reel_quote_source: dict | None = None,
     reel_place: str = "",
     reel_at: str | None = None,
     reel_photo_post_at: str | None = None,
@@ -897,7 +907,7 @@ def run(
     if reel_stills and draft and not result.errors:
         reel_plan = _plan_reel(
             result, folder, out, reel_stills, by_id, gps_records, reel_focus, reel_seconds,
-            reel_keep_order, reel_quote,
+            reel_keep_order, shown_text(reel_quote, reel_quote_source),
         )  # fmt: skip
     # After the reel's own plan checks, so the review page lists those too.
     result.errors += lead_errors
@@ -950,6 +960,8 @@ def run(
             }
             if reel_quote.strip():
                 reel["quote"] = " ".join(reel_quote.split())
+                if reel_quote_source is not None:
+                    reel["quote_source"] = reel_quote_source
             if reel_place.strip():
                 reel["place"] = reel_place.strip()
             if reel_at is not None:

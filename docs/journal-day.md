@@ -385,9 +385,12 @@ place named Sheep 277 km away and was dropped.
 - `day-reel-request.json`, only with `--reel-video-id`: a
   `gms.day_reel_request/v1` request for every platform (Facebook, Instagram,
   YouTube Shorts) with the day link.
-  `--reel-quote "..."` adds the one-line quote the reel shows after its
-  title card (also with `--reel-video`); a quote `day-reels` would refuse is
-  an error here and no request is written.
+  `--reel-quote-source QUOTE.json` adds the reel's Irish quote, shown after its
+  title card with its attribution (also with `--reel-video`): the record
+  `python -m gomoveshift.publishing.reel_quote pick` wrote (see
+  social-publishing-queue.md, "Which quote"). `--reel-quote "..."`, if given, must be
+  its words; without the record it stops the run. A quote `day-reels` would
+  refuse is an error here and no request is written.
   `--reel-sights "Assaranca Waterfall and Granny's Pass"` puts the day's sights
   on the opening card over the flag in place of `Day N` and leads the reel's
   title and descriptions with them; one that says another time ("coming up"),

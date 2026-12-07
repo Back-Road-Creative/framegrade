@@ -89,15 +89,26 @@ class TestTagDiversity:
         # At least 3 unique tag sets across a full-cap batch
         assert unique_tags >= 3, f"Expected at least 3 unique tag sets, got {unique_tags}"
 
-    def test_first_comment_varies_across_shorts(self, generator):
-        """First comment hashtags should vary across shorts."""
-        posts = generator.generate_all(num_shorts=PER_LOCATION_CAP)
-        comments = [p.first_comment for p in posts]
-        unique_comments = len(set(comments))
-        # At least 3 unique first comments across a full-cap batch
-        assert unique_comments >= 3, (
-            f"Expected at least 3 unique first comments, got {unique_comments}"
+    def test_instagram_hashtags_vary_across_shorts(self, generator):
+        """Instagram hashtags vary across shorts. They all ride in the caption now:
+        Instagram takes at most five per post, caption and first comment together,
+        so the first comment (once the varying hashtag overflow) carries none."""
+        from gomoveshift.instagram_hashtags import (
+            INSTAGRAM_MAX_HASHTAGS,
+            count_instagram_hashtags,
+            instagram_hashtags_in,
         )
+
+        posts = generator.generate_all(num_shorts=PER_LOCATION_CAP)
+        tag_sets = {frozenset(instagram_hashtags_in(p.captions["instagram"])) for p in posts}
+        # At least 3 unique Instagram hashtag sets across a full-cap batch
+        assert len(tag_sets) >= 3, f"Expected at least 3 unique tag sets, got {len(tag_sets)}"
+        for p in posts:
+            assert count_instagram_hashtags(p.first_comment) == 0, p.first_comment
+            assert (
+                count_instagram_hashtags(p.captions["instagram"], p.first_comment)
+                <= INSTAGRAM_MAX_HASHTAGS
+            )
 
     def test_tags_include_location(self, generator):
         """Every tag set should include location-related tags."""
@@ -360,12 +371,13 @@ class TestPlatformSpecific:
         for p in posts:
             assert len(p.tiktok_title) <= 90
 
-    def test_instagram_first_comment_max_15_hashtags(self, generator):
-        """Instagram first comment should have at most 15 hashtags."""
+    def test_instagram_post_max_5_hashtags_caption_and_first_comment(self, generator):
+        """Instagram takes at most 5 hashtags per post, caption and first comment
+        together (it was 15 in the first comment alone)."""
         posts = generator.generate_all(num_shorts=PER_LOCATION_CAP)
         for p in posts:
-            hashtag_count = p.first_comment.count("#")
-            assert hashtag_count <= 15, f"Short #{p.short_index}: {hashtag_count} hashtags (max 15)"
+            hashtag_count = p.caption.count("#") + p.first_comment.count("#")
+            assert hashtag_count <= 5, f"Short #{p.short_index}: {hashtag_count} hashtags (max 5)"
 
 
 class TestTerrainAwareTemplates:
@@ -650,13 +662,13 @@ class TestCaptionHashtags:
                 f"Short #{p.short_index}: last line is not hashtags: '{last_line}'"
             )
 
-    def test_caption_max_8_hashtags(self, generator):
-        """The Instagram caption (post.caption) has at most 8 hashtags —
-        not the full 15 of first_comment."""
+    def test_caption_max_5_hashtags(self, generator):
+        """The Instagram caption (post.caption) has at most 5 hashtags:
+        Instagram's per-post cap (was 8)."""
         posts = generator.generate_all(num_shorts=PER_LOCATION_CAP)
         for p in posts:
             count = p.caption.count("#")
-            assert count <= 8, f"Short #{p.short_index}: caption has {count} hashtags (max 8)"
+            assert count <= 5, f"Short #{p.short_index}: caption has {count} hashtags (max 5)"
 
     def test_caption_still_under_280_chars(self, generator):
         """Captions with hashtags must still fit 280-char limit."""
