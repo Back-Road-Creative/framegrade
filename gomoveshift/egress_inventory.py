@@ -55,6 +55,20 @@ INVENTORY: dict[str, tuple[str, str, str, str]] = {
         "GET-only",
         "default",
     ),
+    "en.wikipedia.org": (
+        "Cited source page of a public-domain day reel quote (reel_quote_pool), read once by"
+        " `python -m gomoveshift.publishing.reel_quote pick` to verify its words",
+        "Day reel quote verification (before the Approve)",
+        "GET-only",
+        "opt-in",
+    ),
+    "en.wikisource.org": (
+        "Cited source page of a public-domain day reel quote (reel_quote_pool), read once by"
+        " `python -m gomoveshift.publishing.reel_quote pick` to verify its words",
+        "Day reel quote verification (before the Approve)",
+        "GET-only",
+        "opt-in",
+    ),
     "s2maps.eu": (
         "Attribution link text in the Sentinel-2 cloudless credit (not fetched by this service)",
         "Route Story offline map bundle",

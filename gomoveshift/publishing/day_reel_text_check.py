@@ -1,7 +1,7 @@
 """Where a clip's subject is and where each line of its text would go, for one real clip.
 
 ``python -m gomoveshift.publishing.day_reel_text_check CLIP [--title T] [--country CC]
-[--place P] [--quote Q] [--png OUT.png]`` reads CLIP the way a day reel's burn does
+[--place P] [--quote Q [--quote-source QUOTE.json]] [--png OUT.png]`` reads CLIP the way a day reel's burn does
 (``day_reels.plan_burn``: every person and animal the COCO detector finds, then each line
 placed clear of them) and prints, as JSON, every detection's box, the subject box over each
 line's seconds, the box each line was given and whether the burn's gate would pass. It
@@ -48,7 +48,7 @@ def _draw(source: Path, plan, out: Path) -> None:
 
 
 def main(argv=None) -> int:
-    from . import day_reels
+    from . import day_reels, reel_quote
 
     parser = argparse.ArgumentParser(prog="day_reel_text_check", description=__doc__.split("\n")[0])
     parser.add_argument("clip", type=Path)
@@ -56,6 +56,12 @@ def main(argv=None) -> int:
     parser.add_argument("--country", default=None, help="flag over the title (e.g. IE)")
     parser.add_argument("--place", default="", help="place line (e.g. 'County Donegal')")
     parser.add_argument("--quote", default="", help="quote faded in after the title")
+    parser.add_argument(
+        "--quote-source",
+        type=Path,
+        default=None,
+        help="the quote's record (reel_quote pick): its attribution is burned after the words",
+    )
     parser.add_argument("--png", type=Path, default=None, help="draw the boxes on a frame here")
     args = parser.parse_args(argv)
     if not args.clip.is_file():
@@ -65,7 +71,9 @@ def main(argv=None) -> int:
     with tempfile.TemporaryDirectory(prefix="text-check-flag-") as flags:
         try:
             flag = day_reels.draw_flag(args.country, Path(flags)) if args.title else None
-            plan = day_reels.plan_burn(args.clip, args.title, args.place, flag, args.quote, report)
+            source = reel_quote.load_record(args.quote_source) if args.quote_source else None
+            quote = reel_quote.shown_text(args.quote, source)
+            plan = day_reels.plan_burn(args.clip, args.title, args.place, flag, quote, report)
         except (RuntimeError, ValueError) as exc:
             print(f"refused before layout: {exc}", file=sys.stderr)
             return 2

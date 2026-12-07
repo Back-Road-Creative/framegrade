@@ -361,6 +361,24 @@ def _run_queue_repair(conn, config, *, apply: bool) -> None:
     _run_slot_refill(conn, config, results, apply=apply)
 
 
+def _run_instagram_hashtag_repair(conn, *, apply: bool) -> None:
+    """Cut the Instagram hashtags of every queued or planned post written before
+    Instagram's 5-tag cap (``publishing/instagram_hashtag_repair.py``), BEFORE anything
+    loads a sidecar: the Instagram publish gates refuse an over-cap caption or comment,
+    so an approved post would never go out. One ``IG_HASHTAG_REPAIR`` line per change; one summary alert
+    for the pass. Never fatal: the publish gates still refuse whatever stays over the cap.
+    Without ``apply`` the changes are printed and nothing is written."""
+    from ...publishing.instagram_hashtag_repair import repair_queue
+
+    try:
+        report = repair_queue(conn, apply=apply)
+    except Exception as exc:  # noqa: BLE001
+        print(f"IG_HASHTAG_REPAIR skipped ({exc.__class__.__name__}: {exc})")
+        return
+    for line in report.lines():
+        print(line if apply else f"(dry run) {line}")
+
+
 def _run_refusal_rerun(conn) -> None:
     """Run every Short refused at enqueue or held as near-identical that this release has
     not judged once more (``publishing/refusal_rerun.py``). One ``REFUSAL_RERUN`` line per
@@ -528,6 +546,7 @@ def _dispatch_queue(args, config) -> int:
             print(f"shadow (never published): {shadow_count}")
 
         if not args.apply:
+            _run_instagram_hashtag_repair(conn, apply=False)
             _run_drive_cadence(conn, apply=False)
             if "youtube" in routed:
                 _run_queue_repair(conn, config, apply=False)
@@ -541,6 +560,11 @@ def _dispatch_queue(args, config) -> int:
             print("\nNo platform is routed first_party; nothing to drain.")
             logger.info("CONFIRMED_LIVE skipped: no platform is routed first_party")
             return 0
+
+        # Before anything below loads a sidecar (backfill, refusal rerun, drive cadence,
+        # the repairs, the loader): a plan queued before Instagram's 5-hashtag cap is cut
+        # to it, so its approved posts go out instead of being refused by the IG gates.
+        _run_instagram_hashtag_repair(conn, apply=True)
 
         # BEFORE the drain: a draft a human published in the app parks at
         # awaiting_manual_publish with next_attempt_at=9999, so the drain

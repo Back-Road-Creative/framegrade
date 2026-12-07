@@ -1927,9 +1927,18 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--reel-quote",
         default=None,
-        help="One line (a proverb or saying) the reel shows after its title card, "
-        "placed where it covers no scenery. Goes into the day-reel request from "
-        "--reel-video or --reel-video-id; day-reels refuses one that cannot fit.",
+        help="The reel's Irish quote, shown after its title card where it covers no "
+        "scenery. Needs --reel-quote-source and must be its words. Goes into the day-reel "
+        "request from --reel-video or --reel-video-id; day-reels refuses one that cannot fit.",
+    )
+    p.add_argument(
+        "--reel-quote-source",
+        type=Path,
+        default=None,
+        help="The quote record 'python -m gomoveshift.publishing.reel_quote pick' wrote: "
+        "its words, kind (song lyric, poem, prose), tier (Dave King's and Christy Moore's "
+        "own songs first), rights, attribution (shown on screen), cited source page "
+        "(verified word for word) and fit to the clip. The reel shows no quote without one.",
     )
     p.add_argument(
         "--reel-sights",
@@ -2461,7 +2470,8 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         "(day_not_public), its photo post time unreadable (photo_post_unknown) or still "
         "not live a day on (photo_post_waiting), released late and moved to its next slot "
         "(reslotted_late), re-rendered after its approval (rerendered_after_approval), "
-        "a red proof receipt of an item that posted (receipt_red). Read-only",
+        "a red proof receipt of an item that posted (receipt_red), Instagram hashtags cut to "
+        "the cap before posting (instagram_hashtags_trimmed). Read-only",
     )
     qa.add_argument("--json", action="store_true", help="One gms.queue_alerts/v1 document.")
     qa.add_argument(
@@ -2477,6 +2487,7 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
             "reslotted_late",
             "rerendered_after_approval",
             "receipt_red",
+            "instagram_hashtags_trimmed",
         ),
         default=None,
         help="Only this kind; repeatable.",

@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 import requests
 from requests.adapters import HTTPAdapter
 
+from ..instagram_hashtags import assert_instagram_hashtags_within_cap
 from .facebook_adapter import _AUTH_ERROR_CODES, _AUTH_ERROR_SUBCODES
 from .meta_auth import DEFAULT_GRAPH_VERSION
 from .meta_graph import graph_base_url
@@ -206,6 +207,7 @@ class InstagramPhotoClient:
     def create_photo_container(self, image_url: str, caption: str, alt_text: str = "") -> str:
         if not isinstance(caption, str) or len(caption) > CAPTION_LIMIT:
             raise ValueError("caption must be text of at most 2200 characters")
+        assert_instagram_hashtags_within_cap(caption, where="instagram photo caption")
         fields = {"image_url": self._url(image_url), "caption": caption}
         return self._container(_with_alt(fields, alt_text))
 
@@ -222,6 +224,7 @@ class InstagramPhotoClient:
             raise ValueError("a carousel takes 2 to 10 distinct numeric container ids")
         if not isinstance(caption, str) or len(caption) > CAPTION_LIMIT:
             raise ValueError("caption must be text of at most 2200 characters")
+        assert_instagram_hashtags_within_cap(caption, where="instagram carousel caption")
         return self._container(
             {"media_type": "CAROUSEL", "children": ",".join(children), "caption": caption}
         )

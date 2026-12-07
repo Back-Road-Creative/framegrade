@@ -1311,6 +1311,22 @@ Google Photos map pin; with no still placed by GPS it follows the no-GPS rule ab
 county when the notes name no place and no photo has GPS), so it shows that county, or no line
 when the geocoder can't show it is one; the reel still posts.
 
+**Which quote** (`publishing/reel_quote.py`, owner Dec 6 2026). A quote needs its
+`"quote_source"` record, or the request is refused: its kind (`song_lyric`, `poem`, `prose`),
+its tier in the owner's preference order (`own_song`: Dave King's (Flogging Molly) and Christy
+Moore's own songs; `performed_original`: the original Irish songwriter of a song they perform;
+`irish_songwriter`; `poet_author`), its rights (`public_domain`, `traditional`, `copyrighted`),
+its attribution (author and work, the year where known), its cited `source_url` with the
+`verified` record (`url`, page `sha256`, `checked_at`) of the word-for-word check against that
+page, and what the clip `shows` that the quote `fits`. A copyrighted line is at most 12 words; any
+line at most 20 plain words. The reel burns the words, then ` — Author, Work (Year)`; with its
+attribution it must still fit the quote's five lines. `python -m gomoveshift.publishing.reel_quote
+pick --shows sea,hills [--candidates FILE.json] --out QUOTE.json` ranks the public-domain pool
+(`reel_quote_pool.py`) and the AI's suggestions (`... brief` prints what it is asked for): fit to
+what the clip shows first, then, among fits within 0.2 of the best, the tier, then public domain
+or traditional over copyrighted, then the closer fit, then the plainer words; it verifies the
+winner on its page and writes the record `journal-day --reel-quote-source` takes. No copyrighted
+lyric is kept in the repository: such a line is suggested and verified at run time.
 **Sights card.** `"sights": "Assaranca Waterfall and Granny's Pass"` (one line of at most 60
 characters; owner, 2026-12-06: the sights "with the Irish flag instead of day 21") is the opening
 card's words for its 3 s, over the flag, on one line or split at the balancing word
@@ -1600,9 +1616,14 @@ Facebook.
 "alerts": [{kind, project, short_index, day_link, slot_at, reason, cause, at, platforms,
 approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
 `queue_check_failed` / `day_not_public` / `photo_post_unknown` / `photo_post_waiting` / `reslotted_late` /
-`rerendered_after_approval` / `receipt_red`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
+`rerendered_after_approval` / `receipt_red` / `instagram_hashtags_trimmed`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
 `chat` / `plan_review` / null. A `receipt_red` alert (a red proof receipt, one per red platform of an item
-that has posted, `cause` naming the failed field) is about a posted item, so it stays its 7 days.
+that has posted, `cause` naming the failed field) is about a posted item, so it stays its 7 days. An
+`instagram_hashtags_trimmed` alert is one pass's summary of the Instagram hashtag repair
+(`publishing/instagram_hashtag_repair.py`: queued or planned posts written before Instagram's 5-hashtag
+cap, each item with its delivery ids and the tags dropped, then anything it could not repair), filed
+under the project `instagram-hashtag-repair` with the summary's digest as `slot_at`; it is pushed once
+and stays its 7 days.
 `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each
 reel adds `slot_at` (ISO-8601 UTC or null), `hold_reason` (the gate's owner reason now, else the
 drain's last hold, or null), `slot_missed` (bool) and `approval_source`, and the document adds

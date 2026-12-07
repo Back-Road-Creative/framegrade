@@ -27,18 +27,18 @@ import tempfile
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, Tuple
 
 from .. import drive_names, reel_safe_zone
+from ..instagram_hashtags import trim_instagram_caption
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
-from ..pipeline.text_format import cap_hashtags
 from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
-from . import day_reel_gate, day_reel_schedule, queue_time, reel_sights
+from . import day_reel_gate, day_reel_schedule, queue_time, reel_quote, reel_sights
 from .asset_plan import build_asset_sidecar, write_asset_bundle
 from .enqueue_from_plan import (
     DeliveryPlanConflictError,
@@ -93,6 +93,8 @@ _FIELDS = {
     "place",
     "country",
     "quote",
+    # Where the quote comes from (``reel_quote``): required with a quote, refused without.
+    "quote_source",
     "sights",
     "shots",
     "quote_shot",
@@ -173,10 +175,18 @@ class DayReelRequest:
     #: A photo reel: the sha256 of the reel-plan.json it must be rendered from
     #: (:func:`drop_local_photo_reel`); "" for a reel video.
     reel_plan_sha256: str = ""
+    #: The quote's source record (``reel_quote.problems`` passed): its kind, tier, rights,
+    #: attribution, cited page and verification. None with no quote.
+    quote_source: Optional[dict] = field(default=None, hash=False)
     #: The owner's approval of this reel given in a chat
     #: (``day_reel_gate.CHAT_EVIDENCE``), recorded verbatim with the queued rows and
     #: bound to the render queued; None when the approval is still to come.
     approved_in_chat: Optional[str] = None
+
+    @property
+    def quote_shown(self) -> str:
+        """What the reel burns: the quote's words, then its attribution."""
+        return reel_quote.shown_text(self.quote, self.quote_source)
 
 
 @dataclass(frozen=True)
@@ -278,6 +288,19 @@ def parse_request(name: str, text: str) -> DayReelRequest:
             quote_lines(quote)
         except ValueError as exc:
             raise ValueError(f"{name}: {exc}") from None
+    quote_source = doc.get("quote_source")
+    if quote is None and quote_source is not None:
+        raise ValueError(f"{name}: quote_source without a quote")
+    if quote is not None:
+        # The Irish quote's gate: source kind, tier, rights, attribution, the cap on a
+        # copyrighted line, verified word for word, fits the clip (reel_quote).
+        found = reel_quote.problems(quote, quote_source)
+        if found:
+            raise ValueError(f"{name}: quote_source: " + "; ".join(found))
+        try:
+            quote_lines(reel_quote.shown_text(quote, quote_source))
+        except ValueError as exc:
+            raise ValueError(f"{name}: with its attribution, {exc}") from None
     sights = doc.get("sights")
     if sights is not None and (
         not isinstance(sights, str)
@@ -382,6 +405,7 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         shots=shots or (),
         quote_shot=" ".join(quote_shot.split()) if quote_shot else "",
         photo_post_at=photo_post_at,
+        quote_source=quote_source if quote else None,
         reel_plan_sha256=reel_plan_sha256 or "",
         approved_in_chat=approved_in_chat,
     )
@@ -417,8 +441,11 @@ def reel_caption(caption: str) -> str:
     when missing) within :data:`MAX_CAPTION_CHARS`. Over the limit, only the prose
     is cut (at a word, with an ellipsis); the hashtags it ends with, the bio line
     and anything after it are kept whole. Raises ``ValueError`` when even those
-    do not fit. Facebook and YouTube get :func:`without_bio`."""
-    text = cap_hashtags(caption.strip())
+    do not fit. Facebook and YouTube get :func:`without_bio`.
+
+    Its hashtags are first cut to Instagram's cap (``INSTAGRAM_MAX_HASHTAGS``),
+    the first written kept; Facebook's text keeps them all."""
+    text = trim_instagram_caption(caption.strip())
     at = text.find(BIO_LINE)
     if at < 0:
         body, tail = text, BIO_LINE
@@ -1051,6 +1078,7 @@ def _local_request_doc(
     title_card: Optional[str] = None,
     country: str = "",
     quote: str = "",
+    quote_source: Optional[dict] = None,
     place: str = "",
     at: Optional[str] = None,
     photo_post_at: Optional[str] = None,
@@ -1072,6 +1100,8 @@ def _local_request_doc(
         doc["country"] = country.strip()
     if quote.strip():
         doc["quote"] = quote.strip()
+        if quote_source is not None:
+            doc["quote_source"] = quote_source
     if sights.strip():
         doc["sights"] = " ".join(sights.split())
     if shots:
@@ -1143,10 +1173,9 @@ def drop_local_photo_reel(
         verify_stills(doc_plan, stills_dir)
     except ReelPlanError as exc:
         raise ValueError(str(exc)) from None
-    if " ".join((fields.get("quote") or "").split()) != doc_plan["quote"]:
-        raise ValueError(
-            f"the reel's quote {fields.get('quote')!r} is not the plan's {doc_plan['quote']!r}"
-        )
+    shown = reel_quote.shown_text(fields.get("quote") or "", fields.get("quote_source"))
+    if shown != doc_plan["quote"]:
+        raise ValueError(f"the reel's quote {shown!r} is not the plan's {doc_plan['quote']!r}")
     doc = _local_request_doc(reel_id=reel_id, **fields)
     doc["reel_plan_sha256"] = sha256_file(plan)
     name = f"{reel_id}.json"
@@ -4095,9 +4124,9 @@ def _render_photo_reel(drive, request: DayReelRequest, incoming: Path, renderer=
             f"{request.reel_plan_sha256[:12]}... journal-day wrote: the plan changed after it"
         )
     plan = load_plan(plan_path)
-    if plan["quote"] != request.quote:
+    if plan["quote"] != request.quote_shown:
         raise ReelPlanError(
-            f"{request.name}: the request's quote {request.quote!r} is not the plan's "
+            f"{request.name}: the request's quote {request.quote_shown!r} is not the plan's "
             f"{plan['quote']!r}"
         )
     video = (renderer or render_from_plan)(plan_path, Path(folder), incoming / "photo-reel.mp4")
@@ -4248,7 +4277,7 @@ def _process_one(
             if place:
                 shown["place"] = place
             if request.quote:
-                shown["quote"] = request.quote
+                shown["quote"] = request.quote_shown
             if request.quote_shot:
                 shown["quote_at"] = reel_sights.quote_start_for(
                     request.quote_shot, request.shots, card_seconds=TITLE_CARD_SECONDS,

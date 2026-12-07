@@ -28,6 +28,8 @@ ALLOWED = {
     "gomoveshift/pipeline/photos/aesthetic.py": "a pinned model file download, sha256-checked",
     "gomoveshift/pipeline/boundary_proof.py": "pinned census boundary archives, sha256-checked",
     "gomoveshift/console/notify.py": "the owner's phone-alert server (ntfy), not the site",
+    # A reel quote's cited lyric/poem page, read once before the Approve to verify it.
+    "gomoveshift/publishing/reel_quote.py": "a quote's cited source page, not the site",
 }
 
 _URL_OPENERS = {"urlopen", "Request", "build_opener", "OpenerDirector"}

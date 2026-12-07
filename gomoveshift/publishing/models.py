@@ -112,6 +112,10 @@ def validate_payloads(payloads: PlatformPayloads) -> None:
     elsewhere in the package (e.g. ``phase_d.py``), so a module-level
     import here risks a circular import at package load time.
     """
+    from ..instagram_hashtags import (
+        InstagramHashtagCapError,
+        assert_instagram_hashtags_within_cap,
+    )
     from ..pipeline.encoding_constants import PAYLOAD_LIMITS
 
     if payloads.youtube is not None:
@@ -139,6 +143,11 @@ def validate_payloads(payloads: PlatformPayloads) -> None:
             raise PayloadLimitError(
                 f"instagram caption: {len(caption)} chars > {limits.caption_max_len} limit"
             )
+        # Instagram's hashtag cap: refused here, never trimmed (the builders trim).
+        try:
+            assert_instagram_hashtags_within_cap(caption, where="instagram caption")
+        except InstagramHashtagCapError as exc:
+            raise PayloadLimitError(str(exc)) from exc
 
     if payloads.facebook is not None:
         limits = PAYLOAD_LIMITS["facebook"]
