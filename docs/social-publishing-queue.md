@@ -1387,7 +1387,14 @@ classes person and bird to giraffe, 5 frames a second read 540 px wide, each box
 no model the render is refused, never guessed. Each line must miss the box round every detection
 over the seconds it is on screen plus one sampling step either side (`reel_subject.hull`), so a
 moving subject can't slip between samples: the place line and the site the whole reel, the flag
-and title their 3 s, the quote its 5 s. The place-over-site stack is placed first, then the title
+and title their 3 s, the quote its 5 s. The stack is
+placed at one position when that clears the whole reel's hull; when none does (a long multi-shot
+reel whose subjects together cover the frame, Day 21), it stays on screen the whole reel but moves
+between time segments, each placed against its own hull with the same candidates, safe zone and
+readable sizes (never smaller, never dropped): at the shot boundaries when the caller has them,
+else wherever the subject's samples start and stop. Each segment is a drawtext `enable` window
+the gate checks against that window's hull; the title and quote clear the segments on screen with
+them; a segment with no clear position still refuses the render. The place-over-site stack is placed first, then the title
 card and the quote in the rows it leaves; each tries its usual place, then the other alignments
 (left, centre, right), wrapped forms (a title on two lines or beside its flag, a place on two
 lines, a quote at 0.5 or 0.4 of the width) and other heights in the platform safe zone, never
@@ -1397,7 +1404,7 @@ band as before). With none clear it takes the least overlap, and the gate after 
 touches the subject's box in its seconds fails it before anything is encoded, the reel is refused
 (pushed to the phone like any refusal) and the ledger keeps the layout. The render evidence's
 `text_layout` records the subject boxes, each line's box, alignment and line count, and the
-subject pixels under it. `python -m gomoveshift.publishing.day_reel_text_check CLIP --title
+subject pixels under it (`bands.stack_segments`: each segment's window, subject and boxes). `python -m gomoveshift.publishing.day_reel_text_check CLIP --title
 "Day 19" --country IE --place "County Donegal" --quote "..." --png boxes.png` prints the same for
 one real clip (every detection's box, the chosen boxes, the gate's verdict) and draws them on a
 frame; it encodes and queues nothing.
