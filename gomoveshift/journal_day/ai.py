@@ -71,7 +71,8 @@ Rules, all of them hard:
 7. "place_line": where the day was, using only place names NOTES name, e.g. "Dooneen and the Reen headland, Sheep's Head".
 8. "country": the country from NOTES, PLACES or FACTS, or "". "region": the region (county, state or province) from NOTES, PLACES or FACTS, e.g. "Cork" or "North Carolina", or "". "area": the area, park or peninsula NOTES name, or "".
 9. "photo_alts": for each photo you placed, {"photo": label, "alt": a plain label of at most 6 words}: the place it was taken when NOTES or FACTS name it (e.g. "Granny's Pass"), else one plain subject (e.g. "Sheep on the road"). Never list or detail what can be seen in the photo, no commas, no people's names, no brochure words, and no place name unless NOTES or FACTS name it.
-10. "suggested_facts": at most 3 short facts you think would add to this day, each with "source_url", a public web page that states it. They are only suggestions for him to check: never put them in the text, the place line or the social text.
+10. "feature": the one thing the day's photos or reel show that NOTES name in his words (a waterfall, a trail or path he walked, a beach, a cliff, a landmark, farm animals), e.g. "the waterfall above the glen" or "cows on a hill farm", at most 60 characters; "" when NOTES name none. Never a place alone, never a word NOTES don't use.
+11. "suggested_facts": at most 3 short facts you think would add to this day, each with "source_url", a public web page that states it. They are only suggestions for him to check: never put them in the text, the place line or the social text.
 Answer with the JSON object only."""
 
 SCHEMA = {
@@ -95,6 +96,7 @@ SCHEMA = {
         "country": {"type": "string"},
         "region": {"type": "string"},
         "area": {"type": "string"},
+        "feature": {"type": "string"},
         "faces": {"type": "array", "items": {"type": "string"}},
         "photo_alts": {
             "type": "array",
@@ -194,6 +196,9 @@ class Draft:
     country: str = ""
     region: str = ""  # bare: "Cork", "North Carolina" (regions.label adds "County ")
     area: str = ""
+    # What the day's photos or reel show, in the notes' words ("" when they name none):
+    # it leads the place line when that is only a place (``build._lead_with_feature``).
+    feature: str = ""
     faces: list[str] = field(default_factory=list)
     # Further regions the day's photos were taken in (a recap day), from GPS.
     more_regions: list[str] = field(default_factory=list)
@@ -312,6 +317,7 @@ def _draft_from(data: dict, candidates, backend: str, usage: dict) -> Draft:
         # "county" is the key older replies used.
         region=str(data.get("region", data.get("county", ""))).strip(),
         area=str(data.get("area", "")).strip(),
+        feature=" ".join(str(data.get("feature", "")).split())[:60],
         faces=[ids.get(str(x).strip().upper(), f"?{x}") for x in data.get("faces") or []],
         alts=alts,
         suggested_facts=facts,

@@ -483,6 +483,7 @@ def test_the_queued_short_passes_the_youtube_upload_gates(tmp_path):
 
     assert re.match(DriveConfig().youtube_upload_filename_pattern, Path(record.media.path).name)
     assert short_review_refusal(record) is None
+    # the day leads the YouTube title (``day_reel_title``: never a bare place)
     assert record.payloads.youtube.title == "Day 10: Up on Peakeen Ridge, Sheep's Head."
 
 

@@ -1700,6 +1700,16 @@ that raises holds the row too (fail closed). Facebook photo reconcile rows are n
 checked. The row publishes once its text is fixed (a re-render, `queue
 sync-short-text`) or the operator cancels it.
 
+The same pass holds a reel or Short whose YouTube title, or the first line of its
+YouTube description, Facebook description or Instagram caption, names only a place
+(`place_label_gate.reel_title_problem`, the shared `reel_title.record_problem`; owner,
+2026-12-06, after a cow reel went out titled "County Donegal"). Its places, hashtags,
+"GoMoveShift", grammar words, numbers and date stamp are taken out, and something must be
+left: the feature the reel shows. Enqueue refuses the same rows first (incident
+`reel_title_refused`), and the media bridge's Facebook, Instagram and YouTube consumers
+send nothing for such a reel and say why. `tests/test_reel_title_gate.py` holds every reel
+title builder and upload client to the check.
+
 For a Short (media `short_<rank>`) the gate then reruns the render's full place rule
 (`place_label_gate.full_place_problem`) on every place its title names and on the burned
 on-screen label. It reads the clip's GPS back from the run's stages

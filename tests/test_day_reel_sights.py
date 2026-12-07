@@ -44,7 +44,10 @@ def test_the_sights_are_the_card_in_place_of_day_n():
     request = day_reels.parse_request("r.json", _doc(sights=f"  {SIGHTS} "))
     assert request.sights == SIGHTS
     assert day_reels.title_card_text(request, link) == SIGHTS
-    assert day_reels.title_card_text(day_reels.parse_request("r.json", _doc()), link) == "Day 21"
+    # without sights the caption itself must lead with what the reel shows, never the
+    # place alone (``reel_title.caption_lead_problem``)
+    plain = _doc(caption="Cows on the hill, County Donegal\n\nWords.")
+    assert day_reels.title_card_text(day_reels.parse_request("r.json", plain), link) == "Day 21"
     with pytest.raises(ValueError, match="names no day"):
         day_reels.title_card_text(request, "https://gomoveshift.com/journal/ireland/")
 

@@ -198,7 +198,7 @@ def test_ledger_walk_changes_body_not_stamp(monkeypatch):
     gen = _gen()
     fact = TitleFacts(date="2026-09-14", ordinal=4, secs=41, place_ok=True)
     first = gen.generate_post(1, title_facts=fact).youtube_title
-    assert first == "Wythe County"  # the measured place, no stamp
+    assert first == "Driving through Wythe County"  # the drive, its measured place, no stamp
     monkeypatch.setattr(lm, "load_published_titles", lambda: {first})
     second = gen.generate_post(1, title_facts=fact).youtube_title
     stamp = title_stamp("2026-09-14", 4) + ": "

@@ -4,6 +4,8 @@
 ``<out>/instagram/``         the same photos, portrait ones cropped to 4:3
 ``<out>/captions.json``      Facebook caption + first comment, Instagram caption
 ``<out>/review.html``        every photo, its scores, what was kept and why
+``<out>/preview.html``       the journal entry and the photo posts as they will look,
+                             in one self-contained file (photos embedded)
 ``<out>/run.json``           the same as data, the checks, and the AI cost
 ``<out>/picks.json``         every photo by sha256: picked or not, and the rule why
 ``<out>/gps.json``           every photo's GPS and its source (GPX track, voice note,
@@ -25,7 +27,7 @@ Nothing here knows a country: the country, region and hashtags come from
 ``regions`` (``--country``/``--region``, the gazetteer or the notes), and the
 day link from the journey slug and day number.
 
-When a check fails only ``review.html`` and ``run.json`` are written.
+When a check fails only ``review.html``, ``preview.html`` and ``run.json`` are written.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ from . import ai, checks, places
 from . import enhance as en
 from . import gps as gp
 from . import photos as ph
+from . import preview as pv
 from . import regions as rg
 from . import research as rs
 from . import track as tk
@@ -65,6 +68,7 @@ WALKS_SCHEMA = "gms.day_walks/v1"
 SITE = "https://gomoveshift.com"
 REVIEW_PAGE = "review.html"
 RESEARCH_NAME = "research-facts.md"
+PREVIEW_PAGE = pv.PREVIEW_PAGE
 
 
 @dataclass
@@ -264,6 +268,61 @@ def _verify_place(
         )
         draft.place_line = line
     return notes
+
+
+def _lead_with_feature(
+    draft: ai.Draft,
+    candidates,
+    notes: str,
+    facts: str,
+    hints: dict,
+    require: bool,
+    features_fn=None,
+) -> tuple[list[str], list[str]]:
+    """Lead a place line that is only a place with what the day shows.
+
+    The caption opens with the place line and a reel's YouTube title is that line
+    (``day_reels.youtube_title``): a day whose notes named no place got the county alone
+    ("County Donegal", the cow reel of 2026-12-06). A place line that already names more
+    than a place (the notes' own) stands. Otherwise it becomes ``"<feature>, <place line>"``
+    with the feature from, first match wins (``reel_title.choose_feature``): ``--feature``
+    or the notes' feature as the model read it (every word in the notes or facts), a named
+    feature within ``reel_title.GPS_FEATURE_RADIUS_KM`` of a placed photo's GPS, the model's
+    description of a placed photo. With none, a day handing over a reel (``require``) is
+    blocked before the Approve; a photo-only day keeps its place line with a warning.
+    Returns (notes, errors)."""
+    from .. import reel_title as rt
+
+    regions = [r for r in [draft.region, *draft.more_regions] if r]
+    places_ = [draft.country, *regions, *(rg.label(draft.country, r) for r in regions)]
+    if rt.lead_problem(draft.place_line, places_) is None:
+        return [], []
+    said = f"{notes}\n{facts}"
+    owned = [hints.get("feature") or ""]
+    if draft.feature and rt.notes_name(draft.feature, said):
+        owned.append(draft.feature)
+    placed = [pid for para in draft.paragraphs for pid in para["photos"]]
+    feature = rt.choose_feature(
+        notes=owned,
+        gps=rt.gps_features(_placed_points(draft, candidates), features_fn),
+        scene=[draft.alts[pid] for pid in placed if draft.alts.get(pid)],
+        places=places_,
+    )
+    if feature is None:
+        why = (
+            f"the place line {draft.place_line!r} is only a place, and no feature was found "
+            "(none in the notes, none within "
+            f"{rt.GPS_FEATURE_RADIUS_KM:g} km of the photos' GPS, no scene description): "
+            "name what the day shows with --feature"
+        )
+        return ([], [f"reel title: {why}"]) if require else ([f"lead line: {why}"], [])
+    before = draft.place_line
+    draft.place_line = rt.feature_lead(feature.text, before)
+    detail = f", {feature.detail}" if feature.detail else ""
+    return [
+        f"lead line {draft.place_line!r}: the place line {before!r} names only a place, so "
+        f"it leads with what the day shows (from the {feature.source}{detail}); check it"
+    ], []
 
 
 def _check_alts(
@@ -614,17 +673,28 @@ def run(
     # A plan or review page from an earlier run never stands for this one.
     (out / REEL_PLAN_NAME).unlink(missing_ok=True)
     (out / REVIEW_PAGE).unlink(missing_ok=True)
+    (out / PREVIEW_PAGE).unlink(missing_ok=True)
     measured, skipped = _measure_day(folder, out, result)
     result.warnings += [f"skipped {s}" for s in skipped]
     if result.errors:  # a photo that could not be enhanced: never picked or published raw
         _review(out / REVIEW_PAGE, [], {}, result, {"backend": backend}, notes)
-        (out / "run.json").write_text(json.dumps({"errors": result.errors}, indent=2))
+        pv.write_preview(
+            out / PREVIEW_PAGE, result=result, photos=[], caps={}, trip=trip, day=day, facts=facts
+        )
+        (out / "run.json").write_text(
+            json.dumps({"errors": result.errors, "preview": PREVIEW_PAGE}, indent=2)
+        )
         return result
     if not measured:
         # A stop like any other check: the review page says why the day is blocked.
         result.errors.append(f"no readable photos in {folder}")
         _review(out / REVIEW_PAGE, [], {}, result, {"backend": backend}, notes)
-        (out / "run.json").write_text(json.dumps({"errors": result.errors}, indent=2))
+        pv.write_preview(
+            out / PREVIEW_PAGE, result=result, photos=[], caps={}, trip=trip, day=day, facts=facts
+        )
+        (out / "run.json").write_text(
+            json.dumps({"errors": result.errors, "preview": PREVIEW_PAGE}, indent=2)
+        )
         return result
 
     # Capture order first (EXIF time and offset, else file time, else input order):
@@ -795,6 +865,14 @@ def run(
     else:
         (out / WALKS_NAME).unlink(missing_ok=True)
 
+    lead_errors: list[str] = []
+    if draft and not result.errors:
+        lead_notes, lead_errors = _lead_with_feature(
+            draft, candidates, notes, facts, hints, bool(reel_stills or reel_video_id)
+        )
+        result.place_notes += lead_notes
+        result.warnings += lead_notes
+
     places_flag = ""
     if draft and county_only:
         why = "no GPS, no places in notes" if gazetteer else "no GPS, no gazetteer for the notes"
@@ -821,6 +899,8 @@ def run(
             result, folder, out, reel_stills, by_id, gps_records, reel_focus, reel_seconds,
             reel_keep_order, reel_quote,
         )  # fmt: skip
+    # After the reel's own plan checks, so the review page lists those too.
+    result.errors += lead_errors
     if draft and not result.errors:
         picks = out / f"Day {day} post picks"
         insta = out / "instagram"
@@ -907,10 +987,20 @@ def run(
     cost = draft.usage if draft else {}
     day_label = (rg.label(draft.country, draft.region) or draft.country) if draft else ""
     _review(out / REVIEW_PAGE, measured, numbering, result, {"backend": backend, **cost}, notes)
+    pv.write_preview(
+        out / PREVIEW_PAGE,
+        result=result,
+        photos=measured,
+        caps=caps,
+        trip=trip,
+        day=day,
+        facts=facts,
+    )
     record = {
         "day": day,
         "trip": trip,
         "backend": backend,
+        "preview": PREVIEW_PAGE,
         "usage": cost,
         "facts_file": facts_file,
         "research": research_record,

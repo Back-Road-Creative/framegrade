@@ -1871,6 +1871,13 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     p.add_argument("--place", default=None, help="Place line for captions (used with --ai none).")
     p.add_argument(
+        "--feature",
+        default=None,
+        help="What the day's photos and reel show (a waterfall, a trail, the cows), from your "
+        "own notes: it leads the place line when that is only a county, so a reel is never "
+        "titled with a place alone. Beats the GPS feature and the scene description.",
+    )
+    p.add_argument(
         "--country",
         default=None,
         help="Country for the place line and first hashtag, e.g. 'United States' "
