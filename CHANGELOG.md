@@ -5,10 +5,6 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-### Fixed
-
-- A queued reel whose title or caption first line names only a place ("Sep 19, 3rd stretch: County Cork") is now re-titled with the generator's drive lead ("Sep 19, 3rd stretch: Driving through County Cork") at the start of each dispatch pass, instead of being held until its slot passes. It covers restored (recovery) rows and asset reels, which the nightly text re-write skipped. It writes only when the new lead passes the reel-title rule, the YouTube review and every plan gate, never touches a post already live, and sends one summary alert per pass naming each change and anything still held. `dispatch-queue` without `--apply` prints the changes and writes nothing.
-
 ## [0.3.253] - 2026-12-07
 
 ### Added
