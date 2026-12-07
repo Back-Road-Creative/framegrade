@@ -10,7 +10,8 @@ R26     every reel opens with its Day N card; no card switch, no day-less link.
 R4      no country, no flag (never Ireland's by default).
 R15     the Instagram caption carries the bio line (Facebook and YouTube never do); a
         long caption loses body, never that line.
-R10     a request names no platforms: every reel goes to all three.
+R10     a request that names no platforms goes to all three (it may name a subset:
+        test_day_reel_platforms.py).
 """
 
 from __future__ import annotations
@@ -714,14 +715,15 @@ def test_the_journal_build_cuts_the_body_not_the_bio_line(tmp_path):
     assert build.REEL_SCHEMA == day_reels.REQUEST_SCHEMA
 
 
-# --- R10: no platforms field ----------------------------------------------------
+# --- R10: no platforms field = all three ----------------------------------------
 
 
-def test_a_request_needs_no_platforms_and_any_old_value_is_ignored(tmp_path):
+def test_a_request_needs_no_platforms_and_then_goes_to_all_three(tmp_path):
     request = day_reels.parse_request("r.json", _request())
-    assert not hasattr(request, "platforms")
-    for old in (["facebook"], [], "junk"):
-        assert day_reels.parse_request("r.json", _request(platforms=old)).caption
+    assert request.platforms == day_reels.PLATFORMS
+    for bad in ([], "junk"):
+        with pytest.raises(ValueError, match="platforms"):
+            day_reels.parse_request("r.json", _request(platforms=bad))
 
 
 def test_the_local_drop_names_no_platforms(tmp_path):

@@ -32,7 +32,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 PROJECT_PREFIX = "day-reel-"
-#: Every day reel goes to all three, or nowhere (owner, R10/R16).
+#: The platforms a day reel may go to. It goes to all of the ones it was queued for
+#: (all three unless its request names a subset), or nowhere (owner, R10/R16).
 PLATFORMS = ("facebook", "instagram", "youtube")
 APPROVED = "approved"
 DISCARDED = "discarded"
@@ -178,6 +179,18 @@ def _record(row: Mapping[str, Any]):
     raise ValueError(f"{path} has no short {row['short_index']}")
 
 
+def required_platforms(rows: List[Dict[str, Any]]) -> Tuple[str, ...]:
+    """The platforms the reel was queued for: the routes of its own sidecar (a request
+    may name a subset, owner 2026-12-07), else all three, so a plan that cannot be read
+    is held to the full set."""
+    try:
+        selected = set(_record(rows[0]).routes.selected)
+    except Exception:  # noqa: BLE001 -- an unreadable plan is held to all three
+        return PLATFORMS
+    named = tuple(p for p in PLATFORMS if p in selected)
+    return named or PLATFORMS
+
+
 def render_sha256(row: Mapping[str, Any]) -> str:
     return str(_record(row).media.sha256)
 
@@ -252,7 +265,7 @@ def approve(
     if prior and prior["state"] == DISCARDED:
         raise ValueError(f"{project} was discarded; it cannot be approved")
     rows = [r for r in _rows(conn, project) if r["status"] != "cancelled"]
-    missing = sorted(set(PLATFORMS) - {r["platform"] for r in rows})
+    missing = sorted(set(required_platforms(rows)) - {r["platform"] for r in rows})
     if missing:
         raise ValueError(f"{project} is not queued on {', '.join(missing)}")
     _sha_arg(media_sha256)
@@ -766,11 +779,11 @@ def owner_problem(conn, project: str, row: Optional[Mapping[str, Any]] = None):
     by_platform: Dict[str, List[Dict[str, Any]]] = {}
     for r in rows:
         by_platform.setdefault(r["platform"], []).append(r)
-    missing = [p for p in PLATFORMS if p not in by_platform]
+    missing = [p for p in required_platforms(rows) if p not in by_platform]
     if missing:
         return "not_on_all_three", (
-            f"day reel {project} is not queued on {', '.join(missing)}: it goes to Facebook, "
-            "Instagram and YouTube together, never fewer"
+            f"day reel {project} is not queued on {', '.join(missing)}: it goes to all the "
+            "platforms it was queued for together, never fewer"
         )
     any_started = any(r["status"] in _STARTED for r in rows)
     dead = [

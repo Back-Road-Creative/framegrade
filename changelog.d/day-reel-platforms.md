@@ -1,0 +1,3 @@
+### Added
+
+- A day reel's request can name the platforms it goes to: `"platforms"` is a non-empty list of distinct names from `facebook`, `instagram`, `youtube`, and the reel is queued, approved and posted to only those (absent means all three, as before). Anything else refuses the request naming the bad value and queues nothing. `journal-day --reel-platform {facebook,instagram,youtube}` (repeatable) writes it into the request. The photo-post gap and reel spacing are unchanged, and a Facebook or Instagram story follows only a reel's own post there, so a YouTube-only reel has none (owner, 2026-12-07: "1 short only").

@@ -716,6 +716,7 @@ def run(
     reel_at: str | None = None,
     reel_photo_post_at: str | None = None,
     reel_approved_in_chat: str | None = None,
+    reel_platforms: list[str] | None = None,
     used: um.UsedMedia | None = None,
     client=None,
     runner=None,
@@ -1014,9 +1015,9 @@ def run(
             when = recording_date or (dates[0].strftime("%Y-%m-%d") if dates else "")
             from ..publishing.day_reels import reel_caption
 
-            # No platforms, and no "at" unless one is given: day-reels books it about 3 h
-            # after the day's photo post went live, at a calendar slot, on all three
-            # (R11, R2, R10). "photo_post_at" is the owner's word on that time for a
+            # No platforms unless the owner names them (``--reel-platform``), and no "at"
+            # unless one is given: day-reels books it about 3 h after the day's photo
+            # post went live, at a calendar slot, on all three unless named (R11, R2, R10). "photo_post_at" is the owner's word on that time for a
             # photo post published outside the media bridge.
             # Over Instagram's limit the body is cut, never the bio line; day-reels
             # gives Facebook and YouTube the words without that line (R15).
@@ -1039,6 +1040,8 @@ def run(
                 reel["photo_post_at"] = reel_photo_post_at
             if reel_approved_in_chat is not None:
                 reel["approved_in_chat"] = reel_approved_in_chat
+            if reel_platforms:
+                reel["platforms"] = list(reel_platforms)
             from ..publishing.day_reel_schedule import owner_stated_time
             from ..publishing.day_reels import parse_request
 

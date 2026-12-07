@@ -424,6 +424,9 @@ place named Sheep 277 km away and was dropped.
   ISO-8601 with a UTC offset, and `day-reels` uses the photo post time only
   while the media bridge has no published row for the day. All three also
   work with `--reel-video`.
+  `--reel-platform youtube` (repeatable; `facebook`, `instagram`, `youtube`) sends the
+  reel only to the named platforms (request `platforms`); without it the reel goes to
+  all three. The 3-hour gap after the photo post and the 2-hour spacing still apply.
   `--reel-approved-in-chat 'chat message <id> by owner at <ISO time>: "<words>"'`
   carries the owner's approval given in a chat into the request
   (`approved_in_chat`): it is recorded verbatim with the reel's queued rows,

@@ -423,15 +423,6 @@ def test_every_reel_also_goes_to_youtube_as_a_short(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "listed", [["facebook"], ["instagram"], ["youtube"], ["instagram", "youtube"], [], "x"]
-)
-def test_an_old_request_naming_platforms_still_reaches_all_three(tmp_path, listed):
-    drive = FakeDrive({"day10.json": _request(platforms=listed)})
-    _run(tmp_path, drive)
-    assert [r[0] for r in _rows(tmp_path)] == ["facebook", "instagram", "youtube"]
-
-
-@pytest.mark.parametrize(
     "probe, needle",
     [({"width": 1920, "height": 1080}, "landscape"), ({"duration": "181.0"}, "180s")],
 )
@@ -1590,7 +1581,7 @@ def test_a_local_request_is_written_after_its_reel_and_never_twice(tmp_path):
     )
     day_reels.drop_local_request(inbox, _reel_file(tmp_path), **kwargs)
     doc = json.loads((inbox / "ireland-2026-11-day10.json").read_text())
-    assert "platforms" not in doc, "every reel goes to all three; a request names none"
+    assert "platforms" not in doc, "a request that names none goes to all three"
     assert doc["title_card"] == "Day 10 Recap"
     assert (inbox / "ireland-2026-11-day10.mp4").read_bytes() == b"local reel bytes"
     with pytest.raises(ValueError, match="already"):
