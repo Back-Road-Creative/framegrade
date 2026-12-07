@@ -598,6 +598,9 @@ def _report(build, site, args, out, result, ledger=None, route=None) -> int:
         print(f"review: {page}")
     else:
         print("review: no review page was written for this run")
+    preview = out / build.PREVIEW_PAGE
+    if preview.is_file():
+        print(f"preview: {preview}")
     if result.errors:
         print("blocked: nothing was written for publishing")
         return 2
