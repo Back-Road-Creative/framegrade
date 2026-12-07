@@ -365,8 +365,13 @@ def test_a_plan_that_wont_load_once_repaired_is_left_as_it_was(conn, tmp_path):
 # --- the hooks ----------------------------------------------------------------------
 
 
-def test_enqueue_repairs_a_planned_sidecar_before_it_reads_it(conn, tmp_path):
+def test_enqueue_repairs_a_planned_sidecar_before_it_reads_it(conn, tmp_path, monkeypatch):
+    from gomoveshift.publishing import drive_cadence
     from gomoveshift.publishing.enqueue_from_plan import enqueue_from_plan_sidecar
+
+    # The fixture is a drive Short, which the owner's cadence keeps off Instagram; this
+    # test is about the hashtag repair, so the drive cap is lifted here.
+    monkeypatch.setattr(drive_cadence, "refuses_platform", lambda *a, **k: False)
 
     path = _legacy_sidecar(tmp_path)
 
