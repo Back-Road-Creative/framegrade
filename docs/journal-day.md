@@ -391,6 +391,15 @@ place named Sheep 277 km away and was dropped.
   social-publishing-queue.md, "Which quote"). `--reel-quote "..."`, if given, must be
   its words; without the record it stops the run. A quote `day-reels` would
   refuse is an error here and no request is written.
+  `--reel-quote` without `--reel-quote-source` (and `--reel-stills` with `--reel-video`)
+  is refused first thing, exit 2, before the notes are read, the model runs or the
+  day is saved; the hand-over checks again.
+  `--retitle "New heading"` changes only the heading of the run already made in
+  `--out` (give `--out`, or `--day`): `post.txt`'s first line, `draft.heading` in
+  `run.json` and the heading in `review.json`'s changes, with no model call. It
+  prints one line and exits 0; with `--apply` (and `--replace` for a day already on
+  the site) it then saves the kept draft. It needs `run.json`'s draft and one
+  `Day N post picks` folder, else exit 2.
   `--reel-sights "Assaranca Waterfall and Granny's Pass"` puts the day's sights
   on the opening card over the flag in place of `Day N` and leads the reel's
   title and descriptions with them; one that says another time ("coming up"),

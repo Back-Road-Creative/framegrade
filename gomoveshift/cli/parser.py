@@ -1869,6 +1869,14 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--heading", default=None, help="Heading when the notes have no '# ' first line."
     )
+    p.add_argument(
+        "--retitle",
+        default=None,
+        metavar="HEADING",
+        help="Change only the heading of a run already made in --out: post.txt's first "
+        "line, run.json and review.json, with no model call. With --apply it then saves "
+        "the kept draft (use --replace for a day already on the site).",
+    )
     p.add_argument("--place", default=None, help="Place line for captions (used with --ai none).")
     p.add_argument(
         "--feature",
