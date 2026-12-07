@@ -81,10 +81,23 @@ def _fake_ffprobe(monkeypatch):
     )  # fmt: skip
 
 
+def _measured_receipt(video, place="County Donegal"):
+    """The standalone render's receipt beside the file: a place the clip's GPS measured."""
+    from gomoveshift.publishing.day_reels import STANDALONE_RECEIPT_SCHEMA
+
+    doc = {
+        "schema": STANDALONE_RECEIPT_SCHEMA,
+        "output_sha256": hashlib.sha256(video.read_bytes()).hexdigest(),
+        "place_shown": place,
+    }
+    video.with_name(f"{video.stem}.receipt.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
 @pytest.fixture
 def video(tmp_path):
     path = tmp_path / "short_01.mp4"
     path.write_bytes(b"sheep as shot")
+    _measured_receipt(path)  # a reel carries a measured county (asset_reel_place)
     return path
 
 
