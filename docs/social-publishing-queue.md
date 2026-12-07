@@ -1775,7 +1775,12 @@ be within 0.5 km of a clip fix with no same-name beach or headland nearby that t
 does not reach, or be the destination the clip is inside. Anything else (a townland off
 the road, the parent drive's destination, a clip with no GPS naming a town) is held. A
 county, state or region the record measured, and a valid dated bracket label, pass
-without a lookup. A town whose stages are gone, or whose audit entry does not match the
+without a lookup. A reel queued through `enqueue-asset` from one of a drive's Shorts
+(`<project>/shorts/lf_NN/short_*.mp4`) carries the county that drive measured for the same
+file (`asset_plan.drive_short_regions`, read from `<project>_publish_plan.json` or
+`<project>_publish_preview.json`); a sidecar written before it did is read the same way at
+the check. A title's drive lead ("Driving through County Cork") is read as the place after
+it. A town whose stages are gone, or whose audit entry does not match the
 media length, is held (fail closed). Geocoder answers are kept for the pass and one
 Short is judged once for all its platform rows.
 

@@ -236,7 +236,7 @@ def build_asset_sidecar(
             "display_timezone": display_timezone,
         },
         "recording_date": recording_date,
-        "sampled_regions": [],
+        "sampled_regions": list(drive_short_regions(media.path)),
         "parent_lf_video_id": "",
         "parent_lf_publish_at": scheduled_at_utc,
         "payloads": payloads,
@@ -248,6 +248,31 @@ def build_asset_sidecar(
     if first_comment is not None:
         record["first_comment_by_platform"] = dict(first_comment)
     return {"shorts": [record]}
+
+
+def drive_short_regions(media_path) -> Tuple[str, ...]:
+    """The regions (``sampled_regions``) the drive render measured for this exact file,
+    ``()`` when it is not one of a drive's Shorts.
+
+    A drive's Shorts sit at ``<project>/shorts/lf_NN/``; the render's own record of them
+    is ``<project>/<project>_publish_plan.json`` or, for a run that wrote none,
+    ``<project>/<project>_publish_preview.json``. The entry whose media path is this
+    file names the county its GPS voted, which a reel cut from that Short may say."""
+    media = Path(str(media_path))
+    if media.parent.parent.name != "shorts":
+        return ()
+    project = media.parents[2]
+    for suffix in ("publish_plan", "publish_preview"):
+        doc_path = project / f"{project.name}_{suffix}.json"
+        try:
+            doc = json.loads(doc_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for entry in doc.get("shorts") or []:
+            path = (entry.get("media") or {}).get("path")
+            if path and Path(path) == media:
+                return tuple(str(r) for r in entry.get("sampled_regions") or () if str(r).strip())
+    return ()
 
 
 def write_asset_bundle(
