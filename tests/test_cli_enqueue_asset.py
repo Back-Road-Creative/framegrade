@@ -138,6 +138,39 @@ def test_apply_with_no_receipt_spools_and_records_an_inconclusive_attestation(tm
     assert dispatch.privacy_hold_reason(merged) is None  # blur off (owner, 2026-12-05)
 
 
+def test_apply_refused_as_duplicate_content_prints_reason_and_exits_nonzero(
+    tmp_path, video, capsys
+):
+    """A plan refused as duplicate content wrote no row; it must say so, not print
+    ``enqueued=0`` and exit 0 as if nothing was asked."""
+    first = tmp_path / "first"
+    first.mkdir()
+    second = tmp_path / "second"
+    second.mkdir()
+    other = second / "other.mp4"
+    other.write_bytes(b"different bytes, same title")
+
+    def _apply(path, bundle):
+        digest = review_hash(
+            "A Drive Through the Hills", "Scenic loop.", ["ireland"], _sha256_of(path)
+        )
+        return cmd_enqueue_asset(
+            _args(path, apply=True, confirm=digest, bundle_dir=str(bundle)),
+            _config(tmp_path),
+        )
+
+    assert _apply(video, first) == 0
+    capsys.readouterr()
+
+    rc = _apply(other, second / "bundle")
+    out = capsys.readouterr().out
+
+    assert rc == 3
+    assert "enqueued=0" in out
+    assert "refused:" in out
+    assert "duplicate_content:youtube title matches delivery" in out
+
+
 def test_caption_flags_set_each_platforms_text_and_are_covered_by_confirm(tmp_path, video):
     from gomoveshift.cli.handlers.enqueue_asset import confirm_hash
 

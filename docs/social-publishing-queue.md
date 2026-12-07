@@ -1073,6 +1073,11 @@ prints that hash and writes nothing; `--apply --confirm <hash>` proceeds only wh
 value matches the hash recomputed from the CURRENT content, else refuses with "content changed
 since review" (exit 2).
 
+**A refused plan is an error, not an empty success.** When `enqueue_from_plan_sidecar` refuses the
+record (final-text review, or `duplicate_content:` -- another live row already holds the title or
+file) and enqueues nothing, the command prints one `refused: <project> short <n>: <reason>` line per
+refusal and exits 3. It used to print `enqueued=0 already_present=0` and exit 0.
+
 **Blur disabled by owner 2026-12-05.** No render detects, masks or blurs, so the publish gate
 does not hold for privacy: `dispatch.privacy_hold_reason` always returns `None` (a missing,
 `inconclusive` or `failed` attestation is not a hold), and `queue_time._privacy_problem` likewise.
@@ -1322,6 +1327,28 @@ what the clip shows first, then, among fits within 0.2 of the best, the tier, th
 or traditional over copyrighted, then the closer fit, then the plainer words; it verifies the
 winner on its page and writes the record `journal-day --reel-quote-source` takes. No copyrighted
 lyric is kept in the repository: such a line is suggested and verified at run time.
+**Sights card.** `"sights": "Assaranca Waterfall and Granny's Pass"` (one line of at most 60
+characters; owner, 2026-12-06: the sights "with the Irish flag instead of day 21") is the opening
+card's words for its 3 s, over the flag, on one line or split at the balancing word
+(`day_reels.sights_card_lines`), placed and checked like any title card. It never says another
+time (`coming up`, `next`, `later`...: "it's not coming up, it's right now";
+`reel_sights.time_word_problems`) nor names another county (`reel_sights.sights_place_problems`).
+The day still leads the YouTube title, `Day N: <sights>, <place>`, and the Facebook, Instagram and
+YouTube texts open with the sights on their own line (`day_reels.lead_with_sights`).
+
+**Shots.** `"shots": [{"start": 0, "end": 26.9, "label": "Assaranca Waterfall"}, ...]` (a mixed
+reel's stretches, in order, from `mixed_reel_adhoc.py shots`) let day-reels check words against the
+footage before any render: the card must name every shot under it, and a reel with shots and a
+quote must name the shot the quote goes over (`"quote_shot"`), where it is centred, never across a
+cut and never under the card (`reel_sights.quote_start_for`). The pairing of quote and shot is
+approved with the quote; the code guarantees it lands there.
+
+**Story version.** Every Facebook and Instagram post and reel gets its stories; a story of a reel
+longer than 59 s posts the same reel sped up evenly (`story_variant.story_video`: `setpts` and
+`atempo`, pitch kept), made once beside the reel (`<reel>.story.mp4`, `.story.json` with the reel's
+sha256) and remade when the reel changes. A reel needing more than 2x is refused before render
+(`story_variant.story_length_problems`).
+
 
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
 most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),
@@ -1393,8 +1420,13 @@ other platforms. A render YouTube would not take as a Short (landscape, or longe
 is refused whole, never queued without YouTube (the outcome line says `not queued: ...`). Any
 route that builds a reel's bundle (`build_asset_sidecar`: day-reels and `enqueue-asset`) refuses
 a vertical or square video of 180 s or less whose platforms leave out Facebook, Instagram or
-YouTube, before anything is written. The Short's title is the caption's first line without hashtags (at most
-100 characters), its tags are the caption's hashtags, and its description is the caption, then
+YouTube, before anything is written. A day reel's Short title (`day_reel_title`) opens with the
+day's `Day N` and is never only a place name (owner, 2026-12-06: "County Donegal" is "a horrible
+title"): the request's `sights` give `Day N: <sights>, <place>`; otherwise the caption's first line when it names more than a
+place, else its first sentence after the place line; a title that would still be only a place
+falls back to `Day N, <place>, GoMoveShift` (at most 100 characters). Other Shorts take the
+caption's first line without hashtags (at most
+100 characters). Its tags are the caption's hashtags, and its description is the caption, then
 `Read the full day: <link>`, then `#Shorts`. The link is the request's optional `"journal_url"`
 (an `https://gomoveshift.com/` page); without one it is the live journal day the reel was filmed
 on, read from the site's public `/journal-trips.json` (day *n* is the trip's `start` + *n* - 1,

@@ -338,7 +338,10 @@ def _model_json():
                 "text": "We walked 2 km (about 1.2 miles) from Kilcrohane along the shore.",
                 "photos": ["P1", "p2"],
             },
-            {"text": "Later the wind came up and we went back for tea.", "photos": ["P3"]},
+            {
+                "text": "When the wind rose later on, we headed back for tea.",
+                "photos": ["P3"],
+            },
         ],
         "place_line": "Kilcrohane, Sheep's Head",
         "social_text": "We walked from Kilcrohane along the shore.",
@@ -403,7 +406,7 @@ def test_cli_backend_reads_the_result_envelope(day):
 
     cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
     draft = ai.via_cli(NOTES, cands, run=runner)
-    assert seen["cmd"][:2] == ["claude", "-p"] and "haiku" in seen["cmd"]
+    assert seen["cmd"][:2] == ["claude", "-p"] and "sonnet" in seen["cmd"]
     assert draft.backend == "claude-cli" and draft.usage["usd"] == 0.004
     assert draft.paragraphs[1]["photos"] == [cands[2].id]
 
@@ -1950,3 +1953,281 @@ def test_a_reel_quote_without_its_record_stops_the_run_before_any_work():
     args = SimpleNamespace(reel_quote="There's hope with the sea.")
     with pytest.raises(ValueError, match="--reel-quote-source"):
         jd._build_options(args)
+
+
+# --- the draft must read as written prose, not dictation ---------------------
+
+DICTATED = [
+    "I'm out here at the waterfall, with the water coming down over the rocks below it.",
+    "Now I'm headed on to The Pass.",
+    "I got a picture of it.",
+]
+DICTATION_NOTES = (
+    "So I'm out here at the waterfall and the water is coming down over the rocks "
+    "below it and it is loud. Then on to The Pass."
+)
+
+
+@pytest.mark.parametrize("sentence", DICTATED)
+def test_transcribed_flags_the_dictated_examples(sentence):
+    assert checks.transcribed([{"text": sentence, "photos": []}], "") == [sentence]
+
+
+def test_transcribed_flags_a_long_run_copied_from_the_notes():
+    para = "The water was coming down over the rocks below it and it is loud, a long way."
+    assert checks.transcribed([para], DICTATION_NOTES) == [para]
+
+
+def test_transcribed_leaves_clean_written_prose_alone():
+    clean = [
+        {"text": "The falls drop over dark rocks into a loud pool.", "photos": []},
+        {"text": "From there the road climbed on to The Pass.", "photos": ["P1"]},
+    ]
+    assert checks.transcribed(clean, DICTATION_NOTES) == []
+
+
+def _dictated_json():
+    data = _model_json()
+    data["paragraphs"][1]["text"] = "Now I'm headed on to The Pass."
+    return data
+
+
+def test_a_transcribed_draft_is_retried_once_and_the_clean_one_used(day):
+    runner = _cli(_dictated_json(), _model_json())
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    draft = ai.via_cli(NOTES, cands, run=runner)
+    assert len(runner.calls) == 2 and draft.warnings == []
+    assert draft.paragraphs[1]["text"].startswith("When the wind")
+    prompt = runner.calls[1][2]
+    assert "Now I'm headed on to The Pass." in prompt and "past-tense" in prompt
+
+
+def test_still_transcribed_after_the_retry_keeps_the_draft_with_a_warning(day):
+    runner = _cli(_dictated_json(), _dictated_json())
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    draft = ai.via_cli(NOTES, cands, run=runner)
+    assert len(runner.calls) == 2
+    assert draft.paragraphs[1]["text"] == "Now I'm headed on to The Pass."
+    assert len(draft.warnings) == 1 and "Now I'm headed on to The Pass." in draft.warnings[0]
+
+
+def test_the_api_backend_retries_a_transcribed_draft_too(day):
+    replies = [_dictated_json(), _model_json()]
+
+    class Messages:
+        def create(self, **kw):
+            text = json.dumps(replies.pop(0))
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[SimpleNamespace(type="text", text=text)],
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            )
+
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    draft = ai.via_api(NOTES, cands, client=SimpleNamespace(messages=Messages()), model="m")
+    assert replies == [] and draft.warnings == []
+
+
+def test_the_draft_defaults_to_sonnet_and_keeps_an_override(day):
+    runner = _cli(_model_json(), _model_json())
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    ai.via_cli(NOTES, cands, run=runner)
+    assert runner.calls[0][runner.calls[0].index("--model") + 1] == "sonnet"
+    ai.via_cli(NOTES, cands, run=runner, model="opus")
+    assert runner.calls[1][runner.calls[1].index("--model") + 1] == "opus"
+
+
+def test_the_rules_ask_for_past_tense_prose_and_a_whole_day_summary():
+    assert "past tense" in ai.SYSTEM and "never narrate as dictation" in ai.SYSTEM.lower()
+    assert "in order" in ai.SYSTEM and "whole day" in ai.SYSTEM
+
+
+# Photo labels, not descriptions (JP 2026-12-06: listing what a photo shows "reads like AI").
+@pytest.mark.parametrize(
+    "alt",
+    [
+        "Green hills under low grey cloud with a winding road below",
+        "Brown slopes, cloud and a lake",
+        "A stream; conifers behind",
+    ],
+)
+def test_a_photo_description_that_lists_what_is_seen_is_a_problem(alt):
+    assert any("label" in p for p in checks.alt_problems(alt, NOTES, "", NOTES))
+
+
+@pytest.mark.parametrize(
+    "alt", ["Granny's Pass", "Sheep on the road", "A stone pier on calm water"]
+)
+def test_a_short_photo_label_passes(alt):
+    assert checks.alt_problems(alt, "Granny's Pass, sheep, pier", "", "Granny's Pass") == []
+
+
+def test_a_dropped_photo_description_falls_back_to_the_photos_place():
+    draft = _draft()
+    draft.alts = {"IMG_0.jpg": "Brown slopes, low cloud and a lake edged with conifers"}
+    cands = _cands()
+    cands[0].place = "Kilcrohane"
+    warnings = build._check_alts(draft, cands, None, NOTES, "", f"{NOTES}\nKilcrohane")
+    assert draft.alts == {"IMG_0.jpg": "Kilcrohane"}
+    assert any("place label" in w for w in warnings)
+
+
+def test_the_prompt_asks_for_a_label_and_forbids_listing_what_is_seen():
+    rule = next(line for line in ai.SYSTEM.splitlines() if line.startswith("9."))
+    assert "label" in rule and "never list" in rule.lower()
+    assert "literal description" not in rule
+
+
+def test_the_prompt_answers_a_question_the_notes_ask_from_facts():
+    # Day 21: the notes said "We'll have to figure out what that is" about a carved
+    # post; FACTS named the sculptor and the coin custom, but the draft left both out.
+    rule = next(line for line in ai.SYSTEM.splitlines() if line.startswith("2."))
+    assert "answer it" in rule and "FACTS" in rule
+    assert "never write that it is unknown" in rule.lower()
+
+
+# Day 21: the voice note said "I got a picture of it" about the farmer's sheep, but
+# the sheep photo was left out of the post.
+SAID_NOTES = (
+    "Voice note 13:50\nI'm out here at the waterfall.\n\n"
+    "Voice note 13:57\nThe local farmer was moving his sheep.\n"
+    "I got a picture of it so yeah, now I'm headed to The Pass."
+)
+
+
+def _timed(*hm):
+    return [
+        ph.Photo(path=Path(f"T{h:02d}{m:02d}.jpg"), taken=datetime(2026, 12, 6, h, m))
+        for h, m in hm
+    ]
+
+
+def test_a_picture_the_notes_say_he_took_is_the_photo_just_before_the_note():
+    cands = _timed((13, 48), (13, 54), (14, 5))
+    assert checks.said_photos(SAID_NOTES, cands) == {
+        "T1354.jpg": "I got a picture of it so yeah, now I'm headed to The Pass."
+    }
+
+
+def test_notes_that_mention_no_picture_name_no_photo():
+    cands = _timed((13, 48), (13, 54))
+    assert checks.said_photos("Voice note 13:57\nThe farmer was moving sheep.", cands) == {}
+
+
+def test_a_picture_too_long_before_the_note_is_not_matched():
+    assert checks.said_photos(SAID_NOTES, _timed((13, 30))) == {}
+
+
+def test_the_brief_asks_for_each_picture_he_says_he_took():
+    text = ai.brief(SAID_NOTES, _timed((13, 48), (13, 54)))
+    assert "PICTURES HE SAYS HE TOOK" in text and "P2" in text
+
+
+def test_a_said_picture_left_out_of_the_post_is_a_warning():
+    cands = _timed((13, 48), (13, 54))
+    got = checks.unplaced_said(["T1348.jpg"], [], SAID_NOTES, cands)
+    assert got and "T1354.jpg" in got[0] and "I got a picture of it" in got[0]
+    assert checks.unplaced_said(["T1354.jpg"], [], SAID_NOTES, cands) == []
+
+
+def test_a_draft_leaving_out_a_said_picture_is_retried_with_it(day, monkeypatch):
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    first, second = _model_json(), _model_json()
+    first["faces"] = second["faces"] = []
+    second["paragraphs"][1]["photos"] = ["P3", "P4"]
+    monkeypatch.setattr(checks, "said_photos", lambda notes, c: {c[3].id: "I got a picture of it"})
+    runner = _cli(first, second)
+    draft = ai.via_cli(NOTES, cands, run=runner)
+    assert len(runner.calls) == 2 and cands[3].id in draft.paragraphs[1]["photos"]
+    assert "I got a picture of it" in runner.calls[1][2]
+
+
+def test_the_face_rule_is_about_a_recognisable_face_not_a_distant_figure():
+    rule = next(line for line in ai.SYSTEM.splitlines() if line.startswith("5."))
+    assert "recognise" in rule and "distant" in rule
+
+
+def test_a_photo_label_that_is_a_named_place_is_checked_whole(tmp_path):
+    # Day 21: "Assaranca Waterfall" lost its first word and "Waterfall" matched a
+    # townland 320 km away, so the label was dropped.
+    gaz = tmp_path / "IE.txt"
+    gaz.write_text("1\tWaterfall\tWaterfall\t\t51.86\t-8.60\n", encoding="utf-8")
+    here = [(54.79, -8.40)]
+    allowed = "Our first stop was Assaranca Waterfall."
+    ok = places.check_place_names(
+        "Assaranca Waterfall", allowed, gaz, here, skip_first_word=True, text_check=False
+    )
+    assert ok == []
+    far = places.check_place_names(
+        "Big Waterfall", allowed, gaz, here, skip_first_word=True, text_check=False
+    )
+    assert far and "Waterfall" in far[0]
+
+
+def test_a_photo_label_that_is_a_common_word_in_the_notes_is_no_place(tmp_path):
+    # Day 21: the label "Sheep" matched a place named Sheep 277 km away and was dropped,
+    # though the notes say "moving his sheep": a word he uses in lower case is no name.
+    gaz = tmp_path / "IE.txt"
+    gaz.write_text("1\tSheep\tSheep\t\t52.10\t-9.90\n", encoding="utf-8")
+    here = [(54.79, -8.40)]
+    allowed = "The local farmer was moving his sheep."
+    assert (
+        places.check_place_names(
+            "Sheep", allowed, gaz, here, skip_first_word=True, text_check=False
+        )
+        == []
+    )
+
+
+def test_a_place_the_notes_name_short_gets_its_full_name_from_the_facts():
+    notes = "Leaving the waterfall headed towards The Pass. Now I'm headed to the Pass."
+    facts = "- Granny's Pass, a mountain road through the Slievetooey range near Ardara."
+    assert checks.full_names(notes, facts) == {"the Pass": "Granny's Pass"}
+    assert checks.unnamed_places("Then we drove to the Pass.", notes, facts) == ["Granny's Pass"]
+    assert checks.unnamed_places("Then up Granny's Pass.", notes, facts) == []
+    assert checks.full_names("We walked the waterfall.", facts) == {}
+
+
+def test_a_question_in_the_notes_is_listed_for_the_draft_to_answer():
+    notes = (
+        "Voice note 13:50\nPeople stuck coins in the cracks. We'll have to figure out "
+        "what that is, it's right out in front.\nIt was lovely."
+    )
+    assert checks.asked(notes) == [
+        "We'll have to figure out what that is, it's right out in front."
+    ]
+    assert checks.asked("Why is it called that? I loved it.") == ["Why is it called that?"]
+    assert checks.asked("It was a lazy Sunday.") == []
+    b = ai.brief(notes, [], facts="- Coin trees are an old custom.")
+    assert "QUESTIONS HE ASKS" in b and "figure out what that is" in b
+
+
+def _with_text(text):
+    data = _model_json()
+    data["faces"] = []
+    data["paragraphs"][1]["text"] = text
+    return data
+
+
+def test_a_sentence_that_adds_a_scene_is_sent_back_once(day):
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    notes = NOTES + "\nThe local farmer was moving his sheep."
+    added = "The local farmer was moving his sheep, so the car waited while they passed by."
+    clean = "The local farmer was moving his sheep."
+    runner = _cli(_with_text(added), _with_text(clean))
+    draft = ai.via_cli(notes, cands, run=runner)
+    assert len(runner.calls) == 2 and draft.paragraphs[1]["text"] == clean
+    assert "waited" in runner.calls[1][2] and "he did not say" in runner.calls[1][2]
+    assert checks.added_sentences([{"text": clean}], notes) == []
+
+
+def test_a_short_place_name_is_sent_back_for_its_full_name(day):
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    notes = NOTES + "\nNow I'm headed to The Pass."
+    facts = "- Granny's Pass, a mountain road near Ardara."
+    runner = _cli(
+        _with_text("Then I headed to the Pass."), _with_text("Then I headed to Granny's Pass.")
+    )
+    draft = ai.via_cli(notes, cands, facts=facts, run=runner)
+    assert len(runner.calls) == 2 and "Granny's Pass" in draft.paragraphs[1]["text"]
+    assert "Granny's Pass" in runner.calls[1][2]

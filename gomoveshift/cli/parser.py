@@ -1843,8 +1843,14 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--ai",
         choices=("none", "claude-cli", "api"),
         default="claude-cli",
-        help="none: no model, zero tokens. claude-cli: one 'claude -p --model haiku' call on "
+        help="none: no model, zero tokens. claude-cli: one 'claude -p --model sonnet' call on "
         "this machine's Claude plan. api: one Claude Haiku API call (needs ANTHROPIC_API_KEY; billed).",
+    )
+    p.add_argument(
+        "--no-research",
+        action="store_true",
+        help="Skip the web research that runs before the draft (it names landmarks the notes "
+        "only describe and looks up what they cannot identify). --ai none skips it too.",
     )
     p.add_argument(
         "--facts",
@@ -1926,6 +1932,27 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "its words, kind (song lyric, poem, prose), tier (Dave King's and Christy Moore's "
         "own songs first), rights, attribution (shown on screen), cited source page "
         "(verified word for word) and fit to the clip. The reel shows no quote without one.",
+    )
+    p.add_argument(
+        "--reel-sights",
+        default=None,
+        help="The day's sights ('Assaranca Waterfall and Granny's Pass'): the reel's "
+        "opening card over the flag in place of 'Day N', and the head of its title and "
+        "descriptions on every platform (the day still leads the title). Refused when it "
+        "says another time ('coming up'), names another county or cannot be read.",
+    )
+    p.add_argument(
+        "--reel-shots",
+        default=None,
+        help="JSON file: the reel's shots in order, [{start, end, label}] in seconds, "
+        "each label what it shows. The card must name the shot under it, the quote goes "
+        "over --reel-quote-shot, and a reel too long for a 2x story is refused.",
+    )
+    p.add_argument(
+        "--reel-quote-shot",
+        default=None,
+        help="The --reel-shots label the quote is shown over (approved with the quote): "
+        "centred in that shot, never across a cut. Required with a quote and shots.",
     )
     p.add_argument(
         "--reel-place",
