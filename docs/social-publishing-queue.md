@@ -1145,6 +1145,7 @@ request, naming the bad value, and nothing is queued. Unknown fields or bad valu
 folder answers to (the same name twice, a case variant, or a Drive `name (1).json` copy) is held
 unread, every copy of it, with one `day_reel_ambiguous_name` health incident naming them; no
 ledger is written, so it goes once the extra copy is removed (`gomoveshift/drive_names.py`).
+This hold stays whole for requests: their listing carries no content hash, so identical request copies are not collapsed (the uploader and journal-day photo/GPX reads collapse byte-identical copies by `md5Checksum` plus size).
 
 **When it posts (owner rules R11, R2).** About 3 h after its day's photo post went live, at a
 brand calendar slot, never "now" (`publishing/day_reel_schedule.py`). The photo post is published

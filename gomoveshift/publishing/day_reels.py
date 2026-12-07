@@ -975,7 +975,8 @@ class RcloneDrive:
         )
 
     def list_tree(self, suffixes, max_depth: int = 3) -> list:
-        """``[{"name", "path", "id", "mod_time", "size"}]`` of the files under the
+        """``[{"name", "path", "id", "mod_time", "size"}]`` (plus ``"md5Checksum"`` when
+        Drive gives one) of the files under the
         folder, ``max_depth`` levels down, whose names end in one of ``suffixes``
         (any case), by path. Read-only, like everything here."""
         ends = tuple(s.lower() for s in suffixes)
@@ -988,6 +989,7 @@ class RcloneDrive:
                     "--files-only",
                     "--max-depth",
                     str(int(max_depth)),
+                    "--hash",
                     *READ_FLAGS,
                 )  # fmt: skip
             )
@@ -1005,6 +1007,11 @@ class RcloneDrive:
                     "id": str(entry.get("ID") or ""),
                     "mod_time": str(entry.get("ModTime") or ""),
                     "size": int(entry.get("Size") or 0),
+                    **(
+                        {"md5Checksum": str(md5)}
+                        if (md5 := (entry.get("Hashes") or {}).get("md5"))
+                        else {}
+                    ),
                 }
             )
         return sorted(found, key=lambda e: e["path"])
