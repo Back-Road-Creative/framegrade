@@ -551,6 +551,7 @@ def _build_options(args) -> dict:
         "reel_seconds": seconds,
         "reel_keep_order": bool(getattr(args, "reel_keep_order", False)),
         "keep_photos": bool(getattr(args, "keep_photos", False)),
+        "fresh_draft": bool(getattr(args, "fresh_draft", False)),
         "gps_sidecar": getattr(args, "gps_sidecar", None),
         "gps_bounds": gps.parse_bounds(bounds) if bounds else None,
         "gps_originals": originals,
@@ -590,6 +591,8 @@ def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
 
 
 def _report(build, site, args, out, result, ledger=None, route=None) -> int:
+    if getattr(result, "draft_status", ""):
+        print(result.draft_status)
     for w in result.warnings:
         print(f"warning: {w}")
     for e in result.errors:

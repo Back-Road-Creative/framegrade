@@ -32,6 +32,7 @@ When a check fails only ``review.html``, ``preview.html`` and ``run.json`` are w
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import re
@@ -85,6 +86,9 @@ class Result:
     place_notes: list[str] = field(default_factory=list)
     # The walks in the day's GPX track (``walks.Walk``), with their sentences.
     walks: list = field(default_factory=list)
+    # "draft: kept from previous run", "draft: kept, N sentence(s) rewritten" or
+    # "draft: written fresh" (empty when no draft was made).
+    draft_status: str = ""
     # The day's merged GPX track (``track.Track``) and time zone, for the route reel.
     track: object = None
     zone: object = None
@@ -640,6 +644,59 @@ def keep_given_order(draft: ai.Draft, photos) -> None:
         draft.paragraphs[ceiling]["photos"].insert(0, p.id)
 
 
+DRAFT_NAME = "draft.json"
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _save_draft(out: Path, notes: str, candidates, draft: ai.Draft) -> None:
+    """The model's reply data, with a hash of the notes and the candidate ids it was written
+    from, so a rerun into ``out`` can keep it (``_keep_draft``)."""
+    record = {
+        "notes_sha": _sha(notes),
+        "candidates": [p.id for p in candidates],
+        "data": ai.draft_data(draft, candidates),
+    }
+    (out / DRAFT_NAME).write_text(
+        json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+
+
+def _keep_draft(out, notes, facts, candidates, backend, *, client=None, runner=None):
+    """``(draft, status)`` from the last run's ``draft.json`` when it was written from these
+    notes and these photos, else None. The saved draft is re-checked against the notes and
+    the current facts; only the sentences still flagged go back to the model, the rest stay
+    byte for byte."""
+    try:
+        record = json.loads((out / DRAFT_NAME).read_text(encoding="utf-8"))
+        data = record["data"]
+        ids = record["candidates"]
+        same = record["notes_sha"] == _sha(notes) and ids == [p.id for p in candidates]
+        found = ai._problems(data, candidates, notes, facts) if same else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if found is None:
+        return None
+    sentences = list(dict.fromkeys([*found["flagged"], *(s for s, _ in found["added"])]))
+    swaps: dict[str, str] = {}
+    if sentences:
+        swaps = ai.rewrite_sentences(
+            sentences, notes, facts, backend=backend, client=client,
+            **({"run": runner} if runner else {}),
+        )  # fmt: skip
+        for para in data["paragraphs"]:
+            for old, new in swaps.items():
+                para["text"] = para["text"].replace(old, new)
+    draft = ai._draft_from(data, candidates, backend, {})
+    if swaps:
+        _save_draft(out, notes, candidates, draft)
+        n = len(swaps)
+        return draft, f"draft: kept, {n} sentence{'' if n == 1 else 's'} rewritten"
+    return draft, "draft: kept from previous run"
+
+
 def run(
     folder: Path,
     notes: str,
@@ -677,6 +734,7 @@ def run(
     time_zone: str = "",
     research: bool = False,
     research_run=None,
+    fresh_draft: bool = False,
 ) -> Result:
     out.mkdir(parents=True, exist_ok=True)
     result = Result(out=out)
@@ -784,7 +842,14 @@ def run(
 
     try:
         with spend.run_scope(use):
-            if backend == "api":
+            kept = None
+            if backend in ("api", "claude-cli") and not fresh_draft:
+                kept = _keep_draft(
+                    out, notes, facts, candidates, backend, client=client, runner=runner
+                )
+            if kept:
+                draft, result.draft_status = kept
+            elif backend == "api":
                 draft = ai.via_api(notes, candidates, facts, ai_hints, client=client)
             elif backend == "claude-cli":
                 draft = ai.via_cli(
@@ -802,6 +867,10 @@ def run(
         result.errors.append(str(exc))
         draft = None
     result.draft = draft
+    if draft and not result.draft_status:
+        result.draft_status = "draft: written fresh"
+        if backend in ("api", "claude-cli"):
+            _save_draft(out, notes, candidates, draft)
     if draft and keep_photos:
         keep_given_order(draft, candidates)
 
@@ -1022,6 +1091,7 @@ def run(
         "places_flag": places_flag,
         "walks": [w.as_dict(zone) for w in result.walks],
         "inserted_words": inserted,
+        "draft_status": result.draft_status,
         "draft": asdict(draft) if draft else None,
         "captions": caps,
         "photos": [

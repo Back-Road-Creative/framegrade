@@ -147,6 +147,8 @@ def write_preview(
         body += "<h1>No draft</h1>"
     issues = "".join(f"<li class=err>{html.escape(e)}</li>" for e in result.errors)
     issues += "".join(f"<li class=warn>{html.escape(w)}</li>" for w in result.warnings)
+    if result.draft_status:
+        issues = f"<li>{html.escape(result.draft_status)}</li>" + issues
     state = "Blocked" if result.errors else "Ready to look over"
     page = (
         "<!doctype html><html lang=en><meta charset=utf-8>"
