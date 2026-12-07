@@ -37,7 +37,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
@@ -148,6 +148,14 @@ def load_trips(site_path: Optional[Path]) -> list[Trip]:
             continue
         trip = doc.get("trip") or {}
         start, end = _as_date(trip.get("start_date")), _as_date(trip.get("end_date"))
+        if start and not end and doc.get("live_journal") and not doc.get("finished"):
+            # A trip still being journalled has no end date yet; it runs for the
+            # journal_days the phone app accepts.
+            try:
+                days = int(trip.get("journal_days") or 0)
+            except (TypeError, ValueError):
+                days = 0
+            end = start + timedelta(days=days - 1) if days > 0 else None
         if not start or not end or end < start:
             continue
         ids = {
