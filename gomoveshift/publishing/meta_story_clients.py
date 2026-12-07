@@ -95,6 +95,15 @@ def _story_video(content: Content) -> bytes:
     return data
 
 
+def _attached(row: Dict[str, Any]) -> str:
+    """The id of the media a Page feed post attaches (a reel's video id), or ""."""
+    for item in (row.get("attachments") or {}).get("data") or []:
+        target = (item or {}).get("target") or {}
+        if target.get("id"):
+            return str(target["id"])
+    return ""
+
+
 class FacebookStoryClient(FacebookReelsAdapter):
     """Page stories: ``/{page}/photo_stories`` and ``/{page}/video_stories``
     (pages_manage_posts, pages_read_engagement, pages_show_list), and the reads
@@ -128,7 +137,9 @@ class FacebookStoryClient(FacebookReelsAdapter):
     def read_feed(self, kind: str) -> List[Dict[str, Any]]:
         """Photos: ``/{page}/posts``. Reels: ``/{page}/video_reels`` and ``/posts``
         (where an Instagram reel shared to the Page lands is not documented)."""
-        edges = [("posts", "id,message,created_time", "message")]
+        # A reel's Page-feed entry attaches the reel: ``media_id`` names it, so the
+        # never-twice check knows that entry for the pipeline's own post.
+        edges = [("posts", "id,message,created_time,attachments{target{id}}", "message")]
         if kind == "video":
             edges.insert(0, ("video_reels", "id,description,created_time", "description"))
         rows = []
@@ -143,6 +154,7 @@ class FacebookStoryClient(FacebookReelsAdapter):
                         id=str(row.get("id") or ""),
                         created=_when(row.get("created_time")),
                         text=row.get(text) or "",
+                        media_id=_attached(row),
                     )
                 )
         return rows
