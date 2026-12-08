@@ -17,9 +17,10 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
-from ...publishing import queue_time
+from ...publishing import day_reel_request_alerts, day_reel_schedule, queue_time
 from ...publishing.asset_plan import (
     build_asset_sidecar,
     owner_privacy_attestation,
@@ -77,26 +78,84 @@ def _load_privacy_attestation(receipt_path) -> dict | None:
     return raw.get("privacy")
 
 
-def confirm_hash(reviewed_plan_hash: str, caption: str | None, facebook_caption: str | None) -> str:
+def confirm_hash(
+    reviewed_plan_hash: str,
+    caption: str | None,
+    facebook_caption: str | None,
+    chosen_slot: str | None = None,
+) -> str:
     """What ``--confirm`` must match: the record's review hash, and, when the post
     text is given whole (``--caption``/``--facebook-caption``), that text too, so a
     caption changed after review is refused like any other change. With neither,
-    it is the record's hash unchanged."""
-    if caption is None and facebook_caption is None:
+    it is the record's hash unchanged. A slot picked here (``--at`` omitted) is covered
+    too, so an apply a day later, after the slot moved, is refused."""
+    if caption is None and facebook_caption is None and chosen_slot is None:
         return reviewed_plan_hash
     canonical = json.dumps(
         {
             "reviewed_plan_hash": reviewed_plan_hash,
             "caption": caption,
             "facebook_caption": facebook_caption,
+            **({"chosen_slot": chosen_slot} if chosen_slot is not None else {}),
         },
         sort_keys=True,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _refuse(refusals: "list[str]", text: str) -> None:
+    """Print a refusal and keep it for the one push this run sends."""
+    print(text)
+    refusals.append(text.removeprefix("Error: "))
+
+
+def _push_refusals(video: Path, refusals: "list[str]") -> None:
+    """One push for the whole run, through the day reels' alert channel (never fails the run)."""
+    if not refusals:
+        return
+    text = f"enqueue-asset {video.name} was refused and will not post: " + "; ".join(refusals)
+    try:
+        sender = day_reel_request_alerts.notify_sender()
+        sender({"name": video.name, "path": f"enqueue-asset-{video.name}"}, text)
+    except Exception as exc:  # noqa: BLE001 -- an alert never changes the exit code
+        print(f"enqueue-asset alert push failed: {type(exc).__name__}: {exc}")
+
+
+def _next_free_slot(config) -> str:
+    """The slot the scheduler picks (the day reels' own ``reel_slot``): the first brand
+    shorts hour from now that no queued reel holds, as UTC ISO-8601."""
+    conn = open_queue_db(config.seo.storage_path)
+    try:
+        taken = day_reel_schedule.taken_slots(conn)
+    finally:
+        conn.close()
+    now = _now()
+    slot = day_reel_schedule.reel_slot(now, now, day_reel_schedule.default_cadence(), None, taken)
+    return slot.isoformat()
+
+
 def cmd_enqueue_asset(args, config) -> int:
     video = Path(args.video).resolve()
+    refusals: "list[str]" = []
+    try:
+        return _enqueue_asset(args, config, video, refusals)
+    finally:
+        _push_refusals(video, refusals)
+
+
+def _enqueue_asset(args, config, video: Path, refusals: "list[str]") -> int:
+    chosen_slot = False
+    if not args.at:
+        try:
+            args.at = _next_free_slot(config)
+        except Exception as exc:  # noqa: BLE001 -- no slot is a refusal, never a guess
+            _refuse(refusals, f"Error: no publish slot could be chosen: {exc}")
+            return 1
+        chosen_slot = True
     metadata = _load_metadata(args)
     owner_reviewed = bool(getattr(args, "privacy_owner_reviewed", False))
     if owner_reviewed and not getattr(args, "approved_in_chat", None):
@@ -116,7 +175,7 @@ def cmd_enqueue_asset(args, config) -> int:
         try:
             chat_evidence(owner_platforms)
         except ValueError as exc:
-            print(f"Error: {exc}")
+            _refuse(refusals, f"Error: {exc}")
             return 1
         required = {"required_platforms": tuple(args.platform)}
 
@@ -136,7 +195,7 @@ def cmd_enqueue_asset(args, config) -> int:
             **required,
         )
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
-        print(f"Error: {exc}")
+        _refuse(refusals, f"Error: {exc}")
         return 1
 
     record = doc["shorts"][0]
@@ -144,6 +203,7 @@ def cmd_enqueue_asset(args, config) -> int:
         record["reviewed_plan_hash"],
         getattr(args, "caption", None),
         getattr(args, "facebook_caption", None),
+        args.at if chosen_slot else None,
     )
     media = record["media"]
     if owner_reviewed:
@@ -152,6 +212,8 @@ def cmd_enqueue_asset(args, config) -> int:
         print("  privacy: owner reviewed (no detector record), bound to this file's sha256")
 
     print(f"Asset: {video}")
+    if chosen_slot:
+        print(f"  slot: {args.at} (next free slot by the brand schedule; pass --at to override)")
     print(
         f"  media: {media['width']}x{media['height']} {media['codec']} {media['duration_seconds']:.1f}s"
     )
@@ -167,9 +229,10 @@ def cmd_enqueue_asset(args, config) -> int:
         return 0
 
     if args.confirm != review:
-        print(
+        _refuse(
+            refusals,
             "Error: content changed since review -- the current review hash does not match "
-            "--confirm. Re-run without --apply to see the current hash, then re-apply with it."
+            "--confirm. Re-run without --apply to see the current hash, then re-apply with it.",
         )
         return 2
 
@@ -179,7 +242,7 @@ def cmd_enqueue_asset(args, config) -> int:
     try:
         verify_media(load_publish_plan(sidecar_path).shorts[0])
     except MediaVerificationError as exc:
-        print(f"Error: {exc}")
+        _refuse(refusals, f"Error: {exc}")
         return 1
 
     conn = open_queue_db(config.seo.storage_path)
@@ -194,7 +257,7 @@ def cmd_enqueue_asset(args, config) -> int:
             day_public=queue_time.site_day_public,
         )
     except (queue_time.QueueCheckRefusedError, ValueError) as exc:
-        print(f"Error: {exc}")
+        _refuse(refusals, f"Error: {exc}")
         return 2
     finally:
         conn.close()
@@ -207,10 +270,11 @@ def cmd_enqueue_asset(args, config) -> int:
         print(f"  id={delivery_id} platform={platform}")
     for project_name, short_index, reason in result.refused:
         print(f"  refused: {project_name} short {short_index}: {reason}")
+        refusals.append(f"{project_name} short {short_index}: {reason}")
     print_checks(result.checks)
     # A refusal wrote no row; exiting 0 would read as success to a script or the console.
     if result.refused and not result.enqueued:
-        print("Error: nothing was enqueued -- the plan was refused (reason above).")
+        _refuse(refusals, "Error: nothing was enqueued -- the plan was refused (reason above).")
         return 3
     return 0
 
