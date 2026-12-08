@@ -321,3 +321,31 @@ def test_sidecar_is_read_once_per_run(conn, tmp_path, monkeypatch):
     )
     dc.gate(conn, _due(conn, ids), NOW)
     assert len(reads) == 1
+
+
+def test_classify_finds_a_moved_plan_under_the_output_dir(tmp_path, monkeypatch, caplog):
+    """A row whose recorded plan path is stale (the run's output moved) resolves through
+    the configured output dir, the same lookup the story step uses."""
+    import json
+
+    out = tmp_path / "newroot"
+    (out / "moved-proj").mkdir(parents=True)
+    (out / "moved-proj" / "moved-proj_publish_plan.json").write_text(
+        json.dumps({"shorts": [{"project_name": "moved-proj", "short_index": 7, "lf_index": 2}]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GMS_OUTPUT_DIR", str(out))
+    stale = tmp_path / "oldroot" / "moved-proj" / "moved-proj_publish_plan.json"
+    with caplog.at_level("WARNING"):
+        assert dc.classify("moved-proj", stale, 7) == dc.DRIVE
+    assert "cannot read" not in caplog.text
+
+
+def test_classify_warns_once_when_a_plan_resolves_nowhere(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("GMS_OUTPUT_DIR", str(tmp_path / "empty"))
+    stale = tmp_path / "oldroot" / "lost-proj" / "lost-proj_publish_plan.json"
+    cache = {}
+    with caplog.at_level("WARNING"):
+        for _ in range(3):
+            assert dc.classify("lost-proj", stale, 1, cache=cache) == dc.OTHER
+    assert caplog.text.count("cannot read the publish plan") == 1

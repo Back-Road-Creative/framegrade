@@ -1233,6 +1233,70 @@ def cancel_delivery(conn: sqlite3.Connection, delivery_id: int, now: Optional[st
         return cur.rowcount == 1
 
 
+#: ``response_log.action`` of an operator's audited ``queue cancel``.
+CANCEL_ACTION = "operator_cancel"
+
+
+def cancel_delivery_audited(
+    conn: sqlite3.Connection,
+    delivery_id: int,
+    *,
+    reason: str,
+    apply: bool = True,
+    now: Optional[str] = None,
+) -> Dict[str, Any]:
+    """The operator's cancel of ONE row: :func:`cancel_delivery` plus a ``response_log``
+    audit row naming the reason. Returns the row's facts (``project``, ``short_index``,
+    ``platform``, ``from_status``). Raises ``RecoveryRefusedError`` with nothing written
+    for a blank reason, an unknown row, an already-terminal row (published, failed,
+    cancelled, missing_remote), a live lease, or a durable photo attempt. With
+    ``apply=False`` the gates run and nothing is written."""
+    if not (reason or "").strip():
+        raise RecoveryRefusedError("--reason must be a non-empty statement")
+    now = now or _now_iso()
+    row = conn.execute(
+        "SELECT status, project_name, short_index, platform FROM deliveries WHERE id=?",
+        (delivery_id,),
+    ).fetchone()
+    if row is None:
+        raise RecoveryRefusedError(f"no such delivery {delivery_id}")
+    if row["status"] in TERMINAL_STATUSES:
+        raise RecoveryRefusedError(
+            f"delivery {delivery_id} is already {row['status']!r}; a terminal row is not cancelled"
+        )
+    if _has_live_foreign_lease(conn, delivery_id, now):
+        raise RecoveryRefusedError(
+            f"delivery {delivery_id} is held by a live worker lease; it may be mid-upload"
+        )
+    if facebook_photo_attempt(conn, delivery_id):
+        raise RecoveryRefusedError(
+            f"delivery {delivery_id} has a durable photo attempt; its write cannot be replaced"
+        )
+    facts = {
+        "project": row["project_name"],
+        "short_index": row["short_index"],
+        "platform": row["platform"],
+        "from_status": row["status"],
+    }
+    if not apply:
+        return facts
+    if not cancel_delivery(conn, delivery_id, now):
+        raise RecoveryRefusedError(
+            f"delivery {delivery_id} changed under the cancel; nothing written"
+        )
+    log_response(
+        conn,
+        row["platform"],
+        row["status"],
+        0,
+        CANCEL_ACTION,
+        "live",
+        json.dumps({"delivery_id": delivery_id, "reason": reason.strip(), **facts}, sort_keys=True),
+        now=now,
+    )
+    return facts
+
+
 def record_live_publish(
     conn: sqlite3.Connection,
     delivery_id: int,

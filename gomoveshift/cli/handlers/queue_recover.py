@@ -1,5 +1,5 @@
-"""Handlers for ``gomoveshift queue recover-terminal``, ``mark-missing-remote`` and
-``accept-missing``.
+"""Handlers for ``gomoveshift queue recover-terminal``, ``mark-missing-remote``,
+``accept-missing`` and ``cancel``.
 
 ``retry_delivery`` refuses a ``failed_permanent`` row by design, and raw SQL is
 not an approved way past that. This is the gated, audited way: it inserts a NEW
@@ -67,6 +67,7 @@ from ...publishing.plan_title_sync import applied_retitles, sync_plan_title
 from ...publishing.queue import (
     RecoveryRefusedError,
     accept_missing_remote,
+    cancel_delivery_audited,
     check_recoverable,
     mark_missing_remote,
     open_queue_db,
@@ -509,6 +510,28 @@ def _cmd_accept_missing(args, config) -> int:
     return 0
 
 
+def _cmd_cancel(args, config) -> int:
+    """Cancel one non-terminal delivery row with an audit entry. Dry run unless
+    ``--apply``/``--yes``; never calls a platform."""
+    conn = open_queue_db(config.seo.storage_path)
+    try:
+        facts = cancel_delivery_audited(conn, args.id, reason=args.reason, apply=args.apply)
+    except RecoveryRefusedError as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    what = (
+        f"delivery {args.id} ({facts['project']}#{facts['short_index']} {facts['platform']}, "
+        f"was {facts['from_status']})"
+    )
+    if args.apply:
+        print(f"cancelled {what}; reason recorded: {args.reason.strip()}")
+    else:
+        print(f"dry run: would cancel {what}; re-run with --apply to write")
+    return 0
+
+
 def _cmd_sync_plan_titles(args, config) -> int:
     """Replay retitle_apply audit logs into the publish-plan sidecars: each
     video's newest APPLIED title becomes its plan title. Local file writes
@@ -741,6 +764,7 @@ def cmd_queue(args, config) -> int:
         "recover-terminal",
         "mark-missing-remote",
         "accept-missing",
+        "cancel",
         "sync-plan-titles",
         "sync-plan-tags",
         "sync-bracket-short-text",
@@ -782,6 +806,8 @@ def cmd_queue(args, config) -> int:
         return _cmd_mark_missing_remote(args, config)
     if args.queue_action == "accept-missing":
         return _cmd_accept_missing(args, config)
+    if args.queue_action == "cancel":
+        return _cmd_cancel(args, config)
     if args.queue_action == "sync-plan-titles":
         return _cmd_sync_plan_titles(args, config)
     if args.queue_action == "sync-plan-tags":

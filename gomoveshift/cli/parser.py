@@ -2415,6 +2415,21 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Insert the recovery row (default: dry run -- run every gate, write nothing).",
     )
+    cx = actions.add_parser(
+        "cancel",
+        help="Cancel ONE non-terminal delivery row (terminal status 'cancelled') and record "
+        "who/why in the response_log audit. Refuses a published, failed, already-cancelled "
+        "or live-leased row. Dry run unless --apply (alias --yes); never calls a platform",
+    )
+    cx.add_argument("--id", type=int, required=True, help="Delivery id of the row to cancel.")
+    cx.add_argument("--reason", required=True, help="Why, recorded verbatim on the audit log.")
+    cx.add_argument(
+        "--apply",
+        "--yes",
+        dest="apply",
+        action="store_true",
+        help="Cancel the row (default: dry run -- run every gate, write nothing).",
+    )
     hb = actions.add_parser(
         "heartbeat",
         help="The publishing drain's last pass (dispatch_heartbeat.json beside the queue): "
