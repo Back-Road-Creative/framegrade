@@ -5,6 +5,17 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.261] - 2026-12-08
+
+### Added
+
+- `gomoveshift queue cancel --id N --reason TEXT [--apply|--yes]`: the audited way to cancel one delivery row (dry run by default; refuses published, failed, already-cancelled or live-leased rows; records an `operator_cancel` audit row).
+
+### Fixed
+
+- The story step and the drive-cadence sidecar lookup now find a publish plan whose recorded path went stale (the run's output moved) under the queue dir or the output dir, instead of failing every pass.
+- A published post whose publish plan is unreadable everywhere is reported once as a story alert instead of printing the same skip on every hourly pass.
+
 ## [0.3.260] - 2026-12-08
 
 ### Added
@@ -3088,7 +3099,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.260...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.261...HEAD
+[0.3.261]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.260...v0.3.261
 [0.3.260]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.259...v0.3.260
 [0.3.259]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.258...v0.3.259
 [0.3.258]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.257...v0.3.258
