@@ -260,9 +260,9 @@ def _duration(path: Path) -> float:
 
 
 _DUCK = (
-    "[1:a]asplit=2[sc][vo];"
+    "[1:a]apad,asplit=2[sc][vo];"  # pad: a short voice must not cut the video
     "[0:a][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[duck];"
-    "[duck][vo]amix=inputs=2:duration=first:normalize=0[a]"
+    "[duck]apad[duckp];[duckp][vo]amix=inputs=2:duration=first:normalize=0[a]"
 )
 
 
@@ -275,7 +275,7 @@ def mux_voice(voice: Path, video: Path, out: Path) -> None:
         )
     cmd = ["ffmpeg", "-hide_banner", "-nostats", "-y", "-i", str(video), "-i", str(voice),
            "-filter_complex", _DUCK, "-map", "0:v:0", "-map", "[a]",
-           "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", str(out)]  # fmt: skip
+           "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", f"{vid_len:.3f}", str(out)]  # fmt: skip
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)  # noqa: S603
     if proc.returncode != 0:
         raise NarrationError(f"ffmpeg mux failed (rc={proc.returncode}): {proc.stderr[-300:]}")

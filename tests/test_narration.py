@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import wave
 from pathlib import Path
@@ -206,3 +207,19 @@ def test_mux_ducks_and_copies_video(tmp_path, monkeypatch):
     cmd = next(c for c in calls if c[0] == "ffmpeg")
     assert "sidechaincompress" in " ".join(cmd)
     assert cmd[cmd.index("-c:v") + 1] == "copy"
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs real ffmpeg")
+def test_mux_keeps_the_whole_video_when_the_voice_is_shorter(tmp_path):
+    """Real ffmpeg: a 1 s voice over a 4 s clip must not cut the clip to 1 s."""
+    video, voice, out = tmp_path / "v.mp4", tmp_path / "vo.wav", tmp_path / "out.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x64:d=4",
+         "-f", "lavfi", "-i", "sine=f=220:d=4", "-c:v", "libx264", "-c:a", "aac", "-shortest", str(video)],
+        check=True,
+    )  # fmt: skip
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=1", str(voice)], check=True
+    )  # fmt: skip
+    narration.mux_voice(voice, video, out)
+    assert narration._duration(out) == pytest.approx(4.0, abs=0.2)
