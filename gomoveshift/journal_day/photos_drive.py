@@ -6,7 +6,8 @@ the camera's EXIF and a name that is the capture time (Samsung names a photo
 belongs to the day when its name starts with the day's date; for one capture time,
 the newest edit (the highest ``~N``) is the one taken, never the original beside it.
 The folder is read up to ``MAX_DEPTH`` levels down (a trip folder with a folder per
-day), never more than ``MAX_FILES`` photos, each at most ``MAX_BYTES``.
+day), never more than ``MAX_FILES`` photos, each at most ``MAX_BYTES``; what the limits leave
+out, and the day's phone videos (never read here), are named in the warnings.
 
 Two files with one name (case ignored) anywhere in the folder tree are never picked
 between: the day is refused before anything is read, naming both, so the extra copy
@@ -32,6 +33,9 @@ MAX_DEPTH = 3
 MAX_FILES = 60
 MAX_BYTES = 80 * 1024 * 1024
 SUFFIXES = (".jpg", ".jpeg", ".heic")
+#: Phone videos are never read on this path (the reel is stills only); they are listed
+#: only so the day can say how many were left out.
+VIDEO_SUFFIXES = (".mp4", ".mov")
 NAME = re.compile(
     r"(?P<stamp>(?P<day>20[0-9]{6})_(?P<time>[0-9]{6}))(?:~(?P<edit>[0-9]{1,2}))?"
     r"\.(?:jpe?g|heic)",
@@ -67,8 +71,14 @@ def fetch(drive, day: date, dest: Path) -> tuple[list[Path], list[str]]:
     dest.mkdir(parents=True, exist_ok=True)
     if ph.list_photos(dest):
         raise ValueError(f"{dest} already holds photos; the Drive photos need an empty folder")
-    listed = drive.list_tree(SUFFIXES, MAX_DEPTH)
+    listed = drive.list_tree(SUFFIXES + VIDEO_SUFFIXES, MAX_DEPTH)
     mark = day.strftime("%Y%m%d")
+    videos = [
+        e
+        for e in listed
+        if e["name"].lower().endswith(VIDEO_SUFFIXES) and e["name"].startswith(mark)
+    ]
+    listed = [e for e in listed if not e["name"].lower().endswith(VIDEO_SUFFIXES)]
     days_own = [e for e in listed if (m := NAME.fullmatch(e["name"])) and m["day"] == mark]
     listed, clashes = drive_names.collapse_entries(
         listed, days_own, f"photos on Drive for {day.isoformat()}"
@@ -78,10 +88,16 @@ def fetch(drive, day: date, dest: Path) -> tuple[list[Path], list[str]]:
 
         raise DriveReadError(drive_names.refusal(f"photos on Drive for {day.isoformat()}", clashes))
     chosen = for_day(listed, day)
-    warnings, paths = [], []
+    warnings, paths, too_big = [], [], 0
+    if videos:
+        warnings.append(
+            f"photos on Drive: {len(videos)} video(s) from {day.isoformat()} left out; "
+            "this reel is photos only"
+        )
     if len(chosen) > MAX_FILES:
         warnings.append(
-            f"photos on Drive: {len(chosen)} for {day.isoformat()}; only the first {MAX_FILES} read"
+            f"photos on Drive: {len(chosen)} for {day.isoformat()}; only the first {MAX_FILES} "
+            f"read, {len(chosen) - MAX_FILES} left out"
         )
         chosen = chosen[:MAX_FILES]
     for entry in chosen:
@@ -89,12 +105,17 @@ def fetch(drive, day: date, dest: Path) -> tuple[list[Path], list[str]]:
             warnings.append(
                 f"photos on Drive: {entry['name']} left out: over {MAX_BYTES // (1024 * 1024)} MB"
             )
+            too_big += 1
             continue
         with tempfile.TemporaryDirectory(dir=dest) as tmp:
             got = drive.download(entry["id"], Path(tmp))
             target = dest / entry["name"]
             shutil.move(str(got), target)
         paths.append(target)
+    if too_big:
+        warnings.append(
+            f"photos on Drive: {too_big} photo(s) over {MAX_BYTES // (1024 * 1024)} MB left out"
+        )
     if not paths:
         warnings.append(f"photos on Drive: no photo named {day.strftime('%Y%m%d')}_* in the folder")
     return paths, warnings

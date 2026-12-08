@@ -44,6 +44,7 @@ to read them.
 ## Social publishing
 
 - [journal-day.md](journal-day.md): a journal day from photos and notes (free ranking, one small AI call, checks).
+- [day-reel-rules.md](day-reel-rules.md): the owner's day-reel rules (R11 3 h after the photo post, R2 2 h between reels, and the rest).
 - [social-publishing-status.md](social-publishing-status.md): what works today, per platform.
 - [social-publishing-plan-contract.md](social-publishing-plan-contract.md): the publish-plan records.
 - [social-publishing-plan-builder.md](social-publishing-plan-builder.md): building a plan from Phase D inputs.
