@@ -899,10 +899,14 @@ class CaptionGenerator:
         self.endpoint = endpoint  # unused, kept for interface compat
         self.model = model
         self.caption_dir = caption_dir or default_caption_dir()
+        self.llm_flags: list[str] = []  # ``--llm`` pairs; they win over ``GMS_LLM``
+
+    def _selection(self) -> dict:
+        return llm_cli.resolve(self.llm_flags, os.environ)
 
     def _provider(self) -> str:
-        """Which CLI writes the captions: ``GMS_LLM`` ``captions=`` (Claude by default)."""
-        return llm_cli.resolve([], os.environ)["captions"]
+        """Which CLI writes the captions: ``--llm captions=`` over ``GMS_LLM`` (Claude default)."""
+        return self._selection()["captions"]
 
     def ensure_week_unwritten(self, week_start: str) -> Path:
         """Refuse to clobber an existing review file; return the free path.
@@ -912,7 +916,7 @@ class CaptionGenerator:
         calls this BEFORE selection (so a doomed run takes no holds and burns
         no LLM spend); generate_batch keeps it as a backstop.
         """
-        llm_cli.require(llm_cli.resolve([], os.environ), ["captions"])  # before any selection
+        llm_cli.require(self._selection(), ["captions"])  # before any selection
         cache_path = self.caption_dir / f"{week_start}_captions.yaml"
         if cache_path.exists():
             raise FileExistsError(

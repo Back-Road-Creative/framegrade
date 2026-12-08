@@ -2085,6 +2085,7 @@ def cmd_photos(args, config):
         if args.voice:
             voice = _get_voice_map()[args.voice]
 
+        orchestrator.caption_gen.llm_flags = list(getattr(args, "llm", None) or [])
         try:
             batch = orchestrator.generate_batch(
                 week_start=args.week,

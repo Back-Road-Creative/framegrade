@@ -223,8 +223,20 @@ def _choose_llm(args) -> None:
     Refuses an unknown step or provider, or a chosen CLI not on PATH, before any work."""
     from ... import llm_cli
 
-    args.llm_choice = llm_cli.resolve(getattr(args, "llm", None), os.environ)
+    flags = getattr(args, "llm", None)
+    args.llm_choice = llm_cli.resolve(flags, os.environ)
+    if any(str(f).partition("=")[0].strip().lower() == "captions" for f in flags or []):
+        raise ValueError(
+            "--llm captions=...: journal-day writes no photo captions; "
+            "pick the captions model with 'photos generate --llm captions=PROVIDER'"
+        )
     steps, ai = [], getattr(args, "ai", "none")
+    if ai == "api" and args.llm_choice["draft"] != llm_cli.DEFAULT:
+        raise ValueError(
+            f"--ai api drafts with the Claude API client, which cannot run "
+            f"draft={args.llm_choice['draft']}; use --ai claude-cli to pick that provider "
+            "(the API path never calls another vendor)"
+        )
     if ai != "none":
         if not getattr(args, "no_research", False):
             steps.append("research")
