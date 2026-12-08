@@ -288,6 +288,7 @@ def test_cli_render_clip_passes_title_country_and_quote(tmp_path, monkeypatch, c
     assert seen == {
         "place": "", "title": "Irish sheep", "country": "Ireland", "quote": "A quote - Someone",
         "as_shot": True, "quote_source": SOURCE_URL, "quote_shot": "", "shots": None,
+        "platforms": ("facebook", "instagram", "youtube"),  # each one's limit is checked first
     }  # fmt: skip
     out = capsys.readouterr().out
     assert "RENDER_CLIP title card: Irish sheep" in out

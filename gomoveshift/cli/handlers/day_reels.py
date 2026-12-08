@@ -272,11 +272,44 @@ def _load_shots(path):
 
 def _render_clip(args) -> int:
     """``day-reels render-clip``: a standalone phone reel for the owner to watch."""
-    from ...publishing.day_reels import StandaloneRenderError, render_standalone_clip
+    from ...publishing import refusals
+    from ...publishing.asset_plan import REEL_PLATFORMS
+    from ...publishing.day_reels import (
+        StandaloneRenderError,
+        render_standalone_clip,
+        standalone_preflight,
+    )
 
-    if args.source is None or args.out is None:
+    check = bool(getattr(args, "check", False))
+    if args.source is None or (args.out is None and not check):
         print("Error: render-clip needs --source <clip> and --out <folder>")
         return 2
+    platforms = tuple(getattr(args, "reel_platform", None) or REEL_PLATFORMS)
+    if check:  # the same list the render runs first; nothing rendered, nothing written
+        try:
+            shots = _load_shots(getattr(args, "shots", None))
+        except StandaloneRenderError as exc:
+            print(f"RENDER_CLIP faults (1): {exc}")
+            return refusals.EXIT_FAULTS
+        found = standalone_preflight(
+            args.source,
+            args.out,
+            place=args.place or "",
+            title=getattr(args, "title", None) or "",
+            country=getattr(args, "country", None) or None,
+            quote=getattr(args, "quote", None) or "",
+            quote_source=getattr(args, "quote_source", None) or "",
+            quote_shot=getattr(args, "quote_shot", None) or "",
+            shots=shots,
+            platforms=platforms,
+        )
+        if found.ready:
+            print("RENDER_CLIP ready")
+            return refusals.EXIT_READY
+        print(f"RENDER_CLIP faults ({len(found.faults)}):")
+        for line in refusals.lines(found.faults):
+            print(f"  {line}")
+        return refusals.EXIT_FAULTS
     try:
         shots = _load_shots(getattr(args, "shots", None))
         receipt = render_standalone_clip(
@@ -290,6 +323,7 @@ def _render_clip(args) -> int:
             quote_source=getattr(args, "quote_source", None) or "",
             quote_shot=getattr(args, "quote_shot", None) or "",
             shots=shots,
+            platforms=platforms,
         )
     except StandaloneRenderError as exc:
         print(f"RENDER_CLIP refused: {exc}")
