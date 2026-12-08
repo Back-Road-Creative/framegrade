@@ -34,6 +34,17 @@ def _clip(path, size="360x640", seconds=2):
     return path
 
 
+SOURCE_URL = "https://www.letras.com/flogging-molly/185677/"
+QUOTE = "Don't let me die still wondering - Flogging Molly"
+TITLE = "Assaranca Waterfall and Granny's Pass"
+
+
+def _page(*lines):
+    """A fetcher that serves a lyric page carrying ``lines`` (no network)."""
+    body = "<html><body><p>" + "</p><p>".join(lines) + "</p></body></html>"
+    return lambda url: body.encode()
+
+
 def _verified():
     return {name: {"state": PRIVACY_VERIFIED} for name in PRIVACY_REQUIRED_CLASSES}
 
@@ -194,7 +205,7 @@ def test_cli_render_clip_reports_a_refusal(tmp_path, monkeypatch, capsys):
     from gomoveshift.cli.handlers import day_reels as handler
     from gomoveshift.cli.parser import _build_parser as build_parser
 
-    def refuse(source, out, place="", title="", country=None, quote="", as_shot=False):
+    def refuse(source, out, place="", title="", country=None, quote="", as_shot=False, **_):
         assert (place, title, country, quote) == ("Glenties", "", None, "")
         raise StandaloneRenderError("location metadata is still present in the render")
 
@@ -216,7 +227,7 @@ def test_title_card_flag_and_quote_go_to_the_render_and_the_receipt(tmp_path):
     quote = "Sheep ate the grass and the grass grew greener - Joseph Campbell"
     receipt = render_standalone_clip(
         source, tmp_path / "out", title="Donegal welcoming committee", country="Ireland",
-        quote=quote, **kw,
+        quote=quote, quote_source=SOURCE_URL, quote_fetch=_page(quote), **kw,
     )  # fmt: skip
     assert calls["render"] == [
         {
@@ -243,7 +254,7 @@ def test_a_flag_without_a_title_card_is_refused_before_anything_runs(tmp_path):
     "over, match",
     [
         ({"title": "x" * (day_reels.MAX_TITLE_CARD_CHARS + 1)}, "title card is over"),
-        ({"quote": "word " * 30}, "quote is over"),
+        ({"quote": "word " * 30, "quote_source": SOURCE_URL}, "quote is over"),
     ],
 )
 def test_text_a_day_reel_would_refuse_is_refused_before_anything_runs(tmp_path, over, match):
@@ -271,12 +282,12 @@ def test_cli_render_clip_passes_title_country_and_quote(tmp_path, monkeypatch, c
     args = build_parser().parse_args(
         ["day-reels", "render-clip", "--source", str(tmp_path / "c.mp4"),
          "--out", str(tmp_path / "o"), "--title", "Irish sheep", "--country", "Ireland",
-         "--quote", "A quote - Someone", "--as-shot"]
+         "--quote", "A quote - Someone", "--quote-source", SOURCE_URL, "--as-shot"]
     )  # fmt: skip
     assert handler.cmd_day_reels(args, config=None) == 0
     assert seen == {
         "place": "", "title": "Irish sheep", "country": "Ireland", "quote": "A quote - Someone",
-        "as_shot": True,
+        "as_shot": True, "quote_source": SOURCE_URL, "quote_shot": "", "shots": None,
     }  # fmt: skip
     out = capsys.readouterr().out
     assert "RENDER_CLIP title card: Irish sheep" in out
@@ -291,3 +302,128 @@ def test_as_shot_skips_stabilise_and_grade(tmp_path):
     assert calls["render"]
     assert receipt["evidence"]["picture"]["skipped"].startswith("as shot")
     assert not any("used as shot" in n for n in receipt["notes"])
+
+
+def _shots_file(tmp_path, rows=None):
+    rows = rows or [
+        {"label": "Assaranca Waterfall", "start": 0, "end": 9},
+        {"label": "Granny's Pass", "start": 9, "end": 24},
+    ]
+    path = tmp_path / "shots.json"
+    path.write_text(json.dumps(rows))
+    return path
+
+
+def test_a_title_that_fits_on_two_lines_is_accepted_and_sized_as_the_real_burn():
+    # One line over the button column is unreadable; the queue-time burn lays it out
+    # as sights_card_lines does, and render-clip's precheck now agrees.
+    with pytest.raises(ValueError):
+        day_reels.title_font_size(TITLE)
+    day_reels._check_standalone_text(TITLE, "Ireland", "")  # no refusal
+    lines = day_reels.sights_card_lines(TITLE)
+    assert day_reels.title_lines_size(lines) > 0
+
+
+def test_a_title_card_the_real_burn_would_refuse_is_still_refused(tmp_path):
+    source = _clip(tmp_path / "clip.mp4")
+    kw, calls = _kwargs(tmp_path)
+    with pytest.raises(StandaloneRenderError, match="too long to read"):
+        render_standalone_clip(source, tmp_path / "out", title="W" * 40, **kw)
+    assert not calls["render"]
+
+
+def test_quote_shot_sets_quote_at_and_the_receipt_records_window_and_source(tmp_path):
+    from gomoveshift.publishing import reel_sights
+
+    source = _clip(tmp_path / "clip.mp4")
+    kw, calls = _kwargs(tmp_path)
+    shots = reel_sights.parse_shots(json.loads(_shots_file(tmp_path).read_text()))
+    receipt = render_standalone_clip(
+        source, tmp_path / "out", title=TITLE, country="Ireland", quote=QUOTE,
+        quote_shot="Granny's Pass", shots=shots, quote_source=SOURCE_URL,
+        quote_fetch=_page("Don't let me die still wondering"), **kw,
+    )  # fmt: skip
+    want = reel_sights.quote_start_for(
+        "Granny's Pass", shots, card_seconds=day_reels.TITLE_CARD_SECONDS,
+        gap=day_reels.QUOTE_GAP_SECONDS, seconds=day_reels.QUOTE_SECONDS,
+    )  # fmt: skip
+    assert calls["render"][0]["quote_at"] == want
+    assert receipt["quote_shot"] == "Granny's Pass"
+    assert receipt["quote_window"] == list(day_reels.quote_window(at=want))
+    assert receipt["quote_verification"]["url"] == SOURCE_URL
+    assert len(receipt["quote_verification"]["sha256"]) == 64
+
+
+@pytest.mark.parametrize(
+    "over, match",
+    [
+        ({"quote_shot": "Nowhere"}, "not one of the reel's shots"),
+        ({"quote_shot": "Granny's Pass", "quote": ""}, "--quote-shot needs --quote"),
+        ({"quote_shot": "Granny's Pass", "shots": None}, "--quote-shot needs --shots"),
+    ],
+)
+def test_quote_shot_misuse_is_refused_before_anything_runs(tmp_path, over, match):
+    from gomoveshift.publishing import reel_sights
+
+    source = _clip(tmp_path / "clip.mp4")
+    kw, calls = _kwargs(tmp_path)
+    args = dict(
+        quote=QUOTE, quote_source=SOURCE_URL, quote_fetch=_page("Don't let me die still wondering"),
+        shots=reel_sights.parse_shots(json.loads(_shots_file(tmp_path).read_text())),
+    )  # fmt: skip
+    args.update(over)
+    with pytest.raises(StandaloneRenderError, match=match):
+        render_standalone_clip(source, tmp_path / "out", **args, **kw)
+    assert not calls["picture"] and not calls["render"]
+
+
+def test_a_quote_with_no_source_is_refused_before_anything_runs(tmp_path):
+    source = _clip(tmp_path / "clip.mp4")
+    kw, calls = _kwargs(tmp_path)
+    with pytest.raises(StandaloneRenderError, match="--quote-source"):
+        render_standalone_clip(source, tmp_path / "out", quote=QUOTE, **kw)
+    assert not calls["picture"] and not calls["render"]
+
+
+def test_a_quote_not_on_its_source_page_is_refused_before_anything_runs(tmp_path):
+    source = _clip(tmp_path / "clip.mp4")
+    kw, calls = _kwargs(tmp_path)
+    with pytest.raises(StandaloneRenderError, match="page carrying the exact words"):
+        render_standalone_clip(
+            source, tmp_path / "out", quote=QUOTE, quote_source=SOURCE_URL,
+            quote_fetch=_page("Some other lyric entirely"), **kw,
+        )  # fmt: skip
+    assert not calls["picture"] and not calls["render"]
+
+
+def test_cli_render_clip_loads_shots_prints_the_window_and_refuses_a_bad_shots_file(
+    tmp_path, monkeypatch, capsys
+):
+    from gomoveshift.cli.handlers import day_reels as handler
+    from gomoveshift.cli.parser import _build_parser as build_parser
+
+    seen = {}
+
+    def render(source, out, **kw):
+        seen.update(kw)
+        return {
+            "output_sha256": "0" * 64, "place_shown": "", "notes": [], "title_card": "",
+            "quote": kw["quote"], "quote_window": [10.0, 15.0],
+            "quote_verification": {"url": SOURCE_URL},
+        }  # fmt: skip
+
+    monkeypatch.setattr(day_reels, "render_standalone_clip", render)
+    base = ["day-reels", "render-clip", "--source", str(tmp_path / "c.mp4"),
+            "--out", str(tmp_path / "o"), "--quote", QUOTE, "--quote-source", SOURCE_URL,
+            "--quote-shot", "Granny's Pass"]  # fmt: skip
+    args = build_parser().parse_args([*base, "--shots", str(_shots_file(tmp_path))])
+    assert handler.cmd_day_reels(args, config=None) == 0
+    assert [s.label for s in seen["shots"]] == ["Assaranca Waterfall", "Granny's Pass"]
+    assert seen["quote_shot"] == "Granny's Pass"
+    assert "RENDER_CLIP quote window: 10-15 s" in capsys.readouterr().out
+
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    args = build_parser().parse_args([*base, "--shots", str(bad)])
+    assert handler.cmd_day_reels(args, config=None) == 1
+    assert "RENDER_CLIP refused" in capsys.readouterr().out

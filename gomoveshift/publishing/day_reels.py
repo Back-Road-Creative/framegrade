@@ -4620,7 +4620,7 @@ def _check_standalone_text(title: str, country: Optional[str], quote: str) -> No
         if title:
             if len(title) > MAX_TITLE_CARD_CHARS:
                 raise ValueError(f"title card is over {MAX_TITLE_CARD_CHARS} characters")
-            title_font_size(title)
+            sights_card_lines(title)  # the layout the queue-time burn uses: one line or two
             check_flag(country)
         if quote:
             if len(quote) > MAX_QUOTE_CHARS:
@@ -4628,6 +4628,52 @@ def _check_standalone_text(title: str, country: Optional[str], quote: str) -> No
             quote_lines(quote)
     except (ValueError, FlagUnavailableError) as exc:
         raise StandaloneRenderError(str(exc)) from exc
+
+
+_SPEAKER_TAIL = re.compile(r"\s+[-\u2013\u2014]\s+[^-\u2013\u2014]+$")
+
+
+def _check_standalone_quote(
+    quote: str,
+    quote_source: str,
+    quote_fetch: Optional[Callable[[str], bytes]],
+    quote_shot: str,
+    shots: Optional[Sequence["reel_sights.Shot"]],
+) -> Tuple[Optional[float], Optional[dict]]:
+    """``(quote_at, verification)`` for a standalone quote, refused before any render:
+    the words (without the ``- Name`` speaker) must stand word for word on
+    ``quote_source`` (:func:`reel_quote.verify`), and ``quote_shot`` must be one of
+    ``shots`` (:func:`reel_sights.quote_start_for`, as the queue-time step times it)."""
+    if quote_shot and not quote:
+        raise StandaloneRenderError("--quote-shot needs --quote: there is no quote to time")
+    if quote_shot and not shots:
+        raise StandaloneRenderError("--quote-shot needs --shots: a shots.json to time it by")
+    if not quote:
+        return None, None
+    if not quote_source:
+        raise StandaloneRenderError(
+            "a quote needs --quote-source: a page carrying the exact words (a lyric host "
+            "such as letras.com, genius.com or azlyrics.com counts)"
+        )
+    try:
+        verification = reel_quote.verify(
+            _SPEAKER_TAIL.sub("", quote), quote_source, get=quote_fetch
+        )
+    except ValueError as exc:
+        raise StandaloneRenderError(
+            f"quote not verified: {exc}; --quote-source must be a page carrying the exact "
+            "words (lyric hosts such as letras.com, genius.com, azlyrics.com count)"
+        ) from exc
+    if not quote_shot:
+        return None, verification
+    try:
+        at = reel_sights.quote_start_for(
+            quote_shot, shots, card_seconds=TITLE_CARD_SECONDS, gap=QUOTE_GAP_SECONDS,
+            seconds=QUOTE_SECONDS,
+        )  # fmt: skip
+    except ValueError as exc:
+        raise StandaloneRenderError(str(exc)) from exc
+    return at, verification
 
 
 def render_standalone_clip(
@@ -4639,6 +4685,10 @@ def render_standalone_clip(
     country: Optional[str] = None,
     quote: str = "",
     as_shot: bool = False,
+    quote_source: str = "",
+    quote_fetch: Optional[Callable[[str], bytes]] = None,
+    quote_shot: str = "",
+    shots: Optional[Sequence["reel_sights.Shot"]] = None,
     privacy_reporter: Callable = _default_privacy_reporter,
     renderer: Callable = _default_renderer,
     cpu_renderer: Optional[Callable] = None,
@@ -4663,6 +4713,11 @@ def render_standalone_clip(
     to at most five lines) before anything is rendered. ``as_shot`` skips the
     stabilise and grade for a clip the owner has already stabilised and enhanced.
 
+    A quote must stand word for word on ``quote_source`` (a page; ``quote_fetch``
+    fetches it, for tests), recorded as the receipt's ``quote_verification``. With
+    ``quote_shot`` (a label in ``shots``) the quote starts centred in that shot, as
+    the queue-time step times it; the receipt's ``quote_window`` is when it shows.
+
     Writes ``<out_dir>/short_01.mp4`` and ``<out_dir>/short_01.receipt.json``, whose
     ``privacy`` block is what ``gomoveshift enqueue-asset --receipt`` reads, so the
     reel is queued through that reviewed door after the owner has watched it.
@@ -4673,6 +4728,9 @@ def render_standalone_clip(
         raise StandaloneRenderError(f"no clip at {source}")
     title, quote = " ".join((title or "").split()), " ".join((quote or "").split())
     _check_standalone_text(title, country, quote)
+    quote_at, quote_verification = _check_standalone_quote(
+        quote, quote_source, quote_fetch, quote_shot, shots
+    )
     privacy = privacy_reporter()  # recorded only: blur is disabled by owner 2026-12-05
     out_dir.mkdir(parents=True, exist_ok=True)
     output = out_dir / RENDER_NAME
@@ -4693,6 +4751,8 @@ def render_standalone_clip(
             shown.update(title=title, country=country)
         if quote:
             shown["quote"] = quote
+        if quote_at is not None:
+            shown["quote_at"] = quote_at
         route = "gpu"
         try:
             try:
@@ -4740,6 +4800,11 @@ def render_standalone_clip(
             "evidence": evidence,
             "privacy": {"classes": privacy},
         }
+        if quote_verification:
+            receipt["quote_verification"] = quote_verification
+        if quote_at is not None:
+            receipt["quote_shot"] = quote_shot
+            receipt["quote_window"] = list(quote_window(at=quote_at))
         _write_json(receipt_path, receipt)
         return receipt
     except BaseException:
