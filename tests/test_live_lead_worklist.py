@@ -43,7 +43,13 @@ def _no_review(_record) -> None:
     return None
 
 
-def _sidecar(tmp_path: Path, project: str, title: str, regions=()) -> Path:
+def _sidecar(
+    tmp_path: Path,
+    project: str,
+    title: str,
+    regions=(),
+    description="A drive #ColletonCounty #POVDriving",
+) -> Path:
     at = datetime(2026, 11, 13, 21, 0, tzinfo=timezone.utc)
     media = tmp_path / f"{project.replace(':', '_')}.mp4"
     media.write_bytes(b"video-bytes")
@@ -60,7 +66,7 @@ def _sidecar(tmp_path: Path, project: str, title: str, regions=()) -> Path:
         payloads=PlatformPayloads(
             youtube=YouTubePayload(
                 title="placeholder",
-                description="A drive #ColletonCounty #POVDriving",
+                description=description,
                 category="19",
             )
         ),
@@ -215,3 +221,49 @@ def test_the_cli_writes_the_csv_and_names_the_unfixable(tmp_path, capsys, monkey
     assert list(rows[0]) == retitle_worklist.FIELDNAMES
     text = capsys.readouterr().out
     assert "1 retitle row(s)" in text and "unfixable: delivery" in text and "Q56Brpu86Jg" in text
+
+
+# 2026-12-08 live run: 13 of 49 suggestions ran past YouTube's 100-character title limit
+# ("Feb 24, 5th stretch: 38 seconds, Driving through Transylvania County #Transylvania...",
+# 115) and the review refused them. The drive lead is added words, so the closing
+# hashtags give way, left to right, keeping each one that still fits.
+
+LONG_OLD = (
+    "Feb 21, 5th stretch: 38 seconds, Colleton County "
+    "#ColletonCounty #SouthCarolinaLowcountry #POVDriving"
+)
+
+
+def test_a_retitle_past_the_title_limit_drops_closing_hashtags_until_it_fits():
+    new = repair.retitle(LONG_OLD, ["Colleton County"], max_len=100)
+    assert new == (
+        "Feb 21, 5th stretch: 38 seconds, Driving through Colleton County "
+        "#ColletonCounty #POVDriving"
+    )
+    assert len(repair.retitle(LONG_OLD, ["Colleton County"])) > 100  # the case is real
+
+
+def test_a_retitle_whose_words_alone_are_past_the_limit_is_none():
+    assert repair.retitle("Colleton County " + "x" * 90, ["Colleton County"], max_len=100) is None
+
+
+def test_a_published_long_title_gets_a_suggestion_youtube_accepts(conn, tmp_path):
+    path = _sidecar(
+        tmp_path,
+        DRIVE,
+        LONG_OLD,
+        regions=("Colleton County, South Carolina",),
+        description="A drive #ColletonCounty #SouthCarolinaLowcountry #POVDriving",
+    )
+    _row(conn, DRIVE, path, video="xmgnZBsYnig")
+    (row,) = repair.live_lead_worklist(conn, review=_no_review).rows
+    assert len(row["suggested_title"]) <= 100
+    assert row["suggested_title"].endswith("#ColletonCounty #POVDriving")
+
+
+def test_a_row_carries_the_plan_description_the_hashtag_gate_checks(conn, tmp_path):
+    path = _sidecar(tmp_path, DRIVE, DRIVE_OLD, regions=("Colleton County, South Carolina",))
+    _row(conn, DRIVE, path, video="xmgnZBsYnig")
+    (row,) = repair.live_lead_worklist(conn, review=_no_review).rows
+    assert row["plan_description"] == "A drive #ColletonCounty #POVDriving"
+    assert retitle_apply.hashtag_issues(row, "Drive through Colleton County") == []

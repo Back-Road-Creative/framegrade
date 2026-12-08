@@ -9,7 +9,7 @@
 - **Read-back.** After a successful update the snippet is read again (up to 3 reads, `sleep` injectable, because a read right after a write can lag). The live title, and the description when changed, must equal what was sent (whitespace-stripped). Otherwise the row is `VERIFY_FAILED` and the run stops like an API error. Only a verified row is `APPLIED`; its audit line carries `readback_title` / `readback_description`.
 - **Reversal worklist.** Every `APPLIED` row appends to `<worklist>.revert.csv` (`--revert-out` overrides): `video_id, current_title` (the new title), `restore_title` (the snapshot), and `current_description` / `restore_description` when the description changed.
 - **`--revert PATH`** restores from that file; dry-run unless `--apply --yes-live`. It refuses a file that is not in the reversal format. Per row: live value equal to `current_*` is pushed back to `restore_*` (snapshot and read-back as above); already at `restore_*` is `ALREADY_APPLIED`; anything else is `SKIPPED_STALE`. It does NOT run the place/evidence gates, because it restores the exact prior live text from the snapshot. Its audit log is `<revert file>.audit.jsonl`.
-- **Hashtag gate.** `retitle_apply.hashtag_issues` refuses a title whose hashtags are absent from the description the video will have after the write (same rule as `plan_io._assert_consistent`, reusing `hashtags_in`): the row's `suggested_description`, else the live description at apply; dry run reads `current_description` when the row has it, else defers to apply. A refusal at apply is logged `REFUSED` and never sent, so the plan sync cannot later be refused for the same cause.
+- **Hashtag gate.** `retitle_apply.hashtag_issues` refuses a title whose hashtags are absent from the description the video will have after the write (same rule as `plan_io._assert_consistent`, reusing `hashtags_in`): the row's `suggested_description`, else the live description at apply; dry run reads `current_description` when the row has it, else defers to apply. A row with a `plan_description` (written by `queue live-lead-worklist`) is checked against it instead of the live text: the YouTube adapter uploads a one-line description with no hashtags, so the live text never carries the title's tags, while the plan's description does. A refusal at apply is logged `REFUSED` and never sent, so the plan sync cannot later be refused for the same cause.
 - **Plan sync.** Each `APPLIED` (and `ALREADY_APPLIED`) row, and each restored row, writes the title now live into the publish-plan sidecar of every published YouTube delivery of that video (`gomoveshift.publishing.plan_title_sync.sync_plan_title`; local file only, re-parsed through `load_publish_plan` before it replaces the old file; one `response_log` `sync_plan_title` row each), so `publishing-status --validate --live-catalog` never reads our own retitle as drift. The queue is `--queue-dir`, else config `seo.storage_path`; a live run with neither refuses before any write. A failed sync never undoes the live write; it warns and names `gomoveshift queue sync-plan-titles --audit <log> --apply`, which replays an audit log's newest `APPLIED` title per video into the sidecars (dry run unless `--apply`; each video is attempted independently, a refusal prints `REFUSED <video_id>: <reason>` to stderr and the run continues, the dry run predicts every refusal by parsing the new title through the plan gate on a temp copy, an already-matching plan reports `already synced`, rc 1 if any refused) — also the path for retitles made before this existed.
 
 ### Place-only live titles (`queue live-lead-worklist`)
@@ -18,14 +18,15 @@
 (`lead_repair.live_lead_worklist`) reads the PUBLISHED YouTube deliveries (the video id is the
 row's `platform_upload_id`) and their sidecars, and writes a worklist (`FIELDNAMES`, `reason`
 `place-only-lead`, the Short's GPS votes as `location_evidence`) for each whose title fails
-`reel_title.lead_problem`. A drive Short gets `retitle()` ("Driving through County Cork"); an
+`reel_title.lead_problem`. A drive Short gets `retitle()` ("Driving through County Cork"; past YouTube's 100-character
+title limit the closing hashtags give way left to right, and words alone past it are unfixable); an
 asset or day reel is not a drive, so it never does: its title takes `choose_feature` from
 `--notes` (`{content key: [note]}`) through `feature_lead`, and with none it is listed
 unfixable, never invented. Each suggestion passes `lead_problem` and the YouTube final-text
 review. Unreadable sidecars, refused titles and published Instagram reels (no caption-edit
 client: "instagram: caption edit not supported") are printed, not skipped.
 `evaluate_row` refuses a `place-only-lead` row whose suggested title still fails `lead_problem`
-(the row's evidence places count as places). The command writes only the CSV and calls no
+(the row's evidence places count as places). Each row also carries `plan_description`, the plan's YouTube description, for the hashtag gate. The command writes only the CSV and calls no
 platform; `retitle_apply` makes the audited live change. `tests/test_live_lead_worklist.py`.
 
 ## Catalog inventory (`gomoveshift catalog-inventory`)

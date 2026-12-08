@@ -53,6 +53,7 @@ FIELDNAMES = [
     "suggested_title",
     "platform",
     "location_evidence",
+    "plan_description",
 ]
 
 _HIGHLIGHTS_RE = re.compile(r"^Highlights from ", re.IGNORECASE)

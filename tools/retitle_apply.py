@@ -133,9 +133,14 @@ def hashtag_issues(row: dict[str, str], live_description: str | None = None) -> 
     The description checked is the one the video will have afterwards: the
     row's ``suggested_description`` when present, else ``live_description``
     (fetched at apply), else -- dry run only -- the row's ``current_description``.
-    With none of them there is nothing to check yet; apply checks it."""
+    With none of them there is nothing to check yet; apply checks it.
+
+    A row with a ``plan_description`` (``live-lead-worklist``) is checked against it
+    instead of the live one: the YouTube adapter uploads a reviewed one-line
+    description with no hashtags, so the live text never has the title's tags,
+    and the plan gate this rule copies reads the plan's description."""
     title = (row.get("suggested_title") or "").strip()
-    desc: str | None = row.get("suggested_description") or ""
+    desc: str | None = row.get("suggested_description") or row.get("plan_description") or ""
     if not (desc or "").strip():
         desc = live_description if live_description is not None else row.get("current_description")
     if not (desc or "").strip() and live_description is None:

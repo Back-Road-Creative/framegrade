@@ -157,17 +157,35 @@ def _place_match(lead: str, places: List[str], *, bare_ok: bool = False):
     return None
 
 
-def retitle(lead: str, places: List[str]) -> Optional[str]:
+#: YouTube's own title limit (``PAYLOAD_LIMITS["youtube"].title_max_len``).
+_YOUTUBE_TITLE_MAX = 100
+
+
+def retitle(lead: str, places: List[str], max_len: Optional[int] = None) -> Optional[str]:
     """``lead`` with the longest place it names replaced by the drive lead ("County Cork"
     -> "Driving through County Cork"), or ``None`` when it names no place the post
-    backs (a bare country is never one)."""
+    backs (a bare country is never one).
+
+    With ``max_len`` (a YouTube title's limit) the added words make room by dropping
+    closing hashtags: each is kept, left to right, while it still fits, so the place
+    tag that leads them survives first. ``None`` when the words alone don't fit."""
     from ..pipeline.social_generator import DRIVE_TITLE_LEAD
+    from ..pipeline.text_format import split_trailing_hashtags
 
     match = _place_match(lead, places)
     if match is None:
         return None
     new = DRIVE_TITLE_LEAD.format(location=match.group(0))
-    return lead[: match.start()] + new + lead[match.end() :]
+    title = lead[: match.start()] + new + lead[match.end() :]
+    if max_len is None or len(title) <= max_len:
+        return title
+    body, tags = split_trailing_hashtags(title)
+    if len(body) > max_len:
+        return None
+    for tag in tags.split():
+        if len(body) + 1 + len(tag) <= max_len:
+            body = f"{body} {tag}"
+    return body
 
 
 def _default_review(record: Any) -> Optional[str]:
@@ -203,7 +221,7 @@ def _retitle_short(
         lead = text if whole else caption_lead(text)
         if lead_problem(lead, places, where=name) is None:
             continue
-        new_lead = retitle(lead, places)
+        new_lead = retitle(lead, places, max_len=_YOUTUBE_TITLE_MAX if whole else None)
         if new_lead is None or lead_problem(new_lead, places, where=name) is not None:
             unrepaired.append(
                 Unrepaired(f"{item} {name}", "no place in its lead to name the drive by")
@@ -540,11 +558,14 @@ def live_lead_worklist(
                 )
                 continue
         else:
-            new = retitle(title, places)
+            new = retitle(title, places, max_len=_YOUTUBE_TITLE_MAX)
             if new is None:
-                report.unfixable.append(
-                    Unrepaired(where, "no place in its title to name the drive by")
+                why = (
+                    f"the drive lead puts its words past {_YOUTUBE_TITLE_MAX} characters"
+                    if retitle(title, places)
+                    else "no place in its title to name the drive by"
                 )
+                report.unfixable.append(Unrepaired(where, why))
                 continue
         if lead_problem(new, places, where="YouTube title") is not None:
             report.unfixable.append(
@@ -576,6 +597,9 @@ def live_lead_worklist(
                 "suggested_title": new,
                 "platform": "youtube",
                 "location_evidence": _clip_evidence(short),
+                # the hashtag gate's reference: the uploaded description is one line
+                # with no tags (youtube_adapter._place_line), the plan's has them
+                "plan_description": (payloads.get("youtube") or {}).get("description") or "",
             }
         )
     return report
