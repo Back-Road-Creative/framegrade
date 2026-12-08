@@ -25,6 +25,7 @@ from ...publishing.asset_plan import (
     owner_privacy_attestation,
     write_asset_bundle,
 )
+from ...publishing.day_reel_gate import chat_evidence
 from ...publishing.enqueue_from_plan import enqueue_from_plan_sidecar
 from ...publishing.media_fingerprint import MediaVerificationError, verify_media
 from ...publishing.plan_io import load_publish_plan
@@ -107,6 +108,17 @@ def cmd_enqueue_asset(args, config) -> int:
             "Error: --privacy-owner-reviewed replaces a detector record; drop --receipt."
         )
     privacy_attestation = _load_privacy_attestation(args.receipt)
+    owner_platforms = getattr(args, "owner_platforms", None)
+    required = {}
+    if owner_platforms is not None:
+        # The owner named these platforms for this reel in a chat: a reel sent to fewer
+        # than all three passes only with the owner's own words, never free text.
+        try:
+            chat_evidence(owner_platforms)
+        except ValueError as exc:
+            print(f"Error: {exc}")
+            return 1
+        required = {"required_platforms": tuple(args.platform)}
 
     try:
         doc = build_asset_sidecar(
@@ -121,6 +133,7 @@ def cmd_enqueue_asset(args, config) -> int:
             privacy_attestation=privacy_attestation,
             caption=getattr(args, "caption", None),
             facebook_caption=getattr(args, "facebook_caption", None),
+            **required,
         )
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
         print(f"Error: {exc}")
@@ -142,6 +155,8 @@ def cmd_enqueue_asset(args, config) -> int:
     print(
         f"  media: {media['width']}x{media['height']} {media['codec']} {media['duration_seconds']:.1f}s"
     )
+    if owner_platforms is not None:
+        print(f"  platforms: {', '.join(args.platform)}, chosen by the owner: {owner_platforms}")
     for platform in args.platform:
         payload = record["payloads"][platform]
         print(f"  {platform}: {payload}")

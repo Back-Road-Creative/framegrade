@@ -243,10 +243,13 @@ exactly the file that produced the row, never a directory guess.
   as `nctopa-*` and `ireland-*`). Photo deliveries are left to the photo ledger
   (`meta_surfaces.photo_contents`), by upload kind. Once the feed delivery is confirmed
   published, the pass posts the Instagram story and checks Facebook's own card (posting
-  it once if Meta made none), within `meta_surfaces.STORY_POST_WINDOW` (12 hours) of the
+  it once if Meta made none), within `meta_surfaces.STORY_POST_WINDOW` (24 hours) of the
   feed post going live. A plan's first short is keyed by the bare project name, a later
   one `<project>#<short_index>`. A post whose publish plan cannot be read is reported
-  (`stories: <project>#<n> skipped`) and the pass goes on. `tests/test_reel_stories_hand_closed.py`
+  (`stories: <project>#<n> skipped`) and the pass goes on. The recurring pass leaves out,
+  before reading any plan, a post whose every feed post went live more than
+  `meta_surfaces.STORY_LIFETIME` (the window plus 2 hours) ago, so a months-old reel is
+  neither read nor reported; `queue share-story` still finds any live post. `tests/test_reel_stories_hand_closed.py`
   walks every name shape and fails if a project-name filter returns.
 - **The same content never queues twice under two names**: the queue's own
   uniqueness knows a row only by `(project, short_index, platform)`, and a day reel is
@@ -1102,6 +1105,14 @@ only with both, and the drain's `PrivacyAttestationLoader` turns it back to `inc
 that sha256 is a file in the row's own publish plan (`dispatch.bind_owner_reviews`), so a changed
 or different render stays held. Worst-wins ranks it below `verified` and above `inconclusive`.
 
+**A reel to fewer than all three platforms** -- a reel (vertical or square, a Short's length)
+goes to Facebook, Instagram and YouTube; `--platform` naming fewer is refused unless
+`--owner-platforms 'chat message <id> by owner at <ISO time>: "<words>"'` carries the owner's
+own choice (the `--approved-in-chat` form, `day_reel_gate.chat_evidence`; free text is refused
+and nothing is written). The reel then goes only to the `--platform` values given, and the dry
+run prints the choice with those words. A story follows only a Facebook or Instagram post, so a
+YouTube-only reel gets none.
+
 **The bundle is a normal sidecar directory** -- `<project>_publish_plan.json` plus an attestation
 file matching `dispatch.PRIVACY_ATTESTATION_GLOB`, written into `--bundle-dir` (default: next to
 the video) so the existing drain serves it unchanged. There is no rollback
@@ -1128,6 +1139,25 @@ reel's card and flag, any words); `--quote` fades in after it, its speaker writt
 `--confirm` hash. Once published on Facebook and Instagram it gets its stories from the
 recurring story pass, as every `enqueue-asset` reel does.
 
+**A reel needs a measured county place line and the site text, or it is refused.**
+`build_asset_sidecar` (`publishing/asset_reel_place.py`) runs before the bundle is written or
+anything is queued, and there is no override: `--privacy-owner-reviewed`/`--approved-in-chat`
+cover privacy only, never the place. The proof is a record of the exact file, never a list:
+
+- a drive Short (`<project>/shorts/lf_NN/`): its `<project>_publish_plan.json` (or
+  `_publish_preview.json`) entry has a GPS-voted `sampled_regions`, and the drive's
+  `shorts_ost_audit_<date>.json` row for its rank and LF has `place_source: clip_gps`, a place
+  line and clip `regions`. A Short rendered placeless (`placeless_label`), with a bracket label or
+  with an inherited label is refused with "no measured county". It must also run past
+  `ffmpeg_filters.WEBSITE_CTA_MIN_SHORT_SECONDS`, the length at which `build_ost_filter` burns
+  `WEBSITE_TEXT`;
+- a standalone phone reel (`day-reels render-clip`): the `short_01.receipt.json` beside it, bound
+  to the file by `output_sha256`, shows a `place_shown` (empty when no county was found);
+- any other vertical file has no record and is refused, naming what is missing. A landscape
+  film is not a reel and is not gated.
+
+Day reels pass `place_gate=False`: they check their own text (`required_text_problems`).
+
 ## Day reels from Drive
 
 `gomoveshift day-reels --apply` (`publishing/day_reels.py`) queues an owner's phone reel for
@@ -1145,6 +1175,7 @@ request, naming the bad value, and nothing is queued. Unknown fields or bad valu
 folder answers to (the same name twice, a case variant, or a Drive `name (1).json` copy) is held
 unread, every copy of it, with one `day_reel_ambiguous_name` health incident naming them; no
 ledger is written, so it goes once the extra copy is removed (`gomoveshift/drive_names.py`).
+This hold stays whole for requests: their listing carries no content hash, so identical request copies are not collapsed (the uploader and journal-day photo/GPX reads collapse byte-identical copies by `md5Checksum` plus size).
 
 **When it posts (owner rules R11, R2).** About 3 h after its day's photo post went live, at a
 brand calendar slot, never "now" (`publishing/day_reel_schedule.py`). The photo post is published

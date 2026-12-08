@@ -153,6 +153,7 @@ def build_asset_sidecar(
     first_comment: Optional[Mapping[str, str]] = None,
     facebook_caption: Optional[str] = None,
     required_platforms: Sequence[str] = REEL_PLATFORMS,
+    place_gate: bool = True,
 ) -> dict:
     """Build a ``{"shorts": [record]}`` document ``load_publish_plan``
     accepts for a single standalone asset. Raises ``ValueError`` on an
@@ -178,7 +179,12 @@ def build_asset_sidecar(
     comment. Raises ``ValueError`` for a platform not in ``platforms`` or a
     blank text. Raises ``ValueError`` for a reel (:func:`is_reel`) whose
     ``platforms`` leave out any of ``required_platforms`` (default
-    :data:`REEL_PLATFORMS`; a day reel whose owner named a subset passes it)."""
+    :data:`REEL_PLATFORMS`; a day reel whose owner named a subset passes it).
+
+    Raises ``ValueError`` for a reel whose drive record does not prove a measured county
+    place line and the site text (:func:`asset_reel_place.reel_place_problem`; no override).
+    ``place_gate=False`` is for a day reel only: it renders its own place line and site text
+    and checks them itself (``day_reels.required_text_problems``)."""
     unknown = sorted(set(platforms) - KNOWN_PLATFORMS)
     if unknown:
         raise ValueError(f"build_asset_sidecar: unknown platform(s): {unknown}")
@@ -202,6 +208,15 @@ def build_asset_sidecar(
                 "build_asset_sidecar: a reel goes to Facebook, Instagram and YouTube; "
                 f"this one leaves out {missing}. Nothing was queued."
             )
+        if place_gate:
+            from .asset_reel_place import reel_place_problem
+
+            problem = reel_place_problem(media.path, media.duration_seconds, media.sha256)
+            if problem:
+                raise ValueError(
+                    f"build_asset_sidecar: a reel needs a measured county place line and "
+                    f"the site text; {problem}. Nothing was queued."
+                )
     if project_name is None:
         project_name = f"asset:{media.sha256[:8]}"
 
@@ -254,25 +269,13 @@ def drive_short_regions(media_path) -> Tuple[str, ...]:
     """The regions (``sampled_regions``) the drive render measured for this exact file,
     ``()`` when it is not one of a drive's Shorts.
 
-    A drive's Shorts sit at ``<project>/shorts/lf_NN/``; the render's own record of them
-    is ``<project>/<project>_publish_plan.json`` or, for a run that wrote none,
-    ``<project>/<project>_publish_preview.json``. The entry whose media path is this
-    file names the county its GPS voted, which a reel cut from that Short may say."""
-    media = Path(str(media_path))
-    if media.parent.parent.name != "shorts":
-        return ()
-    project = media.parents[2]
-    for suffix in ("publish_plan", "publish_preview"):
-        doc_path = project / f"{project.name}_{suffix}.json"
-        try:
-            doc = json.loads(doc_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        for entry in doc.get("shorts") or []:
-            path = (entry.get("media") or {}).get("path")
-            if path and Path(path) == media:
-                return tuple(str(r) for r in entry.get("sampled_regions") or () if str(r).strip())
-    return ()
+    The render's own record of a drive's Short is its publish plan or preview entry
+    (:func:`asset_reel_place.drive_short_entry`); that entry names the county its GPS
+    voted, which a reel cut from that Short may say."""
+    from .asset_reel_place import drive_short_entry
+
+    entry, _ = drive_short_entry(media_path)
+    return tuple(str(r) for r in (entry or {}).get("sampled_regions") or () if str(r).strip())
 
 
 def write_asset_bundle(

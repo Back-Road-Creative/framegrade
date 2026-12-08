@@ -1692,6 +1692,14 @@ def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
         "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"'.",
     )
     p.add_argument(
+        "--owner-platforms",
+        default=None,
+        metavar="EVIDENCE",
+        help="A reel goes to Facebook, Instagram and YouTube unless the owner named fewer "
+        "in a chat: this is that message, in the --approved-in-chat form, and the reel "
+        "then goes only to the --platform values given.",
+    )
+    p.add_argument(
         "--privacy-owner-reviewed",
         action="store_true",
         help="No detector record: the owner watched this exact render and approved it "

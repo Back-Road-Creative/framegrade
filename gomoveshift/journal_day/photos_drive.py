@@ -70,12 +70,9 @@ def fetch(drive, day: date, dest: Path) -> tuple[list[Path], list[str]]:
     listed = drive.list_tree(SUFFIXES, MAX_DEPTH)
     mark = day.strftime("%Y%m%d")
     days_own = [e for e in listed if (m := NAME.fullmatch(e["name"])) and m["day"] == mark]
-    clashes = [
-        sorted(e.get("path", e["name"]) for e in days_own if drive_names.name_key(e["name"]) == key)
-        for key in sorted(
-            {drive_names.name_key(g[0]) for g in drive_names.ambiguous(e["name"] for e in days_own)}
-        )
-    ]
+    listed, clashes = drive_names.collapse_entries(
+        listed, days_own, f"photos on Drive for {day.isoformat()}"
+    )
     if clashes:
         from ..publishing.day_reels import DriveReadError
 

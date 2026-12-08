@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 
@@ -212,6 +213,15 @@ def test_a_reel_queued_to_fewer_than_the_three_is_refused(video, _fake_ffprobe, 
 @pytest.mark.parametrize("extra", [(), ("tiktok",)])
 def test_a_reel_queued_to_all_three_is_accepted(video, _fake_ffprobe, extra):
     _fake_ffprobe.update(width=1080, height=1080)
+    from gomoveshift.publishing.day_reels import STANDALONE_RECEIPT_SCHEMA
+
+    # a reel carries a measured county: its standalone render receipt (asset_reel_place)
+    receipt = {
+        "schema": STANDALONE_RECEIPT_SCHEMA,
+        "output_sha256": hashlib.sha256(video.read_bytes()).hexdigest(),
+        "place_shown": "County Cork",
+    }
+    video.with_name(f"{video.stem}.receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
     doc = _build(video, platforms=("facebook", "instagram", "youtube") + extra)
     assert set(doc["shorts"][0]["routes"]["selected"]) >= {"facebook", "instagram", "youtube"}
 
