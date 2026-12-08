@@ -143,6 +143,14 @@ signs = [
     # only required when the pass actually runs.
     "easyocr>=1.7.0",
 ]
+voice = [
+    # Owner-voice voice-over for ``gomoveshift narrate`` (VoxCPM2, CPU only).
+    # Optional because voxcpm drags torch, and torch on Linux unconditionally
+    # pulls the whole CUDA stack — ~4.5 GB that no other command loads.
+    # ``narration.load_voxcpm`` imports it lazily and says how to install the
+    # extra when it is missing.
+    "voxcpm>=2.0.3",
+]
 lens = [
     # lensfun DB lookup for the opt-in lens-profile correction stage
     # (``DevelopOptions.lens_correct``). Optional because the lensfun profile
