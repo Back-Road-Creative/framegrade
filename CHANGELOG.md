@@ -5,6 +5,21 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.260] - 2026-12-08
+
+### Added
+
+- Each model step of a journal day (`research`, `draft`, and the weekly photo `captions`) can run on Claude (default), Gemini or ChatGPT through that vendor's own signed-in command line (`claude`, `gemini`, `codex`): `journal-day --llm STEP=PROVIDER`, or `GMS_LLM` for the worker. An unknown provider or a missing command refuses before any work, and every provider's call lands in the spend ledger with the model it reported.
+
+### Fixed
+
+- The "META AUTO-SHARE: Crossposted copy detected" alert no longer fires on the pipeline's own
+  posts. A Facebook reel shows twice on a Page: under its video id and as a Page feed post that
+  attaches the video. The check counted the feed entry as a second copy, so every reel since 12-04
+  raised the alert. The feed read now gets each post's attached video, and a post is the pipeline's
+  own when its id, or the video it attaches, is a feed post that any content in the pass recorded.
+  Two posts that share a caption no longer flag each other. A real extra copy is still reported.
+
 ## [0.3.259] - 2026-12-07
 
 ### Added
@@ -3055,7 +3070,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.259...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.260...HEAD
+[0.3.260]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.259...v0.3.260
 [0.3.259]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.258...v0.3.259
 [0.3.258]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.257...v0.3.258
 [0.3.257]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.256...v0.3.257
