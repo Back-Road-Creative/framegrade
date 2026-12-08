@@ -12,7 +12,6 @@ import hashlib
 import json
 import os
 import re
-import resource
 import subprocess
 import time
 import wave
@@ -128,6 +127,14 @@ def load_voxcpm(model_path: str):
     return VoxCPM.from_pretrained(model_path, device="cpu", optimize=False, load_denoiser=False)
 
 
+def _peak_rss_gb() -> float | None:
+    try:
+        import resource  # POSIX only; the package must still import on Windows
+    except ImportError:
+        return None
+    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1048576, 2)
+
+
 def _sha(*parts: str) -> str:
     return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
 
@@ -240,7 +247,7 @@ def narrate(
         "sentences": rows,
         "total_audio_seconds": round(len(full) / rate, 3),
         "generation_seconds": round(time.time() - started, 1),
-        "peak_rss_gb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1048576, 2),
+        "peak_rss_gb": _peak_rss_gb(),
     }
     out.with_name(out.stem + ".receipt.json").write_text(
         json.dumps(receipt, indent=2) + "\n", encoding="utf-8"

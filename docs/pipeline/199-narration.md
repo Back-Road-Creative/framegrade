@@ -1,4 +1,4 @@
-# Narration (`gomoveshift narrate`)
+## Narration (`gomoveshift narrate`)
 
 Turns a short script into a voice-over in the owner's cloned voice with the
 VoxCPM2 model. Code: `gomoveshift/narration.py`, CLI
