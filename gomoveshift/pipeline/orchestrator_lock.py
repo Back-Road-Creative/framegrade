@@ -555,7 +555,31 @@ def acquire_gpu_lock(
         return None, None
     if wait_s is None:
         wait_s = _gpu_lock_wait_s()
+    # A render always wins (note 199): claim the box and stop any heavy side job first,
+    # waiting at most its grace. Never raises; dropped again if the lock is not taken.
+    from gomoveshift import heavy_jobs
 
+    claim = heavy_jobs.claim_for_render(label or "render", gate=heavy_jobs.gate_beside(lock_path))
+    try:
+        fd, held = _acquire_gpu_lock(lock_path, wait_s, queue_behind_renders, post_at, label)
+    except BaseException:
+        heavy_jobs.release_render_claim(claim)
+        raise
+    _RENDER_CLAIMS[held] = claim
+    return fd, held
+
+
+#: lock (or share slot) path -> this process's render claim, dropped by ``release_gpu_lock``
+_RENDER_CLAIMS: dict = {}
+
+
+def _acquire_gpu_lock(
+    lock_path: Path,
+    wait_s: float,
+    queue_behind_renders: bool,
+    post_at: Optional[str],
+    label: Optional[str],
+) -> tuple[int, Path]:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
     deadline = time.monotonic() + wait_s
@@ -647,6 +671,10 @@ def release_gpu_lock(fd: Optional[int], lock_path: Optional[Path]) -> None:
     """Drop the shared GPU lock. Deliberately does **not** unlink — see above."""
     if fd is None:
         return
+    if lock_path is not None and lock_path in _RENDER_CLAIMS:
+        from gomoveshift import heavy_jobs
+
+        heavy_jobs.release_render_claim(_RENDER_CLAIMS.pop(lock_path))
     try:
         os.ftruncate(fd, 0)
         os.lseek(fd, 0, os.SEEK_SET)

@@ -3082,7 +3082,8 @@ if __name__ == "__main__":
     # A render entry point of its own: refused on an install behind main, as cli.main
     # refuses route-story-film. Not inside main(), which drive and journal-day call
     # mid-render under their own gate.
-    from gomoveshift import release_guard
+    from gomoveshift import heavy_jobs, release_guard
 
     release_guard.exit_if_refused("render")
+    heavy_jobs.claim_for_render("route-story film")  # a render: stops any side job (note 199)
     raise SystemExit(main())
