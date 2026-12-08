@@ -30,6 +30,7 @@ from typing import Dict, List, Optional, Tuple
 
 from ...config import ConfigError
 from ...console import notify
+from ...paths import gms_output_dir
 from ...publishing import queue_time
 from ...publishing.dispatch import (
     PRIVACY_ATTESTATION_GLOB,
@@ -50,7 +51,7 @@ from ...publishing.models import ShortPublishRecord
 from ...publishing.photo_adapter import PhotoPermanentError
 from ...publishing.photo_image_url import PhotoImageUrlError, image_url_for_media_path
 from ...publishing.place_label_gate import row_place_label_check
-from ...publishing.plan_io import PublishPlanFormatError, load_publish_plan
+from ...publishing.plan_io import PublishPlanFormatError, load_publish_plan, resolve_plan_path
 from ...publishing.queue import (
     TERMINAL_STATUSES,
     is_auth_blocked,
@@ -1294,6 +1295,12 @@ def _meta_comment_factories(config, routed):
     return factories
 
 
+def _plan_fallback_dirs(config):
+    """Where a moved publish plan may be: the queue's own dir, then the output dir."""
+    storage = getattr(getattr(config, "seo", None), "storage_path", None)
+    return tuple(Path(d) for d in (storage, gms_output_dir()) if d)
+
+
 def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfaces=None):
     """The recurring story pass (``meta_surfaces.post_stories``): each published day
     reel's stories, and each recorded photo post's (``meta_surfaces.photo_contents``,
@@ -1321,7 +1328,23 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
         if not platforms:
             return None
         now = datetime.now(timezone.utc)
-        contents = _reel_story_contents(conn, load_publish_plan, now=now)
+
+        def _alert(line):
+            print(f"  error: {line}")
+            if alert is not None:
+                alert(line)
+            else:
+                notify.notify("meta_auto_share_on", {}, line)
+
+        contents = _reel_story_contents(
+            conn,
+            load_publish_plan,
+            now=now,
+            fallback_dirs=_plan_fallback_dirs(config),
+            on_unreadable=lambda key, line: meta_surfaces.note_plan_unreadable(
+                conn, key, line, _alert, now
+            ),
+        )
         contents += meta_surfaces.photo_contents(conn, now)
         if not contents:
             return None
@@ -1340,13 +1363,6 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
 
             makers = {"facebook": FacebookStoryClient, "instagram": InstagramStoryClient}
             clients = {p: makers[p](credentials) for p in platforms}
-
-        def _alert(line):
-            print(f"  error: {line}")
-            if alert is not None:
-                alert(line)
-            else:
-                notify.notify("meta_auto_share_on", {}, line)
 
         result = meta_surfaces.post_stories(
             conn,
@@ -1370,7 +1386,7 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
     return result
 
 
-def _reel_story_contents(conn, load_plan, now=None):
+def _reel_story_contents(conn, load_plan, now=None, *, fallback_dirs=(), on_unreadable=None):
     """Each video post whose Facebook or Instagram feed delivery is confirmed
     published, with what its stories need. Owner, 2026-12-04, widened 2026-12-05:
     every Facebook and Instagram post and reel gets its stories, every time, so no
@@ -1423,12 +1439,17 @@ def _reel_story_contents(conn, load_plan, now=None):
             continue  # story window closed: never read, never reported
         key = project
         try:
-            shorts = load_plan(entry["sidecar"]).shorts
+            sidecar = resolve_plan_path(project, entry["sidecar"], fallback_dirs)
+            shorts = load_plan(sidecar).shorts
             record = next(s for s in shorts if getattr(s, "short_index", index) == index)
             if record is not shorts[0]:  # the plan's first short keeps the bare project key
                 key = f"{project}#{index}"
         except Exception as exc:  # noqa: BLE001 -- one bad plan never stops the others' stories
-            print(f"  error: stories: {project}#{index} skipped ({exc.__class__.__name__}: {exc})")
+            line = f"stories: {project}#{index} skipped ({exc.__class__.__name__}: {exc})"
+            if on_unreadable is not None:
+                on_unreadable(f"{project}#{index}", line)
+            else:
+                print(f"  error: {line}")
             continue
         if str(getattr(record, "format", "") or "") in ("photo", "carousel"):
             continue  # a photo post: the photo ledger posts its story

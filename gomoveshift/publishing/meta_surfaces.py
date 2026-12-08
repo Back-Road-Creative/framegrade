@@ -744,6 +744,23 @@ def _alert_once(
         alert(line)
 
 
+def note_plan_unreadable(conn, key, line, alert, now) -> bool:
+    """A published post whose publish plan cannot be read, so no story can be made: ``alert``
+    gets ``line`` the first time only (the same ledger row ``_alert_once`` keeps), never again
+    on later hourly passes. True when this call raised it."""
+    init_ledger(conn)
+    with conn:
+        new = conn.execute(
+            "INSERT OR IGNORE INTO meta_surface_alerts VALUES (?,?,?,?)",
+            (key, "story", "plan_unreadable", _iso(now)),
+        ).rowcount
+    if new:
+        alert(
+            f"{FAILED_PREFIX}: {line}; its publish plan cannot be read, so no story until it is back"
+        )
+    return bool(new)
+
+
 AUTO_SHARE_HINT = (
     "Meta auto-share looks on: turn off sharing to Facebook/Instagram and to the story "
     "in Accounts Center and the Page settings; nothing was deleted"

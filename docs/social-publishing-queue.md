@@ -245,8 +245,12 @@ exactly the file that produced the row, never a directory guess.
   published, the pass posts the Instagram story and checks Facebook's own card (posting
   it once if Meta made none), within `meta_surfaces.STORY_POST_WINDOW` (24 hours) of the
   feed post going live. A plan's first short is keyed by the bare project name, a later
-  one `<project>#<short_index>`. A post whose publish plan cannot be read is reported
-  (`stories: <project>#<n> skipped`) and the pass goes on. The recurring pass leaves out,
+  one `<project>#<short_index>`. The plan is the row's recorded sidecar path or, when that file is
+  gone (the run's output moved), `<project>_publish_plan.json` under `seo.storage_path` or the
+  output dir (`plan_io.resolve_plan_path`, also used by `drive_cadence`'s sidecar lookup). A post
+  whose plan is still unreadable is reported ONCE as a `META STORY FAILED` alert
+  (`meta_surfaces.note_plan_unreadable`, one `meta_surface_alerts` row per post) and the pass goes
+  on; later passes stay quiet. The recurring pass leaves out,
   before reading any plan, a post whose every feed post went live more than
   `meta_surfaces.STORY_LIFETIME` (the window plus 2 hours) ago, so a months-old reel is
   neither read nor reported; `queue share-story` still finds any live post. `tests/test_reel_stories_hand_closed.py`
@@ -1571,6 +1575,12 @@ same checks right after an item's rows are written, in the same transaction, on 
 writes a delivery row: `enqueue_from_plan_sidecar` writes every record's rows (`queue.enqueue_row`,
 no commit) and runs every record's check inside one transaction per plan, so they commit together
 or not at all; `queue.recover_terminal_delivery` checks the row it inserts the same way.
+
+- **`queue cancel --id N --reason TEXT`** cancels ONE non-terminal row (status `cancelled`) and
+  appends an `operator_cancel` `response_log` row (who/why, the row's prior status). Dry run unless
+  `--apply` (alias `--yes`). It refuses, writing nothing, a row that is published, failed,
+  `missing_remote` or already cancelled, one under a live worker lease, one with a durable photo
+  attempt, an unknown id and a blank reason. `restore-cancelled` is the way back for a YouTube row.
 
 - **Hand routes** (`enqueue-plan`, `enqueue-asset`, `queue add`, `queue recover-terminal`, `queue
   restore-cancelled`, a console one-off calling `enqueue_from_plan_sidecar(..., route="hand")`): a

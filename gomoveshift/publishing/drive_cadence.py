@@ -50,6 +50,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
+from .plan_io import resolve_plan_path
+
 logger = logging.getLogger(__name__)
 
 DRIVE = "drive"
@@ -86,10 +88,17 @@ def _record_is_drive(record: Mapping[str, Any]) -> bool:
     return isinstance(lf_index, int) and not isinstance(lf_index, bool) and lf_index > 0
 
 
-def _sidecar_records(path: str, cache: SidecarCache) -> Optional[Dict[Any, bool]]:
+def _sidecar_records(
+    path: str, cache: SidecarCache, project: str = "", fallback_dirs: Any = None
+) -> Optional[Dict[Any, bool]]:
     if path not in cache:
+        if fallback_dirs is None:
+            from ..paths import gms_output_dir
+
+            fallback_dirs = (gms_output_dir(),)
+        found = resolve_plan_path(project, path, fallback_dirs) if project else path
         try:
-            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            raw = json.loads(Path(found or path).read_text(encoding="utf-8"))
             cache[path] = {
                 (rec.get("project_name"), rec.get("short_index")): _record_is_drive(rec)
                 for rec in raw["shorts"]
@@ -125,7 +134,7 @@ def classify(
         return TRIP
     if not sidecar_path:
         return OTHER
-    records = _sidecar_records(str(sidecar_path), cache if cache is not None else {})
+    records = _sidecar_records(str(sidecar_path), cache if cache is not None else {}, name)
     if records is None or (name, short_index) not in records:
         return unreadable
     return DRIVE if records[(name, short_index)] else OTHER
