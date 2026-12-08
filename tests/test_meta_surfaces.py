@@ -422,3 +422,64 @@ def test_a_refused_token_on_a_read_is_no_held_story_but_a_pause(conn):
     )  # fmt: skip
     assert paused == ["instagram"] and "publish_story" not in ig.calls
     assert ms.recorded(conn, "day-reel-abc", "instagram_story") is None
+
+
+# --- the pipeline's own posts are never a crossposted copy -------------------
+
+
+def test_a_reels_own_page_feed_entry_is_not_a_crossposted_copy(conn):
+    # A reel posted to a Page shows twice: on /video_reels under its video id and on
+    # /posts under a Page post id whose attachment is that video (12-07, asset:7c8ecb51).
+    reel = dict(id="fbreel1", created=LIVE, text=CAPTION)
+    mirror = dict(id="111_9001", created=LIVE, text=CAPTION, media_id="fbreel1")
+    fb = StrictClient("facebook", feed=[reel, mirror])
+    alerts = []
+    run(conn, [content(feed={"facebook": ms.FeedPost("fbreel1", LIVE)})], {"facebook": fb},
+        alerts=alerts)  # fmt: skip
+    assert not any("Crossposted" in a for a in alerts)
+    assert ms.crossposted_copies(content(), "facebook", [reel, mirror]) == []
+
+
+def test_another_contents_own_post_is_not_a_crossposted_copy(conn):
+    # Two day reels with the same caption (12-04: each flagged the other's reel).
+    other = content(key="day-reel-xyz", feed={"facebook": ms.FeedPost("fbreel2", LIVE)})
+    one = content(feed={"facebook": ms.FeedPost("fbreel1", LIVE)})
+    feed = [dict(id="fbreel1", created=LIVE, text=CAPTION),
+            dict(id="fbreel2", created=LIVE, text=CAPTION),
+            dict(id="111_9002", created=LIVE, text=CAPTION, media_id="fbreel2")]  # fmt: skip
+    alerts = []
+    run(conn, [one, other], {"facebook": StrictClient("facebook", feed=feed)}, alerts=alerts)
+    assert not any("Crossposted" in a for a in alerts)
+
+
+def test_a_real_copy_beside_the_own_mirror_is_still_reported(conn):
+    feed = [dict(id="fbreel1", created=LIVE, text=CAPTION),
+            dict(id="111_9001", created=LIVE, text=CAPTION, media_id="fbreel1"),
+            dict(id="fbcopy7", created=LIVE + timedelta(minutes=1), text=CAPTION)]  # fmt: skip
+    alerts = []
+    run(conn, [content(feed={"facebook": ms.FeedPost("fbreel1", LIVE)})],
+        {"facebook": StrictClient("facebook", feed=feed)}, alerts=alerts)  # fmt: skip
+    hits = [a for a in alerts if "Crossposted" in a]
+    assert len(hits) == 1 and "fbcopy7" in hits[0] and "111_9001" not in hits[0]
+
+
+def test_the_facebook_feed_read_names_each_posts_attached_video():
+    from tests.test_day_reel_four_surfaces_e2e import CREDS, StrictSession
+    from gomoveshift.publishing import meta_story_clients as clients_mod
+
+    client = clients_mod.FacebookStoryClient(CREDS, session=StrictSession({}))
+    asked = []
+
+    def get(url, params=None, **_):
+        asked.append((url.rsplit("/", 1)[-1], params["fields"]))
+        if url.endswith("/posts"):
+            target = {"data": [{"target": {"id": "1498688848881819"}}]}
+            return {"data": [{"id": "111_9001", "message": CAPTION,
+                              "created_time": "2026-12-07T19:05:06+0000",
+                              "attachments": target}]}  # fmt: skip
+        return {"data": []}
+
+    client._get = get
+    rows = client.read_feed("video")
+    assert ("posts", "id,message,created_time,attachments{target{id}}") in asked
+    assert rows[-1]["media_id"] == "1498688848881819"
