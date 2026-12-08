@@ -359,7 +359,9 @@ def _enqueue_asset(args, config, video: Path, refusals: "list[str]") -> int:
         print("\nDRY RUN - nothing was written. Re-run with --apply --confirm <hash>.")
         return 0
 
-    bundle_dir = Path(args.bundle_dir) if args.bundle_dir else video.parent
+    # Resolved: the drain runs from the service directory, so a relative plan path
+    # stored on the row is unreadable there and the item is held at its slot.
+    bundle_dir = (Path(args.bundle_dir) if args.bundle_dir else video.parent).resolve()
     sidecar_path, _attestation_path = write_asset_bundle(bundle_dir, doc, privacy_attestation)
 
     try:

@@ -199,3 +199,28 @@ def test_caption_flags_set_each_platforms_text_and_are_covered_by_confirm(tmp_pa
     assert record["payloads"]["instagram"] == {"caption": reel}
     assert record["payloads"]["facebook"] == {"description": plain}
     assert record["reviewed_plan_hash"] == record_hash  # the record's own hash is unchanged
+
+
+def test_relative_bundle_dir_is_stored_as_an_absolute_sidecar_path(tmp_path, video, monkeypatch):
+    # 2026-12-08: `--bundle-dir reel-fb90` stored the relative path; the drain runs from the
+    # service directory, could not read the plan, and held the Facebook reel at its slot.
+    from pathlib import Path
+
+    expected_hash = review_hash(
+        "A Drive Through the Hills", "Scenic loop.", ["ireland"], _sha256_of(video)
+    )
+    monkeypatch.chdir(tmp_path)
+
+    rc = cmd_enqueue_asset(
+        _args(video, apply=True, confirm=expected_hash, bundle_dir="bundle"),
+        _config(tmp_path),
+    )
+
+    assert rc == 0
+    conn = open_queue_db(tmp_path)
+    try:
+        (stored,) = conn.execute("SELECT sidecar_path FROM deliveries").fetchone()
+    finally:
+        conn.close()
+    assert Path(stored).is_absolute()
+    assert Path(stored).parent == (tmp_path / "bundle").resolve()
