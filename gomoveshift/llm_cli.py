@@ -87,38 +87,52 @@ def _parse_claude(out: str):
     return str(env.get("result") or ""), (usage if env.get("usage") else None), model
 
 
+class OutputShapeError(ValueError):
+    """A CLI reply that is not the shape its parser expects (never read as empty or zero)."""
+
+
 def _parse_gemini(out: str):
-    """``gemini -p --output-format json``: ``{"response": ..., "stats": {"models":
-    {<model>: {"tokens": {"prompt", "candidates", "thoughts", "total", ...}}}}}``."""
+    """``gemini -p --output-format json`` (``gemini --help`` lists ``-o, --output-format``
+    with choices text, json, stream-json): ``{"response": ..., "stats": {"models":
+    {<model>: {"tokens": {"prompt", "candidates", "thoughts", "total", ...}}}}}``.
+    The reply text is required, else ``OutputShapeError``; a model block without integer
+    ``prompt`` and ``candidates`` counts is skipped, and with none left the tokens are
+    unknown (``None``), never zero."""
     env = _json(out)
-    if not isinstance(env, dict):
-        return "", None, "gemini"
-    text = env.get("response")
-    models = (
-        ((env.get("stats") or {}).get("models")) if isinstance(env.get("stats"), dict) else None
-    )
+    if not isinstance(env, dict) or not isinstance(env.get("response"), str):
+        raise OutputShapeError(
+            "gemini: output is not the expected JSON object with a 'response' text"
+        )
+    stats = env.get("stats")
+    models = stats.get("models") if isinstance(stats, dict) else None
     best, tin, tout, seen = "gemini", 0, 0, False
     if isinstance(models, dict):
         top = -1
         for name, block in models.items():
             tok = block.get("tokens") if isinstance(block, dict) else None
-            if not isinstance(tok, dict) or _num(tok.get("prompt")) is None:
+            if not isinstance(tok, dict):
+                continue
+            prompt_n, cand = _num(tok.get("prompt")), _num(tok.get("candidates"))
+            think = tok.get("thoughts")
+            if prompt_n is None or cand is None or (think is not None and _num(think) is None):
                 continue
             seen = True
-            used_out = (_num(tok.get("candidates")) or 0) + (_num(tok.get("thoughts")) or 0)
-            tin += tok["prompt"]
+            used_out = cand + (think or 0)
+            tin += prompt_n
             tout += used_out
-            if tok["prompt"] + used_out > top:
-                best, top = str(name), tok["prompt"] + used_out
+            if prompt_n + used_out > top:
+                best, top = str(name), prompt_n + used_out
     usage = {"input_tokens": tin, "output_tokens": tout} if seen else None
-    return (text if isinstance(text, str) else ""), usage, best
+    return env["response"], usage, best
 
 
 def _parse_codex(out: str):
-    """``codex exec --json``: JSON lines. The answer is the last
-    ``item.completed`` whose item is an ``agent_message``; tokens are the ``usage``
-    object (``input_tokens``, ``output_tokens``) of each ``turn.completed``."""
-    text, model, tin, tout, seen = "", "codex", 0, 0, False
+    """``codex exec --json`` (``codex exec --help``: ``--json`` prints events to stdout
+    as JSONL): the answer is the last ``item.completed`` whose item is an
+    ``agent_message``; no such event raises ``OutputShapeError``. Tokens are the ``usage``
+    object (integer ``input_tokens`` and ``output_tokens``) of each ``turn.completed``;
+    a turn without both leaves the tokens unknown (``None``), never zero."""
+    text, model, tin, tout, seen, bad = None, "codex", 0, 0, False, False
     for raw in str(out).splitlines():
         ev = _json(raw)
         if not isinstance(ev, dict):
@@ -130,12 +144,18 @@ def _parse_codex(out: str):
             if item.get("type") == "agent_message" and isinstance(item.get("text"), str):
                 text = item["text"]
         usage = ev.get("usage")
-        if ev.get("type") == "turn.completed" and isinstance(usage, dict):
-            if _num(usage.get("input_tokens")) is not None:
-                seen = True
-                tin += usage["input_tokens"]  # cached input is already inside this figure
-                tout += _num(usage.get("output_tokens")) or 0
-    return text, ({"input_tokens": tin, "output_tokens": tout} if seen else None), model
+        if ev.get("type") == "turn.completed":
+            n_in = _num(usage.get("input_tokens")) if isinstance(usage, dict) else None
+            n_out = _num(usage.get("output_tokens")) if isinstance(usage, dict) else None
+            if n_in is None or n_out is None:
+                bad = True
+                continue
+            seen = True
+            tin += n_in  # cached input is already inside this figure
+            tout += n_out
+    if text is None:
+        raise OutputShapeError("chatgpt (codex): no agent_message event in the --json output")
+    return text, ({"input_tokens": tin, "output_tokens": tout} if seen and not bad else None), model
 
 
 def _argv_claude(prompt, images, web):
@@ -178,7 +198,15 @@ def run_prompt(
         timeout=timeout,
         **({"cwd": cwd} if cwd else {}),
     )
-    text, usage, model = parse(proc.stdout)
+    try:
+        text, usage, model = parse(proc.stdout)
+    except OutputShapeError as exc:
+        spend.not_counted(step, f"{provider} reply shape not recognised")
+        if proc.returncode != 0:  # the CLI's own failure is the better message
+            raise RuntimeError(
+                f"{cmd} failed for {step} ({proc.returncode}): {(proc.stderr or str(exc))[:300]}"
+            ) from exc
+        raise RuntimeError(f"{step}: {exc}") from exc
     if usage is None:
         spend.not_counted(step, f"{provider} reported no token counts")
     else:

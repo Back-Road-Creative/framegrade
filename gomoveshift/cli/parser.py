@@ -3489,6 +3489,14 @@ def _add_photos_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Week start date (strict YYYY-MM-DD, default: today)",
     )
     gen.add_argument(
+        "--llm",
+        action="append",
+        default=None,
+        metavar="captions=PROVIDER",
+        help="Which signed-in command line writes the captions: claude (default), gemini or "
+        "chatgpt (the codex command). GMS_LLM captions=PROVIDER is the fallback; this flag wins.",
+    )
+    gen.add_argument(
         "--count",
         type=_photo_count,
         default=7,
