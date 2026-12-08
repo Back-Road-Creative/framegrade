@@ -200,3 +200,41 @@ def test_no_plan_sync_when_read_back_fails(tmp_path):
     err = _apply(tmp_path, snippet, boom, read_back_lies=True)
     assert boom.calls == []
     assert "VERIFY FAILED" in err
+
+
+# 2026-12-08: the YouTube adapter uploads a Short with a reviewed one-line description
+# ("Drive through County Cork") and no hashtags (youtube_adapter._place_line), so every
+# live Short's description lacks its title's tags. The rule the gate copies
+# (plan_io._assert_consistent) is about the publish plan's description, which has them:
+# a row that carries it (live-lead-worklist's plan_description) is checked against that.
+
+
+def test_a_title_hashtag_in_the_plan_description_is_clean_whatever_the_live_one_says():
+    row = _row(suggested_title="Driving through Cork #Cork", plan_description="A drive #cork")
+    assert ra.hashtag_issues(row, "Drive through County Cork") == []
+
+
+def test_a_title_hashtag_missing_from_the_plan_description_is_refused():
+    row = _row(suggested_title="Driving through Cork #Orphan", plan_description="A drive #cork")
+    assert any("#Orphan" in i for i in ra.hashtag_issues(row, "Drive through Cork #Orphan"))
+
+
+def test_apply_pushes_a_row_whose_plan_description_backs_its_tags(tmp_path):
+    row = _row(
+        suggested_title="Clonmel to Clonakilty, County Cork #CountyCork",
+        plan_description="A drive #CountyCork",
+    )
+    path = _write_worklist(tmp_path, [row])
+    service = FakeService(
+        {
+            "vid1": {
+                "title": "To Clonakilty in 4K",
+                "description": "Drive through County Cork",
+                "categoryId": "19",
+            }
+        }
+    )
+    ra.main(["--worklist", str(path), "--apply", "--yes-live"], service=service)
+    (call,) = service.videos().update_calls
+    assert call["snippet"]["title"] == row["suggested_title"]
+    assert call["snippet"]["description"] == "Drive through County Cork"  # untouched
