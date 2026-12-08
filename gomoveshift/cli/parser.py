@@ -2323,6 +2323,28 @@ def _add_reel_audio_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("--json", action="store_true", help="Print the scores as JSON.")
 
 
+def _add_narrate_parser(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser(
+        "narrate",
+        help="Turn a short script into a voice-over in the owner's cloned voice (CPU only, slow; "
+        "needs the voice extra)",
+    )
+    p.add_argument("script", type=Path, help="Text file holding the script.")
+    p.add_argument("--out", type=Path, required=True, help="Voice WAV to write.")
+    p.add_argument("--reference", type=Path, required=True, help="Owner reference WAV.")
+    p.add_argument(
+        "--model", default=None, help="VoxCPM2 model folder (default: GOMOVESHIFT_VOICE_MODEL)."
+    )
+    p.add_argument("--say-as", type=Path, default=None, help="JSON of word -> respelling.")
+    p.add_argument("--video", type=Path, default=None, help="Video to lay the voice over.")
+    p.add_argument("--mux", type=Path, default=None, help="Output video (with --video).")
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print sentences, settings and a time estimate; load no model.",
+    )
+
+
 def _add_dispatch_queue_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "dispatch-queue",
@@ -5024,7 +5046,7 @@ command groups (run `gomoveshift <command> --help` for any of them):
   analyze a video    analyze, process, scan, review-set
   route story        route-story-prepare, route-story-proof, route-story-verify, route-story-film,
                      privacy-road
-  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, journal-captions, journal-secret, used-media, reel-audio, dispatch-queue, queue, publishing-status,
+  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, journal-captions, journal-secret, used-media, reel-audio, narrate, dispatch-queue, queue, publishing-status,
                      rehearse, drill, publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
   catalog            catalog-inventory, catalog-classify, catalog-fetch, catalog-retire-title
@@ -5135,6 +5157,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_spend_parser(subparsers)
     _add_used_media_parser(subparsers)
     _add_reel_audio_parser(subparsers)
+    _add_narrate_parser(subparsers)
     _add_dispatch_queue_parser(subparsers)
     _add_queue_parser(subparsers)
     _add_rehearse_parsers(subparsers)
