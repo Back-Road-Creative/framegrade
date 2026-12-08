@@ -151,14 +151,16 @@ def captions(draft: ai.Draft, trip: str, day: int, numbering: dict | None = None
     }
 
 
-def _research(result, notes, measured, note_places, runner, use):
+def _research(result, notes, measured, note_places, runner, use, provider="claude"):
     """Research the day before the draft: ``(facts, run.json record)``. A failure is a
     warning and no facts; it never blocks the run."""
     points = [p.gps for p in measured if p.gps]
     names = [pl.name for pl in note_places]
     try:
         with spend.run_scope(use):
-            facts = rs.research(notes, points, names, **({"run": runner} if runner else {}))
+            facts = rs.research(
+                notes, points, names, provider=provider, **({"run": runner} if runner else {})
+            )
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         result.warnings.append(f"research skipped: {exc}")
         return [], {"facts": [], "error": str(exc)}
@@ -664,7 +666,9 @@ def _save_draft(out: Path, notes: str, candidates, draft: ai.Draft) -> None:
     )
 
 
-def _keep_draft(out, notes, facts, candidates, backend, *, client=None, runner=None):
+def _keep_draft(
+    out, notes, facts, candidates, backend, *, client=None, runner=None, provider="claude"
+):
     """``(draft, status)`` from the last run's ``draft.json`` when it was written from these
     notes and these photos, else None. The saved draft is re-checked against the notes and
     the current facts; only the sentences still flagged go back to the model, the rest stay
@@ -683,7 +687,7 @@ def _keep_draft(out, notes, facts, candidates, backend, *, client=None, runner=N
     swaps: dict[str, str] = {}
     if sentences:
         swaps = ai.rewrite_sentences(
-            sentences, notes, facts, backend=backend, client=client,
+            sentences, notes, facts, backend=backend, client=client, provider=provider,
             **({"run": runner} if runner else {}),
         )  # fmt: skip
         for para in data["paragraphs"]:
@@ -736,6 +740,7 @@ def run(
     research: bool = False,
     research_run=None,
     fresh_draft: bool = False,
+    llm: dict | None = None,
 ) -> Result:
     out.mkdir(parents=True, exist_ok=True)
     result = Result(out=out)
@@ -818,8 +823,9 @@ def run(
     researched, research_record = [], None
     if research and backend != "none":
         researched, research_record = _research(
-            result, notes, measured, note_places, research_run, use
-        )
+            result, notes, measured, note_places, research_run, use,
+            (llm or {}).get("research", "claude"),
+        )  # fmt: skip
         note_places = note_places + rs.note_places(researched)
         if researched:
             extra = rs.facts_text(researched)
@@ -841,21 +847,24 @@ def run(
     # journey's base (or --region), in capture order, and the preview says so plainly.
     county_only = not note_places and not any(p.gps for p in measured)
 
+    draft_llm = (llm or {}).get("draft", "claude")
     try:
         with spend.run_scope(use):
             kept = None
             if backend in ("api", "claude-cli") and not fresh_draft:
                 kept = _keep_draft(
-                    out, notes, facts, candidates, backend, client=client, runner=runner
-                )
+                    out, notes, facts, candidates, backend, client=client, runner=runner,
+                    provider=draft_llm,
+                )  # fmt: skip
             if kept:
                 draft, result.draft_status = kept
             elif backend == "api":
                 draft = ai.via_api(notes, candidates, facts, ai_hints, client=client)
             elif backend == "claude-cli":
                 draft = ai.via_cli(
-                    notes, candidates, facts, ai_hints, **({"run": runner} if runner else {})
-                )
+                    notes, candidates, facts, ai_hints, provider=draft_llm,
+                    **({"run": runner} if runner else {}),
+                )  # fmt: skip
             else:
                 draft = ai.without_ai(notes, candidates, ai_hints)
                 # No model ran: a measured zero, so the receipt says 0, not "not counted".

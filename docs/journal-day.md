@@ -267,6 +267,20 @@ and receipts.
   tokens; `run.json` records the exact usage and cost (a model id with no
   known price records the tokens and no cost).
 
+**Pick the model per step** (`--llm STEP=PROVIDER`, repeatable; or `GMS_LLM`, the same
+pairs comma separated, e.g. `GMS_LLM=research=gemini,draft=chatgpt`; the flag wins). Steps:
+`research`, `draft`, `captions` (the weekly photo captions read `GMS_LLM` only). Providers:
+`claude` (default for every step), `gemini`, `chatgpt`. Each runs only through that
+vendor's own command line, signed in on this PC, never an API key: `claude -p` (Claude
+Code), `gemini -p --output-format json` (Gemini CLI) and `codex exec --json` (ChatGPT's
+Codex CLI). Sign in once by running `claude`, `gemini` or `codex` by hand. An unknown step
+or provider, or a chosen command not on PATH, stops the run before any photo or model work,
+naming the step, provider and command. `--ai none` runs no model; `--ai api` stays Claude
+Haiku. Every provider's call writes its own ledger line (the model name it reported, input
+and output tokens), so `gomoveshift spend --run <id>` sums them; a reply with no token
+counts is written "not counted", never estimated. The Gemini and Codex reply shapes are read
+defensively; a shape not recognised still returns the text and is "not counted".
+
 **Reruns keep the draft** (`claude-cli` and `api`). The first run saves the model's reply to
 `<out>/draft.json` with a hash of the notes and the photo ids. A rerun into the same `--out`
 with the same notes and photos does not write the text again: it re-checks the saved draft

@@ -1872,6 +1872,16 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "this machine's Claude plan. api: one Claude Haiku API call (needs ANTHROPIC_API_KEY; billed).",
     )
     p.add_argument(
+        "--llm",
+        action="append",
+        default=None,
+        metavar="STEP=PROVIDER",
+        help="Which signed-in command line runs a model step: research, draft or captions on "
+        "claude (default), gemini or chatgpt (the codex command). Repeat it for more steps; "
+        "GMS_LLM holds the same pairs, comma separated, and this flag wins. Applies to "
+        "--ai claude-cli; --ai none runs no model.",
+    )
+    p.add_argument(
         "--no-research",
         action="store_true",
         help="Skip the web research that runs before the draft (it names landmarks the notes "
