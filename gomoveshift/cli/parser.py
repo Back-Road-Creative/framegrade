@@ -2630,6 +2630,21 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Directory holding publish-plan sidecars (default: seo.storage_path), as dispatch-queue.",
     )
+    ll = actions.add_parser(
+        "live-lead-worklist",
+        help="Write a tools/retitle_apply.py worklist CSV for the published YouTube reels whose "
+        "live title names only a place, and list what can't be fixed (an asset reel with no "
+        "owner-noted feature, an unreadable sidecar, a published Instagram caption: no "
+        "caption-edit client). Local file write only; calls no platform",
+    )
+    ll.add_argument("--out", type=Path, required=True, help="The worklist CSV to write.")
+    ll.add_argument(
+        "--notes",
+        type=Path,
+        default=None,
+        help="JSON {content key (e.g. asset:92dc876b): [owner's note naming what the reel shows]} "
+        "for asset and day reels, which get no drive lead.",
+    )
     fc = actions.add_parser(
         "edit-facebook-caption",
         help="Rewrite the description of a published Facebook Reel and record it in the "

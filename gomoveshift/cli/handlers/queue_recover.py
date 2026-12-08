@@ -750,6 +750,7 @@ def cmd_queue(args, config) -> int:
         "remeasure-short-route",
         "edit-facebook-caption",
         "check-place-labels",
+        "live-lead-worklist",
         "attest-bracket-place",
         "restore-cancelled",
         "heartbeat",
@@ -806,6 +807,10 @@ def cmd_queue(args, config) -> int:
         from .queue_place_labels import cmd_check_place_labels
 
         return cmd_check_place_labels(args, config)
+    if args.queue_action == "live-lead-worklist":
+        from .queue_live_lead import cmd_live_lead_worklist
+
+        return cmd_live_lead_worklist(args, config)
     if args.queue_action == "attest-bracket-place":
         return _cmd_attest_bracket_place(args, config)
     if args.queue_action == "restore-cancelled":

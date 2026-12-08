@@ -20,7 +20,8 @@ review (``youtube_adapter.short_review_refusal``) for a YouTube title, and every
 (``load_publish_plan`` on exactly the bytes that would land). Everything else in the
 sidecar stays byte-identical, including ``reviewed_plan_hash``, so a queued row (a recovery
 row too) keeps its ``plan_hash``. A text that can't be fixed stays as it is: the drain still
-holds it, and it is named. A post already live keeps the text it went out with.
+holds it, and it is named. A post already live keeps the text it went out with here: :func:`live_lead_worklist`
+builds the ``tools/retitle_apply.py`` worklist for those (YouTube only), changing nothing.
 
 Every change and everything left held goes into ONE ``reel_leads_retitled`` queue alert per
 pass (pushed through the notify outbox; the same summary is raised once) and one
@@ -30,6 +31,7 @@ change and writes nothing. Local file and queue writes only; never a platform ca
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -136,11 +138,9 @@ def _body_place(lead: str) -> str:
     return _first_part(body)
 
 
-def retitle(lead: str, places: List[str]) -> Optional[str]:
-    """``lead`` with the longest place it names replaced by the drive lead ("County Cork"
-    -> "Driving through County Cork"), or ``None`` when it names no place the post
-    backs (a bare country is never one)."""
-    from ..pipeline.social_generator import DRIVE_TITLE_LEAD
+def _place_match(lead: str, places: List[str], *, bare_ok: bool = False):
+    """The match of the longest place ``lead`` names that the post backs, or ``None``. A
+    bare country is no place unless ``bare_ok``."""
     from ..pipeline.validation.content_gates import bare_country_problem
 
     candidates = {p.strip() for p in places if p and p.strip()}
@@ -149,13 +149,25 @@ def retitle(lead: str, places: List[str]) -> Optional[str]:
     if body:
         candidates.add(body)
     for place in sorted(candidates, key=len, reverse=True):
-        if not place or bare_country_problem(place):
+        if not place or (not bare_ok and bare_country_problem(place)):
             continue
         match = re.search(rf"(?<!\w){re.escape(place)}(?!\w)", lead, re.IGNORECASE)
         if match:
-            new = DRIVE_TITLE_LEAD.format(location=match.group(0))
-            return lead[: match.start()] + new + lead[match.end() :]
+            return match
     return None
+
+
+def retitle(lead: str, places: List[str]) -> Optional[str]:
+    """``lead`` with the longest place it names replaced by the drive lead ("County Cork"
+    -> "Driving through County Cork"), or ``None`` when it names no place the post
+    backs (a bare country is never one)."""
+    from ..pipeline.social_generator import DRIVE_TITLE_LEAD
+
+    match = _place_match(lead, places)
+    if match is None:
+        return None
+    new = DRIVE_TITLE_LEAD.format(location=match.group(0))
+    return lead[: match.start()] + new + lead[match.end() :]
 
 
 def _default_review(record: Any) -> Optional[str]:
@@ -364,4 +376,206 @@ def repair_queue(
         report.unrepaired += [u for u in unrepaired if "unreadable" not in u.reason]
     if apply and (report.fixed or report.unrepaired):
         _record(conn, report, now)
+    return report
+
+
+#: ``reason`` of a live-retitle worklist row; ``tools/retitle_apply.py`` refuses such a row
+#: whose suggested title still names only a place.
+PLACE_ONLY_REASON = "place-only-lead"
+INSTAGRAM_UNSUPPORTED = "instagram: caption edit not supported"
+
+
+@dataclass
+class LiveLeadReport:
+    """``rows`` are ``retitle_worklist.FIELDNAMES`` dicts; ``unfixable`` and ``instagram``
+    name what no row could be made for, and why."""
+
+    rows: List[Dict[str, str]] = field(default_factory=list)
+    unfixable: List[Unrepaired] = field(default_factory=list)
+    instagram: List[Unrepaired] = field(default_factory=list)
+
+
+def _clip_evidence(short: Dict[str, Any]) -> str:
+    """The Short's own GPS region votes as a ``LocationEvidence`` record (JSON), the form
+    ``retitle_apply.evidence_issues`` reads."""
+    from ..pipeline.location_evidence import LocationEvidence, PlaceEvidence, _evidence_id
+    from .clip_place_evidence import _OUTER_COMMA
+
+    segment = f"{short.get('project_name')}-short{int(short.get('short_index') or 0):03d}"
+    source = "clip_gps_vote"
+    places = []
+    for label in short.get("sampled_regions") or ():
+        county, state = (_OUTER_COMMA.split(str(label), maxsplit=1) + [""])[:2]
+        county, state = county.strip(), state.strip()
+        if county:
+            places.append(
+                PlaceEvidence(
+                    name=county,
+                    county=county,
+                    state=state or None,
+                    scope="in",
+                    method=source,
+                    provenance="publish_plan.sampled_regions",
+                    segment_id=segment,
+                    evidence_id=_evidence_id(segment, county, county, state, source),
+                )
+            )
+    record = LocationEvidence(segment, "publish_plan.sampled_regions", source, places)
+    return json.dumps(record.to_dict(), sort_keys=True)
+
+
+def _feature_title(title: str, places: List[str], feature: str) -> str:
+    """``title`` with its place line made "<feature>, <place>" (never a drive lead)."""
+    from ..pipeline.text_format import split_trailing_hashtags
+    from ..reel_title import feature_lead
+
+    match = _place_match(title, places, bare_ok=True)
+    if match is not None:
+        start, end = match.span()
+    else:
+        body = split_trailing_hashtags(title)[0]
+        place = body.strip()
+        start = title.find(place)
+        end = start + len(place)
+    return title[:start] + feature_lead(feature, title[start:end]) + title[end:]
+
+
+def _live_short(raw: Any, project: str, index: int) -> Optional[Dict[str, Any]]:
+    shorts = raw.get("shorts") if isinstance(raw, dict) else None
+    for short in shorts if isinstance(shorts, list) else ():
+        if (
+            isinstance(short, dict)
+            and short.get("project_name") == project
+            and short.get("short_index") == index
+        ):
+            return short
+    return None
+
+
+def live_lead_worklist(
+    conn,
+    *,
+    notes: Optional[Dict[str, Any]] = None,
+    review: Optional[Review] = None,
+) -> LiveLeadReport:
+    """A ``retitle_apply`` worklist for every PUBLISHED YouTube reel whose live title names
+    only a place (:func:`reel_title.lead_problem`). Read-only: nothing is written, no
+    platform is called; ``retitle_apply`` makes the audited live change.
+
+    A drive Short's place is replaced by the drive lead (:func:`retitle`). An asset or day
+    reel never gets one ("Driving through" would be false): its feature comes from
+    ``notes`` (``{content key: [owner's note, ...]}``) through ``reel_title.choose_feature``;
+    with none it is ``unfixable``. A sidecar that can't be read, a title the YouTube
+    final-text review refuses and a row with no video id are ``unfixable`` too, named.
+    A published Instagram reel with a place-only caption is listed under ``instagram``:
+    no caption-edit client exists."""
+    from ..reel_title import caption_lead, choose_feature, is_reel, lead_problem, record_places
+    from .drive_cadence import _TRIP_PREFIXES
+    from .plan_io import plan_from_raw
+
+    review = review or _default_review
+    notes = notes or {}
+    report = LiveLeadReport()
+    cache: Dict[str, Any] = {}
+    seen: set = set()
+
+    def load(path: str):
+        if path not in cache:
+            try:
+                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+                cache[path] = (raw, None)
+            except (OSError, ValueError) as exc:
+                cache[path] = (None, _one_line(f"sidecar unreadable: {exc}"))
+        return cache[path]
+
+    rows = conn.execute(
+        "SELECT id, project_name, short_index, platform, platform_upload_id, sidecar_path "
+        "FROM deliveries WHERE status = 'published' AND shadow = 0 "
+        "AND platform IN ('youtube', 'instagram') ORDER BY id"
+    ).fetchall()
+    for row in rows:
+        item = f"{row['project_name']}#{row['short_index']}"
+        youtube = row["platform"] == "youtube"
+        vid = (row["platform_upload_id"] or "").strip()
+        where = f"delivery {row['id']} {item}" + (f" video {vid}" if vid and youtube else "")
+        if youtube and vid in seen:
+            continue
+        raw, error = load(row["sidecar_path"]) if row["sidecar_path"] else (None, "no sidecar path")
+        short = _live_short(raw, row["project_name"], row["short_index"]) if raw else None
+        if short is None:
+            report.unfixable.append(
+                Unrepaired(where, error or "sidecar unreadable: short not found")
+            )
+            continue
+        if not is_reel(short):
+            continue
+        places = record_places(short)
+        payloads = short.get("payloads") if isinstance(short.get("payloads"), dict) else {}
+        if not youtube:
+            text = (payloads.get("instagram") or {}).get("caption")
+            lead = caption_lead(text) if isinstance(text, str) else ""
+            if lead and lead_problem(lead, places, where="Instagram") is not None:
+                report.instagram.append(Unrepaired(where, INSTAGRAM_UNSUPPORTED))
+            continue
+        title = (payloads.get("youtube") or {}).get("title")
+        if not isinstance(title, str) or lead_problem(title, places, where="YouTube title") is None:
+            continue
+        seen.add(vid)
+        if not vid:
+            report.unfixable.append(Unrepaired(where, "the delivery has no YouTube video id"))
+            continue
+        if str(row["project_name"]).startswith(_TRIP_PREFIXES):
+            wanted = notes.get(row["project_name"]) or ()
+            found = choose_feature(
+                notes=[wanted] if isinstance(wanted, str) else wanted, places=places
+            )
+            new = _feature_title(title, places, found.text) if found else None
+            if new is None:
+                report.unfixable.append(
+                    Unrepaired(
+                        where,
+                        "no feature to name: no owner notes for this reel "
+                        "(an asset or day reel is not a drive, so no drive lead)",
+                    )
+                )
+                continue
+        else:
+            new = retitle(title, places)
+            if new is None:
+                report.unfixable.append(
+                    Unrepaired(where, "no place in its title to name the drive by")
+                )
+                continue
+        if lead_problem(new, places, where="YouTube title") is not None:
+            report.unfixable.append(
+                Unrepaired(where, f"the new title {new!r} still names only a place")
+            )
+            continue
+        try:
+            plan = plan_from_raw(raw, Path(row["sidecar_path"]))
+            record = next(
+                r
+                for r in plan.shorts
+                if (r.project_name, r.short_index) == (row["project_name"], row["short_index"])
+            )
+            youtube_payload = dataclasses.replace(record.payloads.youtube, title=new)
+            payloads_new = dataclasses.replace(record.payloads, youtube=youtube_payload)
+            refusal = review(dataclasses.replace(record, payloads=payloads_new))
+        except (ValueError, KeyError, StopIteration, TypeError) as exc:
+            refusal = f"its plan can't be loaded for the review: {_one_line(exc)}"
+        if refusal:
+            report.unfixable.append(
+                Unrepaired(where, f"the YouTube review refuses {new!r}: {_one_line(refusal)}")
+            )
+            continue
+        report.rows.append(
+            {
+                "video_id": vid,
+                "current_title": title,
+                "reason": PLACE_ONLY_REASON,
+                "suggested_title": new,
+                "platform": "youtube",
+                "location_evidence": _clip_evidence(short),
+            }
+        )
     return report
