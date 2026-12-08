@@ -3742,8 +3742,10 @@ def _hold_for_link(
     state_dir: Path, request: DayReelRequest, now_utc: str, why: str, kind: str = LINK_HOLD_KIND
 ) -> Outcome:
     """Hold a reel whose journal day is not live yet. No ledger is written, so
-    the next run looks again; past ``LINK_HOLD_INCIDENT_AFTER`` one health
-    incident says so, so a trip missing from the site's list does not wait silently."""
+    the next run looks again. A journal-link hold raises one health incident past
+    ``LINK_HOLD_INCIDENT_AFTER``, so a trip missing from the site's list does not wait
+    silently; a photo-post hold (an unusable ``photo_post_at`` or cadence, a fault only a
+    person fixes) raises it on the first run."""
     path = _held_path(state_dir, request.name, kind)
     now = datetime.fromisoformat(now_utc)
     try:
@@ -3763,7 +3765,7 @@ def _hold_for_link(
             f"no journal day link for {request.recording_date} yet ({why}): the journal day "
             f"goes up first; held since {first_held_at}"
         )
-    if now - since >= LINK_HOLD_INCIDENT_AFTER:
+    if kind == PHOTO_HOLD_KIND or now - since >= LINK_HOLD_INCIDENT_AFTER:
         _raise_link_hold_incident(request, first_held_at, why, kind)
         reason += "; health incident raised"
     return Outcome(request.name, "held", reason)
@@ -3843,10 +3845,10 @@ def _raise_link_hold_incident(
     key = f"{kind}:{request.name}"
     if kind == PHOTO_HOLD_KIND:
         detail = (
-            f"Day reel {request.name} (filmed {request.recording_date}) has waited over 24 h "
-            f"for its post time: {why}. The reel posts about "
-            f"{_gap_hours()} h after that post; approve the day's photo post, or fix "
-            f"{day_reel_schedule.PHOTO_POST_QUEUE_ENV}."
+            f"Day reel {request.name} (filmed {request.recording_date}) is held, "
+            f"with no post time: {why}. The reel posts about "
+            f"{_gap_hours()} h after the day's photo post goes live; fix the request's "
+            "photo_post_at or the brand schedule, or check the day's photo post."
         )
     else:
         detail = (
