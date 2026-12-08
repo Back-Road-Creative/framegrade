@@ -427,3 +427,36 @@ def test_cli_render_clip_loads_shots_prints_the_window_and_refuses_a_bad_shots_f
     args = build_parser().parse_args([*base, "--shots", str(bad)])
     assert handler.cmd_day_reels(args, config=None) == 1
     assert "RENDER_CLIP refused" in capsys.readouterr().out
+
+
+def test_a_request_source_record_is_checked_without_fetching_the_page(tmp_path):
+    """The journal preview hands over the day reel request's source record (already
+    verified when the quote was picked): it is checked with reel_quote.problems and
+    recorded, and no page is fetched."""
+    from tests._quote_helpers import quote_source
+
+    source = _clip(tmp_path / "clip.mp4")
+    kw, calls = _kwargs(tmp_path)
+
+    def no_fetch(url):
+        raise AssertionError(f"fetched {url}")
+
+    receipt = render_standalone_clip(
+        source, tmp_path / "out", quote="The sea runs on - Test Songwriter",
+        quote_source=quote_source(), quote_fetch=no_fetch, quote_at=7.5, **kw,
+    )  # fmt: skip
+    assert receipt["quote_verification"] == quote_source()["verified"]
+    assert calls["render"][-1]["quote_at"] == 7.5
+
+
+def test_a_request_source_record_that_fails_its_gate_is_refused(tmp_path):
+    from tests._quote_helpers import quote_source
+
+    source = _clip(tmp_path / "clip.mp4")
+    kw, calls = _kwargs(tmp_path)
+    with pytest.raises(StandaloneRenderError, match="quote not verified"):
+        render_standalone_clip(
+            source, tmp_path / "out", quote="The sea runs on - Test Songwriter",
+            quote_source=quote_source(verified=None), **kw,
+        )  # fmt: skip
+    assert not calls["picture"] and not calls["render"]

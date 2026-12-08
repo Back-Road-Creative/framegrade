@@ -692,6 +692,7 @@ def _report(build, site, args, out, result, ledger=None, route=None) -> int:
         print(f"review: {page}")
     else:
         print("review: no review page was written for this run")
+    _preview_reel(build, args, out, result)
     preview = out / build.PREVIEW_PAGE
     if preview.is_file():
         print(f"preview: {preview}")
@@ -908,22 +909,13 @@ def _reel_only(build, args, out) -> int:
     return _hand_over_reel(build, args, out, day_public=False)
 
 
-def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
-    """Leave the day's reel in the local inbox: the next ``day-reels --apply``
-    blurs it, adds the site and title card, and queues it for Facebook,
-    Instagram and YouTube with the day link as the first comment. day-reels holds
-    a reel whose day is not public on the site yet (a draft waiting for its
-    Approve), so the link never goes out before the page it points at."""
-    import json
-
+def _reel_common(build, args, out: Path) -> dict:
+    """The day reel's request fields (caption, title, place, quote, ...), from the saved
+    run. Raises ``ValueError`` for a quote or caption the reel cannot carry. The
+    hand-over and the preview render both read it, so they cannot differ."""
     from ...publishing import day_reels
-    from ..handlers.day_reels import local_inbox_dir
 
-    try:
-        quote, quote_source = _reel_quote(args)
-    except ValueError as exc:
-        print(f"ERROR: reel not handed over: {exc}")
-        return 4
+    quote, quote_source = _reel_quote(args)
     caps = json.loads((out / "captions.json").read_text(encoding="utf-8"))
     run_path = out / "run.json"
     run = json.loads(run_path.read_text(encoding="utf-8")) if run_path.exists() else {}
@@ -933,9 +925,6 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
         when = dates[0][:10] if dates else ""
     # The title card's flag follows the journey's country (none when unknown).
     country = str((run.get("draft") or {}).get("country") or "")
-    from ...journal_day import used_media as um
-
-    use = f"{um.REEL_PREFIX}{args.trip}/day-{args.day}"
     place = getattr(args, "reel_place", None) or ""
     if not place and not args.reel_video:
         # A photo reel's floor: the day's county (the journey's base county when the
@@ -945,7 +934,7 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
 
         region = str((run.get("draft") or {}).get("region") or "")
         place = rg.label(country, region) if region else ""
-    common = dict(
+    return dict(
         reel_id=f"{args.trip}-day{args.day}",
         caption=day_reels.reel_caption(caps["instagram"]["caption"]),
         recording_date=when,
@@ -963,6 +952,75 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
         approved_in_chat=getattr(args, "reel_approved_in_chat", None),
         platforms=getattr(args, "reel_platform", None),
     )
+
+
+def _local_reel_request(common: dict):
+    """The ``DayReelRequest`` the hand-over would drop for ``common``."""
+    from ...publishing import day_reels
+
+    doc = day_reels._local_request_doc(**common)
+    return day_reels.parse_request(f"{common['reel_id']}.json", json.dumps(doc))
+
+
+def _reel_inputs_digest(args, common: dict) -> str:
+    """The digest of what the finished reel is rendered from (title, place, flag, quote,
+    source bytes): what the preview rendered and the queue will render."""
+    from ...publishing import day_reels
+
+    request = _local_reel_request(common)
+    inputs = day_reels.reel_render_inputs(
+        request,
+        common["journal_url"],
+        day_reels._file_sha256(Path(args.reel_video)),
+        request.country,
+    )
+    return day_reels.reel_render_inputs_sha256(inputs)
+
+
+def _preview_reel(build, args, out, result) -> None:
+    """Show the day's reel in ``preview.html`` as the FINISHED render (the stabilise,
+    grade and title card the queue would burn), or say it is not approvable."""
+    from ...journal_day import reel_preview as rp
+
+    video = getattr(args, "reel_video", None)
+    if not (video or getattr(args, "reel_video_id", None)) or result.errors or not result.draft:
+        return
+    if not video:
+        rp.apply(out, None, why="the reel is a Drive file (--reel-video-id): not rendered here")
+        print("reel preview: NOT the finished version, not approvable (Drive file, not rendered)")
+        return
+    try:
+        common = _reel_common(build, args, out)
+        record = rp.render(out, Path(video), _local_reel_request(common), common["journal_url"])
+    except (ValueError, OSError) as exc:
+        rp.apply(out, None, why=str(exc))
+        print(f"reel preview: NOT the finished version, not approvable: {exc}")
+        return
+    rp.apply(out, record)
+    if record["status"] == "finished":
+        print(f"reel preview: finished render {out / record['file']}")
+    else:
+        print(f"reel preview: NOT the finished version, not approvable: {record['reason']}")
+
+
+def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
+    """Leave the day's reel in the local inbox: the next ``day-reels --apply``
+    blurs it, adds the site and title card, and queues it for Facebook,
+    Instagram and YouTube with the day link as the first comment. day-reels holds
+    a reel whose day is not public on the site yet (a draft waiting for its
+    Approve), so the link never goes out before the page it points at."""
+    from ...publishing import day_reels
+    from ..handlers.day_reels import local_inbox_dir
+
+    try:
+        common = _reel_common(build, args, out)
+    except ValueError as exc:
+        print(f"ERROR: reel not handed over: {exc}")
+        return 4
+    from ...journal_day import used_media as um
+
+    use = f"{um.REEL_PREFIX}{args.trip}/day-{args.day}"
+    place = common["place"]
     from ...publishing import reel_sights
 
     sights_problems = reel_sights.sights_place_problems(common["sights"], place=place)
@@ -983,6 +1041,15 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
             return 4
         print(f"reel: plan {build.REEL_PLAN_NAME} fixed before the Approve; day-reels renders it")
     else:
+        from ...journal_day import reel_preview as rp
+
+        try:  # the owner approves what posts: only the finished render, as previewed
+            common["preview_inputs_sha256"] = rp.require_finished(
+                out, _reel_inputs_digest(args, common)
+            )
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: reel not handed over: {exc}")
+            return 4
         ledger = None if getattr(args, "no_used_ledger", False) else um.UsedMedia(args.used_ledger)
         try:
             hashes = um.video_frame_hashes(Path(args.reel_video)) if ledger else []

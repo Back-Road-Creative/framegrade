@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import shutil
 import subprocess
@@ -1943,3 +1944,39 @@ def test_the_clash_incident_is_raised_once_and_closed_when_the_copy_is_gone(tmp_
     assert drive.read == ["day10.json"] and [o.state for o in outcomes] == ["enqueued"]
     assert len(calls) == 1
     assert all(r["resolved_at"] for r in _ambiguous_incidents())
+
+
+# --- a reel previewed by journal-day is the reel that renders -----------------
+
+
+def _previewed_request(inputs_sha):
+    return _request(
+        journal_url=DAY_10, place="County Donegal", country="Ireland",
+        preview_inputs_sha256=inputs_sha,
+    )  # fmt: skip
+
+
+def _inputs_sha(source_bytes):
+    request = day_reels.parse_request(
+        "r.json", _request(journal_url=DAY_10, place="County Donegal")
+    )
+    inputs = day_reels.reel_render_inputs(
+        request, DAY_10, hashlib.sha256(source_bytes).hexdigest(), "Ireland"
+    )
+    return day_reels.reel_render_inputs_sha256(inputs)
+
+
+def test_a_reel_whose_inputs_match_its_preview_renders(tmp_path):
+    sha = _inputs_sha(b"phone reel with gps tags")
+    drive = FakeDrive({"day10.json": _previewed_request(sha)})
+    outcomes, calls = _run(tmp_path, drive)
+    assert [o.state for o in outcomes] == ["enqueued"] and calls
+
+
+def test_a_reel_that_differs_from_its_preview_is_refused_before_any_render(tmp_path):
+    sha = _inputs_sha(b"a different mix than the one previewed")
+    drive = FakeDrive({"day10.json": _previewed_request(sha)})
+    outcomes, calls = _run(tmp_path, drive)
+    assert [o.state for o in outcomes] == ["refused"]
+    assert "differs from the one the owner previewed" in outcomes[0].reason
+    assert not calls
