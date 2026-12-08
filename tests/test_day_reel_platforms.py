@@ -198,6 +198,9 @@ def test_a_handed_over_reel_carries_its_platforms(tmp_path, monkeypatch):
         no_used_ledger=True,
         reel_platform=["youtube"],
     )
+    from tests._reel_preview_helpers import preview_reel
+
+    preview_reel(args, out)  # the hand-over needs the finished reel previewed
     assert jd._hand_over_reel(build, args, out) == 0
     doc = json.loads((inbox / "ireland-2026-11-day21.json").read_text())
     assert doc["platforms"] == ["youtube"]
