@@ -1103,7 +1103,10 @@ duration and size.
 A route-story film or other Waypost product with no drive run behind it has no
 `pipeline_state.json`, so it skips `enqueue-plan` for its own door: `gomoveshift enqueue-asset
 <video> --platform ... --at ... --title ... --confirm <hash>` (`cli/handlers/enqueue_asset.py`,
-builder in `publishing/asset_plan.py`).
+builder in `publishing/asset_plan.py`). `--at` is optional: omitted, the door picks the next
+free slot by the brand's shorts schedule (`day_reel_schedule.reel_slot`, the day reels' own
+choice), prints it in the dry run and folds it into the review hash. Any refusal it prints is
+also pushed once, through the day reels' alert channel (`day_reel_request_alerts.notify_sender`).
 
 **The review hash is this door's Gate C/D equivalent.** `asset_plan.review_hash(title,
 description, tags, sha256)` covers the four fields a human reviews. A dry run (no `--apply`)

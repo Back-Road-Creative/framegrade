@@ -1628,7 +1628,11 @@ def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
         help="A platform to publish to (repeatable): youtube, instagram, facebook, tiktok.",
     )
     p.add_argument(
-        "--at", required=True, metavar="ISO_UTC", help="Scheduled publish time, UTC ISO-8601."
+        "--at",
+        default=None,
+        metavar="ISO_UTC",
+        help="Scheduled publish time, UTC ISO-8601. Omitted: the next free slot by the "
+        "brand's shorts schedule, the one a day reel would get (printed in the dry run).",
     )
     p.add_argument("--display-timezone", default="UTC", help="Timezone the schedule is shown in.")
     p.add_argument(
