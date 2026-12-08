@@ -5,6 +5,17 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.263] - 2026-12-08
+
+### Fixed
+
+- `queue live-lead-worklist`: a drive-lead retitle past YouTube's 100-character title limit
+  drops closing hashtags (left to right, keeping each that still fits) instead of being refused;
+  words alone past the limit are listed unfixable with that reason.
+- `tools/retitle_apply.py` checks a title's hashtags against the row's new `plan_description`
+  (the plan's YouTube description) instead of the live one-line description, which never has
+  hashtags; the 2026-12-08 live run refused all 36 approved rows for that reason.
+
 ## [0.3.262] - 2026-12-08
 
 ### Added
@@ -3110,7 +3121,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.262...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.263...HEAD
+[0.3.263]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.262...v0.3.263
 [0.3.262]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.261...v0.3.262
 [0.3.261]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.260...v0.3.261
 [0.3.260]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.259...v0.3.260
