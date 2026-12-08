@@ -1848,3 +1848,13 @@ hold and why. It is read-only: no row changes, no incident, no platform call.
 `/publishing/reconcile` (`gomoveshift/console/reconcile.py`) sorts every non-shadow delivery into queued / uploaded / remotely scheduled (`published_at_source=platform_scheduled`, not yet a publication) / published (platform-confirmed or reconciled) / awaiting manual (e.g. TikTok pack or inbox) / unverified (operator-confirmed, legacy, `awaiting_ig_reconcile`, `missing_remote`). Coverage gaps list, per platform and format, each Eastern-time day inside the horizon (`tiktok_pack.SWEEP_HORIZON_DAYS`) with nothing queued, uploaded, scheduled, published or awaiting a person. Failures split into recovered (a later row names it in `recovers_delivery_id` and is published or remotely scheduled), recovery in flight, and unresolved; an unresolved Instagram failure also reports any earlier published row for the same short. The page never writes, retries or republishes.
 
 The Publishing tab uses the same split for a `published` row: its Status cell reads published, remotely scheduled or unverified (`pubqueue.published_kind`, shared with this view), never plain "published" for a row the platform has not confirmed.
+
+## A live reel titled with only a place (`queue live-lead-worklist`)
+
+`gomoveshift queue live-lead-worklist --out PATH.csv [--notes notes.json]` lists the published
+YouTube reels whose live title names only a place and writes the `tools/retitle_apply.py`
+worklist for them (drive Shorts: the drive lead; asset and day reels: a feature from `--notes`,
+else unfixable). Published Instagram reels with a place-only caption are listed as "instagram:
+caption edit not supported". It reads the queue and the sidecars and writes only the CSV; apply
+the CSV with `tools/retitle_apply.py` (dry run first). A post already live is the one
+`lead_repair.repair_queue` leaves alone. Details: `docs/pipeline/77-back-catalog-retitle-worklist-applier.md`.

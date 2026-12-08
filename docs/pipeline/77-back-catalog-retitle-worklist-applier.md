@@ -12,6 +12,22 @@
 - **Hashtag gate.** `retitle_apply.hashtag_issues` refuses a title whose hashtags are absent from the description the video will have after the write (same rule as `plan_io._assert_consistent`, reusing `hashtags_in`): the row's `suggested_description`, else the live description at apply; dry run reads `current_description` when the row has it, else defers to apply. A refusal at apply is logged `REFUSED` and never sent, so the plan sync cannot later be refused for the same cause.
 - **Plan sync.** Each `APPLIED` (and `ALREADY_APPLIED`) row, and each restored row, writes the title now live into the publish-plan sidecar of every published YouTube delivery of that video (`gomoveshift.publishing.plan_title_sync.sync_plan_title`; local file only, re-parsed through `load_publish_plan` before it replaces the old file; one `response_log` `sync_plan_title` row each), so `publishing-status --validate --live-catalog` never reads our own retitle as drift. The queue is `--queue-dir`, else config `seo.storage_path`; a live run with neither refuses before any write. A failed sync never undoes the live write; it warns and names `gomoveshift queue sync-plan-titles --audit <log> --apply`, which replays an audit log's newest `APPLIED` title per video into the sidecars (dry run unless `--apply`; each video is attempted independently, a refusal prints `REFUSED <video_id>: <reason>` to stderr and the run continues, the dry run predicts every refusal by parsing the new title through the plan gate on a temp copy, an already-matching plan reports `already synced`, rc 1 if any refused) — also the path for retitles made before this existed.
 
+### Place-only live titles (`queue live-lead-worklist`)
+
+`gomoveshift queue live-lead-worklist --out PATH.csv [--notes notes.json]`
+(`lead_repair.live_lead_worklist`) reads the PUBLISHED YouTube deliveries (the video id is the
+row's `platform_upload_id`) and their sidecars, and writes a worklist (`FIELDNAMES`, `reason`
+`place-only-lead`, the Short's GPS votes as `location_evidence`) for each whose title fails
+`reel_title.lead_problem`. A drive Short gets `retitle()` ("Driving through County Cork"); an
+asset or day reel is not a drive, so it never does: its title takes `choose_feature` from
+`--notes` (`{content key: [note]}`) through `feature_lead`, and with none it is listed
+unfixable, never invented. Each suggestion passes `lead_problem` and the YouTube final-text
+review. Unreadable sidecars, refused titles and published Instagram reels (no caption-edit
+client: "instagram: caption edit not supported") are printed, not skipped.
+`evaluate_row` refuses a `place-only-lead` row whose suggested title still fails `lead_problem`
+(the row's evidence places count as places). The command writes only the CSV and calls no
+platform; `retitle_apply` makes the audited live change. `tests/test_live_lead_worklist.py`.
+
 ## Catalog inventory (`gomoveshift catalog-inventory`)
 
 - `gomoveshift catalog-inventory --live-catalog PATH --out-dir PATH` produces the title-accuracy inventory that feeds the retitle worklist. `--live-catalog` is a `live_catalog.json` (`{"videos": {id: {title, privacy, publish_at, published_at, duration_s, recording_date}}}`) from a read-only `videos.list` pass. Each live video ID is joined to local evidence: LF upload records (`<vid output dir>/*/youtube_uploads.json`), tracking files (`<output dir>/*/tracking/*.json`), the social queue's `deliveries` table (opened `mode=ro`), Waypost `yt_sync_` events and the content ledger. Source paths default from `GMS_OUTPUT_DIR` (also the default video output dir) and `config.seo`; `--vid-output-dir`, `--output-dir`, `--queue-db`, `--events-jsonl`, `--ledger` override them. No input is ever written.
