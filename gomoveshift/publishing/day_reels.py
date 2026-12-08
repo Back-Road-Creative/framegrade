@@ -31,7 +31,18 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from .. import drive_names, reel_safe_zone
 from ..instagram_hashtags import trim_instagram_caption
@@ -98,6 +109,9 @@ _FIELDS = {
     "photo_post_at",
     # A photo reel: the sha256 of its reel-plan.json (journal-day, before the Approve).
     "reel_plan_sha256",
+    # A local reel video: the digest of the render inputs the owner saw in the journal-day
+    # preview (:func:`reel_render_inputs_sha256`); the render refuses when they differ.
+    "preview_inputs_sha256",
     "approved_in_chat",
 }
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -172,6 +186,9 @@ class DayReelRequest:
     #: A photo reel: the sha256 of the reel-plan.json it must be rendered from
     #: (:func:`drop_local_photo_reel`); "" for a reel video.
     reel_plan_sha256: str = ""
+    #: A local reel video: the digest of the render inputs previewed and approved
+    #: (:func:`reel_render_inputs_sha256`); "" for a request with no preview.
+    preview_inputs_sha256: str = ""
     #: The quote's source record (``reel_quote.problems`` passed): its kind, tier, rights,
     #: attribution, cited page and verification. None with no quote.
     quote_source: Optional[dict] = field(default=None, hash=False)
@@ -371,6 +388,11 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         not isinstance(reel_plan_sha256, str) or not _SHA256.fullmatch(reel_plan_sha256)
     ):
         raise ValueError(f"{name}: reel_plan_sha256 must be 64 lower-case hex digits")
+    preview_inputs_sha256 = doc.get("preview_inputs_sha256")
+    if preview_inputs_sha256 is not None and (
+        not isinstance(preview_inputs_sha256, str) or not _SHA256.fullmatch(preview_inputs_sha256)
+    ):
+        raise ValueError(f"{name}: preview_inputs_sha256 must be 64 lower-case hex digits")
     platforms = _requested_platforms(name, doc["platforms"]) if "platforms" in doc else PLATFORMS
     approved_in_chat = doc.get("approved_in_chat")
     if approved_in_chat is not None:
@@ -408,6 +430,7 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         photo_post_at=photo_post_at,
         quote_source=quote_source if quote else None,
         reel_plan_sha256=reel_plan_sha256 or "",
+        preview_inputs_sha256=preview_inputs_sha256 or "",
         approved_in_chat=approved_in_chat,
         platforms=platforms,
     )
@@ -1113,6 +1136,7 @@ def _local_request_doc(
     shots: Optional[list] = None,
     quote_shot: str = "",
     platforms: Optional[list] = None,
+    preview_inputs_sha256: str = "",
 ) -> dict:
     doc = {
         "schema": REQUEST_SCHEMA,
@@ -1149,6 +1173,8 @@ def _local_request_doc(
         doc["approved_in_chat"] = approved_in_chat
     if platforms is not None:
         doc["platforms"] = list(platforms)
+    if preview_inputs_sha256:
+        doc["preview_inputs_sha256"] = preview_inputs_sha256
     return doc
 
 
@@ -4213,6 +4239,38 @@ def render_inputs_sha256(
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+def reel_quote_at(request: "DayReelRequest") -> Optional[float]:
+    """When the quote starts on a reel with shots (centred in ``quote_shot``), else None."""
+    if not request.quote_shot:
+        return None
+    return reel_sights.quote_start_for(
+        request.quote_shot, request.shots, card_seconds=TITLE_CARD_SECONDS,
+        gap=QUOTE_GAP_SECONDS, seconds=QUOTE_SECONDS,
+    )  # fmt: skip
+
+
+def reel_render_inputs(
+    request: "DayReelRequest", link: str, source_sha: str, country: Optional[str]
+) -> dict:
+    """What a local reel video's finished render is made from: the source's bytes and
+    the words and look burned over it. The journal-day preview renders from exactly
+    this and records it; the queue step computes it again from the request and
+    refuses a reel whose inputs differ (:func:`reel_render_inputs_sha256`)."""
+    return {
+        "source_sha256": source_sha,
+        "title": title_card_text(request, link),
+        "place": request.place,
+        "country": country or "",
+        "quote": request.quote_shown if request.quote else "",
+        "quote_at": reel_quote_at(request),
+        "render_version": RENDER_VERSION,
+    }
+
+
+def reel_render_inputs_sha256(inputs: Mapping) -> str:
+    return hashlib.sha256(json.dumps(dict(inputs), sort_keys=True).encode("utf-8")).hexdigest()
+
+
 def _note_rerender(conn, project: str, media_sha: str, inputs_sha: str, now_utc: str) -> str:
     """Record this render's inputs, and when the reel was approved as another render,
     carry the approval (a re-encode) or ask for it again, with an alert at once
@@ -4431,6 +4489,17 @@ def _process_one(
         if missing:
             return _refuse(ledger, request, "not rendered: " + "; ".join(missing))
         source_sha = _file_sha256(source)
+        if request.preview_inputs_sha256 and not request.reel_plan_sha256:
+            queued = reel_render_inputs_sha256(
+                reel_render_inputs(request, link, source_sha, country)
+            )
+            if queued != request.preview_inputs_sha256:
+                return _refuse(
+                    ledger, request,
+                    "not rendered: the reel differs from the one the owner previewed "
+                    "(its video, title, place, flag or quote changed after the preview); "
+                    "run journal-day again and approve the new preview",
+                )  # fmt: skip
         if place_note:
             notes.append(place_note)
         if not request.reel_plan_sha256:
@@ -4446,10 +4515,7 @@ def _process_one(
             if request.quote:
                 shown["quote"] = request.quote_shown
             if request.quote_shot:
-                shown["quote_at"] = reel_sights.quote_start_for(
-                    request.quote_shot, request.shots, card_seconds=TITLE_CARD_SECONDS,
-                    gap=QUOTE_GAP_SECONDS, seconds=QUOTE_SECONDS,
-                )  # fmt: skip
+                shown["quote_at"] = reel_quote_at(request)
             if country is not None:
                 shown["country"] = country
             evidence = renderer(source, output, mask, **shown)
@@ -4620,7 +4686,7 @@ def _check_standalone_text(title: str, country: Optional[str], quote: str) -> No
         if title:
             if len(title) > MAX_TITLE_CARD_CHARS:
                 raise ValueError(f"title card is over {MAX_TITLE_CARD_CHARS} characters")
-            title_font_size(title)
+            sights_card_lines(title)  # the layout the queue-time burn uses: one line or two
             check_flag(country)
         if quote:
             if len(quote) > MAX_QUOTE_CHARS:
@@ -4628,6 +4694,65 @@ def _check_standalone_text(title: str, country: Optional[str], quote: str) -> No
             quote_lines(quote)
     except (ValueError, FlagUnavailableError) as exc:
         raise StandaloneRenderError(str(exc)) from exc
+
+
+_SPEAKER_TAIL = re.compile(r"\s+[-\u2013\u2014]\s+[^-\u2013\u2014]+$")
+
+
+def _check_standalone_quote(
+    quote: str,
+    quote_source: Union[str, dict],
+    quote_fetch: Optional[Callable[[str], bytes]],
+    quote_shot: str,
+    shots: Optional[Sequence["reel_sights.Shot"]],
+) -> Tuple[Optional[float], Optional[dict]]:
+    """``(quote_at, verification)`` for a standalone quote, refused before any render:
+    the words (without the ``- Name`` speaker) must stand word for word on
+    ``quote_source`` (:func:`reel_quote.verify`), and ``quote_shot`` must be one of
+    ``shots`` (:func:`reel_sights.quote_start_for`, as the queue-time step times it)."""
+    if quote_shot and not quote:
+        raise StandaloneRenderError("--quote-shot needs --quote: there is no quote to time")
+    if quote_shot and not shots:
+        raise StandaloneRenderError("--quote-shot needs --shots: a shots.json to time it by")
+    if not quote:
+        return None, None
+    if not quote_source:
+        raise StandaloneRenderError(
+            "a quote needs --quote-source: a page carrying the exact words (a lyric host "
+            "such as letras.com, genius.com or azlyrics.com counts)"
+        )
+    if isinstance(quote_source, dict):  # a request's source record, checked again here
+        found = reel_quote.problems(_SPEAKER_TAIL.sub("", quote), quote_source)
+        if found:
+            raise StandaloneRenderError("quote not verified: " + "; ".join(found))
+        verification = quote_source.get("verified")
+        return _quote_shot_start(quote_shot, shots), verification
+    try:
+        verification = reel_quote.verify(
+            _SPEAKER_TAIL.sub("", quote), quote_source, get=quote_fetch
+        )
+    except ValueError as exc:
+        raise StandaloneRenderError(
+            f"quote not verified: {exc}; --quote-source must be a page carrying the exact "
+            "words (lyric hosts such as letras.com, genius.com, azlyrics.com count)"
+        ) from exc
+    return _quote_shot_start(quote_shot, shots), verification
+
+
+def _quote_shot_start(
+    quote_shot: str, shots: Optional[Sequence["reel_sights.Shot"]]
+) -> Optional[float]:
+    """When the quote starts centred in ``quote_shot``, or ``None`` with no shot named."""
+    if not quote_shot:
+        return None
+    try:
+        at = reel_sights.quote_start_for(
+            quote_shot, shots, card_seconds=TITLE_CARD_SECONDS, gap=QUOTE_GAP_SECONDS,
+            seconds=QUOTE_SECONDS,
+        )  # fmt: skip
+    except ValueError as exc:
+        raise StandaloneRenderError(str(exc)) from exc
+    return at
 
 
 def render_standalone_clip(
@@ -4639,6 +4764,11 @@ def render_standalone_clip(
     country: Optional[str] = None,
     quote: str = "",
     as_shot: bool = False,
+    quote_source: Union[str, dict] = "",
+    quote_fetch: Optional[Callable[[str], bytes]] = None,
+    quote_shot: str = "",
+    shots: Optional[Sequence["reel_sights.Shot"]] = None,
+    quote_at: Optional[float] = None,
     privacy_reporter: Callable = _default_privacy_reporter,
     renderer: Callable = _default_renderer,
     cpu_renderer: Optional[Callable] = None,
@@ -4660,8 +4790,16 @@ def render_standalone_clip(
     (a day reel's card and flag, any words); ``quote`` fades in after it, its
     speaker written into it (``"... - Name"``). Both are checked as a day reel
     request's are (one line; a title the safe zone can read; a quote that wraps
-    to at most five lines) before anything is rendered. ``as_shot`` skips the
+    to at most five lines) before anything is rendered. ``quote_at`` is when the quote
+    starts (a mixed reel's quote over its shot). ``as_shot`` skips the
     stabilise and grade for a clip the owner has already stabilised and enhanced.
+
+    A quote must stand word for word on ``quote_source`` (a page; ``quote_fetch``
+    fetches it, for tests), recorded as the receipt's ``quote_verification``; a day
+    reel request's source record (a dict) is checked with :func:`reel_quote.problems`
+    instead, without fetching the page again. With
+    ``quote_shot`` (a label in ``shots``) the quote starts centred in that shot, as
+    the queue-time step times it; the receipt's ``quote_window`` is when it shows.
 
     Writes ``<out_dir>/short_01.mp4`` and ``<out_dir>/short_01.receipt.json``, whose
     ``privacy`` block is what ``gomoveshift enqueue-asset --receipt`` reads, so the
@@ -4673,6 +4811,11 @@ def render_standalone_clip(
         raise StandaloneRenderError(f"no clip at {source}")
     title, quote = " ".join((title or "").split()), " ".join((quote or "").split())
     _check_standalone_text(title, country, quote)
+    shot_quote_at, quote_verification = _check_standalone_quote(
+        quote, quote_source, quote_fetch, quote_shot, shots
+    )
+    if quote_at is None:  # an explicit start (the journal preview's) wins over the shot's
+        quote_at = shot_quote_at
     privacy = privacy_reporter()  # recorded only: blur is disabled by owner 2026-12-05
     out_dir.mkdir(parents=True, exist_ok=True)
     output = out_dir / RENDER_NAME
@@ -4693,6 +4836,8 @@ def render_standalone_clip(
             shown.update(title=title, country=country)
         if quote:
             shown["quote"] = quote
+            if quote_at is not None:
+                shown["quote_at"] = quote_at
         route = "gpu"
         try:
             try:
@@ -4740,6 +4885,11 @@ def render_standalone_clip(
             "evidence": evidence,
             "privacy": {"classes": privacy},
         }
+        if quote_verification:
+            receipt["quote_verification"] = quote_verification
+        if quote_at is not None:
+            receipt["quote_shot"] = quote_shot
+            receipt["quote_window"] = list(quote_window(at=quote_at))
         _write_json(receipt_path, receipt)
         return receipt
     except BaseException:

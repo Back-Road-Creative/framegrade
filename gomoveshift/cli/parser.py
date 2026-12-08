@@ -1771,7 +1771,8 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
     )  # fmt: skip
     p.add_argument(
         "--title", default="",
-        help="With render-clip: the opening title card (one line, at most 40 characters).",
+        help="With render-clip: the opening title card (at most 40 characters; shown on one "
+        "line or two, as the day reel's card is, so it must read at that size).",
     )  # fmt: skip
     p.add_argument(
         "--country", default=None,
@@ -1781,6 +1782,22 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         "--quote", default="",
         help="With render-clip: a quote faded in after the title card, with its speaker "
         "written into it (\"... - Name\"); at most 90 characters.",
+    )  # fmt: skip
+    p.add_argument(
+        "--quote-source", default="",
+        help="With render-clip and --quote: an https page carrying the quote's exact words "
+        "(a lyric host such as letras.com, genius.com or azlyrics.com counts); the quote is "
+        "checked on it word for word before anything renders, and is refused without it.",
+    )  # fmt: skip
+    p.add_argument(
+        "--quote-shot", default="",
+        help="With render-clip: the label of the shot (in --shots) the quote is centred in, "
+        "timed as the queue-time step times it.",
+    )  # fmt: skip
+    p.add_argument(
+        "--shots", type=Path, default=None,
+        help="With render-clip --quote-shot: a shots.json, a list of "
+        "{label, start, end} that runs from 0 s without a gap.",
     )  # fmt: skip
     p.add_argument(
         "--as-shot", action="store_true",

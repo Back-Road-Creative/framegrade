@@ -257,6 +257,19 @@ def _push_request_alerts(state_dir: Path, outcomes, now: str) -> None:
         print(f"DAY_REELS alert push failed: {type(exc).__name__}: {exc}")
 
 
+def _load_shots(path):
+    """The shots of ``--shots`` (a JSON list of ``{label, start, end}``); None without it."""
+    from ...publishing import reel_sights
+    from ...publishing.day_reels import StandaloneRenderError
+
+    if not path:
+        return None
+    try:
+        return reel_sights.parse_shots(json.loads(Path(path).read_text()), name="--shots")
+    except (OSError, ValueError) as exc:  # json.JSONDecodeError is a ValueError
+        raise StandaloneRenderError(f"--shots {path} could not be used: {exc}") from exc
+
+
 def _render_clip(args) -> int:
     """``day-reels render-clip``: a standalone phone reel for the owner to watch."""
     from ...publishing.day_reels import StandaloneRenderError, render_standalone_clip
@@ -265,6 +278,7 @@ def _render_clip(args) -> int:
         print("Error: render-clip needs --source <clip> and --out <folder>")
         return 2
     try:
+        shots = _load_shots(getattr(args, "shots", None))
         receipt = render_standalone_clip(
             args.source,
             args.out,
@@ -273,6 +287,9 @@ def _render_clip(args) -> int:
             country=getattr(args, "country", None) or None,
             quote=getattr(args, "quote", None) or "",
             as_shot=bool(getattr(args, "as_shot", False)),
+            quote_source=getattr(args, "quote_source", None) or "",
+            quote_shot=getattr(args, "quote_shot", None) or "",
+            shots=shots,
         )
     except StandaloneRenderError as exc:
         print(f"RENDER_CLIP refused: {exc}")
@@ -283,6 +300,11 @@ def _render_clip(args) -> int:
     print(f"RENDER_CLIP place shown: {receipt['place_shown'] or '(none)'}")
     print(f"RENDER_CLIP title card: {receipt['title_card'] or '(none)'}")
     print(f"RENDER_CLIP quote: {receipt['quote'] or '(none)'}")
+    if receipt.get("quote_window"):
+        start, end = receipt["quote_window"]
+        print(f"RENDER_CLIP quote window: {start:g}-{end:g} s")
+    if receipt.get("quote_verification"):
+        print(f"RENDER_CLIP quote source: {receipt['quote_verification']['url']} (verified)")
     for note in receipt["notes"]:
         print(f"RENDER_CLIP note: {note}")
     return 0

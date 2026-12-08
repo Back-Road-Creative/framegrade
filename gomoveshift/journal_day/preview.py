@@ -155,7 +155,7 @@ def write_preview(
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
         "<title>Journal day preview</title>"
         f"<style>{_CSS}</style><div class=banner>Preview only — nothing published ({state})</div>"
-        f"<main><p class=eyebrow>{eyebrow}</p>{body}{_facts(facts, draft)}"
+        f"<main><p class=eyebrow>{eyebrow}</p>{body}<!--reel-preview-->{_facts(facts, draft)}"
         f"<h2>Warnings and errors</h2><ul>{issues or '<li>none</li>'}</ul></main>"
     )
     path.write_text(page, encoding="utf-8")
