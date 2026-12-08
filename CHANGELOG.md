@@ -5,6 +5,39 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.260] - 2026-12-08
+
+### Added
+
+- Each model step of a journal day (`research`, `draft`, and the weekly photo `captions`) can run on Claude (default), Gemini or ChatGPT through that vendor's own signed-in command line (`claude`, `gemini`, `codex`): `journal-day --llm STEP=PROVIDER`, or `GMS_LLM` for the worker. An unknown provider or a missing command refuses before any work, and every provider's call lands in the spend ledger with the model it reported.
+- `day-reels render-clip --quote-shot LABEL --shots shots.json` times the quote inside a named shot
+  the way the queue-time reel does; the receipt and output record the quote window.
+- `day-reels render-clip --quote-source URL` verifies the quote word for word on that page before
+  anything renders and records the verification in the receipt; a quote with no source, or one the
+  page does not carry, is refused.
+
+### Fixed
+
+- The "META AUTO-SHARE: Crossposted copy detected" alert no longer fires on the pipeline's own
+  posts. A Facebook reel shows twice on a Page: under its video id and as a Page feed post that
+  attaches the video. The check counted the feed entry as a second copy, so every reel since 12-04
+  raised the alert. The feed read now gets each post's attached video, and a post is the pipeline's
+  own when its id, or the video it attaches, is a feed post that any content in the pass recorded.
+  Two posts that share a caption no longer flag each other. A real extra copy is still reported.
+- The journal-day preview now shows the finished reel, not the raw mix. With
+  `--reel-video`, the preview step renders the reel the way the queue does (stabilise and
+  grade, then the title card with flag, place line, `gomoveshift.com` and quote) into
+  `<out>/reel-preview/`, links it from `preview.html`, and records what it was rendered
+  from in `reel-preview.json`. A reel that could not be rendered is shown as "not the
+  finished version, not approvable". The hand-over to `day-reels` is refused unless the
+  preview rendered it finished from the same video, title, place, flag and quote, and the
+  request carries `preview_inputs_sha256`; `day-reels` refuses a reel whose inputs differ.
+- `journal-day --ai api` with `draft=gemini` or `draft=chatgpt` (flag or `GMS_LLM`) is now refused before any work instead of silently drafting on Claude; the API path never calls another vendor. `journal-day --llm captions=...` is refused too, since journal-day writes no photo captions.
+- The weekly photo captions take `gomoveshift photos generate --llm captions=PROVIDER` (over `GMS_LLM`).
+- Gemini and ChatGPT (Codex) replies are parsed strictly: an unrecognised output shape stops the step with an error naming the provider, and missing token counts show as "not counted", not 0.
+- `day-reels render-clip` checks the title card on the same one-or-two-line layout the real burn
+  uses, so a title such as "Assaranca Waterfall and Granny's Pass" is no longer refused as too long.
+
 ## [0.3.259] - 2026-12-07
 
 ### Added
@@ -3055,7 +3088,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.259...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.260...HEAD
+[0.3.260]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.259...v0.3.260
 [0.3.259]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.258...v0.3.259
 [0.3.258]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.257...v0.3.258
 [0.3.257]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.256...v0.3.257
