@@ -5,6 +5,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.264] - 2026-12-08
+
+### Added
+
+- `gomoveshift narrate SCRIPT --out VOICE.wav --reference REF.wav` turns a short script into a voice-over in the owner's cloned voice (VoxCPM2, CPU only, optional `voice` extra), with per-sentence caching, a receipt, say-as respellings and an optional `--video/--mux` that ducks the video's own sound under the voice.
+
+### Changed
+
+- `queue enqueue-asset` now pushes its refusals to the phone (one push per refused run, the
+  day reels' channel), and `--at` is optional: omitted, it picks the next free brand shorts
+  slot, prints it in the dry run and covers it in the review hash.
+
 ## [0.3.263] - 2026-12-08
 
 ### Fixed
@@ -3121,7 +3133,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.263...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.264...HEAD
+[0.3.264]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.263...v0.3.264
 [0.3.263]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.262...v0.3.263
 [0.3.262]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.261...v0.3.262
 [0.3.261]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.260...v0.3.261
