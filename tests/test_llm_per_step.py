@@ -223,3 +223,110 @@ def test_captions_refuse_before_selection_when_the_cli_is_missing(tmp_path, monk
     monkeypatch.setenv("GMS_LLM", "captions=chatgpt")
     with pytest.raises(RuntimeError, match="captions=chatgpt.*codex"):
         CaptionGenerator(caption_dir=tmp_path).ensure_week_unwritten("2026-12-07")
+
+
+# -- gaps: --ai api, the captions flag, fail-closed parsers ------------------------------
+
+
+def test_ai_api_with_a_non_claude_draft_is_refused_before_any_work(work, capsys):
+    assert jd.cmd_journal_day(_args("--ai", "api", "--llm", "draft=gemini")) == 2
+    msg = capsys.readouterr().out
+    assert "--ai api" in msg and "draft=gemini" in msg and "claude-cli" in msg
+
+
+def test_ai_api_with_a_non_claude_draft_from_env_is_refused(work, monkeypatch, capsys):
+    monkeypatch.setenv("GMS_LLM", "draft=chatgpt")
+    assert jd.cmd_journal_day(_args("--ai", "api")) == 2
+    assert "--ai api" in capsys.readouterr().out
+
+
+def test_ai_api_default_and_research_choice_still_pass(work, monkeypatch):
+    monkeypatch.setattr(llm_cli.shutil, "which", lambda c: "/bin/x")
+    with pytest.raises(ReachedError):
+        jd.cmd_journal_day(_args("--ai", "api"))
+    with pytest.raises(ReachedError):  # research always runs through a CLI, even in api mode
+        jd.cmd_journal_day(_args("--ai", "api", "--llm", "research=gemini"))
+
+
+def test_journal_day_refuses_a_captions_flag(work, capsys):
+    assert jd.cmd_journal_day(_args("--llm", "captions=gemini")) == 2
+    assert "photos generate --llm" in capsys.readouterr().out
+
+
+def test_photos_generate_llm_flag_picks_the_captions_provider(tmp_path, monkeypatch):
+    from gomoveshift.pipeline.photos.caption_generator import CaptionGenerator
+
+    args = _build_parser().parse_args(["photos", "generate", "--llm", "captions=gemini"])
+    assert args.llm == ["captions=gemini"]
+    seen = []
+    monkeypatch.setattr(
+        llm_cli,
+        "run_prompt",
+        lambda step, prompt, provider, **kw: (
+            seen.append(provider) or llm_cli.Reply("[]", None, "m")
+        ),
+    )
+    gen = CaptionGenerator(caption_dir=tmp_path)
+    gen.llm_flags = args.llm
+    monkeypatch.setenv("GMS_LLM", "captions=chatgpt")  # the flag wins over the env
+    gen._call_llm("p")
+    monkeypatch.delenv("GMS_LLM")
+    gen.llm_flags = []
+    monkeypatch.setenv("GMS_LLM", "captions=chatgpt")  # env is the fallback
+    gen._call_llm("p")
+    assert seen == ["gemini", "chatgpt"]
+
+
+@pytest.mark.parametrize(
+    ("provider", "out", "needle"),
+    [
+        ("gemini", "plain text, not json", "gemini"),
+        ("gemini", json.dumps({"stats": {}}), "gemini"),
+        ("gemini", json.dumps({"response": 5}), "gemini"),
+        ("chatgpt", '{"type":"thread.started"}\n{"type":"turn.completed"}', "chatgpt"),
+        ("chatgpt", "not json", "chatgpt"),
+    ],
+)
+def test_unrecognised_shape_raises_naming_the_provider(ledger, provider, out, needle):
+    with pytest.raises(RuntimeError, match=needle):
+        llm_cli.run_prompt("journal_draft", "p", provider, run=_fake(out))
+    (line,) = spend.read(ledger)
+    assert line["counted"] is False and "input_tokens" not in line
+
+
+def test_gemini_partial_tokens_are_unknown_not_zero(ledger):
+    out = json.dumps({"response": "hi", "stats": {"models": {"m": {"tokens": {"prompt": 9}}}}})
+    reply = llm_cli.run_prompt("journal_draft", "p", "gemini", run=_fake(out))
+    assert reply.text == "hi" and reply.usage is None
+    (line,) = spend.read(ledger)
+    assert line["counted"] is False
+
+
+def test_codex_turn_without_output_tokens_is_unknown_not_zero(ledger):
+    out = "\n".join(
+        json.dumps(e)
+        for e in (
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "ok"}},
+            {"type": "turn.completed", "usage": {"input_tokens": 5}},
+        )
+    )
+    reply = llm_cli.run_prompt("journal_draft", "p", "chatgpt", run=_fake(out))
+    assert reply.text == "ok" and reply.usage is None
+    assert spend.read(ledger)[0]["counted"] is False
+
+
+def test_gemini_thoughts_count_as_output_and_a_good_shape_still_counts(ledger):
+    out = json.dumps(
+        {
+            "response": "hi",
+            "stats": {"models": {"m": {"tokens": {"prompt": 10, "candidates": 3, "thoughts": 4}}}},
+        }
+    )
+    reply = llm_cli.run_prompt("journal_draft", "p", "gemini", run=_fake(out))
+    assert reply.usage == {"input_tokens": 10, "output_tokens": 7}
+
+
+def test_a_failing_cli_reports_its_stderr_not_the_shape(ledger):
+    run = lambda cmd, **kw: SimpleNamespace(returncode=1, stdout="", stderr="not signed in")  # noqa: E731
+    with pytest.raises(RuntimeError, match="not signed in"):
+        llm_cli.run_prompt("journal_draft", "p", "gemini", run=run)

@@ -19,6 +19,9 @@ All notable changes to this project are recorded here. The format follows
   raised the alert. The feed read now gets each post's attached video, and a post is the pipeline's
   own when its id, or the video it attaches, is a feed post that any content in the pass recorded.
   Two posts that share a caption no longer flag each other. A real extra copy is still reported.
+- `journal-day --ai api` with `draft=gemini` or `draft=chatgpt` (flag or `GMS_LLM`) is now refused before any work instead of silently drafting on Claude; the API path never calls another vendor. `journal-day --llm captions=...` is refused too, since journal-day writes no photo captions.
+- The weekly photo captions take `gomoveshift photos generate --llm captions=PROVIDER` (over `GMS_LLM`).
+- Gemini and ChatGPT (Codex) replies are parsed strictly: an unrecognised output shape stops the step with an error naming the provider, and missing token counts show as "not counted", not 0.
 
 ## [0.3.259] - 2026-12-07
 
