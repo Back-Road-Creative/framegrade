@@ -1124,12 +1124,21 @@ The console's Publishing tab has a matching "Enqueue a standalone asset" form
 
 **A standalone phone reel** (a clip the owner wants out on its own, not as a day's reel) is
 rendered with `gomoveshift day-reels render-clip --source <clip> --out <folder> [--place ...]
-[--title ... --country ...] [--quote ...] [--as-shot]` (`day_reels.render_standalone_clip`): the day reel's
+[--title ... --country ...] [--quote ... --quote-source <url> [--quote-shot <label> --shots <shots.json>]] [--as-shot]` (`day_reels.render_standalone_clip`): the day reel's
 own steps (place check on the clip's GPS, stabilise and grade, render (no blur: disabled by owner 2026-12-05) on the GPU or the
 CPU while a backlog render holds it, location check, vertical Short) with no Day N card, and
 nothing queued. `--title` is its opening title card, with `--country`'s flag over it (a day
 reel's card and flag, any words); `--quote` fades in after it, its speaker written into it
-(`"..." —Name`). Both are refused before any render when a day reel request would refuse them.
+(`"..." —Name`). Both are refused before any render when a day reel request would refuse them;
+the title is checked on the layout the queue-time burn uses (one line, or two split at the
+balancing word), so a 37-character two-line title renders at the size a day reel's card has.
+A quote needs `--quote-source <https page>`: `reel_quote.verify` checks its words (without
+the `- Name`) on that page word for word, and refuses before any render when the page cannot be
+read or lacks them (lyric hosts such as letras.com, genius.com and azlyrics.com count); the
+verification (url, sha256, checked_at) goes in the receipt's `quote_verification`.
+`--quote-shot <label> --shots <shots.json>` (a list of `{label, start, end}`) centres the quote
+in that shot with `reel_sights.quote_start_for`, as the queue does; the receipt records
+`quote_shot` and `quote_window`, and the command prints the window.
 `--as-shot` skips the stabilise and grade for a clip the owner has already stabilised and enhanced. The owner watches
 `short_01.mp4`; on the owner's OK it goes through this door with its receipt:
 `enqueue-asset <folder>/short_01.mp4 --platform facebook --platform instagram --platform youtube

@@ -401,6 +401,19 @@ place named Sheep 277 km away and was dropped.
   and the warnings and errors. It has no `file://` link, so it opens from a phone
   or can be sent as it is. Every run writes it, a blocked one too (its path is
   printed as `preview:` beside `review:`, and recorded in `run.json`).
+  With `--reel-video` it also shows the day's reel as the FINISHED render, the reel
+  that will post: the preview step renders it the way `day-reels` does (stabilise and
+  grade, then the title card with the flag, the place line, `gomoveshift.com` and the
+  quote) into `reel-preview/short_01.mp4`, links it with a video player (send the file
+  beside the page) and lists the words burned. What it was rendered from (title, place,
+  flag, quote and its start, the source's sha256) is in `reel-preview.json`. A reel it
+  could not render, or one given as `--reel-video-id` (a Drive file), is shown as "not
+  the finished version: not approvable", never as the raw mix. `--apply` refuses to hand
+  a `--reel-video` to `day-reels` unless `reel-preview.json` says `finished`, matches the
+  video and words being handed over, and the previewed file is unchanged; the request
+  then carries `preview_inputs_sha256`, and `day-reels` refuses a reel whose inputs
+  differ from the preview's, before any render. A `--reel-video-id` reel is marked in the
+  preview but not gated (its file is on Drive).
 - `run.json`: the same as data, plus the model's draft and usage, `facts_file`, `research`,
   `place_notes` and `inserted_words`; each photo row also has its `sha256`,
   `gps_source`, `camera`, `place_source` and `pick_rule`.

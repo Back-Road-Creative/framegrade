@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 import pytest
 from _quote_helpers import quote_record, quote_source
+from _reel_preview_helpers import preview_reel
 from PIL import Image
 
 from gomoveshift.journal_day import ai, build, checks, places, site
@@ -1077,6 +1078,7 @@ def test_apply_hands_the_reel_to_day_reels_for_all_three(tmp_path, monkeypatch, 
         recording_date=None,
         no_used_ledger=True,
     )
+    preview_reel(args, out)
     assert jd._hand_over_reel(build, args, out) == 0
     doc = json.loads((inbox / "ireland-2026-11-day15.json").read_text())
     assert "platforms" not in doc
@@ -1107,6 +1109,7 @@ def test_a_reel_handed_over_for_a_draft_day_says_it_holds_until_public(
         recording_date="2026-11-30",
         no_used_ledger=True,
     )
+    preview_reel(args, out)
     assert jd._hand_over_reel(build, args, out, day_public=False) == 0
     text = capsys.readouterr().out
     assert "holds until day 15 is public on the site (the day's Approve)" in text
@@ -1162,11 +1165,13 @@ def test_a_reel_made_of_clips_already_posted_is_refused(tmp_path, monkeypatch, c
             no_used_ledger=False,
         )
 
+    preview_reel(args(15), out)
     assert jd._hand_over_reel(build, args(15), out) == 0
     with um.UsedMedia(ledger) as led:
         assert {u.use for u in led.uses()} == {"reel:ireland-2026-11/day-15"}
         assert um.reused_reel(led, frames, "reel:ireland-2026-11/day-15") == ""  # its own rebuild
         led.record(0x1, "journal:ireland-2026-11/day-16", "photo.jpg")
+    preview_reel(args(16), out)
     assert jd._hand_over_reel(build, args(16), out) == 4
     assert "already went out in reel:ireland-2026-11/day-15" in capsys.readouterr().out
     assert not (tmp_path / "inbox" / "ireland-2026-11-day16.json").exists()
@@ -1666,6 +1671,7 @@ def test_the_reel_hand_over_passes_the_journeys_country(tmp_path, monkeypatch):
         recording_date="2026-06-03",
         no_used_ledger=True,
     )
+    preview_reel(args, out)
     assert jd._hand_over_reel(build, args, out) == 0
     doc = json.loads((tmp_path / "inbox" / "usa-2026-06-day3.json").read_text())
     assert doc["country"] == "United States"
@@ -1886,6 +1892,7 @@ def test_a_handed_over_reel_carries_its_quote(tmp_path, monkeypatch):
         recording_date="2026-12-04",
         no_used_ledger=True,
     )
+    preview_reel(args, out)
     assert jd._hand_over_reel(build, args, out) == 0
     doc = json.loads((inbox / "ireland-2026-11-day19.json").read_text())
     assert doc["quote"] == "There's hope with the sea."
