@@ -218,6 +218,21 @@ def _retitle(args, site, build) -> int:
     return _report(build, site, args, out, kept)
 
 
+def _choose_llm(args) -> None:
+    """Which CLI runs each model step (``--llm`` over ``GMS_LLM``, Claude by default).
+    Refuses an unknown step or provider, or a chosen CLI not on PATH, before any work."""
+    from ... import llm_cli
+
+    args.llm_choice = llm_cli.resolve(getattr(args, "llm", None), os.environ)
+    steps, ai = [], getattr(args, "ai", "none")
+    if ai != "none":
+        if not getattr(args, "no_research", False):
+            steps.append("research")
+        if ai == "claude-cli":
+            steps.append("draft")
+    llm_cli.require(args.llm_choice, steps)
+
+
 def cmd_journal_day(args, config=None) -> int:
     # Lazy: the CLI imports every handler at start-up.
     from ...journal_day import build, site, transcripts
@@ -231,6 +246,7 @@ def cmd_journal_day(args, config=None) -> int:
     if getattr(args, "retitle", None) is not None:
         return _retitle(args, site, build)
     try:
+        _choose_llm(args)  # before any photo or model work
         _photos_from_drive(args)
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"ERROR: {exc}")
@@ -676,6 +692,7 @@ def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
         used=ledger,
         facts_file=str(facts_path or ""),
         research=not getattr(args, "no_research", False),
+        llm=getattr(args, "llm_choice", None),
         **_build_options(args),
     )
 

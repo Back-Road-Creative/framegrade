@@ -19,7 +19,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 
-from .. import spend
+from .. import llm_cli, spend
 from . import ai
 
 KINDS = ("place-name", "identification", "context")
@@ -132,9 +132,21 @@ def parse(text: str) -> list[Fact]:
     return facts
 
 
-def research(notes, photo_gps_points, nearby_gazetteer_names, run=subprocess.run, claude="claude"):
+def research(
+    notes, photo_gps_points, nearby_gazetteer_names, run=subprocess.run, claude="claude",
+    provider="claude",
+):  # fmt: skip
     """The day's researched facts. Raises ``RuntimeError`` on a CLI failure and
     ``ValueError`` on an answer that is not the right shape."""
+    if provider != "claude":  # Gemini or ChatGPT: one call, recorded by llm_cli
+        text = llm_cli.run_prompt(
+            "journal_research",
+            prompt(notes, photo_gps_points, nearby_gazetteer_names),
+            provider,
+            run=run,
+            web=True,
+        ).text
+        return parse(text)
     if not shutil.which(claude) and run is subprocess.run:
         raise RuntimeError("research: the claude command is not on PATH")
     proc = run(

@@ -18,7 +18,7 @@ from typing import List, Optional
 
 import yaml
 
-from ... import spend
+from ... import llm_cli, spend
 from ..._process_group import kill_group, popen_kwargs
 from ...instagram_hashtags import INSTAGRAM_MAX_HASHTAGS
 from .._atomic_write import atomic_write_yaml
@@ -900,6 +900,10 @@ class CaptionGenerator:
         self.model = model
         self.caption_dir = caption_dir or default_caption_dir()
 
+    def _provider(self) -> str:
+        """Which CLI writes the captions: ``GMS_LLM`` ``captions=`` (Claude by default)."""
+        return llm_cli.resolve([], os.environ)["captions"]
+
     def ensure_week_unwritten(self, week_start: str) -> Path:
         """Refuse to clobber an existing review file; return the free path.
 
@@ -908,6 +912,7 @@ class CaptionGenerator:
         calls this BEFORE selection (so a doomed run takes no holds and burns
         no LLM spend); generate_batch keeps it as a backstop.
         """
+        llm_cli.require(llm_cli.resolve([], os.environ), ["captions"])  # before any selection
         cache_path = self.caption_dir / f"{week_start}_captions.yaml"
         if cache_path.exists():
             raise FileExistsError(
@@ -1189,6 +1194,10 @@ Return ONLY valid JSON with the field(s) {fields_list}:
         not exposed in ``ps`` / ``/proc/<pid>/cmdline`` to other users.
         """
         import subprocess
+
+        provider = self._provider()
+        if provider != "claude":
+            return llm_cli.run_prompt("photo_captions", prompt, provider, timeout=600).text
 
         argv = ["claude", "-p", "--model", self.model, "--output-format", "json"]
         argv += ["--permission-mode", "default"]

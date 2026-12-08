@@ -40,7 +40,7 @@ from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw
 
-from .. import spend
+from .. import llm_cli, spend
 from . import checks
 
 DRAFT_MODEL = "sonnet"  # claude-cli draft model (an alias; Haiku came back as dictation)
@@ -514,15 +514,18 @@ def _api_usage(model: str, raw) -> dict:
 
 
 def via_cli(
-    notes, candidates, facts="", hints=None, run=subprocess.run, claude="claude", model=DRAFT_MODEL
-) -> Draft:
-    if not shutil.which(claude) and run is subprocess.run:
+    notes, candidates, facts="", hints=None, run=subprocess.run, claude="claude",
+    model=DRAFT_MODEL, provider="claude",
+) -> Draft:  # fmt: skip
+    if provider == "claude" and not shutil.which(claude) and run is subprocess.run:
         raise RuntimeError("claude-cli backend: the claude command is not on PATH")
     usage: dict = {}
     retry = ""
     kept: tuple[dict, list[str]] | None = None
     for attempt in range(2):
-        text, used = _cli_once(notes, candidates, facts, hints, run, claude, retry, model)
+        text, used = _cli_once(
+            notes, candidates, facts, hints, run, claude, retry, model, provider=provider
+        )
         _add_usage(usage, used)
         data, problems = _parsed(text)
         retry = _retry_note(problems) if data is None else ""
@@ -581,7 +584,7 @@ def _rewrite_prompt(sentences: list[str], notes: str, facts: str) -> str:
 
 def rewrite_sentences(
     sentences: list[str], notes: str, facts: str = "", *, backend: str, client=None,
-    run=subprocess.run, claude="claude", model=None,
+    run=subprocess.run, claude="claude", model=None, provider="claude",
 ) -> dict[str, str]:  # fmt: skip
     """One model call: ``{old sentence: new sentence}`` for ``sentences`` only. A
     sentence the reply does not return is left out of the answer (the caller keeps it)."""
@@ -600,7 +603,18 @@ def rewrite_sentences(
         text = next(b.text for b in response.content if b.type == "text")
         spend.record_usage("journal_draft", model, _api_usage(model, response.usage))
     else:
-        text, _ = _cli_once("", [], "", None, run, claude, "", model or DRAFT_MODEL, prompt=prompt)
+        text, _ = _cli_once(
+            "",
+            [],
+            "",
+            None,
+            run,
+            claude,
+            "",
+            model or DRAFT_MODEL,
+            prompt=prompt,
+            provider=provider,
+        )
     start, end = text.find("{"), text.rfind("}")
     try:
         items = json.loads(text[start : end + 1]).get("sentences") or []
@@ -625,9 +639,10 @@ def _kept_draft(kept, candidates, backend: str, usage: dict) -> Draft:
 
 def _cli_once(
     notes, candidates, facts, hints, run, claude, retry: str, model: str = DRAFT_MODEL,
-    prompt: str | None = None,
+    prompt: str | None = None, provider: str = "claude",
 ) -> tuple[str, dict]:  # fmt: skip
     with tempfile.TemporaryDirectory(prefix="journal-day-") as tmp:
+        sheet = None
         if prompt is None:  # a sentence rewrite sends its own words and no photos
             sheet = Path(tmp) / "photos.jpg"
             contact_sheet(candidates).save(sheet, "JPEG", quality=85)
@@ -640,6 +655,12 @@ def _cli_once(
                 + brief(notes, candidates, facts, hints)
                 + (f"\n\n{retry}" if retry else "")
             )
+        if provider != "claude":  # the contact sheet (if any) rides along as an image
+            reply = llm_cli.run_prompt(
+                "journal_draft", prompt, provider, run=run, cwd=tmp,
+                images=[sheet] if sheet else [], timeout=600,
+            )  # fmt: skip
+            return reply.text, dict(reply.usage or {})
         proc = run(
             [
                 claude,
