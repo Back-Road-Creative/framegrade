@@ -100,10 +100,11 @@ ALERT_KINDS = (
 #: Kinds that summarise a pass rather than stand for one queued item: kept until
 #: :data:`ALERT_TTL`, never dropped as their (absent) item "finished".
 SUMMARY_KINDS = (INSTAGRAM_TAGS_TRIMMED, LEADS_RETITLED)
-#: Kinds pushed to the phone the pass they are recorded. A reel waiting only for its
-#: approval is the day page's to show (:data:`QUEUED_UNAPPROVED`), and a re-slot already
-#: goes out as the reel's hold push (``day_reel_gate.note_hold``).
+#: Kinds pushed to the phone the pass they are recorded. :data:`QUEUE_CHECK_FAILED` is one:
+#: a queue-time problem that is not an approval (a bad slot, a place label, a privacy
+#: attestation, a discarded reel) would otherwise be the slot's first anyone heard of it.
 PUSH_KINDS = (
+    QUEUE_CHECK_FAILED,
     SLOT_MISSED,
     PHOTO_POST_UNKNOWN,
     PHOTO_POST_WAITING,
@@ -112,6 +113,16 @@ PUSH_KINDS = (
     LEADS_RETITLED,
     PLATFORM_LIMIT,
 )
+
+#: Kinds not in :data:`PUSH_KINDS`, each with the push that reaches the phone instead: the
+#: registry ``tests/test_no_lost_alerts.py`` walks, so a new kind must be pushed or say how.
+PUSHED_ELSEWHERE = {
+    QUEUED_UNAPPROVED: "the day reel's Approve nudge (day_reel_gate.nudges_to_push), "
+    "first look and again two hours before the slot",
+    DAY_NOT_PUBLIC: "pushed once the reel is approved (_pushes); until then the Approve "
+    "nudge already says the reel waits",
+    RESLOTTED_LATE: "the reel's hold push (day_reel_gate.note_hold)",
+}
 
 HAND = "hand"
 PIPELINE = "pipeline"
@@ -184,6 +195,11 @@ class Problem:
     @property
     def pending(self) -> bool:
         return self.code in _PENDING_CODES
+
+
+def alert_kind(problem: "Problem") -> str:
+    """The alert a pipeline route records for a queue-time problem."""
+    return QUEUED_UNAPPROVED if problem.approval else QUEUE_CHECK_FAILED
 
 
 #: Problems that may still clear before the slot without the queue changing: never a
@@ -448,7 +464,7 @@ def check_item(
         )
         raise QueueCheckRefusedError(project, short_index, blocking, step)
     for problem in outcome.problems:
-        kind = QUEUED_UNAPPROVED if problem.approval else QUEUE_CHECK_FAILED
+        kind = alert_kind(problem)
         if _record_alert(
             conn, kind, project, short_index, rows, problem.reason, now=now,
             cause="approval" if problem.approval else "pending" if problem.pending else "content",
