@@ -456,16 +456,30 @@ def feed_matches(content: Content, platform: str, posts: Iterable[Mapping[str, A
     return found
 
 
+def _is_one_of(pid: str, ids: Iterable[str]) -> bool:
+    return any(pid == i or i.endswith("_" + pid) for i in ids if pid and i)
+
+
 def crossposted_copies(
-    content: Content, platform: str, posts: Iterable[Mapping[str, Any]]
+    content: Content,
+    platform: str,
+    posts: Iterable[Mapping[str, Any]],
+    ours: Iterable[str] = (),
 ) -> List[str]:
-    """Feed posts carrying this content that are not the one this pipeline posted:
-    Meta's auto-share made them ("Crossposted" in Business Suite)."""
+    """Feed posts carrying this content that this pipeline did not post: Meta's
+    auto-share made them ("Crossposted" in Business Suite). A post is the
+    pipeline's own when its id, or the video it attaches (``media_id``: a reel's
+    Page-feed entry), is this content's feed post or one of ``ours`` (every feed
+    post the pass's contents recorded, so two posts with one caption never flag
+    each other)."""
+    posts = list(posts)
     own = content.feed.get(platform)
+    mine = {*ours, *([own.post_id] if own else [])}
+    media = {str(p.get("id") or ""): str(p.get("media_id") or "") for p in posts}
     return [
         pid
         for pid in feed_matches(content, platform, posts)
-        if not own or (pid != own.post_id and not own.post_id.endswith("_" + pid))
+        if not _is_one_of(pid, mine) and not _is_one_of(media.get(pid, ""), mine)
     ]
 
 
@@ -728,6 +742,8 @@ class StoryResult:
     alerts: List[str] = field(default_factory=list)
     #: Platforms that refused a call for volume this pass: left alone until the next.
     throttled: set = field(default_factory=set)
+    #: Every feed post id the pass's contents recorded, per platform: the pipeline's own.
+    ours: Dict[str, set] = field(default_factory=dict)
 
 
 def _alert_once(
@@ -772,6 +788,10 @@ def post_stories(
     once the token works."""
     init_ledger(conn)
     result = StoryResult()
+    contents = list(contents)
+    for each in contents:
+        for name, post in each.feed.items():
+            result.ours.setdefault(name, set()).add(post.post_id)
     refused: set = set()
     for content in contents:
         chosen = surfaces[TYPE_OF_KIND[content.kind]]
@@ -975,7 +995,7 @@ def _auto_stories(conn, content, platform, stories) -> List[str]:
 def _crosspost_check(conn, content, platform, posts, alert, now, result) -> None:
     """A second feed post of this content on ``platform`` (Business Suite shows
     it "Crossposted") is one loud line and one push; nothing is deleted."""
-    copies = crossposted_copies(content, platform, posts)
+    copies = crossposted_copies(content, platform, posts, result.ours.get(platform, ()))
     if copies:
         _alert_once(
             conn, content.key, FEED[platform], "crossposted",
