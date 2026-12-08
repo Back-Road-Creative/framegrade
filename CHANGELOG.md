@@ -5,6 +5,17 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.262] - 2026-12-08
+
+### Added
+
+- `gomoveshift queue live-lead-worklist --out PATH.csv`: a `tools/retitle_apply.py` worklist
+  for published YouTube reels whose live title names only a place. Drive Shorts get the drive
+  lead; asset reels get a feature from owner notes or are listed unfixable; unreadable sidecars
+  and published Instagram captions (no edit client) are named.
+- `tools/retitle_apply.py` refuses a `place-only-lead` row whose suggested title still names
+  only a place.
+
 ## [0.3.261] - 2026-12-08
 
 ### Added
@@ -3099,7 +3110,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.261...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.262...HEAD
+[0.3.262]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.261...v0.3.262
 [0.3.261]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.260...v0.3.261
 [0.3.260]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.259...v0.3.260
 [0.3.259]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.258...v0.3.259
