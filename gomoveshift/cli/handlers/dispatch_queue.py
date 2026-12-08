@@ -791,6 +791,11 @@ def _dispatch_queue(args, config) -> int:
             push_day_reel_nudges(conn)
         except Exception:  # noqa: BLE001 -- an observer must never fail the drain
             logger.exception("dispatch-queue: day-reel hold push failed; continuing")
+        # A week before a publishing token expires (read once a day, one push per expiry date).
+        try:
+            push_token_expiry_alerts(config)
+        except Exception:  # noqa: BLE001 -- an observer must never fail the drain
+            logger.exception("dispatch-queue: token expiry warning failed; continuing")
 
         # (who, result) for each first-comment drain that ran: added up onto
         # the summary line, the only line the cron log keeps (see below).
@@ -1223,6 +1228,30 @@ def push_queue_alerts(conn, data_dir=None) -> int:
         )
 
     return queue_time.push_alerts(conn, send)
+
+
+def push_token_expiry_alerts(config, data_dir=None, now=None) -> int:
+    """Push the week-ahead warning for each publishing token near its expiry; returns how
+    many went out (``publishing.token_expiry_warning``)."""
+    from ...publishing import token_expiry_warning
+
+    base = Path(data_dir) if data_dir is not None else notify.console_data_dir()
+
+    def send(key: str, text: str) -> bool:
+        return notify._deliver(  # noqa: SLF001 -- the outbox's own retry/backoff
+            data_dir,
+            "token_expiry",
+            key,
+            lambda: notify.notify("token_expiry", {"token": key.split("|")[0]}, text),
+        )
+
+    credentials_dir = getattr(getattr(config, "seo", None), "credentials_dir", None)
+    return token_expiry_warning.push_token_expiry_warnings(
+        base,
+        send,
+        now=now,
+        credentials_dir=Path(credentials_dir) if credentials_dir else None,
+    )
 
 
 def push_day_reel_holds(conn, data_dir=None) -> int:
