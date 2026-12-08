@@ -2547,7 +2547,8 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         "(reslotted_late), re-rendered after its approval (rerendered_after_approval), "
         "a red proof receipt of an item that posted (receipt_red), Instagram hashtags cut to "
         "the cap before posting (instagram_hashtags_trimmed), place-only reel leads re-titled "
-        "or still held (reel_leads_retitled). Read-only",
+        "or still held (reel_leads_retitled), a reel over a chosen platform's length or size "
+        "limit refused or held (platform_limit). Read-only",
     )
     qa.add_argument("--json", action="store_true", help="One gms.queue_alerts/v1 document.")
     qa.add_argument(
@@ -2565,6 +2566,7 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
             "receipt_red",
             "instagram_hashtags_trimmed",
             "reel_leads_retitled",
+            "platform_limit",
         ),
         default=None,
         help="Only this kind; repeatable.",
