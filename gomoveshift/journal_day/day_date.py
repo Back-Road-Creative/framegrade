@@ -22,4 +22,5 @@ def day_date_label(value: date | datetime | str | None) -> str:
             value = date.fromisoformat(value.strip()[:10])
         except ValueError:
             return ""
-    return f"{_WEEKDAYS[value.weekday()]} {value.day} {_MONTHS[value.month - 1]} {value.year}"
+    weekday = value.isocalendar()[2]  # 1 = Mon; display only, never a slot decision
+    return f"{_WEEKDAYS[weekday - 1]} {value.day} {_MONTHS[value.month - 1]} {value.year}"
