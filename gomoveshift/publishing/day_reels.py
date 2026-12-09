@@ -1130,7 +1130,14 @@ class LocalInbox:
         target = Path(dest_dir) / source.name
         if target.exists():
             shutil.rmtree(target)
-        shutil.copytree(source, target)
+        # Contents only, never permission bits: the hourly drain runs with
+        # RestrictSUIDSGID=yes, so copying the inbox folder's setgid bit (copytree's
+        # copystat) is refused with EPERM and the reel is never rendered (2026-12-09).
+        for folder, _dirs, files in os.walk(source):
+            here = target / Path(folder).relative_to(source)
+            here.mkdir(parents=True, exist_ok=True)
+            for name in files:
+                shutil.copyfile(Path(folder) / name, here / name)
         return target
 
 
