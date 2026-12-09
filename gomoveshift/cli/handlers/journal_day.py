@@ -1046,7 +1046,7 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
     a reel whose day is not public on the site yet (a draft waiting for its
     Approve), so the link never goes out before the page it points at."""
     from ...publishing import day_reels
-    from ..handlers.day_reels import local_inbox_dir
+    from ..handlers.day_reels import local_inbox_dir, local_state_dir
 
     try:
         common = _reel_common(build, args, out)
@@ -1070,7 +1070,7 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
         try:
             request = day_reels.drop_local_photo_reel(
                 local_inbox_dir(), out / build.REEL_PLAN_NAME, out / build.REEL_STILLS_DIR,
-                **common,
+                state_dir=local_state_dir(), **common,
             )  # fmt: skip
         except (OSError, ValueError) as exc:
             print(f"ERROR: reel not handed over: {exc}")
