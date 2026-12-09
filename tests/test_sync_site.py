@@ -184,3 +184,34 @@ def test_journeys_flag_embeds_routed_lf(monkeypatch, tmp_path):
     doc, _ = load_journey(journeys / "trip.md")
     assert [v["youtube_id"] for v in doc["days"][0]["videos"]] == ["lf1"]
     assert doc["video_count"] == 1
+
+
+def test_journeys_flag_stamps_published_dates(monkeypatch, tmp_path):
+    """sync-site --journeys writes YouTube's publishedAt onto existing entries."""
+    journeys = tmp_path / "content" / "journeys"
+    journeys.mkdir(parents=True)
+    (journeys / "trip.md").write_text(
+        "---\ntitle: T\ndays:\n- day_number: 1\n  date: '2026-03-04'\n  videos:\n"
+        "  - youtube_id: abc\n    title: A\n---\nBody\n"
+    )
+    manifest = {
+        **_FAKE_MANIFEST,
+        "videos": [
+            {
+                "id": "abc",
+                "title": "A",
+                "published_at": "2026-04-29T15:00:26Z",
+                "privacy_status": "public",
+                "duration_seconds": 700,
+                "category": "real_lf",
+            }
+        ],
+    }
+    monkeypatch.setattr(sync_site, "build_channel_manifest", lambda service, *, now: manifest)
+    buf = io.StringIO()
+    rc = sync_site.run_sync_site(
+        site_path=tmp_path, apply=True, journeys=True, service=object(), out=buf
+    )
+    assert rc == 0
+    assert "published: '2026-04-29T15:00:26Z'" in (journeys / "trip.md").read_text()
+    assert "Published dates: 1 stamped, 0 skipped (non-public), 0 unknown." in buf.getvalue()
