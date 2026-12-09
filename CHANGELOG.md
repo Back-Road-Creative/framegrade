@@ -9,7 +9,15 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- One table of each platform's reel limits (`publishing/platform_limits.py`, every entry with its source). `enqueue-asset` and the day-reel enqueue refuse a file over any chosen platform's limit, listing each violation, and push the refusal once. Each queue pass parks a still-queued row that is over (`needs_operator`, one push), and the dispatch path checks again right before the Facebook, Instagram or YouTube upload.
 - `sync-site --journeys` now stamps YouTube's own `snippet.publishedAt` as `published` on every site video entry (`days[].videos[]` on journey pages incl. the archive, and `scenic_drive` on scenic-drive pages) that lacks one, for public videos only, so the site's `VideoObject` carries `uploadDate`. An existing `published` is never overwritten, non-public or unknown ids are counted and left alone, and the edit is one inserted line per entry, leaving the rest of each page byte-identical.
+
+### Changed
+
+- `queue enqueue-asset` now pushes its refusals to the phone (one push per refused run, the
+  day reels' channel), and `--at` is optional: omitted, it picks the next free brand shorts
+  slot, prints it in the dry run and covers it in the review hash.
+- The 180 s Short ceiling now reads from that table; YouTube behaviour is unchanged.
 
 ## [0.3.266] - 2026-12-08
 
