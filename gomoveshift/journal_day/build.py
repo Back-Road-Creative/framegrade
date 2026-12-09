@@ -1,6 +1,6 @@
 """Orchestration: photos folder + notes -> ``<out>/`` with everything for one day.
 
-``<out>/Day N post picks/``  01.jpg... and post.txt (what "Load from Drive" reads)
+``<out>/<YYYY-MM-DD> post picks/``  01.jpg... and post.txt (what "Load from Drive" reads)
 ``<out>/instagram/``         the same photos, portrait ones cropped to 4:3
 ``<out>/captions.json``      Facebook caption + first comment, Instagram caption
 ``<out>/review.html``        every photo, its scores, what was kept and why
@@ -56,7 +56,7 @@ from . import research as rs
 from . import track as tk
 from . import used_media as um
 from . import walks as wk
-from .day_date import day_date_label
+from .day_date import day_date_label, without_day_number
 
 PUBLISH_DIM = 2048
 REEL_SCHEMA = "gms.day_reel_request/v1"
@@ -508,7 +508,7 @@ ins{{background:#d8f5d8;text-decoration:underline}}del{{background:#f8d8d8;color
     )
 
 
-# Beside post.txt in "Day N post picks": what the phone journal page shows before a
+# Beside post.txt in "<YYYY-MM-DD> post picks": what the phone journal page shows before a
 # save (the AI's changes, the warnings, the suggested facts) and fills in (each
 # photo's description and the day's place), so the phone sees what review.html shows.
 REVIEW_FILE = "review.json"
@@ -883,6 +883,13 @@ def run(
     except RuntimeError as exc:
         result.errors.append(str(exc))
         draft = None
+    # The day's date: the owner's --recording-date, else the first photo's date.
+    taken = sorted(p.taken for p in measured if p.taken)
+    day_iso = recording_date or (taken[0].strftime("%Y-%m-%d") if taken else "")
+    if draft:
+        # A day is named by its date (owner, 2026-12-08): never "Day N: ..." in a heading,
+        # and notes headed only "Day N" get the date as their heading.
+        draft.heading = without_day_number(draft.heading) or day_date_label(day_iso)
     result.draft = draft
     if draft and not result.draft_status:
         result.draft_status = "draft: written fresh"
@@ -898,19 +905,20 @@ def run(
         place_names = " ".join(p.name for p in note_places)
         fill_notes, fill_errors = _fill_place(draft, candidates, gazetteer, hints, county_only)
         named = "\n".join([notes, facts, place_names])
+        # The day's number and date are known, not invented: a heading the date filled in
+        # (notes headed only "Day N") passes the checks.
+        dated_notes = f"{notes}\nDay {day}\n{day_date_label(day_iso)}"
         place_notes = fill_notes + _verify_place(draft, candidates, gazetteer, named, hints)
         result.place_notes = place_notes
         result.warnings += place_notes
         result.errors += fill_errors
         allowed = checks.allowed_text(draft, notes, facts, place_names)
-        errors, warnings = checks.check(
-            draft, candidates, f"{notes}\nDay {day}", facts, place_names
-        )
+        errors, warnings = checks.check(draft, candidates, dated_notes, facts, place_names)
         result.errors += errors
         result.warnings += draft.warnings
         result.warnings += warnings
         result.warnings += _check_alts(draft, candidates, gazetteer, notes, facts, allowed)
-        inserted = checks.inserted_words(notes, _final_text(draft), facts)
+        inserted = checks.inserted_words(dated_notes, _final_text(draft), facts)
         if inserted:
             result.warnings.append(
                 "words not in your notes or facts (check none adds a claim): "
@@ -999,7 +1007,15 @@ def run(
     # After the reel's own plan checks, so the review page lists those too.
     result.errors += lead_errors
     if draft and not result.errors:
-        picks = out / f"Day {day} post picks"
+        # Named by the day's date, as the phone's "Load from Drive" looks for it first:
+        # the day's date (above). "Day N post picks" is left only for a day with no date
+        # at all, and says so.
+        picks = out / (f"{day_iso} post picks" if day_iso else f"Day {day} post picks")
+        if not day_iso:
+            result.warnings.append(
+                "no date for the picks folder (no --recording-date, no photo date): "
+                f"named {picks.name!r}"
+            )
         insta = out / "instagram"
         for d in (picks, insta):
             d.mkdir(parents=True, exist_ok=True)
@@ -1028,8 +1044,6 @@ def run(
 
             write_plan(reel_plan, out / REEL_PLAN_NAME)
         if reel_video_id:
-            dates = sorted(p.taken for p in measured if p.taken)
-            when = recording_date or (dates[0].strftime("%Y-%m-%d") if dates else "")
             from ..publishing.day_reels import reel_caption
 
             # No platforms unless the owner names them (``--reel-platform``), and no "at"
@@ -1042,7 +1056,7 @@ def run(
                 "schema": REEL_SCHEMA,
                 "video_file_id": reel_video_id,
                 "caption": reel_caption(caps["instagram"]["caption"]),
-                "recording_date": when,
+                "recording_date": day_iso,
                 "journal_url": journal_url(trip, day),
             }
             if reel_quote.strip():

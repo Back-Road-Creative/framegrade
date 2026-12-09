@@ -368,7 +368,8 @@ place named Sheep 277 km away and was dropped.
 
 ## What it writes (`--out`, default `journal-day-N` beside the photos)
 
-- `Day N post picks/`: `01.jpg`... (2048 px, no EXIF, so no GPS leaves) and
+- `<YYYY-MM-DD> post picks/` (the day's date: `--recording-date`, else the first
+  photo's date; `Day N post picks/` only for a day with no date): `01.jpg`... (2048 px, no EXIF, so no GPS leaves) and
   `post.txt` (`# Heading`, then each paragraph with its `[photo N]` lines before
   the words that describe them), and `review.json` (`journal-review/1`: the
   word diff of the notes against the final text as `[op, words]` runs, the
@@ -446,7 +447,7 @@ place named Sheep 277 km away and was dropped.
   `run.json` and the heading in `review.json`'s changes, with no model call. It
   prints one line and exits 0; with `--apply` (and `--replace` for a day already on
   the site) it then saves the kept draft. It needs `run.json`'s draft and one
-  `Day N post picks` folder, else exit 2.
+  `<date> post picks` folder (or an older `Day N post picks`), else exit 2.
   `--reel-sights "Assaranca Waterfall and Granny's Pass"` puts the day's sights
   on the opening card over the flag in place of the date and leads the reel's
   title and descriptions with them; one that says another time ("coming up"),
@@ -494,7 +495,7 @@ a local preview.
 
 Without `--apply` nothing is published. The usual route from there:
 
-1. Put the `Day N post picks` folder in Drive.
+1. Put the `<YYYY-MM-DD> post picks` folder in Drive.
 2. In the phone journal, **Load from Drive**, read what the AI changed, **Save**.
 3. The media bridge then starts the same posts as for a day saved by `--apply`
    (below): a Facebook and an Instagram draft with all the day's photos, each
