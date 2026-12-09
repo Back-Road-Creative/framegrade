@@ -5,6 +5,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.269] - 2026-12-09
+
+### Added
+
+- `journal-day --apply --site-digest SHA256`: a day that changed on the site since the
+  caller read it (a hand edit made while the model wrote) is refused before any upload,
+  so a cleanup never writes over it.
+
+### Fixed
+
+- `day-reels discard` now frees a discarded local video reel's clips in the used-media ledger. The reel never went out, so another day's reel made from the same clips is no longer refused as "already went out".
+
 ## [0.3.268] - 2026-12-09
 
 ### Added
@@ -3183,7 +3195,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.268...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.269...HEAD
+[0.3.269]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.268...v0.3.269
 [0.3.268]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.267...v0.3.268
 [0.3.267]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.266...v0.3.267
 [0.3.266]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.265...v0.3.266
