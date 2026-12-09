@@ -516,7 +516,11 @@ in Notepad as `C:\Users\Public\journal-key.txt` and run
 `gomoveshift journal-secret --from-file /mnt/c/Users/Public/journal-key.txt`: it
 stores the key and deletes the file.
 It reads the day first, refuses to overwrite one already there unless
-`--replace` is given, and reads it back after saving. The save carries each
+`--replace` is given, and reads it back after saving. With `--site-digest SHA256`
+(the day's digest as the caller read it before the run: sha256 of the day's sorted
+JSON without `draft`, the same digest svc-media-bridge's cleanup keeps), a day that
+reads differently at save time was edited meanwhile, by hand or otherwise, and is
+refused with nothing uploaded or replaced. The save carries each
 photo's description as `photos[].alt` (at most 200 characters) and a `place`
 object (`line`, `country`, `region`, `area`, up to 8 `hashtags`), each field
 only when it has something in it.

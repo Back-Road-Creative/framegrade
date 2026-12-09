@@ -2373,3 +2373,49 @@ def _written_picks(out):
     """The one picks folder a build wrote (named by the day's date)."""
     (folder,) = out.glob("* post picks")
     return folder
+
+
+def _media_bridge_digest(held):
+    """The digest svc-media-bridge's journal_cleanup._marker takes of the site's day."""
+    import hashlib
+    import json
+
+    held = {k: v for k, v in held.items() if k != "draft"}
+    return hashlib.sha256(json.dumps(held, sort_keys=True).encode()).hexdigest()
+
+
+def test_a_day_changed_since_it_was_read_is_never_replaced(tmp_path):
+    """A hand edit saved while the model wrote is refused before any upload."""
+    read = {"heading": "Day 12", "text": "As read", "photos": [], "draft": True}
+    fake = FakeSite({"12": dict(read, text="Edited by hand meanwhile")})
+    client = site.JournalClient("https://gomoveshift.com", "k", session=fake)
+    with pytest.raises(site.JournalError, match="changed on the site since it was read"):
+        site.publish(
+            client, "ireland-2026-11", 12, _picks(tmp_path), replace=True,
+            expect_digest=_media_bridge_digest(read),
+        )  # fmt: skip
+    assert [m for m, _ in fake.calls] == ["GET"]
+    assert fake.days["12"]["text"] == "Edited by hand meanwhile"
+
+
+def test_an_unchanged_day_is_replaced_and_the_draft_flag_is_not_counted(tmp_path):
+    read = {"heading": "Day 12", "text": "As read", "photos": [], "draft": True}
+    fake = FakeSite({"12": dict(read, draft=False)})
+    client = site.JournalClient("https://gomoveshift.com", "k", session=fake)
+    done = site.publish(
+        client, "ireland-2026-11", 12, _picks(tmp_path), replace=True,
+        expect_digest=_media_bridge_digest(read),
+    )  # fmt: skip
+    assert done["replaced"] is True
+    assert site.day_digest(None) == ""
+
+
+def test_journal_day_takes_a_site_digest_and_refuses_a_bad_one():
+    from gomoveshift.cli.parser import _build_parser
+
+    good = "a" * 64
+    base = ["journal-day", "photos", "--notes", "n.txt", "--apply", "--replace"]
+    assert _build_parser().parse_args([*base, "--site-digest", good]).site_digest == good
+    assert _build_parser().parse_args(base).site_digest is None
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args([*base, "--site-digest", "not-a-digest"])
