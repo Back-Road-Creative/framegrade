@@ -518,7 +518,7 @@ def test_every_reel_names_its_day_and_the_card_cannot_be_turned_off(tmp_path, pr
             "r.json", _request(journal_url="https://gomoveshift.com/journeys/ireland-2026-11/")
         )
     request = day_reels.parse_request("r.json", _request())
-    assert day_reels.title_card_text(request, DAY_10) == "Day 10"
+    assert day_reels.title_card_text(request, DAY_10) == "Wed 25 Nov 2026"
     with pytest.raises(ValueError, match="names no day"):
         day_reels.title_card_text(request, "https://gomoveshift.com/journeys/x/")
 
