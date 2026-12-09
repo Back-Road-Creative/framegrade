@@ -84,6 +84,9 @@ INSTAGRAM_TAGS_TRIMMED = "instagram_hashtags_trimmed"
 #: Queued reels whose place-only lead was re-titled with the drive lead before posting, or
 #: that stay held because it could not be (``lead_repair``): one summary alert per pass.
 LEADS_RETITLED = "reel_leads_retitled"
+#: A queued reel is over a chosen platform's length or size limit
+#: (``platform_limits``): refused at enqueue, or held at ``needs_operator`` by a pass.
+PLATFORM_LIMIT = "platform_limit"
 ALERT_KINDS = (
     QUEUED_UNAPPROVED,
     SLOT_MISSED,
@@ -96,6 +99,7 @@ ALERT_KINDS = (
     RERENDERED,
     INSTAGRAM_TAGS_TRIMMED,
     LEADS_RETITLED,
+    PLATFORM_LIMIT,
 )
 #: Kinds that summarise a pass rather than stand for one queued item: kept until
 #: :data:`ALERT_TTL`, never dropped as their (absent) item "finished".
@@ -111,6 +115,7 @@ PUSH_KINDS = (
     RERENDERED,
     INSTAGRAM_TAGS_TRIMMED,
     LEADS_RETITLED,
+    PLATFORM_LIMIT,
 )
 
 HAND = "hand"

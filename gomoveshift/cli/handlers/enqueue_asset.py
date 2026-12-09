@@ -19,8 +19,9 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
-from ...publishing import day_reel_request_alerts, day_reel_schedule, queue_time
+from ...publishing import day_reel_request_alerts, day_reel_schedule, platform_limits, queue_time
 from ...publishing.asset_plan import (
     build_asset_sidecar,
     owner_privacy_attestation,
@@ -206,6 +207,9 @@ def _enqueue_asset(args, config, video: Path, refusals: "list[str]") -> int:
         args.at if chosen_slot else None,
     )
     media = record["media"]
+    over = platform_limits.media_violations(args.platform, SimpleNamespace(**media))
+    if over:
+        return _refuse_over_limit(args, config, record, over)
     if owner_reviewed:
         # Bound to the exact file fingerprinted above: a changed render no longer matches.
         privacy_attestation = owner_privacy_attestation(media["sha256"], args.approved_in_chat)
@@ -277,6 +281,37 @@ def _enqueue_asset(args, config, video: Path, refusals: "list[str]") -> int:
         _refuse(refusals, "Error: nothing was enqueued -- the plan was refused (reason above).")
         return 3
     return 0
+
+
+def _refuse_over_limit(args, config, record: dict, over: "list[str]") -> int:
+    """The file breaks a chosen platform's limit: nothing is queued, every violation is
+    listed, and (with ``--apply``) the owner's phone hears it once through the queue's
+    alert push. Dropping that platform from ``--platform`` lets the file queue."""
+    print("Error: not queued -- the file is over a chosen platform's limit:")
+    for line in over:
+        print(f"  {line}")
+    print("Drop that platform from --platform, or cut a file that fits.")
+    if not args.apply:
+        return 2
+    from .dispatch_queue import push_queue_alerts
+
+    conn = open_queue_db(config.seo.storage_path)
+    try:
+        queue_time.ensure_schema(conn)
+        queue_time.record_alert(
+            conn,
+            queue_time.PLATFORM_LIMIT,
+            record["project_name"],
+            f"{record['project_name']} was refused, not queued: " + "; ".join(over),
+            cause="content",
+            now=datetime.now(timezone.utc).isoformat(),
+            short_index=int(record.get("short_index", 0)),
+            slot_at=args.at,
+        )
+        push_queue_alerts(conn)
+    finally:
+        conn.close()
+    return 2
 
 
 def print_checks(checks) -> None:

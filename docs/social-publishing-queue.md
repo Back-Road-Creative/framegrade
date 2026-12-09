@@ -1075,6 +1075,29 @@ Without `--reason` it is refused. With it, the run proceeds and one
 `response_log` row per platform is written (`action='ignore_validate'`,
 `reason` = JSON with the command, the reason and the overridden rows).
 
+## Platform limits
+
+`publishing/platform_limits.py` is the one table of what each platform accepts of a reel, each
+entry with its source page and read date (2026-12-08): Facebook reels 3-90 s; Instagram reels
+3 s-15 min, 300 MB, 25 Mbps, 23-60 fps; YouTube Shorts up to 180 s (`MAX_SHORT_SECONDS` in
+`day_reels.py` reads it); stories are listed but not enforced (`story_variant` speeds a story up).
+A post is never attempted on a platform whose limits the file breaks:
+
+1. **Queue time.** `enqueue-asset` and the day-reel enqueue refuse the file whole, listing every
+   violation (`Facebook reels allow 90 s; this is 98.6 s`). `enqueue-asset --apply` pushes the
+   refusal once (a `platform_limit` queue alert); a day reel's refusal goes out through its usual
+   request-alert push. Dropping that platform lets the file queue (a subset needs the owner's chat
+   choice, `--owner-platforms`).
+2. **Each queue pass.** A row still `queued` that is over its platform's limit is parked at
+   `needs_operator` (the drain never selects it; `error_class` `PlatformLimit`) and one
+   `platform_limit` alert names every violation for the item. The next pass finds no `queued` row
+   to hold, so nothing is pushed again.
+3. **Upload time.** The dispatch path checks the record once more right before the Facebook,
+   Instagram or YouTube upload and fails the row permanently rather than try.
+
+Bitrate and frame rate are checked only where a caller measured them; the queue's record holds
+duration and size.
+
 ## Standalone assets
 
 A route-story film or other Waypost product with no drive run behind it has no
@@ -1490,7 +1513,8 @@ Its 3-hour gap after the photo post and 2-hour spacing are the same. A Facebook 
 story follows only a reel's published Facebook or Instagram post, so a YouTube-only reel has
 none. The render is saved as `short_01.mp4` (the YouTube filename guard) and queued for each
 named platform. A render YouTube would not take as a Short (landscape, or longer than 180 s)
-is refused whole (the outcome line says `not queued: ...`). Any
+is refused whole (the outcome line says `not queued: ...`), and so is a render over any
+chosen platform's own limit (see "Platform limits" below). Any
 route that builds a reel's bundle (`build_asset_sidecar`: day-reels and `enqueue-asset`) refuses
 a vertical or square video of 180 s or less whose platforms leave out Facebook, Instagram or
 YouTube, before anything is written, unless the caller names the subset (only a day reel's
