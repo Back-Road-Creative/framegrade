@@ -5,6 +5,17 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.265] - 2026-12-08
+
+### Fixed
+
+- A day reel now books from whichever of the day's photo posts (Facebook or Instagram) is confirmed live first, so an Instagram-only day no longer leaves the reel waiting. When neither is confirmed and one is stuck with no known outcome, the owner is alerted at once with a plain reason instead of after a day; a reel held for an unusable `photo_post_at` or schedule raises its health incident on the first run.
+- `journal-day --photos-drive-folder` now warns how many of the day's phone videos it left out (the reel from that folder is photos only), and names how many photos the 60-photo and 80 MB limits leave out.
+- `journal-day --reel-only --route-reel` is refused with a clear message instead of quietly dropping the route film.
+- A day reel with no free brand slot raises a `no_reel_slot` alert instead of being called "photo post time can't be read".
+- The `day_not_public` alert is cleared on the next dispatch pass once the day is public, so it is no longer pushed after the Approve.
+- `docs/journal-day.md` no longer says no route can queue a reel to fewer than three platforms (`--reel-platform` can); the day-reel rules (R11, R2 and the rest) are written down in `docs/day-reel-rules.md`.
+
 ## [0.3.264] - 2026-12-08
 
 ### Added
@@ -3133,7 +3144,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.264...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.265...HEAD
+[0.3.265]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.264...v0.3.265
 [0.3.264]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.263...v0.3.264
 [0.3.263]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.262...v0.3.263
 [0.3.262]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.261...v0.3.262
