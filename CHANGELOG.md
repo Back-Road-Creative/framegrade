@@ -17,6 +17,8 @@ All notable changes to this project are recorded here. The format follows
 - `queue enqueue-asset` now pushes its refusals to the phone (one push per refused run, the
   day reels' channel), and `--at` is optional: omitted, it picks the next free brand shorts
   slot, prints it in the dry run and covers it in the review hash.
+- `journal-day` names the picks folder by the day's date (`2026-12-08 post picks`), the name the phone's **Load from Drive** looks for first, instead of `Day N post picks`. The date is `--recording-date`, else the first photo's date; a day with no date at all keeps the old name and says so. `--retitle` finds either name.
+- A heading that opens with a day number (`Day 12: Kilcrohane`, `Days 4-5: The Burren`) loses it, so no "Day N" reaches the post. Notes headed only `Day N` get the day's date (`Sat 20 Sep 2025`) as their heading.
 - The 180 s Short ceiling now reads from that table; YouTube behaviour is unchanged.
 
 ## [0.3.266] - 2026-12-08

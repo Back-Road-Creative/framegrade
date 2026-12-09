@@ -213,7 +213,7 @@ def test_the_build_records_each_photos_gps_source_and_says_what_has_none(tmp_pat
     assert run["IMG_3.jpg"]["place_source"] == places.BY_COUNTY
 
     # The preview (review.json, which the phone shows before the Approve) says it plainly.
-    review = json.loads((out / "Day 12 post picks" / build.REVIEW_FILE).read_text())
+    review = json.loads((_picks(out) / build.REVIEW_FILE).read_text())
     assert any(
         w.startswith("no GPS for 2 photo(s): time order and county used")
         for w in review["warnings"]
@@ -251,3 +251,9 @@ def test_a_no_gps_photo_may_name_only_its_notes_place_in_its_description(tmp_pat
     assert places.named_places("Boats at Bantry pier", gaz, ["Ireland", shot.place], True) == [
         "Bantry"
     ]
+
+
+def _picks(out):
+    """The one picks folder a build wrote (named by the day's date)."""
+    (folder,) = out.glob("* post picks")
+    return folder

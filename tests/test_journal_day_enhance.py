@@ -131,7 +131,7 @@ def test_the_day_is_scored_and_published_from_the_enhanced_files(day, tmp_path, 
     for photo in result.picked:
         assert photo.enhanced.parent == out / en.ENHANCED_DIR
         assert photo.path.parent == day.folder, "EXIF, sha256 and name stay the original's"
-    picks = out / "Day 12 post picks"
+    picks = _picks(out)
     first = result.picked[0]
     published = np.asarray(Image.open(picks / "01.jpg").convert("RGB"), np.float32)
     original = np.asarray(ph.open_upright(first.path), np.float32)
@@ -156,7 +156,7 @@ def test_a_photo_that_cannot_be_enhanced_blocks_the_day_naming_it(day, tmp_path,
     )
     assert len(result.errors) == 1 and "IMG_3.jpg" in result.errors[0]
     assert "grade failed" in result.errors[0]
-    assert not (out / "Day 12 post picks").exists(), "nothing published, raw or not"
+    assert not list(out.glob("* post picks")), "nothing published, raw or not"
     assert json.loads((out / "run.json").read_text())["errors"] == result.errors
     page = (out / "review.html").read_text()
     assert "Blocked" in page and "IMG_3.jpg" in page, "the review page says why"
@@ -310,3 +310,9 @@ def test_no_plate_model_means_no_enhanced_file(tmp_path, monkeypatch):
     with pytest.raises(en.EnhanceError, match="IMG_3.jpg.*licence-plate model"):
         en.enhance(src, tmp_path / "cache")
     assert not list((tmp_path / "cache").glob("*.jpg"))
+
+
+def _picks(out):
+    """The one picks folder a build wrote (named by the day's date)."""
+    (folder,) = out.glob("* post picks")
+    return folder

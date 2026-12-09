@@ -433,9 +433,9 @@ def test_dry_run_without_ai_writes_a_ready_day(day, tmp_path):
         reel_video_id="1AbCdEfGhIjK",
     )
     assert result.errors == [], result.errors
-    picks = out / "Day 12 post picks"
+    picks = _written_picks(out)
     post = (picks / "post.txt").read_text()
-    assert post.startswith("# Day 12: Kilcrohane\n")
+    assert post.startswith("# Kilcrohane\n")  # the notes' "Day 12:" is left out
     n = len(list(picks.glob("*.jpg")))
     assert n == 5 and all(f"[photo {i}]" in post for i in range(1, n + 1))  # look-alike dropped
     assert post.index("[photo 1]") < post.index("We walked")
@@ -477,7 +477,7 @@ def test_a_failed_check_writes_nothing_to_publish(day, tmp_path):
         day.folder, NOTES, 12, out, "ireland-2026-11", backend="claude-cli", runner=runner
     )
     assert any("1890" in e for e in result.errors)
-    assert not (out / "Day 12 post picks").exists() and not (out / "captions.json").exists()
+    assert not list(out.glob("* post picks")) and not (out / "captions.json").exists()
     assert "Blocked" in (out / "review.html").read_text()
 
 
@@ -515,7 +515,7 @@ def test_keep_photos_places_every_photo_in_name_order(day, tmp_path):
     assert result.errors == [], result.errors
     names = [f"{n}.jpg" for n in KEPT]
     assert [p.id for p in result.picked] == names  # Nothing dropped, order as named.
-    post = (out / "Day 12 post picks" / "post.txt").read_text()
+    post = (_written_picks(out) / "post.txt").read_text()
     lines = [x for x in post.splitlines() if x.startswith("[photo")]
     assert lines == [f"[photo {i}]" for i in range(1, 7)]
     # The model's placement stands where it keeps the order: 01 (its P1, second
@@ -1521,7 +1521,7 @@ def test_review_shows_the_diff_and_the_suggested_facts_but_never_inserts_them(da
     html = (out / "review.html").read_text()
     assert "Changes from your notes" in html and "<ins>strong</ins>" in html
     assert "Suggested facts" in html and "https://example.org/pier" in html
-    assert "1890" not in (out / "Day 12 post picks" / "post.txt").read_text()
+    assert "1890" not in (_written_picks(out) / "post.txt").read_text()
     record = json.loads((out / "run.json").read_text())
     assert record["inserted_words"] == ["strong"]
     assert record["draft"]["suggested_facts"][0]["fact"] == "The pier was rebuilt in 1890."
@@ -1780,7 +1780,7 @@ def test_picks_folder_carries_the_phone_review(day, tmp_path):
         runner=_cli(data),
     )
     assert result.errors == [], result.errors
-    review = json.loads((out / "Day 12 post picks" / build.REVIEW_FILE).read_text())
+    review = json.loads((_written_picks(out) / build.REVIEW_FILE).read_text())
     assert review["schema"] == build.REVIEW_SCHEMA and review["day"] == 12
     assert review["trip"] == "ireland-2026-11"
     assert ["+", "strong"] in review["changes"]
@@ -2317,3 +2317,59 @@ def test_a_short_place_name_is_sent_back_for_its_full_name(day):
     draft = ai.via_cli(notes, cands, facts=facts, run=runner)
     assert len(runner.calls) == 2 and "Granny's Pass" in draft.paragraphs[1]["text"]
     assert "Granny's Pass" in runner.calls[1][2]
+
+
+# --- a day is named by its date, never "Day N" (owner, 2026-12-08) -------------
+
+_KILCROHANE_HINTS = {
+    "place": "Kilcrohane, Sheep's Head",
+    "country": "Ireland",
+    "county": "Cork",
+    "area": "Sheep's Head",
+}
+
+
+@pytest.mark.parametrize(
+    ("heading", "plain"),
+    [
+        ("Day 12: Kilcrohane", "Kilcrohane"),
+        ("day 3 - Boone", "Boone"),
+        ("Days 4-5: The Burren", "The Burren"),
+        ("Day 21", ""),
+        ("Daybreak at Kilcrohane", "Daybreak at Kilcrohane"),
+        ("Day trip to Bantry", "Day trip to Bantry"),
+        ("Kilcrohane", "Kilcrohane"),
+    ],
+)
+def test_the_heading_loses_a_day_number_opener(heading, plain):
+    from gomoveshift.journal_day.day_date import without_day_number
+
+    assert without_day_number(heading) == plain
+
+
+def test_the_picks_folder_and_heading_name_the_date_not_the_day_number(day, tmp_path):
+    out = tmp_path / "out"
+    result = build.run(
+        day.folder, NOTES, 12, out, "ireland-2026-11", gazetteer=day.gaz, hints=_KILCROHANE_HINTS
+    )
+    assert result.errors == [], result.errors
+    assert result.picks == out / "2025-09-20 post picks"
+    assert not list(out.glob("Day * post picks"))
+    post = (result.picks / "post.txt").read_text()
+    assert post.startswith("# Kilcrohane\n") and "Day 12" not in post
+
+
+def test_the_owners_recording_date_names_the_picks_folder(day, tmp_path):
+    out = tmp_path / "out"
+    result = build.run(
+        day.folder, NOTES, 12, out, "ireland-2026-11", gazetteer=day.gaz,
+        hints=_KILCROHANE_HINTS, recording_date="2025-09-21",
+    )  # fmt: skip
+    assert result.errors == [], result.errors
+    assert result.picks == out / "2025-09-21 post picks"
+
+
+def _written_picks(out):
+    """The one picks folder a build wrote (named by the day's date)."""
+    (folder,) = out.glob("* post picks")
+    return folder

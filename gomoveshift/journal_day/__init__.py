@@ -1,5 +1,5 @@
 """``gomoveshift journal-day``: turn a day's photos and the owner's notes into a
-ready "Day N post picks" folder, captions and a review page, with one small AI
+ready "<YYYY-MM-DD> post picks" folder, captions and a review page, with one small AI
 call at most.
 
 Free, deterministic steps pick and rank the photos (sharpness, exposure, colour,

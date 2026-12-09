@@ -67,7 +67,7 @@ def test_stills_and_a_video_together_stop_before_any_work(tmp_path, monkeypatch,
 
 def _saved_day(tmp_path, heading="Old heading"):
     out = tmp_path / "out"
-    picks = out / "Day 15 post picks"
+    picks = out / "2026-11-30 post picks"
     picks.mkdir(parents=True)
     (picks / "post.txt").write_text(f"# {heading}\n\n[photo 1]\nWords here.\n", encoding="utf-8")
     (picks / "review.json").write_text(
@@ -91,7 +91,7 @@ def test_retitle_replaces_the_heading_everywhere_without_the_model(tmp_path, mon
     out = _saved_day(tmp_path)
     args = _args(tmp_path, retitle="New heading")
     assert jd.cmd_journal_day(args) == 0
-    picks = out / "Day 15 post picks"
+    picks = _picks(out)
     lines = (picks / "post.txt").read_text(encoding="utf-8").split("\n")
     assert lines[0] == "# New heading" and "Words here." in lines
     assert json.loads((out / "run.json").read_text())["draft"]["heading"] == "New heading"
@@ -137,3 +137,9 @@ def test_parser_accepts_retitle(tmp_path):
         ["journal-day", str(tmp_path), "--notes", "n.txt", "--retitle", "A new heading"]
     )
     assert a.retitle == "A new heading"
+
+
+def _picks(out):
+    """The one picks folder a build wrote (named by the day's date)."""
+    (folder,) = out.glob("* post picks")
+    return folder
