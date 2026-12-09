@@ -7,6 +7,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [0.3.269] - 2026-12-09
 
+### Added
+
+- `journal-day --apply --site-digest SHA256`: a day that changed on the site since the
+  caller read it (a hand edit made while the model wrote) is refused before any upload,
+  so a cleanup never writes over it.
+
 ### Fixed
 
 - `day-reels discard` now frees a discarded local video reel's clips in the used-media ledger. The reel never went out, so another day's reel made from the same clips is no longer refused as "already went out".

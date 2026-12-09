@@ -162,6 +162,12 @@ def _map_inset_zone_arg(raw: str) -> str:
     return raw
 
 
+def _sha256_arg(raw: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{64}", raw):
+        raise argparse.ArgumentTypeError(f"not a sha256 hex digest: {raw!r}")
+    return raw
+
+
 def _comma_components(s: str) -> list[str]:
     """Split a label on commas, strip whitespace, drop empties."""
     return [c.strip() for c in s.split(",") if c.strip()]
@@ -2242,6 +2248,15 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     p.add_argument(
         "--replace", action="store_true", help="With --apply: overwrite a day already on the site."
+    )
+    p.add_argument(
+        "--site-digest",
+        type=_sha256_arg,
+        default=None,
+        metavar="SHA256",
+        help="With --apply: the day's digest as read before this run (svc-media-bridge's "
+        "marker, '' -> no day). A day that reads differently at save time was edited "
+        "meanwhile and is refused, never replaced.",
     )
     p.add_argument(
         "--public",
