@@ -1319,7 +1319,9 @@ exact render like a day-page approval, decided at the message's own time: passed
 is written in the same transaction as the rows, so a reel approved once needs nothing more to post
 in its slot (see "Queue-time checks" below). A line in any other form is refused and nothing is
 queued. `record-approval` takes either kind. `day-reels discard --project day-reel-<id>` (or Discard on the day page)
-cancels all three, refused once any has started. `day-reels pending [--json]` lists what waits.
+cancels all three, refused once any has started. A discarded local video reel
+(`day-reel-<trip>-day<n>`) also has its clip frames forgotten in the used-media ledger
+(`used_media.reel_use`): it never went out, so another day's reel may use those clips. `day-reels pending [--json]` lists what waits.
 Right before each upload the reel is looked for on that platform: a mark from `day-reels
 already-posted --project --platform --url`, else the account's latest 50 posts (Instagram media, the
 Page's reels and videos, the channel's uploads) whose words carry the reel's caption, from 3 days

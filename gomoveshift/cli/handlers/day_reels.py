@@ -137,6 +137,18 @@ def _authorize(args) -> int:
     return 0
 
 
+def _free_clips(project: str) -> None:
+    """Forget a discarded local reel's clip frames in the used-media ledger: it
+    never went out, so another day's reel may use those clips."""
+    from ...journal_day import used_media as um
+
+    use = um.reel_use(project)
+    if not use:
+        return
+    with um.UsedMedia() as ledger:
+        print(f"DAY_REEL freed {ledger.forget(use)} clip frame(s) of {use}")
+
+
 def _queue_action(args, config, now: str) -> int:
     """``pending``, ``discard`` and ``already-posted``: the reel's own queue rows."""
     from ...publishing import day_reel_gate
@@ -190,6 +202,7 @@ def _queue_action(args, config, now: str) -> int:
                 evidence = getattr(args, "evidence", None) or "day-reels discard on the box"
                 gone = day_reel_gate.discard(conn, project, evidence=evidence, now=now)
                 print(f"DAY_REEL discarded {project}: cancelled {gone}")
+                _free_clips(project)
             elif args.action == "record-approval" and getattr(args, "from_day_approval", False):
                 results = day_reel_gate.approve_from_day(
                     conn, evidence=getattr(args, "evidence", None) or "",
