@@ -3,11 +3,16 @@ live, at a brand calendar slot, never "now" (owner rules R11 and R2).
 
 The photo post (Facebook and Instagram, one approval) is published by the media
 bridge through its own copy of the social queue. That spool is the only record of
-when the post went live: its Facebook row carries the journal day link as its
-first comment and a ``published_at`` once Facebook took it. ``GMS_PHOTO_POST_QUEUE_DB``
-names that spool; :func:`photo_post_live_at` reads it read-only. Until the photo
-post is live, or while the spool can't be read, the reel waits (``day_reels`` holds
-it and raises one health incident after a day); its time is never guessed. A photo
+when the post went live: its Facebook and Instagram rows carry the journal day link
+as their first comment and a ``published_at`` once the platform took it.
+``GMS_PHOTO_POST_QUEUE_DB`` names that spool; :func:`photo_post_live_at` reads it
+read-only and takes the EARLIEST confirmed time of either platform, so a day posted
+on Instagram alone books too. Until one of them is confirmed live the reel waits and
+its time is never guessed. While the spool can't be read, or the day's photo post is
+parked with no confirmed outcome (needs a person, or an Instagram check is pending),
+the wait says so at once: ``photo_post_live_at`` raises :class:`PhotoPostUnknownError`
+and the drain records a ``photo_post_unknown`` alert (pushed to the owner) with that
+plain reason, not a day later. A photo
 post published outside the bridge (from a browser) never reaches the spool: the
 request's ``photo_post_at`` (:func:`owner_stated_time`) stands in for it, only while
 the spool can be read and has no published row for the day, and the outcome says the
@@ -52,6 +57,14 @@ PHOTO_POST_QUEUE_ENV = "GMS_PHOTO_POST_QUEUE_DB"
 _SLOT_SEARCH_DAYS = 8
 
 
+#: Photo post statuses that mean "sent or stuck, outcome not known" -> plain words.
+_PARKED = {
+    "needs_operator": "it needs a person to check whether it went out",
+    "awaiting_ig_reconcile": "Instagram has not confirmed it went out yet",
+    "failed_permanent": "it failed and will not be retried",
+}
+
+
 class PhotoPostUnknownError(LookupError):
     """The photo post's live time can't be read; the message says why."""
 
@@ -65,9 +78,11 @@ def _aware(when: datetime) -> datetime:
 
 
 def photo_post_live_at(journal_url: str, db_path: Optional[Path] = None) -> Optional[datetime]:
-    """When the photo post linking ``journal_url`` went live on Facebook, or None
-    while it has not. Raises :class:`PhotoPostUnknownError` when the spool is not
-    configured or can't be read (the reel waits; nothing is guessed)."""
+    """When the photo post linking ``journal_url`` went live (the earlier of its
+    Facebook and Instagram posts, whichever the spool confirms), or None while neither
+    has. Raises :class:`PhotoPostUnknownError` when the spool is not configured or
+    can't be read, or when neither post is confirmed and one is parked with no known
+    outcome (the reel waits; nothing is guessed, and the reason is plain)."""
     if db_path is None:
         raw = os.environ.get(PHOTO_POST_QUEUE_ENV, "").strip()
         if not raw:
@@ -85,10 +100,18 @@ def photo_post_live_at(journal_url: str, db_path: Optional[Path] = None) -> Opti
         try:
             rows = conn.execute(
                 "SELECT first_comment_text, published_at FROM deliveries "
-                "WHERE platform='facebook' AND status='published' "
+                "WHERE platform IN ('facebook', 'instagram') AND status='published' "
                 "AND published_at IS NOT NULL AND instr(first_comment_text, ?) > 0",
                 (link,),
             ).fetchall()
+            parked = []
+            if not rows:
+                parked = conn.execute(
+                    "SELECT platform, status, first_comment_text FROM deliveries "
+                    "WHERE platform IN ('facebook', 'instagram') AND status IN (?, ?, ?) "
+                    "AND instr(first_comment_text, ?) > 0",
+                    (*_PARKED, link),
+                ).fetchall()
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -103,6 +126,12 @@ def photo_post_live_at(journal_url: str, db_path: Optional[Path] = None) -> Opti
             raise PhotoPostUnknownError(
                 f"the photo post queue {db_path} has an unreadable published_at {published!r}"
             ) from None
+    if not times:
+        stuck = sorted({f"{p} ({_PARKED[st]})" for p, st, c in parked if same_day.search(c or "")})
+        if stuck:
+            raise PhotoPostUnknownError(
+                "the day's photo post is not confirmed live: " + ", ".join(stuck)
+            )
     return min(times) if times else None
 
 
