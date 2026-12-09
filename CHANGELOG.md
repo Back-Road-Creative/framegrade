@@ -5,6 +5,22 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.268] - 2026-12-09
+
+### Added
+
+- `day-reels render-clip` and `enqueue-asset` run every refusal check (quote source, place, render receipt, each platform's limits, the owner's words) before any work and refuse once, listing every fault with its fix. `--check` on both prints `ready` or the faults and stops (exit 0 or 2) without rendering, writing a bundle or opening the queue. A quote source already verified for the reel is reused from its receipt or request file, never fetched again. `render-clip` takes `--reel-platform` (default all three) for the limit check.
+- `enqueue-asset` stores the publish plan's absolute path. A relative `--bundle-dir` was stored as given; the drain runs from the service directory, could not read the plan, and held the post at its slot (Day 21 Facebook reel, 2026-12-08).
+- The hourly queue drain now pushes a warning a week before the Meta user token, Instagram data access or TikTok refresh token expires (once per token per expiry date, read once a day), and once when an expiry cannot be read, so posting does not stop on an expired token.
+
+### Fixed
+
+- Every refusal and hold now reaches the owner's phone. `queue_check_failed` alerts are pushed;
+  `day-reels --apply` pushes a refusal it wrote even if the run then died, and pushes a Drive or
+  inbox read error or a crash; a missing push address is retried every cycle, reported on the run
+  (`DAY_REELS N alert(s) not pushed`, exit 1) and counted by `/healthz`, and a send that answers
+  nothing is no longer recorded as delivered. One test walks every alert kind and request state.
+
 ## [0.3.267] - 2026-12-09
 
 ### Added
@@ -3167,7 +3183,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.267...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.268...HEAD
+[0.3.268]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.267...v0.3.268
 [0.3.267]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.266...v0.3.267
 [0.3.266]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.265...v0.3.266
 [0.3.265]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.264...v0.3.265
