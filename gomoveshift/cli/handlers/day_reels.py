@@ -30,6 +30,7 @@ __all__ = [
     "cmd_day_reels",
     "credentials_path",
     "local_inbox_dir",
+    "local_state_dir",
 ]
 
 _FOLDER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{9,127}")
@@ -38,6 +39,11 @@ _FOLDER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{9,127}")
 def local_inbox_dir() -> Path:
     """Where ``journal-day --apply --reel-video`` leaves a reel for this command."""
     return gms_data_home() / "day_reels" / "inbox"
+
+
+def local_state_dir() -> Path:
+    """Where ``day-reels`` keeps its ledger and work folders (``state_dir``)."""
+    return gms_data_home() / "day_reels"
 
 
 def credentials_path() -> Path:

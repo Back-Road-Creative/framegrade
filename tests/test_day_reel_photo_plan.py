@@ -249,7 +249,10 @@ def test_the_hand_over_drops_the_plan_for_day_reels(tmp_path, monkeypatch):
     assert jd._hand_over_reel(build, args, out) == 0
     request = json.loads((inbox / f"{REEL_ID}.json").read_text())
     assert request["reel_plan_sha256"] == rp.sha256_file(out / build.REEL_PLAN_NAME)
-    assert jd._hand_over_reel(build, args, out) == 4  # never handed over twice
+    before = (inbox / f"{REEL_ID}.json").stat().st_mtime_ns
+    # The same day run again keeps its hand-over: nothing rewritten, no error.
+    assert jd._hand_over_reel(build, args, out) == 0
+    assert (inbox / f"{REEL_ID}.json").stat().st_mtime_ns == before
 
 
 def test_a_photo_reel_with_no_place_given_takes_the_days_county(tmp_path, monkeypatch):

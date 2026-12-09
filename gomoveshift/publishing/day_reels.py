@@ -1229,15 +1229,44 @@ def drop_local_request(inbox: Path, video: Path, *, reel_id: str, **fields) -> P
     return request
 
 
+def _same_hand_over(request: Path, folder: Path, doc: dict, plan: Path, stills_dir: Path) -> bool:
+    """True when ``request`` and ``folder`` already hold exactly this hand-over: the
+    same request, the same plan bytes and every still byte for byte."""
+    from ..pipeline.photos.reel_plan import PLAN_NAME, load_plan, sha256_file
+
+    try:
+        if json.loads(request.read_text(encoding="utf-8")) != doc:
+            return False
+        if sha256_file(folder / PLAN_NAME) != sha256_file(plan):
+            return False
+        return all(
+            sha256_file(folder / entry["file"]) == sha256_file(Path(stills_dir) / entry["file"])
+            for entry in load_plan(plan)["stills"]
+        )
+    except (OSError, ValueError, KeyError):
+        return False
+
+
 def drop_local_photo_reel(
-    inbox: Path, plan: Path, stills_dir: Path, *, reel_id: str, **fields
+    inbox: Path,
+    plan: Path,
+    stills_dir: Path,
+    *,
+    reel_id: str,
+    state_dir: Optional[Path] = None,
+    **fields,
 ) -> Path:
     """Put a photo reel's plan and the developed stills it names in the local inbox
     (``<reel id>.photo-reel/``), then its request, which pins the plan by sha256
     (``reel_plan_sha256``). The plan is checked first (its stills present and
     matching), so a bad plan is refused here, before the Approve, not an hour after
     it. The plan's quote is the request's quote. Same fields and refusals as
-    :func:`drop_local_request`. Returns the request's path."""
+    :func:`drop_local_request`. Returns the request's path.
+
+    A day run again hands the same reel over again. An identical hand-over is kept as
+    it is (nothing rewritten). A changed one replaces the old when day-reels has not
+    taken the reel yet (``state_dir``: its ledger holds no line for it); once it has
+    (queued, refused) or when ``state_dir`` is not given to ask, it is refused."""
     from ..pipeline.photos.reel_plan import (
         PLAN_NAME,
         ReelPlanError,
@@ -1261,9 +1290,16 @@ def drop_local_photo_reel(
     inbox = Path(inbox)
     inbox.mkdir(parents=True, exist_ok=True)
     request = inbox / name
-    if request.exists():
-        raise ValueError(f"{request} already exists: that reel was already handed over")
     folder = inbox / f"{reel_id}{PHOTO_REEL_SUFFIX}"
+    if request.exists():
+        if _same_hand_over(request, folder, doc, plan, stills_dir):
+            return request
+        taken = (
+            state_dir is None
+            or (Path(state_dir) / "requests" / f"{_key(LOCAL_PREFIX + name)}.json").exists()
+        )
+        if taken:
+            raise ValueError(f"{request} already exists: that reel was already handed over")
     staging = Path(tempfile.mkdtemp(prefix=f".{folder.name}.", dir=inbox))
     try:
         shutil.copyfile(plan, staging / PLAN_NAME)
@@ -4232,6 +4268,9 @@ def _file_sha256(path: Path) -> str:
 #: The burn's version: bump it when the same inputs would burn differently (layout,
 #: font, how a label is fitted), so an approval never carries across that change.
 RENDER_VERSION = "day-reel-burn/2"
+#: Beside a finished render: what it was made from, so a pass run again over the same
+#: photo reel plan takes the file as it is (:func:`_reusable_render`).
+RENDER_INPUTS_NAME = "render-inputs.json"
 #: The render's own record (its evidence) of the text it actually burned.
 BURNED_KEYS = ("title_card", "place", "quote", "site_text")
 
@@ -4304,6 +4343,55 @@ def reel_render_inputs_sha256(inputs: Mapping) -> str:
     return hashlib.sha256(json.dumps(dict(inputs), sort_keys=True).encode("utf-8")).hexdigest()
 
 
+def _shown_text(request: "DayReelRequest", link: str, place: str, country: Optional[str]) -> dict:
+    """What the privacy render is asked to burn: the title card, the place, the quote."""
+    shown = {"title": title_card_text(request, link)}
+    if place:
+        shown["place"] = place
+    if request.quote:
+        shown["quote"] = request.quote_shown
+    if request.quote_shot:
+        shown["quote_at"] = reel_quote_at(request)
+    if country is not None:
+        shown["country"] = country
+    return shown
+
+
+def _photo_render_key(request: "DayReelRequest", shown: Mapping, country: Optional[str]) -> str:
+    """What a photo reel's finished render is made from: its plan (pinned by sha256, so
+    the stills too), the words burned over it and the burn's :data:`RENDER_VERSION`."""
+    inputs = {
+        "reel_plan_sha256": request.reel_plan_sha256,
+        "shown": dict(sorted(shown.items())),
+        "country": country or "",
+        "quote_shot": request.quote_shot,
+        "render_version": RENDER_VERSION,
+    }
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _prior_render(work: Path) -> Optional[dict]:
+    """The record beside an earlier pass's finished render when it is whole and still
+    describes the file there (its sha256), else None: a missing, unreadable or
+    mismatched record means the reel is rendered again, never trusted."""
+    output, record = work / RENDER_NAME, work / RENDER_INPUTS_NAME
+    try:
+        doc = json.loads(record.read_text(encoding="utf-8"))
+        if not (
+            isinstance(doc, dict)
+            and isinstance(doc.get("key"), str)
+            and isinstance(doc.get("evidence"), dict)
+            and isinstance(doc.get("source_sha256"), str)
+            and output.is_file()
+            and output.stat().st_size > 0
+            and doc.get("output_sha256") == _file_sha256(output)
+        ):
+            return None
+    except (OSError, ValueError):
+        return None
+    return doc
+
+
 def _note_rerender(conn, project: str, media_sha: str, inputs_sha: str, now_utc: str) -> str:
     """Record this render's inputs, and when the reel was approved as another render,
     carry the approval (a re-encode) or ask for it again, with an alert at once
@@ -4351,11 +4439,15 @@ def _refuse(ledger: Path, request: DayReelRequest, reason: str, **extra) -> Outc
     return Outcome(request.name, "refused", reason)
 
 
-def _render_photo_reel(drive, request: DayReelRequest, incoming: Path, renderer=None):
+def _render_photo_reel(
+    drive, request: DayReelRequest, incoming: Path, renderer=None, reuse_check=None
+):
     """``(video, plan)``: the photo reel rendered from the plan the request pins, and
     nothing else. Raises ``ReelPlanError`` when the source keeps no plan, the plan is
     missing or changed since journal-day wrote it (its sha256), its quote is not the
-    request's, or a still does not match; never re-plans to get past any of them."""
+    request's, or a still does not match; never re-plans to get past any of them.
+    ``reuse_check(plan)`` true: the plan is checked as always but not rendered, and the
+    video is None (an earlier pass's finished render stands)."""
     from ..pipeline.photos.reel_plan import (
         PLAN_NAME,
         ReelPlanError,
@@ -4387,6 +4479,8 @@ def _render_photo_reel(drive, request: DayReelRequest, incoming: Path, renderer=
             f"{request.name}: the request's quote {request.quote_shown!r} is not the plan's "
             f"{plan['quote']!r}"
         )
+    if reuse_check is not None and reuse_check(plan):
+        return None, plan
     video = (renderer or render_from_plan)(plan_path, Path(folder), incoming / "photo-reel.mp4")
     return Path(video), plan
 
@@ -4474,8 +4568,17 @@ def _process_one(
     ffmpeg without lut3d) is rendered as it is, and the outcome line says why."""
     notes = [n for n in (route, slot_note) if n]
     picture = None
+    # A reel run again (held, or its day handed over again) with the plan and words it
+    # was rendered from keeps its render: only a changed input renders it again.
+    prior = _prior_render(work) if request.reel_plan_sha256 else None
     if work.exists():
-        shutil.rmtree(work)
+        if prior is None:
+            shutil.rmtree(work)
+        else:
+            for child in work.iterdir():
+                if child.name not in (RENDER_NAME, RENDER_INPUTS_NAME):
+                    shutil.rmtree(child) if child.is_dir() else child.unlink()
+    reused = None
     incoming = work / "incoming"
     output = work / RENDER_NAME
     mask = work / "privacy-mask.mkv"
@@ -4488,16 +4591,38 @@ def _process_one(
             from ..pipeline.photos.reel import ReelError
             from ..pipeline.photos.reel_plan import ReelPlanError
 
+            placed: dict = {}
+
+            def shown_for(plan):
+                place_, note_ = (stills_place_check or checked_place_from_stills)(
+                    [entry.get("gps") for entry in plan["stills"]], request.place
+                )
+                placed["place"], placed["note"] = place_, note_
+                return _shown_text(request, link, place_, country)
+
+            def reusable(plan):
+                nonlocal reused
+                if prior is not None and prior["key"] == _photo_render_key(
+                    request, shown_for(plan), country
+                ):
+                    reused = prior
+                return reused is not None
+
             try:
-                source, plan = _render_photo_reel(drive, request, incoming, photo_reel_renderer)
+                source, plan = _render_photo_reel(
+                    drive, request, incoming, photo_reel_renderer, reuse_check=reusable
+                )
             except ReelPlanError as exc:
                 return _refuse_plan(ledger, request, str(exc), now_utc)
             except ReelError as exc:  # the render itself failed: same plan, next hour
                 return Outcome(request.name, "held", f"photo reel render failed: {exc}")
-            stills_gps = [entry.get("gps") for entry in plan["stills"]]
-            place, place_note = (stills_place_check or checked_place_from_stills)(
-                stills_gps, request.place
-            )
+            if "place" in placed:  # already asked for the reuse check
+                place, place_note = placed["place"], placed["note"]
+            else:
+                stills_gps = [entry.get("gps") for entry in plan["stills"]]
+                place, place_note = (stills_place_check or checked_place_from_stills)(
+                    stills_gps, request.place
+                )
         else:
             try:
                 source = drive.download(request.video_file_id, incoming)
@@ -4521,7 +4646,7 @@ def _process_one(
             missing += story_length_problems(request.shots[-1].end)
         if missing:
             return _refuse(ledger, request, "not rendered: " + "; ".join(missing))
-        source_sha = _file_sha256(source)
+        source_sha = reused["source_sha256"] if reused else _file_sha256(source)
         if request.preview_inputs_sha256 and not request.reel_plan_sha256:
             queued = reel_render_inputs_sha256(
                 reel_render_inputs(request, link, source_sha, country)
@@ -4542,18 +4667,24 @@ def _process_one(
                 logger.warning("day reel %s: phone clip used as shot: %s", request.name, exc)
                 picture = {"failed": str(exc)}
         try:
-            shown = {"title": title_card_text(request, link)}
-            if place:
-                shown["place"] = place
-            if request.quote:
-                shown["quote"] = request.quote_shown
-            if request.quote_shot:
-                shown["quote_at"] = reel_quote_at(request)
-            if country is not None:
-                shown["country"] = country
-            evidence = renderer(source, output, mask, **shown)
-            if request.quote_shot:
-                evidence = {**evidence, "quote_shot": request.quote_shot}
+            shown = _shown_text(request, link, place, country)
+            if reused:
+                evidence = dict(reused["evidence"])
+            else:
+                (work / RENDER_INPUTS_NAME).unlink(missing_ok=True)
+                evidence = renderer(source, output, mask, **shown)
+                if request.quote_shot:
+                    evidence = {**evidence, "quote_shot": request.quote_shot}
+                if request.reel_plan_sha256 and output.is_file():
+                    _write_json(
+                        work / RENDER_INPUTS_NAME,
+                        {
+                            "key": _photo_render_key(request, shown, country),
+                            "source_sha256": source_sha,
+                            "output_sha256": _file_sha256(output),
+                            "evidence": evidence,
+                        },
+                    )
         except CpuRouteError as exc:  # the CPU route itself did not run: retried next hour
             return Outcome(request.name, "held", str(exc))
         except SubjectCoveredError as exc:  # never posted; the ledger says where it all went
