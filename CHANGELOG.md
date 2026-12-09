@@ -5,6 +5,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.266] - 2026-12-08
+
+### Changed
+
+- A day is now named by its date (`Wed 25 Nov 2026`), never "Day N", in text people read: the day reel's opening card, YouTube title and first comment, the journal-day Facebook first comment, and the review preview's heading line. The day number stays the internal key (`--day N`, `#day-N` links, `Day N post picks` folder names).
+- A custom `--reel-title` / `title_card` may name the day by its date (a "Day N" the owner types is still accepted).
+
 ## [0.3.265] - 2026-12-08
 
 ### Fixed
@@ -3144,7 +3151,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.265...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.266...HEAD
+[0.3.266]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.265...v0.3.266
 [0.3.265]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.264...v0.3.265
 [0.3.264]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.263...v0.3.264
 [0.3.263]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.262...v0.3.263
