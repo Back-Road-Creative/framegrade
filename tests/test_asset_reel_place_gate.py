@@ -199,7 +199,10 @@ def test_the_enqueue_handler_refuses_a_reel_with_no_county_and_queues_nothing(tm
     )  # fmt: skip
     config = SimpleNamespace(seo=SimpleNamespace(storage_path=str(tmp_path / "queue")))
     rc = cmd_enqueue_asset(args, config)
-    assert rc == 1
-    assert "no measured county" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    # Every refusal is listed at once; the stand-in --confirm is refused too (exit 2).
+    assert rc == 2
+    assert "no measured county" in out
+    assert "content changed since review" in out
     assert not (tmp_path / "queue").exists()  # the queue DB was never opened
     assert not list(short.parent.glob("*_publish_plan.json"))

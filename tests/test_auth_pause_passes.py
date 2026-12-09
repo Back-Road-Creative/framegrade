@@ -464,6 +464,9 @@ _NO_TOKEN_CATCH = {
         "a standalone clip's local stabilise and grade (ffmpeg); no platform token"
     ),
     "publishing/day_reels.py:flag_render_problem": "draws a flag locally (Pillow and a stored picture)",
+    "publishing/day_reels.py:standalone_preflight": (
+        "places the clip from its own GPS or the GPX folder; calls no platform"
+    ),
     "publishing/meta_status.py:read_status": (
         "reads two integers from a Graph response already received; calls no platform (the "
         "client decides a refused token from the same response first)"
