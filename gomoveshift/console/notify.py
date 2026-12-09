@@ -214,6 +214,7 @@ def outbox_status(data_dir: Optional[Path] = None) -> Dict[str, Any]:
         "pending": len(pending),
         "exhausted": sum(1 for e in pending.values() if e.get("attempts", 0) >= limit),
         "delivery_failures": int(stats.get("delivery_failures", 0)),
+        "unavailable": int(stats.get("unavailable", 0)),
         "last_failure_at": stats.get("last_failure_at"),
         "last_success_at": stats.get("last_success_at"),
     }
@@ -238,10 +239,13 @@ def _deliver(data_dir: Optional[Path], bucket: str, key: str, send) -> bool:
     result = send()
     stats = box["stats"]
     if result is UNAVAILABLE:
+        # No address to push to: an error every cycle, never a delivery and never given up.
         box["pending"].setdefault(ident, {"attempts": 0, "next_at": now.isoformat()})
+        stats["unavailable"] = int(stats.get("unavailable", 0)) + 1
+        stats["last_unavailable_at"] = now.isoformat()
         _save_outbox(path, box)
         return False
-    if result is False:
+    if not result:  # False, or a send that answered nothing: not a delivery either
         attempts = (entry or {}).get("attempts", 0) + 1
         delay = min(
             _env_float("GMS_NOTIFY_BACKOFF_MIN", _DEFAULT_BACKOFF_MIN) * 2 ** (attempts - 1),
@@ -336,6 +340,10 @@ _ALERT_HEADS = {
     "day_not_public": "its journal day is not public",
     "reslotted_late": "moved to its next slot",
     "instagram_hashtags_trimmed": "Instagram hashtags cut to 5 before posting",
+    "reel_leads_retitled": "reel title replaced before posting",
+    "platform_limit": "over a platform's limit",
+    "queue_check_failed": "held: it would not post as queued",
+    "queued_unapproved": "waiting for your approval",
 }
 
 

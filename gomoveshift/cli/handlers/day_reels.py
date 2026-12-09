@@ -244,17 +244,28 @@ def _queue_action(args, config, now: str) -> int:
         conn.close()
 
 
-def _push_request_alerts(state_dir: Path, outcomes, now: str) -> None:
-    """A refused reel, or one held past the grace, reaches the phone (never fails the run)."""
+def _push_request_alerts(state_dir: Path, outcomes, now: str) -> int:
+    """A refused reel, one held past the grace, or a source that could not be read reaches the
+    phone (never fails the run). Returns how many alerts could not be pushed: with no push
+    address that is an error the run says out loud, and the alerts stay due for the next."""
+    from ...console import notify
     from ...publishing import day_reel_request_alerts as alerts
 
     try:
+        moment = datetime.fromisoformat(now)
+        alerts.note_ledger(state_dir, now)  # refusals written before a run died
         alerts.note(state_dir, outcomes, now)
-        sent = alerts.push_due(state_dir, datetime.fromisoformat(now), alerts.notify_sender())
+        sent = alerts.push_due(state_dir, moment, alerts.notify_sender())
         if sent:
             print(f"DAY_REELS pushed {sent} alert(s) about reels not queued")
+        unsent = len(alerts.due(state_dir, moment))
+        if unsent:
+            why = notify.destination_problem() or "the push did not go out; retried next run"
+            print(f"DAY_REELS {unsent} alert(s) not pushed: {why}")
+        return unsent
     except Exception as exc:  # noqa: BLE001 -- an alert never fails the run
         print(f"DAY_REELS alert push failed: {type(exc).__name__}: {exc}")
+        return 0
 
 
 def _load_shots(path):
@@ -345,34 +356,51 @@ def cmd_day_reels(args, config) -> int:
             )
         )
 
-    # Reels left on this machine first: they need no Drive sign-in.
-    try:
-        run(LocalInbox(local_inbox_dir()))
-    except DriveReadError as exc:
-        print(f"DAY_REELS local inbox failed: {exc}")
-        rc = 1
+    from ...console import notify
+    from ...publishing import day_reel_request_alerts as alerts
 
-    path = credentials_path()
-    if not path.exists():
-        print(
-            f"DAY_REELS Drive skipped: no Drive sign-in at {path} "
-            "(run: gomoveshift day-reels authorize)"
-        )
-    else:
-        creds = _decrypt(path)
-        drive = RcloneDrive(
-            folder_id=creds["folder_id"],
-            token=creds["rclone_token"],
-            client_id=creds.get("client_id", ""),
-            client_secret=creds.get("client_secret", ""),
-        )
+    def read(source, name: str) -> None:
+        """Process one source; a read failure is alerted (and cleared once it reads again)."""
+        nonlocal rc
         try:
-            run(drive)
+            run(source)
         except DriveReadError as exc:
-            print(f"DAY_REELS failed: {exc}")
+            print(f"DAY_REELS {name} failed: {exc}")
             rc = 1
+            if args.apply:
+                alerts.note_failure(state_dir, name, str(exc), now)
+        else:
+            if args.apply:
+                alerts.clear_failure(state_dir, name)
+
+    try:
+        # Reels left on this machine first: they need no Drive sign-in.
+        read(LocalInbox(local_inbox_dir()), "local inbox")
+        path = credentials_path()
+        if not path.exists():
+            print(
+                f"DAY_REELS Drive skipped: no Drive sign-in at {path} "
+                "(run: gomoveshift day-reels authorize)"
+            )
+        else:
+            creds = _decrypt(path)
+            drive = RcloneDrive(
+                folder_id=creds["folder_id"],
+                token=creds["rclone_token"],
+                client_id=creds.get("client_id", ""),
+                client_secret=creds.get("client_secret", ""),
+            )
+            read(drive, "drive")
+    except Exception as exc:  # anything else: the refusals already written still reach the phone
+        if args.apply:
+            alerts.note_failure(state_dir, "day-reels run", f"{type(exc).__name__}: {exc}", now)
+            _push_request_alerts(state_dir, outcomes, now)
+        raise
     if args.apply:
-        _push_request_alerts(state_dir, outcomes, now)
+        alerts.clear_failure(state_dir, "day-reels run")
+        unsent = _push_request_alerts(state_dir, outcomes, now)
+        if unsent and notify.destination_problem():
+            rc = rc or 1  # no push address: an error every run until one is set
     if not outcomes and rc == 0:
         print("DAY_REELS no requests")
     for outcome in outcomes:

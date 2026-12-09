@@ -1661,6 +1661,22 @@ render, links a journal day). Alerts live in `queue_alerts`, one per kind, item 
 `queue_time.alerts` reads them, newest first, and drops one once its item is posted everywhere,
 discarded or cancelled, or `ALERT_TTL` (7 days) old.
 
+**No alert can be lost** (`tests/test_no_lost_alerts.py` walks the registries below):
+
+- Every alert kind (`queue_time.ALERT_KINDS`) is either in `PUSH_KINDS` or names the push that
+  covers it in `PUSHED_ELSEWHERE` (`queued_unapproved`: the day reel's Approve nudge, first look
+  and again two hours before its slot; `day_not_public`: pushed once approved; `reslotted_late`:
+  the hold push). `queue_check_failed` is pushed. Each kind has its own phone title
+  (`notify._readable`), never "needs a look". `queue_time.alert_kind` maps a problem to its kind.
+- `day-reels --apply` pushes a refusal even when the run died after writing it:
+  `day_reel_request_alerts.note_ledger` reads the refusals in the request ledgers (the last 14
+  days) as well as the run's outcomes. A Drive or inbox read error, and a crash before the push
+  step, are pushed too (state `failed`, once per failure; the next clean read forgets it).
+- No push address (`notify.UNAVAILABLE`, or a send that answers nothing) is never a delivery: the
+  alert stays pending in the outbox and due, is retried every cycle (no attempt is spent, so it is
+  never given up), and the run says `DAY_REELS N alert(s) not pushed: <why>` and exits 1.
+  `outbox_status` (`/healthz`) counts `unavailable` passes.
+
 `tests/test_queue_time_guard.py` scans the package: a new `INSERT INTO deliveries`, a new caller of
 `queue.enqueue` / `queue.enqueue_row`, a call of `enqueue_from_plan_sidecar` that does not pass
 `route=`, or a second caller of `day_reel_gate.queue_time_problem` fails it.
