@@ -315,6 +315,9 @@ _ROUTES = {"is_auth_blocked", "pause_for_auth", "_pause_for_auth", "youtube_auth
 #: pass that talks to a platform does not belong here: route the refusal.
 _NO_PLATFORM_CALL = {
     "publishing/platform_limits.py:hold_over_limit_rows": "local delivery records; checks sizes, never calls a platform",
+    "publishing/queue_time.py:clear_public_day_alerts": (
+        "reads the public journal day page with no token; unreadable keeps the alert"
+    ),
     "cli/handlers/analysis.py:cmd_find_stops": "local stop analysis",
     "cli/handlers/enqueue_plan.py:_register_enqueued_shorts_in_tracking": "local tracking files",
     "cli/handlers/publish_journal.py:run_replay_pending": "local journey files",
@@ -393,6 +396,9 @@ def test_every_per_row_catch_in_a_publishing_pass_routes_a_refused_token():
 _NO_TOKEN_CATCH = {
     "publishing/platform_limits.py:hold_over_limit_rows": (
         "local delivery records checked against platform limits; calls no platform"
+    ),
+    "publishing/queue_time.py:clear_public_day_alerts": (
+        "reads the public journal day page with no token; unreadable keeps the alert"
     ),
     "publishing/day_reel_gate.py:required_platforms": (
         "the local plan sidecar's routes; unreadable holds the reel to all three platforms"

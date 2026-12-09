@@ -34,6 +34,7 @@ from .handlers.journal_day import (
 )
 from .handlers.library_hygiene import cmd_library_hygiene
 from .handlers.metrics import cmd_metrics
+from .handlers.narrate import cmd_narrate
 from .handlers.photos import cmd_photos
 from .handlers.pipeline import cmd_pipeline
 from .handlers.platform_decline import cmd_platform_decline
@@ -92,6 +93,7 @@ __all__ = [
     "cmd_journal_day",
     "cmd_spend",
     "cmd_journal_secret",
+    "cmd_narrate",
     "cmd_reel_audio",
     "cmd_used_media",
     "cmd_enqueue_asset",
@@ -154,6 +156,7 @@ _COMMAND_MAP = {
     "used-media": cmd_used_media,
     "spend": cmd_spend,
     "reel-audio": cmd_reel_audio,
+    "narrate": cmd_narrate,
     "publishing-status": cmd_publishing_status,
     "catalog-classify": cmd_catalog_classify,
     "catalog-inventory": cmd_catalog_inventory,

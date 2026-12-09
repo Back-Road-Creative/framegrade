@@ -56,6 +56,7 @@ from . import research as rs
 from . import track as tk
 from . import used_media as um
 from . import walks as wk
+from .day_date import day_date_label
 
 PUBLISH_DIM = 2048
 REEL_SCHEMA = "gms.day_reel_request/v1"
@@ -130,10 +131,16 @@ def instagram_hashtags(country: str, regions=(), area: str = "") -> str:
     return " ".join(cap_instagram_hashtags(tags, keep_first=[t for t in keep if t]))
 
 
-def captions(draft: ai.Draft, trip: str, day: int, numbering: dict | None = None) -> dict:
+def captions(
+    draft: ai.Draft, trip: str, day: int, numbering: dict | None = None, when=None
+) -> dict:
+    """The day's two captions. ``when`` is the day's date (a date, datetime or ``YYYY-MM-DD``): the first
+    comment leads with it, never "Day N" (owner, 2026-12-08)."""
     tags = hashtags(draft.country, [draft.region, *draft.more_regions], draft.area)
     ig_tags = instagram_hashtags(draft.country, [draft.region, *draft.more_regions], draft.area)
     body = f"{draft.place_line}\n\n{draft.social_text}".strip()
+    label = day_date_label(when)
+    lead = f"{label} in full: " if label else ""
     alts = {
         f"{n:02d}.jpg": draft.alts[pid]
         for pid, n in (numbering or {}).items()
@@ -142,7 +149,7 @@ def captions(draft: ai.Draft, trip: str, day: int, numbering: dict | None = None
     return {
         "facebook": {
             "caption": f"{body}\n\n{tags}",
-            "first_comment": f"Day {day} in full: {journal_url(trip, day)}",
+            "first_comment": f"{lead}{journal_url(trip, day)}",
         },
         "instagram": {"caption": f"{body}\n\nFull story at the link in our bio.\n\n{ig_tags}"},
         "journal_url": journal_url(trip, day),
@@ -971,7 +978,8 @@ def run(
             else f"Places: country only ({why}, no base county for the journey)"
         )
         result.warnings.insert(0, places_flag)
-    caps = captions(draft, trip, day, numbering) if draft else {}
+    when = min((p.taken for p in measured if p.taken), default=None)
+    caps = captions(draft, trip, day, numbering, when=when) if draft else {}
     if draft and not result.errors:
         for key in ("facebook", "instagram"):
             result.errors += [

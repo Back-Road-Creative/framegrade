@@ -362,3 +362,16 @@ def test_a_photo_reels_plan_holds_the_quote_with_its_attribution(tmp_path):
     )
     sent = json.loads(request.read_text())
     assert sent["quote"] == words and sent["quote_source"] == source
+
+
+def test_reel_only_refuses_an_explicit_route_reel(tmp_path, capsys):
+    """--reel-only hands over the photo reel alone, so it never made the route film;
+    asking for both used to drop --route-reel without a word."""
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    (folder / "notes.txt").write_text("x")
+    assert jd.cmd_journal_day(_reel_only_args(folder, route_reel=True)) == 2
+    out = capsys.readouterr().out
+    assert "--reel-only" in out and "--route-reel" in out

@@ -72,7 +72,7 @@ def test_fetch_copies_the_days_photos_under_their_own_names(tmp_path):
     assert drive.downloaded == ["id-20261205_092259~2.jpg"]
     assert [p.name for p in ph.list_photos(tmp_path / "photos")] == ["20261205_092259~2.jpg"]
     assert not [p for p in (tmp_path / "photos").iterdir() if p.is_dir()]
-    assert warnings == [] and drive.listed == [(pd.SUFFIXES, pd.MAX_DEPTH)]
+    assert warnings == [] and drive.listed == [(pd.SUFFIXES + pd.VIDEO_SUFFIXES, pd.MAX_DEPTH)]
 
 
 def test_fetch_refuses_a_folder_that_already_holds_photos(tmp_path):
@@ -90,6 +90,47 @@ def test_fetch_leaves_out_an_oversized_file_and_says_when_none_is_there(tmp_path
     assert any("left out" in w for w in warnings) and any(
         "no photo named 20261205_*" in w for w in warnings
     )
+
+
+def test_fetch_says_how_many_of_the_days_videos_were_left_out(tmp_path):
+    drive = FakeDrive(
+        [
+            _entry("20261205_092259.jpg"),
+            _entry("20261205_101010.mp4"),
+            _entry("20261205_111111.MOV"),
+            _entry("20261204_101010.mp4"),  # another day's video: not counted
+        ]
+    )
+    paths, warnings = pd.fetch(drive, DAY, tmp_path / "photos")
+    assert [p.name for p in paths] == ["20261205_092259.jpg"]
+    assert drive.downloaded == ["id-20261205_092259.jpg"]
+    assert [w for w in warnings if "video" in w] == [
+        "photos on Drive: 2 video(s) from 2026-12-05 left out; this reel is photos only"
+    ]
+
+
+def test_fetch_names_how_many_photos_the_limits_leave_out(tmp_path, monkeypatch):
+    monkeypatch.setattr(pd, "MAX_FILES", 2)
+    drive = FakeDrive(
+        [_entry(f"20261205_09000{i}.jpg") for i in range(4)]
+        + [_entry("20261205_095959.jpg", size=pd.MAX_BYTES + 1)]
+    )
+    paths, warnings = pd.fetch(drive, DAY, tmp_path / "photos")
+    assert len(paths) == 2  # 5 named: the first 2 read, 3 cut
+    assert any("3 left out" in w and "only the first 2" in w for w in warnings)
+
+
+def test_fetch_counts_the_oversized_photos(tmp_path):
+    drive = FakeDrive(
+        [
+            _entry("20261205_092259.jpg"),
+            _entry("20261205_092300.jpg", size=pd.MAX_BYTES + 1),
+            _entry("20261205_092301.jpg", size=pd.MAX_BYTES + 1),
+        ]
+    )
+    paths, warnings = pd.fetch(drive, DAY, tmp_path / "photos")
+    assert len(paths) == 1
+    assert any("2 photo(s) over 80 MB left out" in w for w in warnings)
 
 
 def test_rclone_drive_lists_the_tree_read_only():

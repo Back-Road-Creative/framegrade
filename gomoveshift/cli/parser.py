@@ -1976,8 +1976,9 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--reel-title",
         default=None,
-        help="The words of the reel's opening title card (default 'Day N'); they must "
-        "name the day ('Day N Recap'). Every day reel opens with its Day N card.",
+        help="The words of the reel's opening title card (default: the day's date, "
+        "'Wed 25 Nov 2026'); they must name the day ('Wed 25 Nov 2026 Recap'). Every day "
+        "reel opens with its date card.",
     )
     p.add_argument(
         "--reel-quote",
@@ -1999,8 +2000,8 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--reel-sights",
         default=None,
         help="The day's sights ('Assaranca Waterfall and Granny's Pass'): the reel's "
-        "opening card over the flag in place of 'Day N', and the head of its title and "
-        "descriptions on every platform (the day still leads the title). Refused when it "
+        "opening card over the flag in place of the date, and the head of its title and "
+        "descriptions on every platform (the date still leads the title). Refused when it "
         "says another time ('coming up'), names another county or cannot be read.",
     )
     p.add_argument(
@@ -2323,6 +2324,28 @@ def _add_reel_audio_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("--json", action="store_true", help="Print the scores as JSON.")
 
 
+def _add_narrate_parser(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser(
+        "narrate",
+        help="Turn a short script into a voice-over in the owner's cloned voice (CPU only, slow; "
+        "needs the voice extra)",
+    )
+    p.add_argument("script", type=Path, help="Text file holding the script.")
+    p.add_argument("--out", type=Path, required=True, help="Voice WAV to write.")
+    p.add_argument("--reference", type=Path, required=True, help="Owner reference WAV.")
+    p.add_argument(
+        "--model", default=None, help="VoxCPM2 model folder (default: GOMOVESHIFT_VOICE_MODEL)."
+    )
+    p.add_argument("--say-as", type=Path, default=None, help="JSON of word -> respelling.")
+    p.add_argument("--video", type=Path, default=None, help="Video to lay the voice over.")
+    p.add_argument("--mux", type=Path, default=None, help="Output video (with --video).")
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print sentences, settings and a time estimate; load no model.",
+    )
+
+
 def _add_dispatch_queue_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "dispatch-queue",
@@ -2546,7 +2569,8 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Every live queue alert, every kind of item, newest first: queued before its "
         "approval (queued_unapproved), failed a queue-time check (queue_check_failed), "
         "missed its slot (slot_missed), a day reel's journal day not public when queued "
-        "(day_not_public), its photo post time unreadable (photo_post_unknown) or still "
+        "(day_not_public), its photo post time unreadable (photo_post_unknown), no free slot "
+        "to book it (no_reel_slot) or still "
         "not live a day on (photo_post_waiting), released late and moved to its next slot "
         "(reslotted_late), re-rendered after its approval (rerendered_after_approval), "
         "a red proof receipt of an item that posted (receipt_red), Instagram hashtags cut to "
@@ -2564,6 +2588,7 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
             "queue_check_failed",
             "day_not_public",
             "photo_post_unknown",
+            "no_reel_slot",
             "photo_post_waiting",
             "reslotted_late",
             "rerendered_after_approval",
@@ -5024,7 +5049,7 @@ command groups (run `gomoveshift <command> --help` for any of them):
   analyze a video    analyze, process, scan, review-set
   route story        route-story-prepare, route-story-proof, route-story-verify, route-story-film,
                      privacy-road
-  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, journal-captions, journal-secret, used-media, reel-audio, dispatch-queue, queue, publishing-status,
+  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, journal-captions, journal-secret, used-media, reel-audio, narrate, dispatch-queue, queue, publishing-status,
                      rehearse, drill, publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
   catalog            catalog-inventory, catalog-classify, catalog-fetch, catalog-retire-title
@@ -5135,6 +5160,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_spend_parser(subparsers)
     _add_used_media_parser(subparsers)
     _add_reel_audio_parser(subparsers)
+    _add_narrate_parser(subparsers)
     _add_dispatch_queue_parser(subparsers)
     _add_queue_parser(subparsers)
     _add_rehearse_parsers(subparsers)
