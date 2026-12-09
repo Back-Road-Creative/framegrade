@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.267] - 2026-12-09
+
+### Added
+
+- `sync-site --journeys` now stamps YouTube's own `snippet.publishedAt` as `published` on every site video entry (`days[].videos[]` on journey pages incl. the archive, and `scenic_drive` on scenic-drive pages) that lacks one, for public videos only, so the site's `VideoObject` carries `uploadDate`. An existing `published` is never overwritten, non-public or unknown ids are counted and left alone, and the edit is one inserted line per entry, leaving the rest of each page byte-identical.
+
 ## [0.3.266] - 2026-12-08
 
 ### Changed
@@ -3151,7 +3157,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.266...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.267...HEAD
+[0.3.267]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.266...v0.3.267
 [0.3.266]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.265...v0.3.266
 [0.3.265]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.264...v0.3.265
 [0.3.264]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.263...v0.3.264
