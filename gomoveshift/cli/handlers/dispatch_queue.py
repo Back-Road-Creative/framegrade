@@ -32,9 +32,10 @@ from ...config import ConfigError
 from ...console import notify
 from ...console.settings import console_data_dir
 from ...paths import gms_output_dir
-from ...publishing import queue_time
+from ...publishing import platform_limits, queue_time
 from ...publishing.dispatch import (
     PRIVACY_ATTESTATION_GLOB,
+    PermanentDeliveryError,
     TransientMediaError,
     bind_owner_reviews,
     drain_queue,
@@ -311,6 +312,31 @@ def _media_path(record: ShortPublishRecord) -> Path:
 
 def _routed(config, platform: str) -> bool:
     return getattr(config.drive, f"publishing_route_{platform}", "off") == "first_party"
+
+
+def guard_platform_limits(handlers, loader):
+    """Wrap each facebook/instagram/youtube handler with the last look before its upload:
+    a reel over that platform's limit (``platform_limits``) is refused, never tried. The
+    row fails permanently with the violation as its reason; the pass's own hold normally
+    parks it first, so this is for a row that slipped between the two."""
+
+    def guarded(platform, inner):
+        def handler(row):
+            found = platform_limits.record_violations(
+                platform, loader(row["project_name"], row["short_index"])
+            )
+            if found:
+                raise PermanentDeliveryError(
+                    f"over {platform}'s limit, not uploaded: " + "; ".join(found)
+                )
+            inner(row)
+
+        return handler
+
+    return {
+        name: guarded(name, inner) if name in platform_limits.DELIVERY_KIND else inner
+        for name, inner in handlers.items()
+    }
 
 
 def _validate_held_scopes(conn, config, ignore: bool, reason: str) -> set:
@@ -749,7 +775,9 @@ def _dispatch_queue(args, config) -> int:
                 for err in (*swept.holds, *swept.errors):
                     print(f"  error: {err}")
 
-        handlers = _build_routed_handlers(conn, loader, config, routed, worker_id=worker_id)
+        handlers = guard_platform_limits(
+            _build_routed_handlers(conn, loader, config, routed, worker_id=worker_id), loader
+        )
         held_scopes = _validate_held_scopes(conn, config, ignore_validate, ignore_reason)
         # Missed slots, every kind: an approved item late for a reason a retry fixes goes
         # through this very drain; the rest are alerted after it (queue_time).
@@ -758,6 +786,11 @@ def _dispatch_queue(args, config) -> int:
             book_day_reel_slots(conn, config, pass_now)
         except Exception:  # noqa: BLE001 -- an observer must never fail the drain
             logger.exception("dispatch-queue: day-reel slot booking failed; continuing")
+        try:
+            # A row still queued over its platform's limit is held now (one push, below).
+            platform_limits.hold_over_limit_rows(conn, loader, pass_now)
+        except Exception:  # noqa: BLE001 -- an observer must never fail the drain
+            logger.exception("dispatch-queue: platform-limit hold failed; continuing")
         try:
             late = queue_time.before_drain(conn, pass_now)
         except Exception:  # noqa: BLE001 -- an observer must never fail the drain

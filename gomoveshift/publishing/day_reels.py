@@ -50,7 +50,14 @@ from ..journal_day.day_date import day_date_label
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
 from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
-from . import day_reel_gate, day_reel_schedule, queue_time, reel_quote, reel_sights
+from . import (
+    day_reel_gate,
+    day_reel_schedule,
+    platform_limits,
+    queue_time,
+    reel_quote,
+    reel_sights,
+)
 from .asset_plan import build_asset_sidecar, write_asset_bundle
 from .enqueue_from_plan import (
     DeliveryPlanConflictError,
@@ -72,8 +79,8 @@ PLATFORMS = ("facebook", "instagram", "youtube")
 #: ``MAX_SHORT_SECONDS``) is refused, never queued without YouTube unasked
 #: (owner, 2026-11-30).
 YOUTUBE = "youtube"
-#: YouTube Shorts: vertical or square, up to three minutes.
-MAX_SHORT_SECONDS = 180.0
+#: YouTube Shorts: vertical or square, up to three minutes (``platform_limits``' table).
+MAX_SHORT_SECONDS = float(platform_limits.LIMITS[("youtube", "short")].max_seconds)
 #: ``videos.insert`` limits: title 100 characters, tags 500 in total.
 MAX_YOUTUBE_TITLE_CHARS = 100
 MAX_YOUTUBE_TAG_CHARS = 450
@@ -858,9 +865,14 @@ def _short_platforms(request: DayReelRequest, media) -> Tuple[Tuple[str, ...], s
     ``(platforms, refusal)``: a render YouTube would not take as a Short
     (landscape, or over ``MAX_SHORT_SECONDS``) is refused whole, never queued
     to fewer platforms than the request names (owner, 2026-11-30)."""
-    problem = short_problem(media)
-    if problem:
-        return (), f"not queued: {problem}"
+    problems = [short_problem(media)] if short_problem(media) else []
+    # Every other chosen platform's own limits (Facebook 90 s, Instagram 300 MB, ...): the
+    # reel is refused whole, never queued to fewer platforms than the request names.
+    problems += platform_limits.media_violations(
+        [p for p in request.platforms if p != YOUTUBE], media
+    )
+    if problems:
+        return (), "not queued: " + "; ".join(problems)
     return request.platforms, ""
 
 
