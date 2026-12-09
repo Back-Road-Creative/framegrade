@@ -52,7 +52,7 @@ def main(argv=None) -> int:
 
     parser = argparse.ArgumentParser(prog="day_reel_text_check", description=__doc__.split("\n")[0])
     parser.add_argument("clip", type=Path)
-    parser.add_argument("--title", default="", help="title card words (e.g. 'Day 19')")
+    parser.add_argument("--title", default="", help="title card words (e.g. 'Sat 5 Dec 2026')")
     parser.add_argument("--country", default=None, help="flag over the title (e.g. IE)")
     parser.add_argument("--place", default="", help="place line (e.g. 'County Donegal')")
     parser.add_argument("--quote", default="", help="quote faded in after the title")

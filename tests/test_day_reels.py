@@ -412,7 +412,7 @@ def test_every_reel_also_goes_to_youtube_as_a_short(tmp_path):
     assert [o.state for o in outcomes] == ["enqueued"]
     assert "youtube" in outcomes[0].reason
     youtube = _record(tmp_path)["payloads"]["youtube"]
-    assert youtube["title"] == "Day 10: Up on Peakeen Ridge, Sheep's Head."
+    assert youtube["title"] == "Wed 25 Nov 2026: Up on Peakeen Ridge, Sheep's Head."
     assert youtube["description"] == (CAPTION + f"\n\nRead the full day: {DAY_10}\n\n#Shorts")
     assert youtube["tags"] == ["Ireland", "CountyCork", "WestCork", "SheepsHead"]
     # The YouTube upload guard admits only canonical short names.
@@ -477,7 +477,7 @@ def test_the_queued_short_passes_the_youtube_upload_gates(tmp_path):
     assert re.match(DriveConfig().youtube_upload_filename_pattern, Path(record.media.path).name)
     assert short_review_refusal(record) is None
     # the day leads the YouTube title (``day_reel_title``: never a bare place)
-    assert record.payloads.youtube.title == "Day 10: Up on Peakeen Ridge, Sheep's Head."
+    assert record.payloads.youtube.title == "Wed 25 Nov 2026: Up on Peakeen Ridge, Sheep's Head."
 
 
 # --- Journal day link --------------------------------------------------------
@@ -840,16 +840,19 @@ def test_every_day_reel_gets_its_journal_day_as_the_first_comment(tmp_path):
     finally:
         conn.close()
     # Instagram links are not clickable, so it gets no comment.
-    said = "Day 10 in full: " + DAY_10
+    said = "Wed 25 Nov 2026 in full: " + DAY_10
     assert got == {"facebook": said, "instagram": None, "youtube": said}
 
 
 def test_the_first_comment_names_the_day_and_a_link_without_one_stays_bare():
-    # Owner's wording (2026-12-02): "Day 17 in full: <journal day link>".
+    # Owner's wording (2026-12-02), the date in place of the day number (2026-12-08):
+    # "<date> in full: <journal day link>".
     day_17 = "https://gomoveshift.com/journeys/ireland-2026-11/#day-17"
-    assert day_reels.journal_first_comment(("facebook", "instagram", "youtube"), day_17) == {
-        "facebook": "Day 17 in full: " + day_17,
-        "youtube": "Day 17 in full: " + day_17,
+    assert day_reels.journal_first_comment(
+        ("facebook", "instagram", "youtube"), day_17, "2026-11-30"
+    ) == {
+        "facebook": "Mon 30 Nov 2026 in full: " + day_17,
+        "youtube": "Mon 30 Nov 2026 in full: " + day_17,
     }
     page = "https://gomoveshift.com/journeys/ireland-2026-11/"
     assert day_reels.journal_first_comment(("facebook",), page) == {"facebook": page}
@@ -1005,7 +1008,7 @@ def _titled(tmp_path, **over):
 
 
 def test_every_day_reel_opens_with_its_day_title_card_by_default(tmp_path):
-    assert _titled(tmp_path) == ["Day 10"]
+    assert _titled(tmp_path) == ["Wed 25 Nov 2026"]
 
 
 def test_a_request_can_name_its_title_card_words_but_never_turn_it_off(tmp_path):
@@ -1017,7 +1020,7 @@ def test_a_request_can_name_its_title_card_words_but_never_turn_it_off(tmp_path)
 @pytest.mark.parametrize("words", ["Day 15 Recap", "Day 1", "Day 100", "Recap"])
 def test_title_card_words_that_do_not_name_the_day_are_refused(tmp_path, words):
     outcomes, calls = _run(tmp_path, FakeDrive({"r.json": _request(title_card=words)}))
-    assert [o.state for o in outcomes] == ["refused"] and "Day 10" in outcomes[0].reason
+    assert [o.state for o in outcomes] == ["refused"] and "Wed 25 Nov 2026" in outcomes[0].reason
     assert calls == [] and _rows(tmp_path) == []
 
 
@@ -1565,7 +1568,7 @@ def test_a_local_reel_is_queued_to_all_three_with_the_day_link(tmp_path, _fake_f
     assert outcomes[0].name == "local:ireland-2026-11-day10.json"
     assert copied == [b"local reel bytes"]
     assert [r[0] for r in _rows(tmp_path)] == ["facebook", "instagram", "youtube"]
-    said = "Day 10 in full: " + DAY_10
+    said = "Wed 25 Nov 2026 in full: " + DAY_10
     assert _record(tmp_path)["first_comment_by_platform"] == {"facebook": said, "youtube": said}
     again, _ = _run(tmp_path, day_reels.LocalInbox(inbox))
     assert [o.state for o in again] == ["done"]

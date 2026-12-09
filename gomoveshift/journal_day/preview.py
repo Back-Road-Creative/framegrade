@@ -15,6 +15,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from .day_date import day_date_label
+
 PREVIEW_PAGE = "preview.html"
 THUMB_DIM = 1000
 THUMB_QUALITY = 72
@@ -109,9 +111,9 @@ def write_preview(
     by_id = {p.id: p for p in photos}
     alts = draft.alts if draft else {}
     dates = sorted(p.taken for p in photos if p.taken)
-    when = dates[0].strftime("%A %-d %B %Y") if dates else ""
+    when = day_date_label(dates[0]) if dates else ""
     eyebrow = " · ".join(
-        html.escape(x) for x in (trip, f"Day {day}", when, draft.place_line if draft else "") if x
+        html.escape(x) for x in (trip, when, draft.place_line if draft else "") if x
     )
     body = ""
     first = None

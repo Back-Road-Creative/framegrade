@@ -1080,7 +1080,10 @@ Without `--reason` it is refused. With it, the run proceeds and one
 A route-story film or other Waypost product with no drive run behind it has no
 `pipeline_state.json`, so it skips `enqueue-plan` for its own door: `gomoveshift enqueue-asset
 <video> --platform ... --at ... --title ... --confirm <hash>` (`cli/handlers/enqueue_asset.py`,
-builder in `publishing/asset_plan.py`).
+builder in `publishing/asset_plan.py`). `--at` is optional: omitted, the door picks the next
+free slot by the brand's shorts schedule (`day_reel_schedule.reel_slot`, the day reels' own
+choice), prints it in the dry run and folds it into the review hash. Any refusal it prints is
+also pushed once, through the day reels' alert channel (`day_reel_request_alerts.notify_sender`).
 
 **The review hash is this door's Gate C/D equivalent.** `asset_plan.review_hash(title,
 description, tags, sha256)` covers the four fields a human reviews. A dry run (no `--apply`)
@@ -1214,7 +1217,7 @@ request's owner-stated `photo_post_at`; every queued row then moves to the usual
 3 h, a calendar slot, never before the request's own `at`). A time that can't be read records a
 `photo_post_unknown` alert (pushed at once; the reel keeps waiting, the owner-stated time is not
 used in its place); still not live 24 h after it was queued, one `photo_post_waiting` alert (pushed).
-Both go once it is booked. `day-reels pending --json` says `slot_waits_for_photo_post` (and
+A reel the brand has no free slot for (`NoReelSlotError`) records its own `no_reel_slot` alert (pushed at once), not a photo post one. Both go once it is booked. `day-reels pending --json` says `slot_waits_for_photo_post` (and
 `slot_at` is null) while it waits.
 
 **The photo post's time from Meta.** With no spool row, `day_reel_live.build_photo_post_lookup`
@@ -1335,9 +1338,10 @@ sits alone. A request with no `"country"` (a Drive request) takes its trip's `co
 `/journal-trips.json`: the trip its journal link names, else the one whose posting window covers
 the recording date. When no country is found, including a failed lookup (logged; the render
 goes on), the card has no flag, never another country's.
-`journal-day --apply --reel-video` writes the journey's country. `"title_card": "Day 15
-Recap"` changes the words (one line, at most 40 characters); they must name the link's day, or
-the request is refused.
+`journal-day --apply --reel-video` writes the journey's country. `"title_card": "Wed 25 Nov
+2026 Recap"` changes the words (one line, at most 40 characters); they must name the day by its
+date (`Wed 25 Nov 2026`; a `Day N` the owner types is accepted), or the request is refused. With
+no `title_card` the card is the date. The link still needs its `#day-N` (the internal key).
 
 **Place line (R6).** The place is burned for the whole reel, one line above the site name and
 sharing its edge (it moves with the site off the subject; see below) (one line, at most 40 characters; a long name is drawn smaller to fit),
@@ -1387,7 +1391,7 @@ card's words for its 3 s, over the flag, on one line or split at the balancing w
 (`day_reels.sights_card_lines`), placed and checked like any title card. It never says another
 time (`coming up`, `next`, `later`...: "it's not coming up, it's right now";
 `reel_sights.time_word_problems`) nor names another county (`reel_sights.sights_place_problems`).
-The day still leads the YouTube title, `Day N: <sights>, <place>`, and the Facebook, Instagram and
+The day still leads the YouTube title, `<date>: <sights>, <place>`, and the Facebook, Instagram and
 YouTube texts open with the sights on their own line (`day_reels.lead_with_sights`).
 
 **Shots.** `"shots": [{"start": 0, "end": 26.9, "label": "Assaranca Waterfall"}, ...]` (a mixed
@@ -1461,8 +1465,8 @@ subject pixels under it (`bands.stack_segments`: each segment's window, subject 
 one real clip (every detection's box, the chosen boxes, the gate's verdict) and draws them on a
 frame; it encodes and queues nothing.
 
-**First comment.** On Facebook and YouTube the first comment is `Day N in full: <journal day
-link>` when the link names a day (`#day-N`); a link without a day anchor is posted bare.
+**First comment.** On Facebook and YouTube the first comment is `<date> in full: <journal day
+link>` (`Wed 25 Nov 2026 in full: ...`, never "Day N") when the link names a day (`#day-N`); a link without a day anchor is posted bare.
 Instagram gets no comment (links there are not clickable).
 
 **Blur disabled by owner 2026-12-05.** The reel is never held for privacy classes. It is
@@ -1491,10 +1495,10 @@ route that builds a reel's bundle (`build_asset_sidecar`: day-reels and `enqueue
 a vertical or square video of 180 s or less whose platforms leave out Facebook, Instagram or
 YouTube, before anything is written, unless the caller names the subset (only a day reel's
 request does). A day reel's Short title (`day_reel_title`) opens with the
-day's `Day N` and is never only a place name (owner, 2026-12-06: "County Donegal" is "a horrible
-title"): the request's `sights` give `Day N: <sights>, <place>`; otherwise the caption's first line when it names more than a
+day's date (`Wed 25 Nov 2026`) and is never only a place name (owner, 2026-12-06: "County Donegal" is "a horrible
+title"): the request's `sights` give `<date>: <sights>, <place>`; otherwise the caption's first line when it names more than a
 place, else its first sentence after the place line; a title that would still be only a place
-falls back to `Day N, <place>, GoMoveShift` (at most 100 characters). Other Shorts take the
+falls back to `<date>, <place>, GoMoveShift` (at most 100 characters). Other Shorts take the
 caption's first line without hashtags (at most
 100 characters). Its tags are the caption's hashtags, and its description is the caption, then
 `Read the full day: <link>`, then `#Shorts`. The link is the request's optional `"journal_url"`
@@ -1613,7 +1617,8 @@ or not at all; `queue.recover_terminal_delivery` checks the row it inserts the s
   `enqueue-asset`, `queue add`) asks whether its journal day is public before the write
   (`enqueue_from_plan_sidecar(day_public=...)`, `queue_time.site_day_public`). A day that is not,
   or a read that fails, records a `day_not_public` alert at once (never a refusal: the day can still
-  go public before the slot); it is pushed once the reel is approved. A refused platform token on
+  go public before the slot); it is pushed once the reel is approved, and cleared on the next dispatch pass once the day is
+  public (`queue_time.clear_public_day_alerts`), so the Approve is not met by a stale push. A refused platform token on
   that read is re-raised for the pass to pause, never read as "not public".
 - **Reel spacing.** A reel whose slot on a platform is within `day_reel_schedule.REEL_SPACING`
   (2 h; owner, 2026-12-05: each reel needs 2 to 3 hours alone before the next) of a different
@@ -1691,7 +1696,7 @@ Facebook.
 **Feeds.** `gomoveshift queue alerts [--json] [--kind K]` prints `{"schema": "gms.queue_alerts/v1",
 "alerts": [{kind, project, short_index, day_link, slot_at, reason, cause, at, platforms,
 approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
-`queue_check_failed` / `day_not_public` / `photo_post_unknown` / `photo_post_waiting` / `reslotted_late` /
+`queue_check_failed` / `day_not_public` / `photo_post_unknown` / `no_reel_slot` / `photo_post_waiting` / `reslotted_late` /
 `rerendered_after_approval` / `receipt_red` / `instagram_hashtags_trimmed` / `reel_leads_retitled`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
 `chat` / `plan_review` / null. A `receipt_red` alert (a red proof receipt, one per red platform of an item
 that has posted, `cause` naming the failed field) is about a posted item, so it stays its 7 days. An

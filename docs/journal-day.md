@@ -63,7 +63,10 @@ run stops. One plain notes file alone is read as before.
   newest edit (`~2`, `~3`) is taken, never the original beside it. The folder
   is read 3 levels down (a trip folder with a folder per day), at most 60
   photos of at most 80 MB each, with the read-only `day-reels authorize`
-  sign-in (`journal_day/photos_drive.py`). None for the date stops the run.
+  sign-in (`journal_day/photos_drive.py`).
+  The run prints a warning for what it leaves out: the day's phone videos
+  (`.mp4`, `.mov`; the reel from this folder is photos only), photos past the
+  first 60, and photos over 80 MB, each with a count. None for the date stops the run.
   A journal-page copy is resized and loses its capture time; these do not.
 - **Capture time from the name.** A photo whose EXIF has no capture time (a
   stripped copy) takes the time its phone name gives (`YYYYMMDD_HHMMSS`, the
@@ -246,7 +249,7 @@ and receipts.
 | Faces | OpenCV frontal-face cascade: a warning on the review page | free |
 | Tidy notes, place photos | One model call (below), at most 16 candidate photos | one call or none |
 | `--keep-photos` | For photos the owner already chose (the worker's GMS cleanup passes his journal-page day): every photo in file-name order, with no ledger skip, look-alike drop, re-pick or re-sort. Each keeps the paragraph the model gave it where that holds the order, else moves up to the next photo's. Places and time order still come from each photo's own time; the checks (faces, at most 10) still apply | free |
-| `--reel-only` | With `--apply` and `--reel-stills`: hands over only the day's photo reel, for the day an earlier `--apply` saved from the same folder (its `captions.json` and `run.json`). No model call, no website save, no captions. The stills get their GPS as the full run gives it (the GPX track and voice notes over the Google fixes, with the same `--gpx-dir`, `--gpx-drive-folder`, `--voice-notes` and `--time-zone`). A reel already in the local inbox for the day is left as it is (exit 0), so the worker's GMS reel step can re-run without a second reel. A blocked reel plan exits 2 | free |
+| `--reel-only` | With `--apply` and `--reel-stills`: hands over only the day's photo reel, for the day an earlier `--apply` saved from the same folder (its `captions.json` and `run.json`). No model call, no website save, no captions. The stills get their GPS as the full run gives it (the GPX track and voice notes over the Google fixes, with the same `--gpx-dir`, `--gpx-drive-folder`, `--voice-notes` and `--time-zone`). A reel already in the local inbox for the day is left as it is (exit 0), so the worker's GMS reel step can re-run without a second reel. A blocked reel plan exits 2. It never makes the route film, so `--reel-only` with `--route-reel` is refused (exit 2) | free |
 | Licence plates | Each photo's enhanced file has its licence plates blurred before anything reads it, so every post photo, Instagram crop and reel still is blurred. Plates only, with the video pipeline's YOLO plate model; no face, person or vehicle blur (off since 2026-12-05). Each blurred photo is a warning on the review page. No plate model: the photo is an error, never published unblurred | free (local model) |
 | Checks | Refuse added numbers, names or brochure words; both units; photo labels; faces the model saw; caption layout. Warn on every content word the notes and facts don't have | free |
 
@@ -445,7 +448,7 @@ place named Sheep 277 km away and was dropped.
   the site) it then saves the kept draft. It needs `run.json`'s draft and one
   `Day N post picks` folder, else exit 2.
   `--reel-sights "Assaranca Waterfall and Granny's Pass"` puts the day's sights
-  on the opening card over the flag in place of `Day N` and leads the reel's
+  on the opening card over the flag in place of the date and leads the reel's
   title and descriptions with them; one that says another time ("coming up"),
   names another county or cannot be read is refused. `--reel-shots shots.json`
   (a mixed reel's shots, `[{start, end, label}]`) makes the card name the shot
@@ -557,11 +560,12 @@ One command then does the rest, with nothing posted by hand:
    `--reel-video <file>`, `--apply` leaves the reel in the day-reels local inbox
    (`$GMS_DATA_HOME/day_reels/inbox`). The next hourly `day-reels --apply` burns the
    site name (it blurs nothing in the video, since 2026-12-05; plates in journal
-   photos are blurred by journal-day itself) and a 3 s `Day N` title card
-   (`--reel-title "Day 15 Recap"` changes the words, which must name the day;
+   photos are blurred by journal-day itself) and a 3 s title card of the day's date
+   (`Wed 25 Nov 2026`; `--reel-title "Wed 25 Nov 2026 Recap"` changes the words, which must name the day;
    the card can't be turned off), and queues it for all three with the day link
-   as the Facebook and YouTube first comment. No route can queue a reel to fewer
-   than the three. It is booked about 3 h after the day's photo post went live,
+   as the Facebook and YouTube first comment. A request that names no platforms
+   goes to all three; `--reel-platform` (repeatable) names a subset, and only
+   those platforms are queued. It is booked about 3 h after the day's photo post went live,
    at the first brand shorts hour after that (never "now"), and waits until that
    post is live. Its day must be public on the site before it posts: when it is
    queued, `day-reels` reads the trip's public days (an unsigned
