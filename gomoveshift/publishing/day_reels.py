@@ -57,6 +57,7 @@ from . import (
     queue_time,
     reel_quote,
     reel_sights,
+    refusals,
 )
 from .asset_plan import build_asset_sidecar, write_asset_bundle
 from .enqueue_from_plan import (
@@ -4736,11 +4737,14 @@ def _check_standalone_quote(
     quote_fetch: Optional[Callable[[str], bytes]],
     quote_shot: str,
     shots: Optional[Sequence["reel_sights.Shot"]],
+    recorded: Optional[dict] = None,
 ) -> Tuple[Optional[float], Optional[dict]]:
     """``(quote_at, verification)`` for a standalone quote, refused before any render:
     the words (without the ``- Name`` speaker) must stand word for word on
     ``quote_source`` (:func:`reel_quote.verify`), and ``quote_shot`` must be one of
-    ``shots`` (:func:`reel_sights.quote_start_for`, as the queue-time step times it)."""
+    ``shots`` (:func:`reel_sights.quote_start_for`, as the queue-time step times it).
+    ``recorded`` is a verification already made of this reel's quote at this source
+    (:func:`_recorded_verification`): it is reused, the page never fetched again."""
     if quote_shot and not quote:
         raise StandaloneRenderError("--quote-shot needs --quote: there is no quote to time")
     if quote_shot and not shots:
@@ -4758,6 +4762,8 @@ def _check_standalone_quote(
             raise StandaloneRenderError("quote not verified: " + "; ".join(found))
         verification = quote_source.get("verified")
         return _quote_shot_start(quote_shot, shots), verification
+    if recorded and recorded.get("url") == quote_source:  # verified for this reel already
+        return _quote_shot_start(quote_shot, shots), recorded
     try:
         verification = reel_quote.verify(
             _SPEAKER_TAIL.sub("", quote), quote_source, get=quote_fetch
@@ -4786,6 +4792,135 @@ def _quote_shot_start(
     return at
 
 
+def _recorded_verification(out_dir: Path, quote: str, quote_source: str) -> Optional[dict]:
+    """The verification this reel's own receipt (``<out_dir>/short_01.receipt.json``, left by
+    an earlier render) holds for this quote at this source, ``None`` when it holds none:
+    a source verified once for a reel is reused, never fetched again."""
+    try:
+        receipt = json.loads(
+            (out_dir / f"{Path(RENDER_NAME).stem}.receipt.json").read_text("utf-8")
+        )
+        found = receipt["quote_verification"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if (
+        isinstance(receipt, dict)
+        and isinstance(found, dict)
+        and receipt.get("quote") == quote
+        and found.get("url") == quote_source
+    ):
+        return found
+    return None
+
+
+def _clip_seconds(source: Path) -> float:
+    from .media_fingerprint import _probe_video
+
+    return float(_probe_video(Path(source), timeout=60)[0])
+
+
+@dataclass
+class StandalonePreflight:
+    """Every refusal :func:`render_standalone_clip` would make, found without rendering,
+    writing or (for a source already verified) fetching; and what the checks learned."""
+
+    faults: "list[refusals.Fault]" = field(default_factory=list)
+    quote_at: Optional[float] = None
+    quote_verification: Optional[dict] = None
+    shown_place: str = ""
+    place_note: str = ""
+
+    @property
+    def ready(self) -> bool:
+        return not self.faults
+
+
+def standalone_preflight(
+    source: Path,
+    out_dir: Optional[Path] = None,
+    *,
+    place: str = "",
+    title: str = "",
+    country: Optional[str] = None,
+    quote: str = "",
+    quote_source: Union[str, dict] = "",
+    quote_fetch: Optional[Callable[[str], bytes]] = None,
+    quote_shot: str = "",
+    shots: Optional[Sequence["reel_sights.Shot"]] = None,
+    platforms: Sequence[str] = (),
+    place_check: Optional[Callable[[Path, str], Tuple[str, str]]] = None,
+    duration_of: Optional[Callable[[Path], float]] = None,
+) -> StandalonePreflight:
+    """The one list of refusals for a standalone reel, every check run (none stops the
+    rest): the clip, the title card and flag, the quote and its source, the place, and
+    each of ``platforms``' length limit (:mod:`platform_limits`, on the clip's own length:
+    the title card and quote are overlays). :func:`render_standalone_clip` runs it first
+    and refuses once with all of it; ``day-reels render-clip --check`` prints it and stops.
+    No render, no file written. A quote source is fetched only when this reel's receipt
+    (``out_dir``) or the request's own record (a dict) does not already verify it."""
+    source = Path(source)
+    result = StandalonePreflight()
+    add = result.faults.append
+    clip_ok = source.is_file()
+    if not clip_ok:
+        add(refusals.Fault(f"no clip at {source}", "pass --source <the phone clip>"))
+    title, quote = " ".join((title or "").split()), " ".join((quote or "").split())
+    try:
+        _check_standalone_text(title, country, quote)
+    except StandaloneRenderError as exc:
+        add(
+            refusals.Fault(
+                str(exc), "change --title, --country or --quote until a day reel would take them"
+            )
+        )
+    recorded = (
+        _recorded_verification(Path(out_dir), quote, quote_source)
+        if out_dir and quote and isinstance(quote_source, str) and quote_source
+        else None
+    )
+    try:
+        result.quote_at, result.quote_verification = _check_standalone_quote(
+            quote, quote_source, quote_fetch, quote_shot, shots, recorded
+        )
+    except StandaloneRenderError as exc:
+        add(refusals.Fault(
+            str(exc),
+            "give --quote-source a page the pipeline can read that carries the exact words "
+            "(or reuse a request's verified source record); --quote-shot needs --quote and --shots",
+        ))  # fmt: skip
+    if not clip_ok:
+        return result
+    try:
+        shown, note = (place_check or checked_place)(source, place)
+    except Exception as exc:  # noqa: BLE001 -- any failure to place the clip is a fault, not a crash
+        add(refusals.Fault(
+            f"no place: {exc}",
+            "shoot with GPS on, or set photos.gpx_dir to the day's GPX folder so the clip can be placed",
+        ))  # fmt: skip
+    else:
+        result.shown_place, result.place_note = shown, note
+        if not shown:
+            add(refusals.Fault(
+                "no place line (no county was found to show)",
+                "use a clip with a GPS fix inside a county the geocoder knows",
+            ))  # fmt: skip
+    if platforms:
+        try:
+            seconds = (duration_of or _clip_seconds)(source)
+        except Exception as exc:  # noqa: BLE001 -- an unreadable clip is a fault
+            add(refusals.Fault(f"the clip could not be measured: {exc}", "pass a readable video"))
+        else:
+            for platform in platforms:
+                kind = platform_limits.DELIVERY_KIND.get(platform, "")
+                over = platform_limits.violations(platform, kind, duration_s=seconds, size_bytes=0)
+                for line in over:
+                    add(refusals.Fault(
+                        line, "trim the clip to fit, or leave that platform out",
+                        kind=refusals.LIMIT,
+                    ))  # fmt: skip
+    return result
+
+
 def render_standalone_clip(
     source: Path,
     out_dir: Path,
@@ -4807,6 +4942,8 @@ def render_standalone_clip(
     location_check: Callable[[Path], bool] = _default_location_check,
     place_check: Optional[Callable[[Path, str], Tuple[str, str]]] = None,
     picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
+    platforms: Sequence[str] = (),
+    duration_of: Optional[Callable[[Path], float]] = None,
 ) -> dict:
     """One phone clip made into a standalone reel (no journal day, no Day N card),
     the same way a day reel's clip is: place checked on the clip's own GPS
@@ -4835,18 +4972,23 @@ def render_standalone_clip(
     Writes ``<out_dir>/short_01.mp4`` and ``<out_dir>/short_01.receipt.json``, whose
     ``privacy`` block is what ``gomoveshift enqueue-asset --receipt`` reads, so the
     reel is queued through that reviewed door after the owner has watched it.
-    Nothing is queued here. Raises :class:`StandaloneRenderError` saying why, with
-    no render left behind."""
+    Nothing is queued here. Every refusal that can be known up front
+    (:func:`standalone_preflight`: the clip, text, quote and its source, the place, each of
+    ``platforms``' length limit) is checked before any work; a failing run raises one
+    :class:`StandaloneRenderError` listing all of them with the fix for each, with no
+    render left behind."""
     source, out_dir = Path(source), Path(out_dir)
-    if not source.is_file():
-        raise StandaloneRenderError(f"no clip at {source}")
     title, quote = " ".join((title or "").split()), " ".join((quote or "").split())
-    _check_standalone_text(title, country, quote)
-    shot_quote_at, quote_verification = _check_standalone_quote(
-        quote, quote_source, quote_fetch, quote_shot, shots
-    )
+    found = standalone_preflight(
+        source, out_dir, place=place, title=title, country=country, quote=quote,
+        quote_source=quote_source, quote_fetch=quote_fetch, quote_shot=quote_shot,
+        shots=shots, platforms=platforms, place_check=place_check, duration_of=duration_of,
+    )  # fmt: skip
+    if found.faults:
+        raise StandaloneRenderError(refusals.summary(found.faults))
+    quote_verification = found.quote_verification
     if quote_at is None:  # an explicit start (the journal preview's) wins over the shot's
-        quote_at = shot_quote_at
+        quote_at = found.quote_at
     privacy = privacy_reporter()  # recorded only: blur is disabled by owner 2026-12-05
     out_dir.mkdir(parents=True, exist_ok=True)
     output = out_dir / RENDER_NAME
@@ -4856,7 +4998,7 @@ def render_standalone_clip(
     work = Path(tempfile.mkdtemp(prefix=".standalone-", dir=out_dir))
     mask = work / "privacy-mask.mkv"
     try:
-        shown_place, place_note = (place_check or checked_place)(source, place)
+        shown_place, place_note = found.shown_place, found.place_note
         source_sha = _file_sha256(source)
         if as_shot:  # the owner stabilised and enhanced it already: never twice
             prepared, picture = source, {"skipped": "as shot: already stabilised and enhanced"}

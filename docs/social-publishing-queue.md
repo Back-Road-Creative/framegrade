@@ -1178,6 +1178,20 @@ in that shot with `reel_sights.quote_start_for`, as the queue does; the receipt 
 `--confirm` hash. Once published on Facebook and Instagram it gets its stories from the
 recurring story pass, as every `enqueue-asset` reel does.
 
+**Every refusal comes up front, and `--check` lists them.** `day-reels render-clip` and
+`enqueue-asset` run every refusal check before any work (`day_reels.standalone_preflight`,
+`enqueue_asset.enqueue_asset_preflight`, both returning `refusals.Fault` lists of what is wrong
+and the fix), so a run refuses once with all faults, never one per attempt: the text and quote
+checks, the quote's source page, the place, each chosen platform's length limit
+(`platform_limits`; `render-clip` takes `--reel-platform`, default all three) and, for
+`enqueue-asset`, the metadata, the owner's words and platform choice, the receipt, the reel's
+render receipt and the `--confirm` hash. `--check` runs the same list, prints `ready` (exit 0)
+or each fault (exit 2) and stops: nothing renders, no bundle is written, the queue is never
+opened (without `--at` it skips the slot pick). A quote source already verified for this reel
+(the receipt in `--out`, or a request file's source record) is reused, never fetched again.
+Not covered: queue-time checks that need queue rows (an item's state, approvals), the CPU
+render's run time, and the post-write `verify_media`.
+
 **A reel needs a measured county place line and the site text, or it is refused.**
 `build_asset_sidecar` (`publishing/asset_reel_place.py`) runs before the bundle is written or
 anything is queued, and there is no override: `--privacy-owner-reviewed`/`--approved-in-chat`

@@ -17,19 +17,33 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from ...publishing import day_reel_request_alerts, day_reel_schedule, platform_limits, queue_time
+from ...publishing import (
+    day_reel_request_alerts,
+    day_reel_schedule,
+    platform_limits,
+    queue_time,
+)
+from ...publishing import (
+    refusals as refusal_list,
+)
 from ...publishing.asset_plan import (
     build_asset_sidecar,
+    is_reel,
     owner_privacy_attestation,
     write_asset_bundle,
 )
 from ...publishing.day_reel_gate import chat_evidence
 from ...publishing.enqueue_from_plan import enqueue_from_plan_sidecar
-from ...publishing.media_fingerprint import MediaVerificationError, verify_media
+from ...publishing.media_fingerprint import (
+    MediaVerificationError,
+    fingerprint_media,
+    verify_media,
+)
 from ...publishing.plan_io import load_publish_plan
 from ...publishing.queue import open_queue_db
 
@@ -148,64 +162,180 @@ def cmd_enqueue_asset(args, config) -> int:
         _push_refusals(video, refusals)
 
 
-def _enqueue_asset(args, config, video: Path, refusals: "list[str]") -> int:
-    chosen_slot = False
-    if not args.at:
-        try:
-            args.at = _next_free_slot(config)
-        except Exception as exc:  # noqa: BLE001 -- no slot is a refusal, never a guess
-            _refuse(refusals, f"Error: no publish slot could be chosen: {exc}")
-            return 1
-        chosen_slot = True
-    metadata = _load_metadata(args)
+_MEDIA_KEYS = ("path", "size_bytes", "duration_seconds", "width", "height", "codec", "sha256")
+
+
+@dataclass
+class Preflight:
+    """Every refusal ``enqueue-asset`` would make before it writes or queues anything,
+    and what the checks built on the way (reused by the run, never built twice)."""
+
+    faults: "list[refusal_list.Fault]" = field(default_factory=list)
+    metadata: "dict | None" = None
+    privacy_attestation: "dict | None" = None
+    required: dict = field(default_factory=dict)
+    doc: "dict | None" = None
+    review: str = ""
+
+
+def enqueue_asset_preflight(args, video: Path, chosen_slot: bool = False) -> Preflight:
+    """The one list of ``enqueue-asset``'s refusals, every check run (none stops the
+    rest): the metadata, the owner's words and platform choice, the receipt, the file and
+    its platforms (:func:`build_asset_sidecar`), the render receipt that proves a reel's
+    place line and site text, each platform's length and size limit
+    (:mod:`platform_limits`) and, with ``--apply``, the review hash. Reads the file; writes
+    nothing and never opens the queue. ``args.at`` is set."""
+    found = Preflight()
+    add = found.faults.append
+    try:
+        found.metadata = _load_metadata(args)
+    except SystemExit as exc:
+        add(refusal_list.Fault(
+            str(exc.code).removeprefix("Error: "),
+            "pass --title (or --metadata with a title and valid JSON)",
+        ))  # fmt: skip
     owner_reviewed = bool(getattr(args, "privacy_owner_reviewed", False))
     if owner_reviewed and not getattr(args, "approved_in_chat", None):
-        raise SystemExit(
-            "Error: --privacy-owner-reviewed needs --approved-in-chat with the owner's words."
-        )
+        add(refusal_list.Fault(
+            "--privacy-owner-reviewed needs --approved-in-chat with the owner's words.",
+            "add --approved-in-chat 'chat message <id> by owner at <time>: \"<words>\"'",
+        ))  # fmt: skip
     if owner_reviewed and args.receipt:
-        raise SystemExit(
-            "Error: --privacy-owner-reviewed replaces a detector record; drop --receipt."
-        )
-    privacy_attestation = _load_privacy_attestation(args.receipt)
+        add(refusal_list.Fault(
+            "--privacy-owner-reviewed replaces a detector record; drop --receipt.",
+            "pass --receipt or --privacy-owner-reviewed, not both",
+        ))  # fmt: skip
+    receipt_ok = True
+    try:
+        found.privacy_attestation = _load_privacy_attestation(args.receipt)
+    except SystemExit as exc:
+        receipt_ok = False
+        add(refusal_list.Fault(
+            str(exc.code).removeprefix("Error: "),
+            "pass --receipt <the render's short_01.receipt.json>",
+        ))  # fmt: skip
     owner_platforms = getattr(args, "owner_platforms", None)
-    required = {}
     if owner_platforms is not None:
         # The owner named these platforms for this reel in a chat: a reel sent to fewer
         # than all three passes only with the owner's own words, never free text.
         try:
             chat_evidence(owner_platforms)
         except ValueError as exc:
-            _refuse(refusals, f"Error: {exc}")
-            return 1
-        required = {"required_platforms": tuple(args.platform)}
+            add(refusal_list.Fault(
+                str(exc), "pass --owner-platforms in exactly that form, or drop it"
+            ))  # fmt: skip
+        else:
+            found.required = {"required_platforms": tuple(args.platform)}
 
-    try:
-        doc = build_asset_sidecar(
-            video,
-            title=metadata["title"],
-            description=metadata["description"],
-            tags=metadata["tags"],
-            recording_date=metadata["recording_date"],
-            platforms=args.platform,
-            scheduled_at_utc=args.at,
-            display_timezone=args.display_timezone,
-            privacy_attestation=privacy_attestation,
-            caption=getattr(args, "caption", None),
-            facebook_caption=getattr(args, "facebook_caption", None),
-            **required,
+    media = None
+    if found.metadata and receipt_ok:
+        try:
+            found.doc = build_asset_sidecar(
+                video,
+                title=found.metadata["title"],
+                description=found.metadata["description"],
+                tags=found.metadata["tags"],
+                recording_date=found.metadata["recording_date"],
+                platforms=args.platform,
+                scheduled_at_utc=args.at,
+                display_timezone=args.display_timezone,
+                privacy_attestation=found.privacy_attestation,
+                caption=getattr(args, "caption", None),
+                facebook_caption=getattr(args, "facebook_caption", None),
+                place_gate=False,  # listed below, with the other faults, not first
+                **found.required,
+            )
+            media = found.doc["shorts"][0]["media"]
+        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            add(refusal_list.Fault(
+                str(exc),
+                "name a readable video, and --platform facebook, instagram and youtube "
+                "(fewer only with the owner's --owner-platforms)",
+            ))  # fmt: skip
+    if media is None:
+        try:
+            fp = fingerprint_media(video)
+            media = {k: getattr(fp, k) for k in _MEDIA_KEYS}
+        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            if not any(str(exc) in f.what for f in found.faults):
+                add(refusal_list.Fault(str(exc), "name a readable video file"))
+    if media is None:
+        return found
+    shown = SimpleNamespace(**media)
+    if is_reel(shown):
+        from ...publishing.asset_reel_place import reel_place_problem
+
+        problem = reel_place_problem(shown.path, shown.duration_seconds, shown.sha256)
+        if problem:
+            add(refusal_list.Fault(
+                f"a reel needs a measured county place line and the site text; {problem}",
+                "render it with 'day-reels render-clip' and enqueue that exact short_01.mp4 "
+                "with its short_01.receipt.json beside it (a hand trim or re-encode has none)",
+            ))  # fmt: skip
+    for line in platform_limits.media_violations(args.platform, shown):
+        add(refusal_list.Fault(
+            line, "drop that platform from --platform, or cut a file that fits",
+            kind=refusal_list.LIMIT, code=2,
+        ))  # fmt: skip
+    if found.doc is not None:
+        record = found.doc["shorts"][0]
+        found.review = confirm_hash(
+            record["reviewed_plan_hash"],
+            getattr(args, "caption", None),
+            getattr(args, "facebook_caption", None),
+            args.at if chosen_slot else None,
         )
-    except (ValueError, FileNotFoundError, RuntimeError) as exc:
-        _refuse(refusals, f"Error: {exc}")
-        return 1
+        if (
+            args.apply
+            and args.confirm != found.review
+            and not (
+                getattr(args, "check", False) and chosen_slot  # the slot is picked at run time
+            )
+        ):
+            add(refusal_list.Fault(
+                "content changed since review -- the current review hash does not match "
+                "--confirm.",
+                "re-run without --apply to see the current hash, then re-apply with it",
+                code=2,
+            ))  # fmt: skip
+    return found
 
+
+def _enqueue_asset(args, config, video: Path, refusals: "list[str]") -> int:
+    check = bool(getattr(args, "check", False))
+    chosen_slot = False
+    if not args.at:
+        if check:  # --check never opens the queue: the slot is picked when the run is real
+            args.at = _now().isoformat()
+        else:
+            try:
+                args.at = _next_free_slot(config)
+            except Exception as exc:  # noqa: BLE001 -- no slot is a refusal, never a guess
+                _refuse(refusals, f"Error: no publish slot could be chosen: {exc}")
+                return 1
+        chosen_slot = True
+    found = enqueue_asset_preflight(args, video, chosen_slot)
+    if check:
+        if not found.faults:
+            print("ready")
+            return refusal_list.EXIT_READY
+        print(f"not ready: {len(found.faults)} fault(s)")
+        for line in refusal_list.lines(found.faults):
+            print(f"  {line}")
+        return refusal_list.EXIT_FAULTS
+    if found.faults:
+        if all(f.kind == refusal_list.LIMIT for f in found.faults) and found.doc:
+            return _refuse_over_limit(
+                args, config, found.doc["shorts"][0], [f.what for f in found.faults]
+            )
+        for fault in found.faults:
+            _refuse(refusals, f"Error: {fault.line()}")
+        return max(f.code for f in found.faults)
+    doc, review = found.doc, found.review
+    privacy_attestation = found.privacy_attestation
+    owner_reviewed = bool(getattr(args, "privacy_owner_reviewed", False))
+    owner_platforms = getattr(args, "owner_platforms", None)
     record = doc["shorts"][0]
-    review = confirm_hash(
-        record["reviewed_plan_hash"],
-        getattr(args, "caption", None),
-        getattr(args, "facebook_caption", None),
-        args.at if chosen_slot else None,
-    )
     media = record["media"]
     over = platform_limits.media_violations(args.platform, SimpleNamespace(**media))
     if over:
@@ -232,15 +362,9 @@ def _enqueue_asset(args, config, video: Path, refusals: "list[str]") -> int:
         print("\nDRY RUN - nothing was written. Re-run with --apply --confirm <hash>.")
         return 0
 
-    if args.confirm != review:
-        _refuse(
-            refusals,
-            "Error: content changed since review -- the current review hash does not match "
-            "--confirm. Re-run without --apply to see the current hash, then re-apply with it.",
-        )
-        return 2
-
-    bundle_dir = Path(args.bundle_dir) if args.bundle_dir else video.parent
+    # Resolved: the drain runs from the service directory, so a relative plan path
+    # stored on the row is unreadable there and the item is held at its slot.
+    bundle_dir = (Path(args.bundle_dir) if args.bundle_dir else video.parent).resolve()
     sidecar_path, _attestation_path = write_asset_bundle(bundle_dir, doc, privacy_attestation)
 
     try:

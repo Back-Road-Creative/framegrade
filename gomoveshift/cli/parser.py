@@ -1718,6 +1718,13 @@ def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
         "until approved, with a queued_unapproved alert). Without this, or "
         "--approved-in-chat, an unapproved day reel is refused and nothing is queued.",
     )
+    p.add_argument(
+        "--check",
+        action="store_true",
+        help="Run every refusal this command would make (the file, its platform limits, the "
+        "render receipt, the metadata, the owner's words, the review hash), print 'ready' or "
+        "every fault with its fix, and stop. Writes nothing, queues nothing. Exit 0 ready, 2 not.",
+    )
 
 
 def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -1807,6 +1814,18 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         "--as-shot", action="store_true",
         help="With render-clip: skip stabilise and grade (the clip is already stabilised "
         "and enhanced).",
+    )  # fmt: skip
+    p.add_argument(
+        "--check", action="store_true",
+        help="With render-clip: run every refusal the render would make (clip, title, quote "
+        "and its source, place, each platform's length limit), print 'ready' or every fault "
+        "with its fix, and stop. Nothing is rendered or written. Exit 0 ready, 2 not.",
+    )  # fmt: skip
+    p.add_argument(
+        "--reel-platform", action="append", choices=("facebook", "instagram", "youtube"),
+        default=None,
+        help="With render-clip: a platform the reel will go to (repeatable; default all "
+        "three). Its length limit is checked before anything renders.",
     )  # fmt: skip
     p.add_argument("--project", default=None, help="The reel's queue project (day-reel-<id>).")
     p.add_argument(
