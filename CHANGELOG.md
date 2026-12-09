@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.271] - 2026-12-09
+
+### Fixed
+
+- A day run again after a rejected preview no longer redoes finished work. Handing over the same photo reel plan again keeps the existing hand-over untouched; a changed plan replaces it while day-reels has not taken the reel, and is refused once it has. A photo reel already rendered from the same plan and words is used as it is instead of being rendered again; any changed input, or a missing or damaged record beside the render, renders it again as before.
+
 ## [0.3.270] - 2026-12-09
 
 ### Fixed
@@ -3201,7 +3207,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.270...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.271...HEAD
+[0.3.271]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.270...v0.3.271
 [0.3.270]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.269...v0.3.270
 [0.3.269]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.268...v0.3.269
 [0.3.268]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.267...v0.3.268
