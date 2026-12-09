@@ -156,10 +156,10 @@ def test_the_build_writes_the_walks_with_their_place_and_photos(tmp_path):
     assert walk["sentence"] == sentence and walk["photos"] == ["A_walk.jpg", "B_walk.jpg"]
     assert walk["start"] == "2026-12-05T10:20:00+00:00" and walk["place"] == "Narin"
     assert json.loads((out / "run.json").read_text())["walks"][0]["sentence"] == sentence
-    review = json.loads((out / "Day 20 post picks" / build.REVIEW_FILE).read_text())
+    review = json.loads((_picks(out) / build.REVIEW_FILE).read_text())
     assert review["walks"] == [sentence]
     # The post text ends with it, and the Approve preview's diff shows it as added.
-    post = (out / "Day 20 post picks" / "post.txt").read_text()
+    post = (_picks(out) / "post.txt").read_text()
     assert post.rstrip().endswith("\n\n" + sentence)
     assert [op for op, words in review["changes"] if "out and back" in words] == ["+"]
 
@@ -193,3 +193,9 @@ def test_the_walk_paragraph_is_the_walks_sentences_in_order_and_absent_without_w
     )
     assert build.post_text(draft, {"a": 1}, [one, two]).endswith(f"We walked.\n\n{paragraph}\n")
     assert build.walk_paragraph([]) == ""
+
+
+def _picks(out):
+    """The one picks folder a build wrote (named by the day's date)."""
+    (folder,) = out.glob("* post picks")
+    return folder

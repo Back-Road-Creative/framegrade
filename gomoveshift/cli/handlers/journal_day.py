@@ -172,11 +172,11 @@ def _retitle_kept_draft(args, out: Path) -> tuple[Path | None, str]:
     except (OSError, ValueError):
         run = None
     draft = run.get("draft") if isinstance(run, dict) else None
-    folders = sorted(out.glob("Day * post picks")) if out.is_dir() else []
+    folders = sorted(out.glob("* post picks")) if out.is_dir() else []
     if not isinstance(draft, dict) or len(folders) != 1 or not (folders[0] / "post.txt").is_file():
         return (
             None,
-            f"--retitle: no kept draft in {out} (run.json draft and one 'Day N post picks')",
+            f"--retitle: no kept draft in {out} (run.json draft and one '<date> post picks')",
         )
     picks = folders[0]
     old = str(draft.get("heading", ""))
