@@ -1217,7 +1217,7 @@ request's owner-stated `photo_post_at`; every queued row then moves to the usual
 3 h, a calendar slot, never before the request's own `at`). A time that can't be read records a
 `photo_post_unknown` alert (pushed at once; the reel keeps waiting, the owner-stated time is not
 used in its place); still not live 24 h after it was queued, one `photo_post_waiting` alert (pushed).
-Both go once it is booked. `day-reels pending --json` says `slot_waits_for_photo_post` (and
+A reel the brand has no free slot for (`NoReelSlotError`) records its own `no_reel_slot` alert (pushed at once), not a photo post one. Both go once it is booked. `day-reels pending --json` says `slot_waits_for_photo_post` (and
 `slot_at` is null) while it waits.
 
 **The photo post's time from Meta.** With no spool row, `day_reel_live.build_photo_post_lookup`
@@ -1616,7 +1616,8 @@ or not at all; `queue.recover_terminal_delivery` checks the row it inserts the s
   `enqueue-asset`, `queue add`) asks whether its journal day is public before the write
   (`enqueue_from_plan_sidecar(day_public=...)`, `queue_time.site_day_public`). A day that is not,
   or a read that fails, records a `day_not_public` alert at once (never a refusal: the day can still
-  go public before the slot); it is pushed once the reel is approved. A refused platform token on
+  go public before the slot); it is pushed once the reel is approved, and cleared on the next dispatch pass once the day is
+  public (`queue_time.clear_public_day_alerts`), so the Approve is not met by a stale push. A refused platform token on
   that read is re-raised for the pass to pause, never read as "not public".
 - **Reel spacing.** A reel whose slot on a platform is within `day_reel_schedule.REEL_SPACING`
   (2 h; owner, 2026-12-05: each reel needs 2 to 3 hours alone before the next) of a different
@@ -1694,7 +1695,7 @@ Facebook.
 **Feeds.** `gomoveshift queue alerts [--json] [--kind K]` prints `{"schema": "gms.queue_alerts/v1",
 "alerts": [{kind, project, short_index, day_link, slot_at, reason, cause, at, platforms,
 approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
-`queue_check_failed` / `day_not_public` / `photo_post_unknown` / `photo_post_waiting` / `reslotted_late` /
+`queue_check_failed` / `day_not_public` / `photo_post_unknown` / `no_reel_slot` / `photo_post_waiting` / `reslotted_late` /
 `rerendered_after_approval` / `receipt_red` / `instagram_hashtags_trimmed` / `reel_leads_retitled`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
 `chat` / `plan_review` / null. A `receipt_red` alert (a red proof receipt, one per red platform of an item
 that has posted, `cause` naming the failed field) is about a posted item, so it stays its 7 days. An

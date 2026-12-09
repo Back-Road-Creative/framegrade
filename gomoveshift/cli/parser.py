@@ -2568,7 +2568,8 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Every live queue alert, every kind of item, newest first: queued before its "
         "approval (queued_unapproved), failed a queue-time check (queue_check_failed), "
         "missed its slot (slot_missed), a day reel's journal day not public when queued "
-        "(day_not_public), its photo post time unreadable (photo_post_unknown) or still "
+        "(day_not_public), its photo post time unreadable (photo_post_unknown), no free slot "
+        "to book it (no_reel_slot) or still "
         "not live a day on (photo_post_waiting), released late and moved to its next slot "
         "(reslotted_late), re-rendered after its approval (rerendered_after_approval), "
         "a red proof receipt of an item that posted (receipt_red), Instagram hashtags cut to "
@@ -2585,6 +2586,7 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
             "queue_check_failed",
             "day_not_public",
             "photo_post_unknown",
+            "no_reel_slot",
             "photo_post_waiting",
             "reslotted_late",
             "rerendered_after_approval",

@@ -69,6 +69,9 @@ QUEUE_CHECK_FAILED = "queue_check_failed"
 DAY_NOT_PUBLIC = "day_not_public"
 #: The day's photo post time could not be read (spool or Meta): the reel's slot waits.
 PHOTO_POST_UNKNOWN = "photo_post_unknown"
+#: A day reel has no free brand slot to book (the cadence names none, or every slot in
+#: the search window is taken): not a photo post problem, so its own kind.
+NO_REEL_SLOT = "no_reel_slot"
 #: A queued reel's photo post still is not live a day after it was queued.
 PHOTO_POST_WAITING = "photo_post_waiting"
 #: An approved item released after its slot plus the grace, moved to its next valid slot.
@@ -87,6 +90,7 @@ ALERT_KINDS = (
     QUEUE_CHECK_FAILED,
     DAY_NOT_PUBLIC,
     PHOTO_POST_UNKNOWN,
+    NO_REEL_SLOT,
     PHOTO_POST_WAITING,
     RESLOTTED_LATE,
     RERENDERED,
@@ -102,6 +106,7 @@ SUMMARY_KINDS = (INSTAGRAM_TAGS_TRIMMED, LEADS_RETITLED)
 PUSH_KINDS = (
     SLOT_MISSED,
     PHOTO_POST_UNKNOWN,
+    NO_REEL_SLOT,
     PHOTO_POST_WAITING,
     RERENDERED,
     INSTAGRAM_TAGS_TRIMMED,
@@ -833,6 +838,13 @@ def book_day_reels(conn, now: str, find: day_reel_gate.BookingFinder) -> List[st
         try:
             booked = day_reel_gate.book_awaiting(conn, project, now=now, find=find)
         except Exception as exc:  # noqa: BLE001 -- unknown is loud, never a guess
+            from .day_reel_schedule import NoReelSlotError
+
+            if isinstance(exc, NoReelSlotError):  # a slot problem, not a photo post one
+                reason = no_reel_slot(conn, project, f"{exc}", now=now, short_index=index)
+                if reason:
+                    lines.append(reason)
+                continue
             refused, paused = refused_token(exc), None
             if refused is not None:  # Meta refused its token: pause Facebook, as every pass
                 paused = pause_for_auth(conn, "facebook", refused)
@@ -903,6 +915,44 @@ def photo_post_unknown(
     ):
         return reason
     return None
+
+
+def no_reel_slot(conn, project: str, why: str, *, now: str, short_index: int) -> Optional[str]:
+    """Record that a day reel has no free brand slot to book (:data:`NO_REEL_SLOT`, pushed
+    at once; the reel keeps waiting). Returns the reason when newly recorded."""
+    reason = f"day reel {project}: no slot to post it at ({why}); it waits, nothing is guessed"
+    if record_alert(
+        conn, NO_REEL_SLOT, project, reason, cause="no_slot", now=now, short_index=short_index
+    ):
+        return reason
+    return None
+
+
+def clear_public_day_alerts(conn, day_public: Callable[[str], bool]) -> int:
+    """Drop each :data:`DAY_NOT_PUBLIC` alert whose journal day is public now
+    (``day_public(link)``, as :func:`site_day_public`): the day went public, so the
+    alert is stale and must not be pushed after the Approve. A day that can't be read
+    keeps its alert. Returns how many were cleared."""
+    ensure_schema(conn)
+    rows = conn.execute(
+        "SELECT id, day_link FROM queue_alerts WHERE kind=? AND day_link IS NOT NULL",
+        (DAY_NOT_PUBLIC,),
+    ).fetchall()
+    public: Dict[str, bool] = {}
+    gone = []
+    for row in rows:
+        link = row["day_link"]
+        if link not in public:
+            try:
+                public[link] = bool(day_public(link))
+            except Exception:  # noqa: BLE001 -- unreadable is not public: the alert stays
+                public[link] = False
+        if public[link]:
+            gone.append((row["id"],))
+    if gone:
+        with conn:
+            conn.executemany("DELETE FROM queue_alerts WHERE id=?", gone)
+    return len(gone)
 
 
 def _item_rows_of(conn, project: str) -> List[Dict[str, Any]]:
