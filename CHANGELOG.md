@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.270] - 2026-12-09
+
+### Fixed
+
+- A photo reel waiting in the local inbox was never rendered by the hourly drain: copying its folder also copied the folder's setgid bit, which the drain's sandbox (`RestrictSUIDSGID=yes`) refuses. The folder's files are now copied without permission bits.
+
 ## [0.3.269] - 2026-12-09
 
 ### Added
@@ -3195,7 +3201,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.269...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.270...HEAD
+[0.3.270]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.269...v0.3.270
 [0.3.269]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.268...v0.3.269
 [0.3.268]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.267...v0.3.268
 [0.3.267]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.266...v0.3.267
