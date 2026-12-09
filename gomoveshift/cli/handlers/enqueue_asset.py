@@ -337,6 +337,9 @@ def _enqueue_asset(args, config, video: Path, refusals: "list[str]") -> int:
     owner_platforms = getattr(args, "owner_platforms", None)
     record = doc["shorts"][0]
     media = record["media"]
+    over = platform_limits.media_violations(args.platform, SimpleNamespace(**media))
+    if over:
+        return _refuse_over_limit(args, config, record, over)
     if owner_reviewed:
         # Bound to the exact file fingerprinted above: a changed render no longer matches.
         privacy_attestation = owner_privacy_attestation(media["sha256"], args.approved_in_chat)
