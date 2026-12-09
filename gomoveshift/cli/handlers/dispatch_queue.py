@@ -30,6 +30,7 @@ from typing import Dict, List, Optional, Tuple
 
 from ...config import ConfigError
 from ...console import notify
+from ...console.settings import console_data_dir
 from ...paths import gms_output_dir
 from ...publishing import queue_time
 from ...publishing.dispatch import (
@@ -1235,7 +1236,7 @@ def push_token_expiry_alerts(config, data_dir=None, now=None) -> int:
     many went out (``publishing.token_expiry_warning``)."""
     from ...publishing import token_expiry_warning
 
-    base = Path(data_dir) if data_dir is not None else notify.console_data_dir()
+    base = Path(data_dir) if data_dir is not None else console_data_dir()
 
     def send(key: str, text: str) -> bool:
         return notify._deliver(  # noqa: SLF001 -- the outbox's own retry/backoff

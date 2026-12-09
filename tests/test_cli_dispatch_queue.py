@@ -1607,3 +1607,23 @@ def test_another_tiktok_refresh_failure_skips_tiktok_without_pausing_it(
     assert "tiktok: skipped for this pass (TikTok token refresh request failed)" in (
         capsys.readouterr().out
     )
+
+
+def test_a_mocked_notify_module_never_becomes_a_folder(tmp_path, monkeypatch):
+    """The token-expiry state folder comes from the console settings, not from the
+    ``notify`` module: with ``notify`` mocked, the drain writes no 'MagicMock/' tree."""
+    monkeypatch.chdir(tmp_path)
+    conn = open_queue_db(tmp_path)
+    enqueue(conn, "proj", 3, "youtube", "HASH1")
+    conn.close()
+    _sidecar(tmp_path, _record())
+
+    with (
+        mock.patch("gomoveshift.cli.handlers.dispatch_queue._build_routed_handlers"),
+        mock.patch("gomoveshift.cli.handlers.dispatch_queue.drain_queue") as drain,
+        mock.patch("gomoveshift.cli.handlers.dispatch_queue.notify"),
+    ):
+        drain.return_value = DrainResult()
+        assert cmd_dispatch_queue(_args(apply=True), _config(tmp_path, youtube="first_party")) == 0
+
+    assert not (tmp_path / "MagicMock").exists()
