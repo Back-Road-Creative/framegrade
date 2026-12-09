@@ -759,6 +759,7 @@ def _report(build, site, args, out, result, ledger=None, route=None) -> int:
             alts=caps.get("alts") or {},
             place=caps.get("place") or {},
             draft=want_draft,
+            expect_digest=getattr(args, "site_digest", None),
         )
     except site.JournalError as exc:
         print(f"ERROR: {exc}")
