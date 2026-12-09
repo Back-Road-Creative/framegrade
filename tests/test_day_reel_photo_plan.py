@@ -375,3 +375,26 @@ def test_reel_only_refuses_an_explicit_route_reel(tmp_path, capsys):
     assert jd.cmd_journal_day(_reel_only_args(folder, route_reel=True)) == 2
     out = capsys.readouterr().out
     assert "--reel-only" in out and "--route-reel" in out
+
+
+def test_a_photo_reel_is_copied_without_its_folders_permission_bits(tmp_path, monkeypatch):
+    """2026-12-09 (Dec 9): the hourly drain runs with RestrictSUIDSGID=yes, so copying
+    the inbox folder's setgid bit onto the copy (shutil.copytree's copystat) was
+    refused with EPERM and the day's reel was never rendered."""
+    import os
+    import shutil
+
+    inbox = tmp_path / "inbox"
+    source = inbox / f"ireland-day24{day_reels.PHOTO_REEL_SUFFIX}"
+    source.mkdir(parents=True)
+    (source / "01.png").write_bytes(b"png")
+    (source / "reel-plan.json").write_text("{}")
+
+    def refused(*_a, **_k):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(shutil, "copystat", refused)
+    monkeypatch.setattr(os, "chmod", refused)
+    copy = day_reels.LocalInbox(inbox).fetch_photo_reel("ireland-day24", tmp_path / "work")
+    assert sorted(p.name for p in copy.iterdir()) == ["01.png", "reel-plan.json"]
+    assert (copy / "01.png").read_bytes() == b"png"
