@@ -1199,6 +1199,9 @@ def book_day_reel_slots(conn, config, now: str) -> None:
     )
     for line in queue_time.book_day_reels(conn, now, find):
         print(f"day reel: {line}")
+    cleared = queue_time.clear_public_day_alerts(conn, queue_time.site_day_public)
+    if cleared:
+        print(f"day reel: {cleared} 'day not public' alert(s) cleared (the day is public)")
 
 
 def record_and_push_missed_slots(conn, late, errors, data_dir=None, now=None) -> int:

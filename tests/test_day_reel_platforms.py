@@ -87,7 +87,7 @@ def test_a_youtube_only_reel_queues_one_row_and_keeps_its_slot(tmp_path):
     record = json.loads(open(rows[0]["sidecar_path"]).read())["shorts"][0]
     assert record["routes"]["selected"] == ["youtube"]
     assert record["payloads"]["facebook"] is None and record["payloads"]["instagram"] is None
-    assert record["first_comment_by_platform"] == {"youtube": "Day 10 in full: " + DAY_10}
+    assert record["first_comment_by_platform"] == {"youtube": "Wed 25 Nov 2026 in full: " + DAY_10}
 
 
 def test_a_named_pair_queues_only_that_pair(tmp_path):
