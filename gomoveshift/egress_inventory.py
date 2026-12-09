@@ -37,6 +37,12 @@ INVENTORY: dict[str, tuple[str, str, str, str]] = {
         "GET-only",
         "default",
     ),
+    "developers.facebook.com": (
+        "Meta documentation link printed in a platform-limit refusal (not fetched by this service)",
+        "Reel platform-limit refusals",
+        "GET-only",
+        "default",
+    ),
     "data-osi.opendata.arcgis.com": (
         "Tailte Eireann 2026 statutory county GeoJSON download, SHA-256 verified before caching",
         "Retained-route boundary proof (Ireland)",
@@ -226,6 +232,12 @@ INVENTORY: dict[str, tuple[str, str, str, str]] = {
         "TikTok publishing",
         "media/data out",
         "opt-in",
+    ),
+    "support.google.com": (
+        "YouTube help link printed in a platform-limit refusal (not fetched by this service)",
+        "Reel platform-limit refusals",
+        "GET-only",
+        "default",
     ),
     "www.facebook.com": (
         "Web origin used to build a clickable permalink from Graph's relative "
