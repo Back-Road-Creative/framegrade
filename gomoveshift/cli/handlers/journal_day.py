@@ -914,6 +914,12 @@ def _reel_only(build, args, out) -> int:
     if not (args.apply and getattr(args, "reel_stills", None)) or args.reel_video:
         print("ERROR: --reel-only needs --apply and --reel-stills (a photo reel)")
         return 2
+    if getattr(args, "route_reel", False):
+        print(
+            "ERROR: --reel-only hands over the photo reel alone and never makes the route "
+            "film, so --route-reel cannot go with it; run the route film without --reel-only"
+        )
+        return 2
     if not (out / "captions.json").is_file():
         print(f"ERROR: --reel-only: no saved day in {out}; save it with --apply first")
         return 2

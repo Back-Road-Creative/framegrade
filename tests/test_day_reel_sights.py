@@ -48,7 +48,10 @@ def test_the_sights_are_the_card_in_place_of_day_n():
     # without sights the caption itself must lead with what the reel shows, never the
     # place alone (``reel_title.caption_lead_problem``)
     plain = _doc(caption="Cows on the hill, County Donegal\n\nWords.")
-    assert day_reels.title_card_text(day_reels.parse_request("r.json", plain), link) == "Day 21"
+    assert (
+        day_reels.title_card_text(day_reels.parse_request("r.json", plain), link)
+        == "Sun 6 Dec 2026"
+    )
     with pytest.raises(ValueError, match="names no day"):
         day_reels.title_card_text(request, "https://gomoveshift.com/journal/ireland/")
 
@@ -251,7 +254,7 @@ def test_day_reels_puts_the_sights_on_the_card_and_at_the_head_of_every_platform
     (ledger,) = (tmp_path / "state" / "requests").glob("*.json")
     sidecar = json.loads(open(json.loads(ledger.read_text())["sidecar"]).read())
     payloads = sidecar["shorts"][0]["payloads"]
-    assert payloads["youtube"]["title"].startswith(f"Day 10: {SIGHTS}")
+    assert payloads["youtube"]["title"].startswith(f"Wed 25 Nov 2026: {SIGHTS}")
     for text in (
         payloads["facebook"]["description"],
         payloads["youtube"]["description"],

@@ -331,6 +331,22 @@ def _tiktok_pack_mode() -> bool:
         return False
 
 
+#: The push title of each queue alert kind (anything else is "needs a look").
+_ALERT_HEADS = {
+    "photo_post_unknown": "photo post time can't be read",
+    "no_reel_slot": "no free slot for its reel",
+    "photo_post_waiting": "still waiting for its photo post",
+    "rerendered_after_approval": "re-rendered after approval",
+    "day_not_public": "its journal day is not public",
+    "reslotted_late": "moved to its next slot",
+    "instagram_hashtags_trimmed": "Instagram hashtags cut to 5 before posting",
+    "reel_leads_retitled": "reel title replaced before posting",
+    "platform_limit": "over a platform's limit",
+    "queue_check_failed": "held: it would not post as queued",
+    "queued_unapproved": "waiting for your approval",
+}
+
+
 def _queue_message(
     event: str, identity: Dict[str, Any], status: str, row: Dict[str, Any]
 ) -> Tuple[str, str, Dict[str, Any]]:
@@ -391,19 +407,7 @@ def _readable(event: str, identity: Dict[str, Any], status: str) -> Tuple[str, s
     if event == "queue_alert":
         project = str(identity.get("project") or "A post")
         body = _clip(_redact(str(status)), _DETAIL_MAX)
-        heads = {
-            "photo_post_unknown": "photo post time can't be read",
-            "photo_post_waiting": "still waiting for its photo post",
-            "rerendered_after_approval": "re-rendered after approval",
-            "day_not_public": "its journal day is not public",
-            "reslotted_late": "moved to its next slot",
-            "instagram_hashtags_trimmed": "Instagram hashtags cut to 5 before posting",
-            "reel_leads_retitled": "reel title replaced before posting",
-            "platform_limit": "over a platform's limit",
-            "queue_check_failed": "held: it would not post as queued",
-            "queued_unapproved": "waiting for your approval",
-        }
-        head = heads.get(str(identity.get("kind")), "needs a look")
+        head = _ALERT_HEADS.get(str(identity.get("kind")), "needs a look")
         return f"{project}: {head}", body, {"priority": 4, "tags": ["warning"]}
     if event == "queue_slot_missed":
         project = str(identity.get("project") or "A post")
