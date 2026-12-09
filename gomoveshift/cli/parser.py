@@ -1976,8 +1976,9 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--reel-title",
         default=None,
-        help="The words of the reel's opening title card (default 'Day N'); they must "
-        "name the day ('Day N Recap'). Every day reel opens with its Day N card.",
+        help="The words of the reel's opening title card (default: the day's date, "
+        "'Wed 25 Nov 2026'); they must name the day ('Wed 25 Nov 2026 Recap'). Every day "
+        "reel opens with its date card.",
     )
     p.add_argument(
         "--reel-quote",
@@ -1999,8 +2000,8 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--reel-sights",
         default=None,
         help="The day's sights ('Assaranca Waterfall and Granny's Pass'): the reel's "
-        "opening card over the flag in place of 'Day N', and the head of its title and "
-        "descriptions on every platform (the day still leads the title). Refused when it "
+        "opening card over the flag in place of the date, and the head of its title and "
+        "descriptions on every platform (the date still leads the title). Refused when it "
         "says another time ('coming up'), names another county or cannot be read.",
     )
     p.add_argument(

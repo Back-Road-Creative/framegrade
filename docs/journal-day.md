@@ -448,7 +448,7 @@ place named Sheep 277 km away and was dropped.
   the site) it then saves the kept draft. It needs `run.json`'s draft and one
   `Day N post picks` folder, else exit 2.
   `--reel-sights "Assaranca Waterfall and Granny's Pass"` puts the day's sights
-  on the opening card over the flag in place of `Day N` and leads the reel's
+  on the opening card over the flag in place of the date and leads the reel's
   title and descriptions with them; one that says another time ("coming up"),
   names another county or cannot be read is refused. `--reel-shots shots.json`
   (a mixed reel's shots, `[{start, end, label}]`) makes the card name the shot
@@ -560,8 +560,8 @@ One command then does the rest, with nothing posted by hand:
    `--reel-video <file>`, `--apply` leaves the reel in the day-reels local inbox
    (`$GMS_DATA_HOME/day_reels/inbox`). The next hourly `day-reels --apply` burns the
    site name (it blurs nothing in the video, since 2026-12-05; plates in journal
-   photos are blurred by journal-day itself) and a 3 s `Day N` title card
-   (`--reel-title "Day 15 Recap"` changes the words, which must name the day;
+   photos are blurred by journal-day itself) and a 3 s title card of the day's date
+   (`Wed 25 Nov 2026`; `--reel-title "Wed 25 Nov 2026 Recap"` changes the words, which must name the day;
    the card can't be turned off), and queues it for all three with the day link
    as the Facebook and YouTube first comment. A request that names no platforms
    goes to all three; `--reel-platform` (repeatable) names a subset, and only

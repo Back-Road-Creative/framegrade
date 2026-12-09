@@ -46,6 +46,7 @@ from typing import (
 
 from .. import drive_names, reel_safe_zone
 from ..instagram_hashtags import trim_instagram_caption
+from ..journal_day.day_date import day_date_label
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
 from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
@@ -157,7 +158,7 @@ class DayReelRequest:
     #: The earliest the reel may post; it still waits for its slot (``day_reel_schedule``).
     at: Optional[str]
     journal_url: Optional[str] = None
-    #: The opening title card's words; None for the default ("Day N"). The card
+    #: The opening title card's words; None for the default (the day's date). The card
     #: is never off, and its words always name the day (R26).
     title_card: Optional[str] = None
     #: The place the request names. What is burned is checked against the
@@ -549,15 +550,16 @@ def day_reel_title(
     day: str, place: str, caption: str, recording_date: str, sights: str = ""
 ) -> str:
     """The day reel's YouTube title (owner, 2026-12-06: a reel titled only "County
-    Donegal" is "a horrible title"). It opens with ``day`` (``Day 21``), then:
+    Donegal" is "a horrible title"). It opens with ``day``, the day's date (``Sat 5 Dec
+    2026``; owner, 2026-12-08: never "Day N"), then:
 
     - the day's ``sights``, then the place line when it fits and is not already said
-      (``Day 21: Assaranca Waterfall and Granny's Pass, County Donegal``);
+      (``Sat 5 Dec 2026: Assaranca Waterfall and Granny's Pass, County Donegal``);
     - otherwise the caption's first line when it says more than a place, else its first
-      sentence after its place line (``Day 20: The cows came down to see me off.``).
+      sentence after its place line (``Fri 4 Dec 2026: The cows came down to see me off.``).
 
     A title that would be only a place name (the place line, a county) never goes out:
-    it falls back to ``Day N, <place>, GoMoveShift``. Same limits as
+    it falls back to ``<date>, <place>, GoMoveShift``. Same limits as
     :func:`youtube_title` (100 characters, no angle brackets, no hashtags)."""
     headline = " ".join((sights or "").split())
     lines = [
@@ -840,13 +842,14 @@ def lookup_trip_country(journal_url: str, recording_date: str) -> Optional[str]:
 JOURNAL_COMMENT_PLATFORMS = ("youtube", "facebook")
 
 
-def journal_first_comment(platforms, journal_url: str) -> dict:
+def journal_first_comment(platforms, journal_url: str, recording_date: str = "") -> dict:
     """The day reel's first comments: the journal day link, on each routed
-    platform in :data:`JOURNAL_COMMENT_PLATFORMS`. The queue's comment step
-    posts them, so no comment is ever posted by hand."""
+    platform in :data:`JOURNAL_COMMENT_PLATFORMS`, led by the day's date
+    (``Wed 25 Nov 2026 in full: <link>``; owner, 2026-12-08: dates, never "Day N").
+    The queue's comment step posts them, so no comment is ever posted by hand."""
     link = journal_url.strip()
-    match = _DAY_ANCHOR.search(link)
-    text = f"Day {match[1]} in full: {link}" if match else link
+    label = reel_date_label(recording_date)
+    text = f"{label} in full: {link}" if label and _DAY_ANCHOR.search(link) else link
     return {p: text for p in platforms if p in JOURNAL_COMMENT_PLATFORMS}
 
 
@@ -1398,6 +1401,11 @@ _SUBJECT_MARGIN = 0.01
 _DAY_ANCHOR = re.compile(r"#day-([1-9][0-9]{0,2})$")
 
 
+def reel_date_label(recording_date: str) -> str:
+    """The day named by its date for the card, title and comment (``Wed 25 Nov 2026``)."""
+    return day_date_label(recording_date)
+
+
 def day_of(link: str) -> str:
     """``Day N`` from the journal day link's ``#day-N``; ``ValueError`` for none."""
     match = _DAY_ANCHOR.search(link or "")
@@ -1409,17 +1417,20 @@ def day_of(link: str) -> str:
 def title_card_text(request: "DayReelRequest", link: str) -> str:
     """The title card's words: the day's sights when the request names them (owner,
     2026-12-06: "Assaranca Waterfall and Granny's Pass with the Irish flag instead of
-    day 21"; the day then leads the title and descriptions), else ``Day N`` from the
-    journal day link's ``#day-N``, or the request's own words when they name that same
-    day ("Day 15 Recap"). Raises ``ValueError`` for a link with no day, or words that
-    don't name it (owner, R26)."""
+    day 21"; the day then leads the title and descriptions), else the day's date
+    (``Wed 25 Nov 2026``, owner 2026-12-08: no more "Day N" on anything shown), or the
+    request's own words when they name that same day by its date or ``Day N`` as the
+    owner typed it. Raises ``ValueError`` for a link with no ``#day-N`` (the internal key),
+    or words that don't name the day (owner, R26)."""
     day = day_of(link)
+    label = reel_date_label(request.recording_date)
     if request.sights:
         return request.sights
     if request.title_card is None:
-        return day
-    if not re.search(rf"\b{day}(?![0-9])", request.title_card, re.IGNORECASE):
-        raise ValueError(f"title_card {request.title_card!r} does not name {day}")
+        return label or day
+    names = [rf"\b{day}(?![0-9])"] + ([re.escape(label)] if label else [])
+    if not any(re.search(n, request.title_card, re.IGNORECASE) for n in names):
+        raise ValueError(f"title_card {request.title_card!r} does not name {label or day}")
     return request.title_card
 
 
@@ -4557,7 +4568,13 @@ def _process_one(
     plain = lead_with_sights(without_bio(request.caption), request.sights)
     doc = build_asset_sidecar(
         output,
-        title=day_reel_title(day_of(link), place, plain, request.recording_date, request.sights),
+        title=day_reel_title(
+            reel_date_label(request.recording_date) or day_of(link),
+            place,
+            plain,
+            request.recording_date,
+            request.sights,
+        ),
         description=youtube_description(plain, link),
         tags=youtube_tags(plain),
         recording_date=request.recording_date,
@@ -4567,7 +4584,7 @@ def _process_one(
         project_name=f"day-reel-{request.video_file_id}",
         caption=reel_caption(lead_with_sights(request.caption, request.sights)),
         facebook_caption=plain,
-        first_comment=journal_first_comment(platforms, link),
+        first_comment=journal_first_comment(platforms, link, request.recording_date),
         place_gate=False,  # its own place line and site text: required_text_problems
     )
     sidecar_path, _ = write_asset_bundle(work, doc, {"classes": privacy})
