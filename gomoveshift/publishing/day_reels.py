@@ -4433,6 +4433,17 @@ def _trip_country_or_none(lookup: Callable, request: DayReelRequest, link: str) 
         return None
 
 
+def _edited_words_problem(storage_path: Path, project: str) -> str:
+    """Why this reel must not be re-rendered over the owner's edited words, or ""."""
+    from .day_reel_words import edited_problem
+
+    conn = open_queue_db(storage_path)
+    try:
+        return edited_problem(conn, project) or ""
+    finally:
+        conn.close()
+
+
 def _refuse(ledger: Path, request: DayReelRequest, reason: str, **extra) -> Outcome:
     record = {"name": request.name, "state": "refused", "reason": reason}
     _write_json(ledger, {**record, "video_file_id": request.video_file_id, **extra})
@@ -4568,6 +4579,11 @@ def _process_one(
     ffmpeg without lut3d) is rendered as it is, and the outcome line says why."""
     notes = [n for n in (route, slot_note) if n]
     picture = None
+    # Before the work folder is cleared: it holds the plan sidecar the queued rows read,
+    # and the plan carries the owner's own words, which a re-render would replace.
+    edited = _edited_words_problem(storage_path, f"day-reel-{request.video_file_id}")
+    if edited:
+        return _refuse(ledger, request, edited)
     # A reel run again (held, or its day handed over again) with the plan and words it
     # was rendered from keeps its render: only a changed input renders it again.
     prior = _prior_render(work) if request.reel_plan_sha256 else None
