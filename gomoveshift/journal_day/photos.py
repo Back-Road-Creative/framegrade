@@ -27,6 +27,14 @@ MEASURE_MAX_DIM = 1024  # measures run on a bounded downscale
 NEAR_DUPLICATE_BITS = 5  # cull.NEAR_DUPLICATE_HAMMING_THRESHOLD
 BURST_BITS = 16  # sort_groups.BURST_HAMMING_THRESHOLD
 BURST_WINDOW_S = 60  # sort_groups.BURST_WINDOW_S
+# Hand-held look-alikes (same scene, a few steps or a slight turn apart) are 18-30 pHash
+# bits apart, no closer than unrelated shots, so ``mark_duplicates`` also compares two
+# shots by structure; only photos at most this far apart in time are compared.
+LOOKALIKE_WINDOW_S = 900
+LOOKALIKE_WIDTH = 800  # the structure comparison runs on this long side
+LOOKALIKE_INLIERS = 25  # RANSAC-verified ORB matches: same view, turned or shifted
+LOOKALIKE_EDGE_COS = 0.95  # edge-orientation layout (8x6 cells x 4 angles), cosine
+LOOKALIKE_LAYOUT_CORR = 0.88  # 16x12 Lab layout correlation; both must hold
 SHARPNESS_K = 120.0  # Laplacian variance at which sharpness reads 0.5
 CLIP_LEVEL_BLACK, CLIP_LEVEL_WHITE = 8, 247
 
@@ -290,17 +298,99 @@ def measure(path: Path, enhanced: Optional[Path] = None) -> Photo:
     return photo
 
 
+@dataclass
+class _Look:
+    """What ``look_alike`` compares: ORB keypoints plus two coarse layouts."""
+
+    points: np.ndarray
+    descriptors: Optional[np.ndarray]
+    edges: np.ndarray  # unit vector, sqrt of oriented edge energy per grid cell
+    lab: np.ndarray  # zero-mean, unit-norm 16x12 Lab thumbnail
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    v = v.astype(np.float32).ravel()
+    v = v - v.mean() if v.size else v
+    n = float(np.linalg.norm(v))
+    return v / n if n else v
+
+
+def _look(path: Path) -> Optional[_Look]:
+    try:
+        rgb = np.asarray(open_upright(path).convert("RGB"))
+    except Exception:  # noqa: BLE001 -- an unreadable file is simply never a look-alike
+        return None
+    h, w = rgb.shape[:2]
+    k = LOOKALIKE_WIDTH / float(max(h, w))
+    if k < 1:
+        rgb = cv2.resize(
+            rgb, (max(1, int(w * k)), max(1, int(h * k))), interpolation=cv2.INTER_AREA
+        )
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    keypoints, descriptors = cv2.ORB_create(nfeatures=2000).detectAndCompute(gray, None)
+    points = np.float32([kp.pt for kp in keypoints]).reshape(-1, 2)
+    small = cv2.resize(gray, (256, 192), interpolation=cv2.INTER_AREA).astype(np.float32)
+    gx, gy = cv2.Sobel(small, cv2.CV_32F, 1, 0), cv2.Sobel(small, cv2.CV_32F, 0, 1)
+    mag = np.hypot(gx, gy)
+    angle = np.minimum(((np.arctan2(gy, gx) % np.pi) / np.pi * 4).astype(int), 3)
+    cells = []
+    for r in range(6):
+        for c in range(8):
+            rows, cols = slice(r * 32, (r + 1) * 32), slice(c * 32, (c + 1) * 32)
+            m, a = mag[rows, cols], angle[rows, cols]
+            cells.extend(float(m[a == o].sum()) for o in range(4))
+    edges = np.sqrt(np.asarray(cells, np.float32))
+    edges = edges / (float(np.linalg.norm(edges)) or 1.0)
+    lab = cv2.resize(cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB), (16, 12), interpolation=cv2.INTER_AREA)
+    return _Look(points, descriptors, edges, _unit(lab))
+
+
+def _orb_inliers(a: _Look, b: _Look) -> int:
+    if a.descriptors is None or b.descriptors is None or min(len(a.points), len(b.points)) < 20:
+        return 0
+    pairs = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(a.descriptors, b.descriptors, k=2)
+    good = [m[0] for m in pairs if len(m) == 2 and m[0].distance < 0.75 * m[1].distance]
+    if len(good) < LOOKALIKE_INLIERS:
+        return 0
+    src = a.points[[m.queryIdx for m in good]].reshape(-1, 1, 2)
+    dst = b.points[[m.trainIdx for m in good]].reshape(-1, 1, 2)
+    _, mask = cv2.findHomography(src, dst, cv2.RANSAC, 5.0)
+    return int(mask.sum()) if mask is not None else 0
+
+
+def look_alike(a: _Look, b: _Look) -> bool:
+    """Same scene from a slightly different spot: the frames line up under a
+    homography (turned or shifted shot), or share their edge layout and colour layout
+    (a few steps on, where little lines up but the picture reads the same)."""
+    if (
+        float(a.edges @ b.edges) >= LOOKALIKE_EDGE_COS
+        and float(a.lab @ b.lab) >= LOOKALIKE_LAYOUT_CORR
+    ):
+        return True
+    return _orb_inliers(a, b) >= LOOKALIKE_INLIERS
+
+
 def mark_duplicates(photos: list[Photo]) -> None:
     """Keep the best-scoring shot of each look-alike group; mark the rest."""
     ranked = sorted(photos, key=lambda p: (-p.score, p.id))
     kept: list[Photo] = []
+    looks: dict[str, Optional[_Look]] = {}
+
+    def look_of(photo: Photo) -> Optional[_Look]:
+        if photo.id not in looks:
+            looks[photo.id] = _look(photo.path)
+        return looks[photo.id]
+
     for p in ranked:
         for k in kept:
             bits = hamming(p.phash, k.phash)
-            close = (
-                p.taken and k.taken and abs((p.taken - k.taken).total_seconds()) <= BURST_WINDOW_S
-            )
-            if bits <= NEAR_DUPLICATE_BITS or (close and bits <= BURST_BITS):
+            gap = abs((p.taken - k.taken).total_seconds()) if p.taken and k.taken else None
+            close = gap is not None and gap <= BURST_WINDOW_S
+            same = bits <= NEAR_DUPLICATE_BITS or (close and bits <= BURST_BITS)
+            if not same and (gap is None or gap <= LOOKALIKE_WINDOW_S):
+                a, b = look_of(p), look_of(k)
+                same = a is not None and b is not None and look_alike(a, b)
+            if same:
                 p.duplicate_of = k.id
                 break
         else:
