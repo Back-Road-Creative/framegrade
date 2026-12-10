@@ -1749,6 +1749,7 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
             "discard",
             "already-posted",
             "record-approval",
+            "edit-words",
             "render-clip",
         ),
         default="run",
@@ -1759,7 +1760,8 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         "never posted there again. record-approval: after the media bridge verified the "
         "owner's signed Approve on the day page, or for an approval the owner gave in a chat "
         "(--project --sha256 --evidence); or the day's own Approve for every reel of that day "
-        "(--from-day-approval). render-clip: one phone clip made into a standalone reel "
+        "(--from-day-approval). edit-words: the owner's own words for a reel not yet approved "
+        "(--project --sha256 --words-digest --words-file); prints JSON. render-clip: one phone clip made into a standalone reel "
         "(no journal day, no Day N card) for the owner to watch: stabilised, graded, "
         "with a receipt for enqueue-asset (--source --out [--place] "
         "[--title --country --quote] [--as-shot]); "
@@ -1776,6 +1778,14 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         help="With authorize: the Drive folder id that holds the request files.",
     )
     p.add_argument("--json", action="store_true", help="With pending: print JSON.")
+    p.add_argument(
+        "--words-digest", default=None,
+        help="With edit-words: the words_digest 'pending' showed the owner.",
+    )  # fmt: skip
+    p.add_argument(
+        "--words-file", type=Path, default=None,
+        help="With edit-words: a JSON file of the whole word set (the keys 'pending' shows).",
+    )  # fmt: skip
     p.add_argument("--source", type=Path, default=None, help="With render-clip: the phone clip.")
     p.add_argument(
         "--out", type=Path, default=None,

@@ -203,6 +203,8 @@ def _queue_action(args, config, now: str) -> int:
                 print(f"DAY_REEL {reel['state']}{approved} {reel['project']}: {platforms}{hold}")
             return 0
         project = getattr(args, "project", None) or ""
+        if args.action == "edit-words":
+            return _edit_words(conn, args, project, now)
         try:
             if args.action == "discard":
                 evidence = getattr(args, "evidence", None) or "day-reels discard on the box"
@@ -374,12 +376,44 @@ def _render_clip(args) -> int:
     return 0
 
 
+def _edit_words(conn, args, project: str, now: str) -> int:
+    """``edit-words``: JSON on stdout always. Exit 0 written (or nothing to change), 2 refused
+    (``{"ok": false, "refused": <code>, "reason": ...}``, nothing written)."""
+    from ...publishing import day_reel_words
+
+    try:
+        shas = getattr(args, "sha256", None) or []
+        if len(shas) != 1 or not getattr(args, "words_digest", None):
+            raise day_reel_words.WordsRefusedError(
+                "invalid", "edit-words needs one --sha256, --words-digest and --words-file"
+            )
+        try:
+            words = json.loads(Path(args.words_file).read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError) as exc:
+            raise day_reel_words.WordsRefusedError(
+                "invalid", f"the words file is unreadable: {exc}"
+            )
+        result = day_reel_words.edit_words(
+            conn, project, media_sha256=shas[0], shown_digest=args.words_digest,
+            words=words, now=now,
+        )  # fmt: skip
+        code = 0
+    except day_reel_words.WordsRefusedError as exc:
+        result = {
+            "schema": day_reel_words.SCHEMA, "ok": False, "project": project,
+            "refused": exc.code, "reason": exc.reason,
+        }  # fmt: skip
+        code = 2
+    print(json.dumps(result))
+    return code
+
+
 def cmd_day_reels(args, config) -> int:
     if args.action == "authorize":
         return _authorize(args)
     if args.action == "render-clip":
         return _render_clip(args)
-    if args.action in ("pending", "discard", "already-posted", "record-approval"):
+    if args.action in ("pending", "discard", "already-posted", "record-approval", "edit-words"):
         now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         return _queue_action(args, config, now)
 

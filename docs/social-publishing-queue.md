@@ -1322,6 +1322,26 @@ queued. `record-approval` takes either kind. `day-reels discard --project day-re
 cancels all three, refused once any has started. A discarded local video reel
 (`day-reel-<trip>-day<n>`) also has its clip frames forgotten in the used-media ledger
 (`used_media.reel_use`): it never went out, so another day's reel may use those clips. `day-reels pending [--json]` lists what waits.
+
+**Editing the words (before Approve).** `day-reels pending --json` also carries, per reel, every word it
+posts: `facebook_description`, `instagram_caption`, `youtube_title`, `youtube_description`,
+`youtube_tags` (a list) and `first_comments` (`facebook`, `instagram`, `youtube`), plus `words_digest`
+(sha256 of the canonical JSON of that set; `words` is unchanged). `day-reels edit-words --project
+day-reel-<id> --sha256 <media sha> --words-digest <digest shown> --words-file <json>` (the file holds
+exactly those keys) rewrites the publish-plan sidecar the poster reads and the unposted first-comment
+text on the three rows, keeps `reviewed_plan_hash`, and logs a `day_reel_edit_words` row in
+`response_log`. It always prints one JSON object (`gms.day_reel_edit_words/v1`) and exits 0 (written,
+or nothing changed: `changed: []`) or 2 (`ok: false`, `refused: <code>`, `reason`, nothing written).
+Codes: `media_changed` and `words_changed` (the owner saw another render or other words),
+`approved` (edit before the Approve tap: the approval is bound to the render, so an approved or
+discarded reel is never edited), `in_flight` (a row is leased, started, posted or has posted its
+comment), `invalid` (YouTube title 1-100 characters with no angle brackets, tags 450 characters,
+Instagram caption 2200 characters and 5 hashtags across caption + first comment, a blank Facebook
+description, a missing or unknown key, a plan that will not load, or YouTube words the poster's
+final-text review would refuse: it runs now when the reel has `sampled_regions`; a GPS-less reel has
+none), `not_found`. A re-render of an edited reel is refused (the request lives in Drive and is never
+written back, so it would replace the edit): discard the reel to start over from the request's words. A
+run again with the same inputs reuses the render, keeps the edit and reports `kept`.
 Right before each upload the reel is looked for on that platform: a mark from `day-reels
 already-posted --project --platform --url`, else the account's latest 50 posts (Instagram media, the
 Page's reels and videos, the channel's uploads) whose words carry the reel's caption, from 3 days
@@ -1506,7 +1526,7 @@ frame; it encodes and queues nothing.
 
 **First comment.** On Facebook and YouTube the first comment is `<date> in full: <journal day
 link>` (`Wed 25 Nov 2026 in full: ...`, never "Day N") when the link names a day (`#day-N`); a link without a day anchor is posted bare.
-Instagram gets no comment (links there are not clickable).
+Instagram's is `<date> in full: link in our bio.` (links there are not clickable, so it names the bio link; it carries no hashtag, so the 5-hashtag cap on caption + comment is unchanged).
 
 **Blur disabled by owner 2026-12-05.** The reel is never held for privacy classes. It is
 downloaded, passed through `_render_private_video` (now an ffmpeg stream copy that strips
