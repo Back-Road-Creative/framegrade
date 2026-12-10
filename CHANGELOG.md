@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.272] - 2026-12-09
+
+### Fixed
+
+- The journal day no longer picks hand-held look-alike photos (the same scene a few steps or a slight turn apart, 18-30 pHash bits apart). `mark_duplicates` now also compares shots taken within 15 minutes of each other by structure (ORB match verified by RANSAC, or edge and colour layout) and keeps the best-scoring one. The used-media ledger match is unchanged.
+
 ## [0.3.271] - 2026-12-09
 
 ### Fixed
@@ -3207,7 +3213,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.271...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.272...HEAD
+[0.3.272]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.271...v0.3.272
 [0.3.271]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.270...v0.3.271
 [0.3.270]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.269...v0.3.270
 [0.3.269]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.268...v0.3.269
