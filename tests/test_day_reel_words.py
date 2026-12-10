@@ -258,3 +258,70 @@ def test_the_instagram_comment_has_no_link_and_no_hashtag_and_the_cap_still_hold
     # a full five-tag caption still posts with the comment: the comment adds none
     five = " ".join(f"#t{i}" for i in range(INSTAGRAM_MAX_HASHTAGS))
     assert_instagram_hashtags_within_cap(five, ig["first_comment_text"])
+
+
+# --- a held or handed-over-again reel keeps the owner's words ------------------------------
+
+
+def _edited_photo_reel(tmp_path):
+    """A photo reel rendered and queued, its words edited, its ledger forgotten (held)."""
+    from gomoveshift.publishing.queue import open_queue_db
+    from tests.test_day_reel_rerun_reuse import _drop, _forget_ledger, _pass
+
+    inbox, _plan = _drop(tmp_path)
+    rendered, privacy_calls = [], []
+    _pass(tmp_path, inbox, rendered, privacy_calls)
+    conn = open_queue_db(tmp_path / "queue")
+    try:
+        rows = [dict(r) for r in conn.execute("SELECT * FROM deliveries ORDER BY id")]
+        project, sidecar = rows[0]["project_name"], rows[0]["sidecar_path"]
+        words = day_reel_words.read_words(rows[0])
+        sha = day_reel_gate.render_sha256(rows[0])
+        edited = {**words, "youtube_title": "Mine"}
+        day_reel_words.edit_words(
+            conn, project, media_sha256=sha, shown_digest=day_reel_words.words_digest(words),
+            words=edited, now="2026-11-25T23:30:00+00:00",
+        )  # fmt: skip
+        pending = len(day_reel_gate.pending(conn, now="2026-11-26T00:00:00+00:00"))
+    finally:
+        conn.close()
+    _forget_ledger(tmp_path)
+    return inbox, rendered, privacy_calls, sidecar, project, pending
+
+
+def _ledger_states(tmp_path):
+    return [
+        json.loads(p.read_text())["state"] for p in (tmp_path / "state" / "requests").glob("*.json")
+    ]
+
+
+def test_an_edited_reel_run_again_with_the_same_inputs_is_left_alone(tmp_path):
+    from tests.test_day_reel_rerun_reuse import _pass
+
+    inbox, rendered, calls, sidecar, project, pending = _edited_photo_reel(tmp_path)
+    kept = open(sidecar, encoding="utf-8").read()
+    outcomes, _ = _pass(tmp_path, inbox, rendered, calls)
+    assert outcomes[0].state != "refused", outcomes
+    assert len(rendered) == 1 and len(calls) == 1  # nothing rendered again
+    assert open(sidecar, encoding="utf-8").read() == kept
+    assert json.loads(kept)["shorts"][0]["payloads"]["youtube"]["title"] == "Mine"
+    assert "refused" not in _ledger_states(tmp_path)
+    from gomoveshift.publishing.queue import open_queue_db
+
+    conn = open_queue_db(tmp_path / "queue")
+    try:
+        assert len(day_reel_gate.pending(conn, now="2026-11-26T00:00:00+00:00")) == pending == 1
+        assert {r["status"] for r in conn.execute("SELECT status FROM deliveries")} == {"queued"}
+    finally:
+        conn.close()
+
+
+def test_an_edited_reel_run_again_with_changed_inputs_is_refused_and_keeps_its_plan(tmp_path):
+    from tests.test_day_reel_rerun_reuse import _pass
+
+    inbox, rendered, calls, sidecar, project, _ = _edited_photo_reel(tmp_path)
+    kept = open(sidecar, encoding="utf-8").read()
+    outcomes, _ = _pass(tmp_path, inbox, rendered, calls, place="County Kerry")
+    assert outcomes[0].state == "refused" and "iscard the reel" in outcomes[0].reason
+    assert open(sidecar, encoding="utf-8").read() == kept
+    assert len(calls) == 1  # the privacy render never ran

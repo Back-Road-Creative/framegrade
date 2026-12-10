@@ -4585,15 +4585,14 @@ def _process_one(
     ffmpeg without lut3d) is rendered as it is, and the outcome line says why."""
     notes = [n for n in (route, slot_note) if n]
     picture = None
-    # Before the work folder is cleared: it holds the plan sidecar the queued rows read,
-    # and the plan carries the owner's own words, which a re-render would replace.
+    # The work folder holds the plan sidecar the queued rows read, and the plan carries
+    # the owner's own words, which a re-render would replace. An edited reel's folder is
+    # left whole until the render is known to be reused (kept) or to be needed (refused).
     edited = _edited_words_problem(storage_path, f"day-reel-{request.video_file_id}")
-    if edited:
-        return _refuse(ledger, request, edited)
     # A reel run again (held, or its day handed over again) with the plan and words it
     # was rendered from keeps its render: only a changed input renders it again.
     prior = _prior_render(work) if request.reel_plan_sha256 else None
-    if work.exists():
+    if work.exists() and not edited:
         if prior is None:
             shutil.rmtree(work)
         else:
@@ -4693,6 +4692,8 @@ def _process_one(
             if reused:
                 evidence = dict(reused["evidence"])
             else:
+                if edited:  # a render would replace the owner's words: never started
+                    return _refuse(ledger, request, edited)
                 (work / RENDER_INPUTS_NAME).unlink(missing_ok=True)
                 evidence = renderer(source, output, mask, **shown)
                 if request.quote_shot:
@@ -4717,6 +4718,10 @@ def _process_one(
         shutil.rmtree(incoming, ignore_errors=True)
         shutil.rmtree(work / "picture", ignore_errors=True)
         mask.unlink(missing_ok=True)
+    if edited and reused:  # same inputs, same render: the sidecar and its words stand
+        note = "kept: the owner's edited words stand and the render is unchanged"
+        _write_json(ledger, {"name": request.name, "state": "kept", "note": note})
+        return Outcome(request.name, "kept", note)
     if picture is not None:
         evidence = {**evidence, "picture": picture}
 
