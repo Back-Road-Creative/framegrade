@@ -1103,6 +1103,12 @@ def pending(conn, now: Optional[str] = None) -> List[Dict[str, Any]]:
                 journal_link=journal_link(rows[0]),
                 words={p: caption_for(record, p) for p in PLATFORMS},
             )
+            # Additive to v1: every word the reel posts, and the digest of that set the
+            # owner's edit (``day-reels edit-words``) must quote back.
+            from .day_reel_words import read_words, words_digest
+
+            full = read_words(rows[0])
+            entry.update(full, words_digest=words_digest(full))
         except Exception as exc:  # noqa: BLE001 -- listed, never approvable unread
             entry.update(state="unreadable", hold=f"its plan could not be read: {exc}")
         out.append(entry)

@@ -845,20 +845,26 @@ def lookup_trip_country(journal_url: str, recording_date: str) -> Optional[str]:
     return country
 
 
-#: Where a day reel's journal link is its first comment: Instagram links in
-#: comments are not clickable, so it gets none.
-JOURNAL_COMMENT_PLATFORMS = ("youtube", "facebook")
+#: Where a day reel's journal link is its first comment. Instagram links in comments are
+#: not clickable, so its comment points at the bio link instead (no link, no hashtags).
+JOURNAL_COMMENT_PLATFORMS = ("youtube", "facebook", "instagram")
+BIO_POINTER = "link in our bio."
 
 
 def journal_first_comment(platforms, journal_url: str, recording_date: str = "") -> dict:
     """The day reel's first comments: the journal day link, on each routed
     platform in :data:`JOURNAL_COMMENT_PLATFORMS`, led by the day's date
     (``Wed 25 Nov 2026 in full: <link>``; owner, 2026-12-08: dates, never "Day N").
+    Instagram's is ``<date> in full: link in our bio.`` (:data:`BIO_POINTER`), never a link
+    (not clickable there) and never a hashtag (its cap counts caption + comment).
     The queue's comment step posts them, so no comment is ever posted by hand."""
     link = journal_url.strip()
     label = reel_date_label(recording_date)
     text = f"{label} in full: {link}" if label and _DAY_ANCHOR.search(link) else link
-    return {p: text for p in platforms if p in JOURNAL_COMMENT_PLATFORMS}
+    bio = f"{label} in full: {BIO_POINTER}" if label else f"Read the full day: {BIO_POINTER}"
+    return {
+        p: (bio if p == "instagram" else text) for p in platforms if p in JOURNAL_COMMENT_PLATFORMS
+    }
 
 
 def _short_platforms(request: DayReelRequest, media) -> Tuple[Tuple[str, ...], str]:
@@ -4433,6 +4439,17 @@ def _trip_country_or_none(lookup: Callable, request: DayReelRequest, link: str) 
         return None
 
 
+def _edited_words_problem(storage_path: Path, project: str) -> str:
+    """Why this reel must not be re-rendered over the owner's edited words, or ""."""
+    from .day_reel_words import edited_problem
+
+    conn = open_queue_db(storage_path)
+    try:
+        return edited_problem(conn, project) or ""
+    finally:
+        conn.close()
+
+
 def _refuse(ledger: Path, request: DayReelRequest, reason: str, **extra) -> Outcome:
     record = {"name": request.name, "state": "refused", "reason": reason}
     _write_json(ledger, {**record, "video_file_id": request.video_file_id, **extra})
@@ -4568,10 +4585,14 @@ def _process_one(
     ffmpeg without lut3d) is rendered as it is, and the outcome line says why."""
     notes = [n for n in (route, slot_note) if n]
     picture = None
+    # The work folder holds the plan sidecar the queued rows read, and the plan carries
+    # the owner's own words, which a re-render would replace. An edited reel's folder is
+    # left whole until the render is known to be reused (kept) or to be needed (refused).
+    edited = _edited_words_problem(storage_path, f"day-reel-{request.video_file_id}")
     # A reel run again (held, or its day handed over again) with the plan and words it
     # was rendered from keeps its render: only a changed input renders it again.
     prior = _prior_render(work) if request.reel_plan_sha256 else None
-    if work.exists():
+    if work.exists() and not edited:
         if prior is None:
             shutil.rmtree(work)
         else:
@@ -4671,6 +4692,8 @@ def _process_one(
             if reused:
                 evidence = dict(reused["evidence"])
             else:
+                if edited:  # a render would replace the owner's words: never started
+                    return _refuse(ledger, request, edited)
                 (work / RENDER_INPUTS_NAME).unlink(missing_ok=True)
                 evidence = renderer(source, output, mask, **shown)
                 if request.quote_shot:
@@ -4695,6 +4718,10 @@ def _process_one(
         shutil.rmtree(incoming, ignore_errors=True)
         shutil.rmtree(work / "picture", ignore_errors=True)
         mask.unlink(missing_ok=True)
+    if edited and reused:  # same inputs, same render: the sidecar and its words stand
+        note = "kept: the owner's edited words stand and the render is unchanged"
+        _write_json(ledger, {"name": request.name, "state": "kept", "note": note})
+        return Outcome(request.name, "kept", note)
     if picture is not None:
         evidence = {**evidence, "picture": picture}
 
