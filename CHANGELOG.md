@@ -5,6 +5,26 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.272] - 2026-12-09
+
+### Added
+
+- `day-reels pending --json` shows every word a day reel posts (Facebook description, Instagram caption,
+  YouTube title, description and tags, and the three first comments) with a `words_digest`, and
+  `day-reels edit-words` writes the owner's version into the publish plan and the unposted first comments,
+  so what he edits is exactly what posts. It refuses once the reel is approved, started or leased, when
+  the render or words are not the ones he saw, or when a platform limit is broken, or when the poster's final-text review would refuse the YouTube words. A re-render of an
+  edited reel is refused instead of replacing the edit; a run again with the same inputs keeps it.
+
+### Changed
+
+- A day reel's Instagram first comment is now `<date> in full: link in our bio.` (links in Instagram
+  comments do not open, so it points at the bio link; no link, no hashtag). Before, Instagram got none.
+
+### Fixed
+
+- The journal day no longer picks hand-held look-alike photos (the same scene a few steps or a slight turn apart, 18-30 pHash bits apart). `mark_duplicates` now also compares shots taken within 15 minutes of each other by structure (ORB match verified by RANSAC, or edge and colour layout) and keeps the best-scoring one. The used-media ledger match is unchanged.
+
 ## [0.3.271] - 2026-12-09
 
 ### Fixed
@@ -3207,7 +3227,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.271...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.272...HEAD
+[0.3.272]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.271...v0.3.272
 [0.3.271]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.270...v0.3.271
 [0.3.270]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.269...v0.3.270
 [0.3.269]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.268...v0.3.269
