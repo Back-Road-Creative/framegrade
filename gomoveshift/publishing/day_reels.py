@@ -845,20 +845,26 @@ def lookup_trip_country(journal_url: str, recording_date: str) -> Optional[str]:
     return country
 
 
-#: Where a day reel's journal link is its first comment: Instagram links in
-#: comments are not clickable, so it gets none.
-JOURNAL_COMMENT_PLATFORMS = ("youtube", "facebook")
+#: Where a day reel's journal link is its first comment. Instagram links in comments are
+#: not clickable, so its comment points at the bio link instead (no link, no hashtags).
+JOURNAL_COMMENT_PLATFORMS = ("youtube", "facebook", "instagram")
+BIO_POINTER = "link in our bio."
 
 
 def journal_first_comment(platforms, journal_url: str, recording_date: str = "") -> dict:
     """The day reel's first comments: the journal day link, on each routed
     platform in :data:`JOURNAL_COMMENT_PLATFORMS`, led by the day's date
     (``Wed 25 Nov 2026 in full: <link>``; owner, 2026-12-08: dates, never "Day N").
+    Instagram's is ``<date> in full: link in our bio.`` (:data:`BIO_POINTER`), never a link
+    (not clickable there) and never a hashtag (its cap counts caption + comment).
     The queue's comment step posts them, so no comment is ever posted by hand."""
     link = journal_url.strip()
     label = reel_date_label(recording_date)
     text = f"{label} in full: {link}" if label and _DAY_ANCHOR.search(link) else link
-    return {p: text for p in platforms if p in JOURNAL_COMMENT_PLATFORMS}
+    bio = f"{label} in full: {BIO_POINTER}" if label else f"Read the full day: {BIO_POINTER}"
+    return {
+        p: (bio if p == "instagram" else text) for p in platforms if p in JOURNAL_COMMENT_PLATFORMS
+    }
 
 
 def _short_platforms(request: DayReelRequest, media) -> Tuple[Tuple[str, ...], str]:

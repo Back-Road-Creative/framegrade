@@ -237,3 +237,24 @@ def test_a_rerender_of_an_edited_reel_is_refused_and_keeps_the_edit(tmp_path, ca
     assert outcome.state == "refused" and "edited" in outcome.reason
     assert "iscard the reel" in outcome.reason
     assert open(sidecar, encoding="utf-8").read() == kept
+
+
+# --- Instagram's first comment points at the bio link ------------------------------------
+
+
+def test_the_instagram_comment_has_no_link_and_no_hashtag_and_the_cap_still_holds(world):
+    ig = next(r for r in world.rows() if r["platform"] == "instagram")
+    assert ig["first_comment_text"] == "Wed 25 Nov 2026 in full: link in our bio."
+    assert "http" not in ig["first_comment_text"] and "#" not in ig["first_comment_text"]
+    raw = _raw_short(world)
+    caption = raw["payloads"]["instagram"]["caption"]
+    from gomoveshift.instagram_hashtags import (
+        INSTAGRAM_MAX_HASHTAGS,
+        assert_instagram_hashtags_within_cap,
+        instagram_hashtags_in,
+    )
+
+    assert len(instagram_hashtags_in(caption)) <= INSTAGRAM_MAX_HASHTAGS
+    # a full five-tag caption still posts with the comment: the comment adds none
+    five = " ".join(f"#t{i}" for i in range(INSTAGRAM_MAX_HASHTAGS))
+    assert_instagram_hashtags_within_cap(five, ig["first_comment_text"])

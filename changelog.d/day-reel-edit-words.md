@@ -6,3 +6,8 @@
   so what he edits is exactly what posts. It refuses once the reel is approved, started or leased, when
   the render or words are not the ones he saw, or when a platform limit is broken. A re-render of an
   edited reel is refused instead of replacing the edit.
+
+### Changed
+
+- A day reel's Instagram first comment is now `<date> in full: link in our bio.` (links in Instagram
+  comments do not open, so it points at the bio link; no link, no hashtag). Before, Instagram got none.

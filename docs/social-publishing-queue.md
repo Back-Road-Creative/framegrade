@@ -1524,7 +1524,7 @@ frame; it encodes and queues nothing.
 
 **First comment.** On Facebook and YouTube the first comment is `<date> in full: <journal day
 link>` (`Wed 25 Nov 2026 in full: ...`, never "Day N") when the link names a day (`#day-N`); a link without a day anchor is posted bare.
-Instagram gets no comment (links there are not clickable).
+Instagram's is `<date> in full: link in our bio.` (links there are not clickable, so it names the bio link; it carries no hashtag, so the 5-hashtag cap on caption + comment is unchanged).
 
 **Blur disabled by owner 2026-12-05.** The reel is never held for privacy classes. It is
 downloaded, passed through `_render_private_video` (now an ffmpeg stream copy that strips

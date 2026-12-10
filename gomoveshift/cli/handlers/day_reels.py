@@ -390,7 +390,9 @@ def _edit_words(conn, args, project: str, now: str) -> int:
         try:
             words = json.loads(Path(args.words_file).read_text(encoding="utf-8"))
         except (OSError, TypeError, ValueError) as exc:
-            raise day_reel_words.WordsRefusedError("invalid", f"the words file is unreadable: {exc}")
+            raise day_reel_words.WordsRefusedError(
+                "invalid", f"the words file is unreadable: {exc}"
+            )
         result = day_reel_words.edit_words(
             conn, project, media_sha256=shas[0], shown_digest=args.words_digest,
             words=words, now=now,
