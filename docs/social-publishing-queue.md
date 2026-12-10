@@ -1337,9 +1337,11 @@ Codes: `media_changed` and `words_changed` (the owner saw another render or othe
 discarded reel is never edited), `in_flight` (a row is leased, started, posted or has posted its
 comment), `invalid` (YouTube title 1-100 characters with no angle brackets, tags 450 characters,
 Instagram caption 2200 characters and 5 hashtags across caption + first comment, a blank Facebook
-description, a missing or unknown key, or a plan that will not load), `not_found`. A re-render of an
-edited reel is refused (the request lives in Drive and is never written back, so it would replace the
-edit): discard the reel to start over from the request's words.
+description, a missing or unknown key, a plan that will not load, or YouTube words the poster's
+final-text review would refuse: it runs now when the reel has `sampled_regions`; a GPS-less reel has
+none), `not_found`. A re-render of an edited reel is refused (the request lives in Drive and is never
+written back, so it would replace the edit): discard the reel to start over from the request's words. A
+run again with the same inputs reuses the render, keeps the edit and reports `kept`.
 Right before each upload the reel is looked for on that platform: a mark from `day-reels
 already-posted --project --platform --url`, else the account's latest 50 posts (Instagram media, the
 Page's reels and videos, the channel's uploads) whose words carry the reel's caption, from 3 days

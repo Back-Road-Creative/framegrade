@@ -325,3 +325,48 @@ def test_an_edited_reel_run_again_with_changed_inputs_is_refused_and_keeps_its_p
     assert outcomes[0].state == "refused" and "iscard the reel" in outcomes[0].reason
     assert open(sidecar, encoding="utf-8").read() == kept
     assert len(calls) == 1  # the privacy render never ran
+
+
+# --- the poster's final-text review, run at edit time ---------------------------------
+
+
+def _give_region(world, region="County Cork"):
+    path = world.rows()[0]["sidecar_path"]
+    raw = json.loads(open(path, encoding="utf-8").read())
+    raw["shorts"][0]["sampled_regions"] = [region]
+    open(path, "w", encoding="utf-8").write(json.dumps(raw, sort_keys=True, indent=2) + "\n")
+    return open(path, encoding="utf-8").read()
+
+
+def test_a_reel_with_a_region_refuses_youtube_words_the_final_text_review_refuses(
+    world, tmp_path, capsys, monkeypatch
+):
+    from gomoveshift.publishing import youtube_adapter
+
+    seen = []
+
+    def review(record):  # the review the poster runs, fed the edited record
+        seen.append((list(record.sampled_regions), record.payloads.youtube.title))
+        if "Cork" not in record.payloads.youtube.title:
+            return "the title names no place this clip's GPS measured"
+        return None
+
+    monkeypatch.setattr(youtube_adapter, "short_review_refusal", review)
+    reel = _pending(world, tmp_path, capsys)
+    before = _give_region(world)
+    code, out = _edit(world, tmp_path, capsys, reel, _words(reel, youtube_title="A fine day"))
+    assert code == 2 and out["ok"] is False and out["refused"] == "invalid"
+    assert "names no place" in out["reason"]
+    assert seen == [(["County Cork"], "A fine day")]
+    assert open(world.rows()[0]["sidecar_path"], encoding="utf-8").read() == before
+    assert not list(world.conn.execute("SELECT 1 FROM day_reel_word_edits"))
+    code, out = _edit(world, tmp_path, capsys, reel, _words(reel, youtube_title="Cork in full"))
+    assert code == 0 and out["ok"] is True  # the same review agrees: the edit lands
+
+
+def test_a_gps_less_reel_has_no_final_text_review_to_fail(world, tmp_path, capsys):
+    reel = _pending(world, tmp_path, capsys)
+    assert not _raw_short(world).get("sampled_regions")
+    code, out = _edit(world, tmp_path, capsys, reel, _words(reel, youtube_title="A fine day"))
+    assert code == 0 and out["ok"] is True
+    assert _plan_short(world).payloads.youtube.title == "A fine day"

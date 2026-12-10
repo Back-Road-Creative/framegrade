@@ -132,6 +132,17 @@ def edited_problem(conn, project: str) -> Optional[str]:
     )
 
 
+def _final_text_refusal(plan, short_index) -> Optional[str]:
+    """Why the poster's final-text review (``short_review_refusal``) refuses the edited
+    YouTube words, or None: a GPS-less reel (no ``sampled_regions``) has none to fail."""
+    from . import youtube_adapter
+
+    for record in plan.shorts:
+        if record.short_index == short_index:
+            return youtube_adapter.short_review_refusal(record)
+    return None
+
+
 def _validate(project: str, current: Mapping[str, Any], new: Any, routed) -> Dict[str, Any]:
     def bad(why: str):
         raise WordsRefusedError("invalid", why)
@@ -301,12 +312,18 @@ def _edit_locked(conn, project, media_sha256, shown_digest, words, now) -> Dict[
     tmp = sidecar.with_name(sidecar.name + ".words-tmp")
     tmp.write_text(json.dumps(raw, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     try:
-        load_publish_plan(tmp)  # every plan gate, before anything is replaced
+        plan = load_publish_plan(tmp)  # every plan gate, before anything is replaced
     except Exception as exc:
         tmp.unlink(missing_ok=True)
         raise WordsRefusedError(
             "invalid", f"the plan would not load with those words: {exc}"
         ) from exc
+    refusal = _final_text_refusal(plan, rows[0]["short_index"]) if "youtube" in routed else None
+    if refusal:  # what the poster would refuse at the slot, said now
+        tmp.unlink(missing_ok=True)
+        raise WordsRefusedError(
+            "invalid", f"YouTube's final-text review would refuse these words: {refusal}"
+        )
     os.replace(tmp, sidecar)
     try:
         for r in rows:
