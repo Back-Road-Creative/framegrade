@@ -182,7 +182,9 @@ def test_the_walk_paragraph_is_the_walks_sentences_in_order_and_absent_without_w
     from gomoveshift.journal_day import ai
 
     draft = ai.Draft(heading="Day 20", paragraphs=[{"text": "We walked.", "photos": ["a"]}])
-    assert build.post_text(draft, {"a": 1}) == "# Day 20\n\nWe walked.\n[photo 1]\n"  # words, then their photo
+    assert (
+        build.post_text(draft, {"a": 1}) == "# Day 20\n\nWe walked.\n[photo 1]\n"
+    )  # words, then their photo
     one, two = (wk.Walk(_pt(0), _pt(15), [], d, "east", wk.ONE_WAY) for d in (1080, 2349))
     for w, place in ((one, "Narin"), (two, "Ardara")):
         w.place, w.place_is_county = place, False
@@ -191,7 +193,9 @@ def test_the_walk_paragraph_is_the_walks_sentences_in_order_and_absent_without_w
         "Walked about 1.1 km east from Narin, about 15 minutes. "
         "Walked about 2.3 km east from Ardara, about 15 minutes."
     )
-    assert build.post_text(draft, {"a": 1}, [one, two]).endswith(f"We walked.\n[photo 1]\n\n{paragraph}\n")
+    assert build.post_text(draft, {"a": 1}, [one, two]).endswith(
+        f"We walked.\n[photo 1]\n\n{paragraph}\n"
+    )
     assert build.walk_paragraph([]) == ""
 
 

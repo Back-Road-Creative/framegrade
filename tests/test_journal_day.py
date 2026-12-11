@@ -1288,7 +1288,12 @@ def test_without_ai_puts_photos_where_the_notes_mark_them(day):
     numbering = {pid: i for i, pid in enumerate([in_time[0].id, in_time[1].id, in_time[2].id], 1)}
     post = build.post_text(draft, numbering)
     # The words come first, then the photos they describe (JP, 2026-12-11).
-    assert post.index("A stop") < post.index("[photo 1]") < post.index("So here") < post.index("[photo 2]")
+    assert (
+        post.index("A stop")
+        < post.index("[photo 1]")
+        < post.index("So here")
+        < post.index("[photo 2]")
+    )
 
 
 def test_without_ai_spreads_photos_when_the_notes_mark_none(day):
