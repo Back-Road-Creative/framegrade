@@ -330,3 +330,36 @@ def test_a_failing_cli_reports_its_stderr_not_the_shape(ledger):
     run = lambda cmd, **kw: SimpleNamespace(returncode=1, stdout="", stderr="not signed in")  # noqa: E731
     with pytest.raises(RuntimeError, match="not signed in"):
         llm_cli.run_prompt("journal_draft", "p", "gemini", run=run)
+
+
+# -- antigravity -------------------------------------------------------------------------
+
+AGY_OUT = json.dumps(  # agy 1.1.12 --print --output-format json, probed 2026-12-11
+    {
+        "conversation_id": "c1",
+        "status": "SUCCESS",
+        "response": '{"facts": []}\n',
+        "num_turns": 1,
+        "usage": {"input_tokens": 13134, "output_tokens": 88, "thinking_tokens": 738},
+    }
+)
+
+
+def test_antigravity_reads_the_photos_read_only_and_records_tokens(ledger, tmp_path):
+    sheet = tmp_path / "sheet.jpg"
+    run = _fake(AGY_OUT)
+    reply = llm_cli.run_prompt("journal_draft", "p", "antigravity", run=run, images=[sheet])
+    assert reply.text == '{"facts": []}'
+    cmd = run.calls[0]
+    assert cmd[:2] == ["agy", "--print"] and cmd[cmd.index("--output-format") + 1] == "json"
+    # Without --mode plan the probe's image read failed; plan mode reads, never edits.
+    assert cmd[cmd.index("--mode") + 1] == "plan"
+    assert cmd[cmd.index("--add-dir") + 1] == str(tmp_path) and str(sheet) in cmd[2]
+    (line,) = spend.read(ledger)
+    assert (line["input_tokens"], line["output_tokens"]) == (13134, 88 + 738)
+
+
+def test_an_antigravity_error_status_is_refused_never_read_as_empty(ledger):
+    out = json.dumps({"status": "ERROR", "response": "", "error": "terminated", "usage": {}})
+    with pytest.raises(RuntimeError, match="terminated"):
+        llm_cli.run_prompt("journal_draft", "p", "antigravity", run=_fake(out, code=1))
