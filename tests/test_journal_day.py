@@ -438,7 +438,7 @@ def test_dry_run_without_ai_writes_a_ready_day(day, tmp_path):
     assert post.startswith("# Kilcrohane\n")  # the notes' "Day 12:" is left out
     n = len(list(picks.glob("*.jpg")))
     assert n == 5 and all(f"[photo {i}]" in post for i in range(1, n + 1))  # look-alike dropped
-    assert post.index("[photo 1]") < post.index("We walked")
+    assert post.index("We walked") < post.index("[photo 1]")  # words first, then their photos
     caps = json.loads((out / "captions.json").read_text())
     fb, ig = caps["facebook"]["caption"], caps["instagram"]["caption"]
     assert fb.startswith("Kilcrohane, Sheep's Head") and fb.endswith(
@@ -1287,7 +1287,8 @@ def test_without_ai_puts_photos_where_the_notes_mark_them(day):
     assert draft.social_text == "A long wet drive first."
     numbering = {pid: i for i, pid in enumerate([in_time[0].id, in_time[1].id, in_time[2].id], 1)}
     post = build.post_text(draft, numbering)
-    assert post.index("[photo 1]") < post.index("A stop") < post.index("[photo 2]")
+    # The words come first, then the photos they describe (JP, 2026-12-11).
+    assert post.index("A stop") < post.index("[photo 1]") < post.index("So here") < post.index("[photo 2]")
 
 
 def test_without_ai_spreads_photos_when_the_notes_mark_none(day):
