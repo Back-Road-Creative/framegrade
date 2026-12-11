@@ -5,6 +5,15 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.273] - 2026-12-11
+
+### Added
+
+- `antigravity` is a writer choice for every model step (`--llm STEP=antigravity` or
+  `GMS_LLM`). It runs Google Antigravity's own signed-in `agy` command in read-only
+  plan mode, reads the photo sheet, and records its token counts in the spend ledger.
+  An error reply is refused, never read as empty text.
+
 ## [0.3.272] - 2026-12-09
 
 ### Added
@@ -3227,7 +3236,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.272...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.273...HEAD
+[0.3.273]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.272...v0.3.273
 [0.3.272]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.271...v0.3.272
 [0.3.271]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.270...v0.3.271
 [0.3.270]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.269...v0.3.270
