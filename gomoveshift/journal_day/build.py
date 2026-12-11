@@ -401,15 +401,16 @@ def record_used(used: um.UsedMedia, trip: str, day: int, picked) -> int:
 
 
 def post_text(draft: ai.Draft, numbering: dict[str, int], walks=()) -> str:
-    """``# Heading``, then each paragraph with its ``[photo N]`` lines before the
-    words that describe them (the checklist: the words after [photo N] describe it),
-    then the day's walks as one last paragraph (:func:`walk_paragraph`)."""
+    """``# Heading``, then each paragraph's words followed by the ``[photo N]`` lines
+    of the photos those words describe (JP, 2026-12-11: the words come before the
+    photos, not after), then the day's walks as one last paragraph
+    (:func:`walk_paragraph`)."""
     out = [f"# {draft.heading}", ""]
     for para in draft.paragraphs:
-        for pid in para["photos"]:
-            out.append(f"[photo {numbering[pid]}]")
         if para["text"]:
             out.append(para["text"])
+        for pid in para["photos"]:
+            out.append(f"[photo {numbering[pid]}]")
         out.append("")
     if walk_paragraph(walks):
         out += [walk_paragraph(walks), ""]
