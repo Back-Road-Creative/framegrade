@@ -2,9 +2,10 @@
 
 Each model step (``research``, ``draft``, ``captions``) runs on Claude by default;
 ``--llm STEP=PROVIDER`` (journal-day) or ``GMS_LLM`` (``step=provider`` pairs, comma
-separated; the flag wins) picks ``gemini`` or ``chatgpt`` instead. Providers are only
+separated; the flag wins) picks ``gemini``, ``chatgpt`` or ``antigravity`` instead. Providers are only
 the vendors' first-party commands, signed in on this machine: ``claude`` (Claude
-Code), ``gemini`` (Gemini CLI) and ``codex`` (ChatGPT's Codex CLI). No API key, SDK
+Code), ``gemini`` (Gemini CLI), ``codex`` (ChatGPT's Codex CLI) and ``agy``
+(Google Antigravity). No API key, SDK
 or HTTP call, and no key variable is read.
 
 Every call lands in the spend ledger (:mod:`gomoveshift.spend`): the counts when the
@@ -16,15 +17,16 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from pathlib import Path
 from typing import NamedTuple
 
 from . import spend
 
 ENV = "GMS_LLM"
 STEPS = ("research", "draft", "captions")
-PROVIDERS = ("claude", "gemini", "chatgpt")
+PROVIDERS = ("claude", "gemini", "chatgpt", "antigravity")
 DEFAULT = "claude"
-COMMAND = {"claude": "claude", "gemini": "gemini", "chatgpt": "codex"}
+COMMAND = {"claude": "claude", "gemini": "gemini", "chatgpt": "codex", "antigravity": "agy"}
 STEP_NAME = {"research": "journal_research", "draft": "journal_draft", "captions": "photo_captions"}
 
 
@@ -158,6 +160,25 @@ def _parse_codex(out: str):
     return text, ({"input_tokens": tin, "output_tokens": tout} if seen and not bad else None), model
 
 
+def _parse_agy(out: str):
+    """``agy --print --output-format json`` (agy 1.1.12, probed 2026-12-11): one object
+    ``{"status": "SUCCESS"|"ERROR", "response", "error", "usage": {"input_tokens",
+    "output_tokens", "thinking_tokens", ...}}``. A status other than SUCCESS raises with
+    its ``error`` text; tokens without integer input and output counts are unknown
+    (``None``), never zero. Thinking tokens count as output, as Gemini's do."""
+    env = _json(out)
+    if not isinstance(env, dict) or not isinstance(env.get("response"), str):
+        raise OutputShapeError("antigravity: output is not the expected JSON object")
+    if env.get("status") != "SUCCESS":
+        raise OutputShapeError(f"antigravity: {env.get('error') or env.get('status')}")
+    use = env.get("usage") if isinstance(env.get("usage"), dict) else {}
+    n_in, n_out = _num(use.get("input_tokens")), _num(use.get("output_tokens"))
+    think = _num(use.get("thinking_tokens")) or 0
+    usage = None if n_in is None or n_out is None else {
+        "input_tokens": n_in, "output_tokens": n_out + think}  # fmt: skip
+    return env["response"], usage, "antigravity"
+
+
 def _argv_claude(prompt, images, web):
     return ["claude", "-p", prompt, "--output-format", "json"]
 
@@ -175,10 +196,21 @@ def _argv_codex(prompt, images, web):
     return [*cmd, prompt]
 
 
+def _argv_agy(prompt, images, web):
+    # Plan mode reads files and edits nothing; without it the probe's image read failed.
+    dirs = dict.fromkeys(str(Path(p).parent) for p in images)
+    seen = "".join(f"\nImage: {p}" for p in images)
+    cmd = ["agy", "--print", prompt + seen, "--output-format", "json", "--mode", "plan"]
+    for d in dirs:
+        cmd += ["--add-dir", d]
+    return [*cmd, "--print-timeout", "15m"]
+
+
 PROVIDER_TABLE = {
     "claude": (_argv_claude, _parse_claude),
     "gemini": (_argv_gemini, _parse_gemini),
     "chatgpt": (_argv_codex, _parse_codex),
+    "antigravity": (_argv_agy, _parse_agy),
 }
 
 

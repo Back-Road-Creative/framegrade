@@ -273,10 +273,11 @@ and receipts.
 **Pick the model per step** (`--llm STEP=PROVIDER`, repeatable; or `GMS_LLM`, the same
 pairs comma separated, e.g. `GMS_LLM=research=gemini,draft=chatgpt`; the flag wins). Steps:
 `research`, `draft`, `captions` (the weekly photo captions read `GMS_LLM` only). Providers:
-`claude` (default for every step), `gemini`, `chatgpt`. Each runs only through that
+`claude` (default for every step), `gemini`, `chatgpt`, `antigravity`. Each runs only through that
 vendor's own command line, signed in on this PC, never an API key: `claude -p` (Claude
-Code), `gemini -p --output-format json` (Gemini CLI) and `codex exec --json` (ChatGPT's
-Codex CLI). Sign in once by running `claude`, `gemini` or `codex` by hand. An unknown step
+Code), `gemini -p --output-format json` (Gemini CLI) `codex exec --json` (ChatGPT's
+Codex CLI) and `agy --print --output-format json --mode plan` (Google Antigravity; plan
+mode reads the photo sheet and edits nothing). Sign in once by running `claude`, `gemini`, `codex` or `agy` by hand. An unknown step
 or provider, or a chosen command not on PATH, stops the run before any photo or model work,
 naming the step, provider and command. `--ai none` runs no model; `--ai api` drafts
 with Claude Haiku through the API client and never calls another vendor, so `--ai api` with
