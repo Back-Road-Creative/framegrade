@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.274] - 2026-12-11
+
+### Fixed
+
+- A journal day's paragraph now comes before the photos it describes, not after them.
+
 ## [0.3.273] - 2026-12-11
 
 ### Added
@@ -3236,7 +3242,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.273...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.274...HEAD
+[0.3.274]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.273...v0.3.274
 [0.3.273]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.272...v0.3.273
 [0.3.272]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.271...v0.3.272
 [0.3.271]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.270...v0.3.271
