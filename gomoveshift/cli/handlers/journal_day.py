@@ -255,8 +255,7 @@ def _choose_llm(args) -> None:
         args.agy_credits = result["credits"]
 
 
-class _WriterWaitError(Exception):
-    """The Antigravity pre-run check failed; carries its result."""
+_WriterWaitError = llm_guard.WriterWaitError
 
 
 def _verify_credits(args) -> int:
