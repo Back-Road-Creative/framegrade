@@ -5,6 +5,21 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.275] - 2026-12-12
+
+### Added
+
+- `gomoveshift llm-check <writer> --json` proves, with the free Antigravity commands only, that a run cannot be charged (credits off, no cloud project or model provider, pinned model present) and that quota is left (every 5-hour and weekly bucket at or above `GMS_AGY_QUOTA_FLOOR`, default 10%). It prints one JSON line and exits 76 when not ready.
+- `journal-day` runs the same check before any model call when research or draft uses Antigravity, and exits 76 with that line on stderr when it fails, so a caller can wait for `retry_at`.
+- The check fails closed on every shape: every quota group must hold buckets, an empty version, reset time or window is not ready, a writer name is normalised (and an unknown one is not ready), and `llm-check` takes only the known providers.
+- A passed `llm-check` prices the run's Antigravity calls at $0 in the spend ledger, and the summary says "at no charge (Antigravity plan quota)" when no Claude call ran. If the credits balance changes during the run, its Antigravity lines are marked not counted and the run reports an error.
+- `journal-day` re-reads `/credits` even when the run raises, and a changed balance voids only that invocation's Antigravity ledger lines (each is stamped with a per-run check id), not earlier checked runs of the same day. The void runs under the ledger's lock, so a line appended meanwhile is kept.
+
+### Fixed
+
+- Antigravity (`agy`) as the journal-day writer now answers: it no longer runs in plan mode (which returned an empty draft), sends the research, draft or sentence-rewrite answer format, pins the model (`GMS_AGY_MODEL`, default `gemini-4-hydrogen-high`), locks out paid credits and shell commands, drops the API-key and Google Cloud variables from its process, deletes each call's conversation (only when agy returned its id), keeps its own time limit under the call's, and ignores search-redirect sources (research warns how many it dropped).
+- A journal-day draft that ran past its time limit crashed the command with a traceback. It now ends as a draft error, the same as any other draft failure.
+
 ## [0.3.274] - 2026-12-11
 
 ### Fixed
@@ -3242,7 +3257,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.274...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.275...HEAD
+[0.3.275]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.274...v0.3.275
 [0.3.274]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.273...v0.3.274
 [0.3.273]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.272...v0.3.273
 [0.3.272]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.271...v0.3.272
