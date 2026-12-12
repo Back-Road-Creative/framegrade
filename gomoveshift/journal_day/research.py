@@ -151,7 +151,7 @@ def research(
             run=run,
             web=True,
             schema=_SCHEMA,
-            timeout=300 if provider == "antigravity" else 900,
+            timeout=900,
         ).text
         return parse(text, warnings)
     if not shutil.which(claude) and run is subprocess.run:
