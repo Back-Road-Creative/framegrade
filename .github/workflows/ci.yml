@@ -23,9 +23,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A release bump (CHANGELOG.md, changelog.d/, the version line in pyproject.toml
+  # and gomoveshift/__init__.py, nothing else) carries no code, so the shards are
+  # skipped and "test" runs the version and changelog tests instead. Anything
+  # else, and any doubt, is suite=run (tools/release_only_change.py).
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      suite: ${{ steps.scope.outputs.suite }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Does this change need the suite
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA" || true
+          python3 -I tools/release_only_change.py --base "$BASE_SHA"
+
   # Each shard runs the tests whose node id hashes to it (tests/conftest.py).
   # Shard 1 also runs the one-off checks: secret scan, lint, type check.
   test-shard:
+    needs: scope
+    if: needs.scope.outputs.suite != 'skip'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     # A pinned, checksummed ffmpeg 8.1 static build, not apt's 6.1: the blur
@@ -48,6 +73,7 @@ jobs:
       - name: Tree cleanliness (committed tree)
         run: |
           python3 -I tools/check_public_tree.py
+          python3 -I tools/tests/test_release_only_change.py
           python3 -I tools/tests/test_check_public_tree.py
           python3 -I tools/tests/test_check_cleanliness_ci.py
 
@@ -156,10 +182,13 @@ jobs:
         if: always()
         run: python3 -I tools/check_public_tree.py --check-clean
 
-  # The required check. It fails unless every shard passed, then holds the
-  # combined coverage to the pyproject floor (--cov-fail-under in addopts).
+  # The required check. It passes when every shard passed, then holds the
+  # combined coverage to the pyproject floor (--cov-fail-under in addopts); or,
+  # for a release-only change, when "scope" succeeded with suite=skip and the
+  # shards were skipped, in which case the version and changelog tests run here.
+  # A failed or cancelled shard or scope job never passes.
   test:
-    needs: test-shard
+    needs: [scope, test-shard]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -167,7 +196,16 @@ jobs:
       - name: Every shard passed
         env:
           SHARDS: ${{ needs.test-shard.result }}
-        run: test "$SHARDS" = success
+          SCOPE: ${{ needs.scope.result }}
+          SUITE: ${{ needs.scope.outputs.suite }}
+        run: |
+          if [ "$SHARDS" = success ]; then exit 0; fi
+          if [ "$SCOPE" = success ] && [ "$SUITE" = skip ] && [ "$SHARDS" = skipped ]; then
+            echo "release-only change: shards skipped, running the version and changelog tests"
+            exit 0
+          fi
+          echo "::error::shards=$SHARDS scope=$SCOPE suite=$SUITE"
+          exit 1
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -179,16 +217,26 @@ jobs:
         with:
           python-version: "3.12"
 
+      # A release-only change: the same tests the suite would run for them.
+      - name: Version and changelog tests (release-only change)
+        if: needs.test-shard.result == 'skipped'
+        run: |
+          python3 -m pip install --quiet "$(grep -E '^pytest==' requirements.lock)" "$(grep -E '^freezegun==' requirements.lock)"
+          python3 -m pytest -o addopts= -p no:cacheprovider tests/test_version_single_source.py tests/test_changelog.py tests/test_release_tool.py
+
       - name: Install coverage
+        if: needs.test-shard.result == 'success'
         run: python3 -m pip install --quiet "$(grep -E '^coverage==' requirements.lock)"
 
       - name: Download coverage data
+        if: needs.test-shard.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-*
           path: ${{ runner.temp }}/coverage
 
       - name: Combined coverage
+        if: needs.test-shard.result == 'success'
         env:
           COVERAGE_DIR: ${{ runner.temp }}/coverage
         run: |

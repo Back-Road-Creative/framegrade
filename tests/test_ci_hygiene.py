@@ -3,7 +3,9 @@
 These read the committed workflow files as data; nothing here runs CI.
 """
 
+import os
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -49,10 +51,51 @@ def test_every_shard_runs_and_the_required_check_waits_for_all():
     assert spec == "${{ matrix.shard }}/" + str(len(shards)), spec
     assert shards == list(range(1, len(shards) + 1)), shards
     assert shard_job["strategy"]["fail-fast"] is False
+    # A normal change runs every shard; only the exact output "skip" skips them.
+    assert shard_job["needs"] == "scope"
+    assert shard_job["if"] == "needs.scope.outputs.suite != 'skip'"
     gate = CI["jobs"]["test"]
-    assert gate["needs"] == "test-shard"
+    assert gate["needs"] == ["scope", "test-shard"]
     assert gate["if"] == "always()"
-    assert "needs.test-shard.result" in str(gate["steps"][0]["env"])
+    env = gate["steps"][0]["env"]
+    assert env["SHARDS"] == "${{ needs.test-shard.result }}"
+    assert env["SCOPE"] == "${{ needs.scope.result }}"
+    assert env["SUITE"] == "${{ needs.scope.outputs.suite }}"
+
+
+def _gate_passes(shards, scope="success", suite="run"):
+    run = CI["jobs"]["test"]["steps"][0]["run"]
+    env = {"PATH": os.environ["PATH"], "SHARDS": shards, "SCOPE": scope, "SUITE": suite}
+    return subprocess.run(["bash", "-c", run], env=env, capture_output=True).returncode == 0
+
+
+def test_required_check_passes_only_on_green_shards_or_a_verified_skip():
+    # The real gate script, run with every combination that matters.
+    assert _gate_passes("success", "success", "run")
+    assert _gate_passes("success", "success", "skip")
+    assert _gate_passes("skipped", "success", "skip")  # the one skip path
+    for shards in ("failure", "cancelled", "skipped", ""):
+        assert not _gate_passes(shards, "success", "run"), shards
+    for shards in ("failure", "cancelled", ""):
+        assert not _gate_passes(shards, "success", "skip"), shards
+    # A skip needs a successful scope job and exactly the output "skip".
+    for scope in ("failure", "cancelled", "skipped", ""):
+        assert not _gate_passes("skipped", scope, "skip"), scope
+    for suite in ("", "run", "SKIP", "skip ", "skipped"):
+        assert not _gate_passes("skipped", "success", suite), suite
+
+
+def test_release_only_skip_still_runs_the_version_and_changelog_tests():
+    steps = {s.get("name"): s for s in CI["jobs"]["test"]["steps"]}
+    run = steps["Version and changelog tests (release-only change)"]
+    assert run["if"] == "needs.test-shard.result == 'skipped'"
+    for test in ("test_version_single_source", "test_changelog", "test_release_tool"):
+        assert f"tests/{test}.py" in run["run"], test
+    # Coverage exists only when the shards ran, and is held to the floor then.
+    for name in ("Install coverage", "Download coverage data", "Combined coverage"):
+        assert steps[name]["if"] == "needs.test-shard.result == 'success'", name
+    scope = CI["jobs"]["scope"]
+    assert scope["outputs"]["suite"] == "${{ steps.scope.outputs.suite }}"
 
 
 def test_combined_coverage_floor_matches_pyproject():
