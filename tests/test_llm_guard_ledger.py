@@ -274,3 +274,13 @@ def test_a_failed_void_does_not_replace_the_builds_exception(jd_run, monkeypatch
     monkeypatch.setattr(spend, "void_run", boom)
     with pytest.raises(ReachedError):
         jd.cmd_journal_day(jd_run["args"])
+
+
+def test_spend_imports_without_fcntl():
+    """Windows has no fcntl; the ledger lock goes through pipeline._file_lock."""
+    import subprocess
+    import sys
+
+    code = "import sys; sys.modules['fcntl'] = None; import gomoveshift.spend"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr

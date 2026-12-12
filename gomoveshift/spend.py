@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import fcntl
 import json
 import logging
 import os
@@ -84,12 +83,15 @@ def _locked(path: Path):
     except OSError:  # a directory we can't write to: go on unlocked, never drop the line
         yield
         return
+    # Imported here: gomoveshift.pipeline imports llm_cli, which imports this module.
+    from gomoveshift.pipeline._file_lock import lock_exclusive, unlock
+
     with lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock_exclusive(lock)
         try:
             yield
         finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            unlock(lock)
 
 
 def current_run() -> str | None:
