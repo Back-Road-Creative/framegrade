@@ -22,8 +22,11 @@ import json
 import math
 import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
+
+from ... import llm_guard
 
 SOPS_ENTRY = "journal_secret"  # the entry name in the SOPS file
 
@@ -243,6 +246,14 @@ def _choose_llm(args) -> None:
         if ai == "claude-cli":
             steps.append("draft")
     llm_cli.require(args.llm_choice, steps)
+    if any(args.llm_choice.get(step) == llm_guard.WRITER for step in steps):
+        result = llm_guard.check(llm_guard.WRITER)  # free commands only, before any model call
+        if not result["ready"]:
+            raise _WriterWaitError(result)
+
+
+class _WriterWaitError(Exception):
+    """The Antigravity pre-run check failed; carries its result."""
 
 
 def cmd_journal_day(args, config=None) -> int:
@@ -260,6 +271,9 @@ def cmd_journal_day(args, config=None) -> int:
     try:
         _choose_llm(args)  # before any photo or model work
         _photos_from_drive(args)
+    except _WriterWaitError as wait:
+        print(llm_guard.line(wait.args[0]), file=sys.stderr)
+        return llm_guard.EXIT_WRITER_WAIT
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"ERROR: {exc}")
         return 2
