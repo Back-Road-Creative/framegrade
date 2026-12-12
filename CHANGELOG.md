@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.276] - 2026-12-12
+
+### Fixed
+
+- `photos generate` and `photos batch` run the Antigravity `llm-check` before any photo is selected when captions are set to Antigravity, and exit 76 with its JSON line when the check fails (AI credits on, a Google Cloud project or model provider set, or quota used up), as `journal-day` does.
+
 ## [0.3.275] - 2026-12-12
 
 ### Added
@@ -3257,7 +3263,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.275...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.276...HEAD
+[0.3.276]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.275...v0.3.276
 [0.3.275]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.274...v0.3.275
 [0.3.274]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.273...v0.3.274
 [0.3.273]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.272...v0.3.273
