@@ -24,6 +24,7 @@ import fcntl
 import json
 import logging
 import os
+import stat
 import tempfile
 import uuid
 from datetime import datetime, timezone
@@ -78,7 +79,12 @@ def _locked(path: Path):
     """Hold an exclusive lock on the ledger's sidecar lock file (appends and the void
     rewrite both take it, so a rewrite never loses a line appended meanwhile)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_name(path.name + ".lock").open("a") as lock:
+    try:
+        lock = path.with_name(path.name + ".lock").open("a")
+    except OSError:  # a directory we can't write to: go on unlocked, never drop the line
+        yield
+        return
+    with lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             yield
@@ -136,6 +142,21 @@ def not_counted(step: str, why: str) -> None:
     _append({"step": step, "counted": False, "why": why})
 
 
+def _copy_mode(fd: int, path: Path) -> None:
+    """Give the temp file the ledger's mode and group (mkstemp makes it 0600, which would
+    lock out the other user that appends); a new ledger gets ``0o666 & ~umask``."""
+    try:
+        st = path.stat()
+    except OSError:
+        umask = os.umask(0)
+        os.umask(umask)
+        os.fchmod(fd, 0o666 & ~umask)
+        return
+    os.fchmod(fd, stat.S_IMODE(st.st_mode))
+    with contextlib.suppress(PermissionError):
+        os.fchown(fd, -1, st.st_gid)
+
+
 def void_run(run_id: str, why: str, check: str | None) -> int:
     """Mark the Antigravity lines of ``run_id`` stamped with ``check`` (the id
     :func:`check_passed` yielded) not counted (``why`` says so); returns how many. Earlier
@@ -169,6 +190,7 @@ def void_run(run_id: str, why: str, check: str | None) -> int:
         if n:
             fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
             try:
+                _copy_mode(fd, path)
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     fh.write("\n".join(lines) + "\n")
                 os.replace(tmp, path)

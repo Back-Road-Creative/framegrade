@@ -441,13 +441,71 @@ def test_void_touches_only_this_checks_lines(ledger):
     assert spend.void_run("journal:t/day-1", "x", check=None) == 0
 
 
-def test_void_leaves_a_concurrent_append_alone(ledger):
+def test_void_waits_for_the_lock_and_keeps_a_line_appended_meanwhile(ledger):
+    import threading
+
     with spend.run_scope("journal:t/day-1"), spend.check_passed() as cid:
         spend.record_usage("journal_draft", MODEL, AGY)
-    assert spend.void_run("journal:t/day-1", "w", check=cid) == 1
-    spend.record_usage("later", "sonnet", {"output_tokens": 1})
-    assert [x["step"] for x in _lines(ledger)] == ["journal_draft", "later"]
+    held, release = threading.Event(), threading.Event()
+
+    def holder():
+        with spend._locked(ledger):
+            held.set()
+            release.wait(10)
+
+    h = threading.Thread(target=holder)
+    h.start()
+    assert held.wait(10)
+    done = []
+    v = threading.Thread(target=lambda: done.append(spend.void_run("journal:t/day-1", "w", cid)))
+    v.start()
+    v.join(0.3)
+    assert v.is_alive() and not done  # blocked on the lock
+    with ledger.open("a", encoding="utf-8") as fh:  # the holder appends during the wait
+        fh.write(json.dumps({"step": "later", "run_id": "x"}) + "\n")
+    release.set()
+    h.join(10)
+    v.join(10)
+    assert done == [1]
+    voided, later = _lines(ledger)
+    assert voided["counted"] is False and later["step"] == "later"
     assert [p.name for p in ledger.parent.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_void_keeps_the_ledger_mode(ledger):
+    with spend.run_scope("journal:t/day-1"), spend.check_passed() as cid:
+        spend.record_usage("journal_draft", MODEL, AGY)
+    ledger.chmod(0o664)
+    assert spend.void_run("journal:t/day-1", "w", check=cid) == 1
+    assert ledger.stat().st_mode & 0o777 == 0o664
+
+
+def test_an_unopenable_lock_file_never_drops_a_line(ledger, monkeypatch):
+    real = type(ledger).open
+
+    def deny_lock(self, *a, **k):
+        if self.name.endswith(".lock"):
+            raise PermissionError("read-only directory")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(type(ledger), "open", deny_lock)
+    spend.record_usage("s", "sonnet", {"output_tokens": 1})
+    assert [x["step"] for x in _lines(ledger)] == ["s"]
+
+
+def test_parser_strips_the_writer_like_check_does():
+    assert _build_parser().parse_args(["llm-check", " Antigravity "]).writer == "antigravity"
+
+
+def test_a_failed_void_is_reported_and_returns_1(ledger, monkeypatch, capsys):
+    def boom(*a, **k):
+        raise OSError("no lock")
+
+    monkeypatch.setattr(spend, "void_run", boom)
+    monkeypatch.setattr(llm_guard, "read_credits", lambda **k: (3, ""))
+    args = SimpleNamespace(agy_credits=0, trip="t", day=1, agy_check="abc")
+    assert jd._verify_credits(args) == 1
+    assert "NOT voided" in capsys.readouterr().out
 
 
 # -- cmd_journal_day end to end through a stubbed _build ----------------------------------
@@ -534,3 +592,14 @@ def test_journal_day_without_antigravity_reads_no_credits(jd_run, monkeypatch):
     _stub_build(monkeypatch, jd_run)
     assert jd.cmd_journal_day(jd_run["args"]) == 0
     assert jd_run["reads"] == 0 and _lines(jd_run["ledger"])[0]["usd"] is None
+
+
+def test_a_failed_void_does_not_replace_the_builds_exception(jd_run, monkeypatch):
+    _stub_build(monkeypatch, jd_run, moves_to=5, raises=True)
+
+    def boom(*a, **k):
+        raise OSError("no lock")
+
+    monkeypatch.setattr(spend, "void_run", boom)
+    with pytest.raises(ReachedError):
+        jd.cmd_journal_day(jd_run["args"])

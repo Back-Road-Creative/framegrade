@@ -2341,6 +2341,10 @@ def _add_spend_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("--json", action="store_true", help="Print JSON.")
 
 
+def _writer_name(text: str) -> str:
+    return text.strip().lower()  # the same normalisation as llm_guard.check
+
+
 def _add_llm_check_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "llm-check",
@@ -2351,7 +2355,7 @@ def _add_llm_check_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "writer",
         choices=llm_cli.PROVIDERS,
-        type=str.lower,
+        type=_writer_name,
         help="The writer to check (antigravity; others need no check).",
     )
     p.add_argument(

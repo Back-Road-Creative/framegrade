@@ -271,11 +271,15 @@ def _verify_credits(args) -> int:
     now, why = llm_guard.read_credits()
     if now == before:
         return 0
-    use = build.journal_use(args.trip, args.day)
     note = (
         f"credits changed {before} -> {now}" if now is not None else f"credits unreadable ({why})"
     )
-    spend.void_run(use, note, getattr(args, "agy_check", None))
+    try:
+        use = build.journal_use(args.trip, args.day)
+        spend.void_run(use, note, getattr(args, "agy_check", None))
+    except Exception as exc:  # never replace the build's own error with this one
+        print(f"ERROR: Antigravity {note} during the run; its ledger lines were NOT voided ({exc})")
+        return 1
     print(f"ERROR: Antigravity {note} during the run; its ledger lines are marked not counted")
     return 1
 
