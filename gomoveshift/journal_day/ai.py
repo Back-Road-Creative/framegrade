@@ -177,7 +177,8 @@ def schema_problems(data, schema: dict = SCHEMA, at: str = "reply") -> list[str]
         out += [
             f"suggested_facts[{i}].source_url must be an https:// page"
             for i, f in enumerate(facts)
-            if not _is_https_page(f["source_url"])
+            # A grounding redirect is dropped in _draft_from, not retried.
+            if not (_is_https_page(f["source_url"]) or is_search_redirect(f["source_url"]))
         ]
         out += [
             f"photo_alts[{i}].alt is {len(a['alt'])} characters; at most {MAX_ALT}"
@@ -334,7 +335,7 @@ def _draft_from(data: dict, candidates, backend: str, usage: dict) -> Draft:
     facts = [
         {"fact": str(f.get("fact", "")).strip(), "source_url": str(f.get("source_url", "")).strip()}
         for f in data.get("suggested_facts") or []
-        if str(f.get("fact", "")).strip()
+        if str(f.get("fact", "")).strip() and not is_search_redirect(str(f.get("source_url", "")))
     ][:MAX_SUGGESTED_FACTS]
     return Draft(
         heading=str(data.get("heading", "")).strip(),

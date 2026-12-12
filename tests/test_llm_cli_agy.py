@@ -301,9 +301,14 @@ def test_one_redirect_filter_serves_research_and_the_draft():
     assert not ai._is_https_page(redirect)
     assert ai._is_https_page("https://en.wikipedia.org/wiki/X")
     data = {k: "" if v.get("type") == "string" else [] for k, v in ai.SCHEMA["properties"].items()}
-    data["suggested_facts"] = [{"fact": "f", "source_url": redirect}]
-    problems = ai.schema_problems(data)
-    assert any("suggested_facts[0].source_url" in p for p in problems)
+    good = {"fact": "g", "source_url": "https://en.wikipedia.org/wiki/X"}
+    data["suggested_facts"] = [{"fact": "f", "source_url": redirect}, good]
+    # A grounding redirect is not a reason to retry the whole draft ...
+    assert not any("suggested_facts" in p for p in ai.schema_problems(data))
+    # ... the fact is dropped and the real page kept.
+    assert ai._draft_from(data, [], "antigravity", {}).suggested_facts == [good]
+    data["suggested_facts"] = [{"fact": "f", "source_url": "http://x.org/a"}]
+    assert any("suggested_facts[0].source_url" in p for p in ai.schema_problems(data))
 
 
 def test_dropped_redirect_facts_are_counted_in_a_warning():
