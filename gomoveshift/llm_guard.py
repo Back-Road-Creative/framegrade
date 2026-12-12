@@ -31,6 +31,11 @@ LOCK = json.dumps({"useG1Credits": False, "permissions": {"deny": ["command(*)"]
 NO_CHECK = "no check for this writer"
 
 
+class WriterWaitError(Exception):
+    """The pre-run check failed; ``args[0]`` is the :func:`check` result. Callers exit
+    :data:`EXIT_WRITER_WAIT` after printing :func:`line`."""
+
+
 class _NotReadyError(Exception):
     pass
 

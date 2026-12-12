@@ -18,7 +18,7 @@ from typing import List, Optional
 
 import yaml
 
-from ... import llm_cli, spend
+from ... import llm_cli, llm_guard, spend
 from ..._process_group import kill_group, popen_kwargs
 from ...instagram_hashtags import INSTAGRAM_MAX_HASHTAGS
 from .._atomic_write import atomic_write_yaml
@@ -916,7 +916,12 @@ class CaptionGenerator:
         calls this BEFORE selection (so a doomed run takes no holds and burns
         no LLM spend); generate_batch keeps it as a backstop.
         """
-        llm_cli.require(self._selection(), ["captions"])  # before any selection
+        selection = self._selection()
+        llm_cli.require(selection, ["captions"])  # before any selection
+        if selection["captions"] == llm_guard.WRITER:
+            result = llm_guard.check(llm_guard.WRITER)  # free commands only, as journal-day does
+            if not result["ready"]:
+                raise llm_guard.WriterWaitError(result)
         cache_path = self.caption_dir / f"{week_start}_captions.yaml"
         if cache_path.exists():
             raise FileExistsError(

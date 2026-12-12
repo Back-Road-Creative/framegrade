@@ -6,6 +6,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from ... import llm_guard
 from ..logging_setup import configure_logging
 
 logger = logging.getLogger(__name__)
@@ -2101,6 +2102,9 @@ def cmd_photos(args, config):
             caption_dir = orchestrator.caption_gen.caption_dir
             caption_path = caption_dir / f"{batch.week_start}_captions.yaml"
             print(f"  gomoveshift photos publish --captions {caption_path}")
+        except llm_guard.WriterWaitError as wait:
+            print(llm_guard.line(wait.args[0]), file=sys.stderr)
+            return llm_guard.EXIT_WRITER_WAIT
         except Exception as e:
             print(f"Generation failed: {type(e).__name__}: {e}", file=sys.stderr)
             return 1
@@ -2192,6 +2196,9 @@ def cmd_photos(args, config):
                 filter_faces=getattr(args, "no_faces", False),
             )
             print(describe_scheduler_export(csv_path))
+        except llm_guard.WriterWaitError as wait:
+            print(llm_guard.line(wait.args[0]), file=sys.stderr)
+            return llm_guard.EXIT_WRITER_WAIT
         except ValueError as e:
             print(f"Error: {e}", file=sys.stderr)
             return 1
