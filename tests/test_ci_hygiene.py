@@ -3,6 +3,7 @@
 These read the committed workflow files as data; nothing here runs CI.
 """
 
+import ast
 import os
 import re
 import subprocess
@@ -63,6 +64,12 @@ def test_every_shard_runs_and_the_required_check_waits_for_all():
     assert env["SUITE"] == "${{ needs.scope.outputs.suite }}"
 
 
+def _is_fixture(node):
+    return isinstance(node, ast.FunctionDef) and any(
+        "fixture" in ast.unparse(dec) for dec in node.decorator_list
+    )
+
+
 def _gate_passes(shards, scope="success", suite="run"):
     run = CI["jobs"]["test"]["steps"][0]["run"]
     env = {"PATH": os.environ["PATH"], "SHARDS": shards, "SCOPE": scope, "SUITE": suite}
@@ -89,8 +96,26 @@ def test_release_only_skip_still_runs_the_version_and_changelog_tests():
     steps = {s.get("name"): s for s in CI["jobs"]["test"]["steps"]}
     run = steps["Version and changelog tests (release-only change)"]
     assert run["if"] == "needs.test-shard.result == 'skipped'"
+    # That job installs pytest alone, so the run must not load tests/conftest.py
+    # (its autouse fixtures import the pipeline's packages), and the three files
+    # may ask only for pytest's own fixtures or their own parametrize names.
+    assert " --noconftest " in run["run"]
+    own = {"tmp_path", "monkeypatch", "capsys"}
     for test in ("test_version_single_source", "test_changelog", "test_release_tool"):
         assert f"tests/{test}.py" in run["run"], test
+        tree = ast.parse((ROOT / "tests" / f"{test}.py").read_text())
+        assert not any(_is_fixture(n) for n in ast.walk(tree)), test
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name.startswith("test_"):
+                params = {
+                    name.strip()
+                    for dec in node.decorator_list
+                    if isinstance(dec, ast.Call) and "parametrize" in ast.unparse(dec.func)
+                    for names in [ast.literal_eval(dec.args[0])]
+                    for name in (names.split(",") if isinstance(names, str) else names)
+                }
+                asked = {a.arg for a in node.args.args}
+                assert asked <= own | params, (test, node.name, asked - own - params)
     # Coverage exists only when the shards ran, and is held to the floor then.
     for name in ("Install coverage", "Download coverage data", "Combined coverage"):
         assert steps[name]["if"] == "needs.test-shard.result == 'success'", name
