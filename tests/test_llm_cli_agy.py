@@ -359,3 +359,25 @@ def test_a_rewrite_reply_of_the_wrong_shape_means_no_rewrite(ledger, reply):
     run = _agy_run(reply)
     got = ai.rewrite_sentences(["a."], "notes", backend="cli", run=run, provider="antigravity")
     assert got == {}
+
+
+def _agy_out(response):
+    return json.dumps({"status": "SUCCESS", "response": response,
+                       "usage": {"input_tokens": 1, "output_tokens": 1}})  # fmt: skip
+
+
+def test_two_answers_back_to_back_keep_the_last_one(ledger):
+    """agy 1.5.30 (live, 2026-12-12) can return its JSON answer twice on two lines; the
+    research and draft parsers then fail with "Extra data". The reply is the last answer."""
+    first = json.dumps({"facts": [{"kind": "context", "text": "a"}]})
+    last = json.dumps({"facts": [{"kind": "context", "text": "b"}]})
+    reply = _call(_fake(stdout=_agy_out(first + "\n" + last + "\n")))
+    assert json.loads(reply.text) == json.loads(last)
+
+
+@pytest.mark.parametrize(
+    "response",
+    ['{"facts": []}\n', "Plain words, not JSON.", '{"a": 1} and then words', "[1] [2]"],
+)
+def test_a_single_answer_or_prose_is_left_alone(ledger, response):
+    assert _call(_fake(stdout=_agy_out(response))).text.strip() == response.strip()

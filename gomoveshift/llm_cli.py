@@ -183,6 +183,24 @@ def _parse_codex(out: str):
     return text, ({"input_tokens": tin, "output_tokens": tout} if seen and not bad else None), model
 
 
+def _last_answer(text: str) -> str:
+    """The last of several JSON objects sent back to back (agy 1.5.30 can repeat its
+    answer, 2026-12-12); any other reply unchanged."""
+    dec, i, last, n = json.JSONDecoder(), 0, None, 0
+    while True:
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i == len(text):
+            return text[last[0] : last[1]] if n > 1 else text
+        try:
+            value, end = dec.raw_decode(text, i)
+        except ValueError:
+            return text
+        if not isinstance(value, dict):
+            return text
+        last, n, i = (i, end), n + 1, end
+
+
 def _parse_agy(out: str):
     """``agy --print --output-format json`` (agy 1.1.12, probed 2026-12-11): one object
     ``{"status": "SUCCESS"|"ERROR", "response", "error", "usage": {"input_tokens",
@@ -202,7 +220,7 @@ def _parse_agy(out: str):
     usage = None if n_in is None or n_out is None else {
         "input_tokens": n_in, "output_tokens": n_out + think, "plan": "antigravity"}  # fmt: skip
     model = os.environ.get(AGY_MODEL_ENV, "").strip() or AGY_MODEL
-    return env["response"], usage, model
+    return _last_answer(env["response"]), usage, model
 
 
 def agy_env(base=None) -> dict:
