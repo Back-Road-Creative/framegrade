@@ -24,7 +24,7 @@ WRITER = "antigravity"
 FLOOR_ENV = "GMS_AGY_QUOTA_FLOOR"
 MODEL_ENV = "GMS_AGY_MODEL"
 DEFAULT_FLOOR = 0.10
-DEFAULT_MODEL = "gemini-4-hydrogen-high"
+AGY_MODEL = "gemini-4-hydrogen-high"
 TIMEOUT = 30
 # Byte-identical to what llm_cli passes to the model call (json.dumps of its _AGY_SETTINGS).
 LOCK = json.dumps({"useG1Credits": False, "permissions": {"deny": ["command(*)"]}})
@@ -143,7 +143,7 @@ def _model_ids(run) -> list[str]:
 def check(writer: str, run=subprocess.run, env=None) -> dict:
     """The readiness record for ``writer``; see the module docstring. Never raises."""
     env = os.environ if env is None else env
-    model = (env.get(MODEL_ENV) or "").strip() or DEFAULT_MODEL
+    model = (env.get(MODEL_ENV) or "").strip() or AGY_MODEL
     name = writer.strip().lower() if isinstance(writer, str) else ""
     result = {
         "writer": name or str(writer), "ready": True, "reason": NO_CHECK, "retry_at": None,
