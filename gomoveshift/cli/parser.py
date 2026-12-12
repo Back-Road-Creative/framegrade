@@ -2341,6 +2341,17 @@ def _add_spend_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("--json", action="store_true", help="Print JSON.")
 
 
+def _add_llm_check_parser(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser(
+        "llm-check",
+        help="Is this model writer free to call now? For antigravity: credits off and quota left",
+    )
+    p.add_argument("writer", help="The writer to check (antigravity; others need no check).")
+    p.add_argument(
+        "--json", action="store_true", help="Print one JSON line (always; exit 76 when not ready)."
+    )
+
+
 def _add_journal_secret_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "journal-secret",
@@ -5097,7 +5108,7 @@ command groups (run `gomoveshift <command> --help` for any of them):
                      rehearse, drill, publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
   catalog            catalog-inventory, catalog-classify, catalog-fetch, catalog-retire-title
-  metrics            metrics, platform-decline, post-anomaly, comments, spend
+  metrics            metrics, platform-decline, post-anomaly, comments, spend, llm-check
   photos             photos
 """
 
@@ -5202,6 +5213,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_journal_captions_parser(subparsers)
     _add_journal_secret_parser(subparsers)
     _add_spend_parser(subparsers)
+    _add_llm_check_parser(subparsers)
     _add_used_media_parser(subparsers)
     _add_reel_audio_parser(subparsers)
     _add_narrate_parser(subparsers)

@@ -18,12 +18,16 @@ photo posts for the phone approval, as the phone journal's save does. With
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
+
+from ... import llm_guard, spend
 
 SOPS_ENTRY = "journal_secret"  # the entry name in the SOPS file
 
@@ -243,6 +247,37 @@ def _choose_llm(args) -> None:
         if ai == "claude-cli":
             steps.append("draft")
     llm_cli.require(args.llm_choice, steps)
+    args.agy_credits = None
+    if any(args.llm_choice.get(step) == llm_guard.WRITER for step in steps):
+        result = llm_guard.check(llm_guard.WRITER)  # free commands only, before any model call
+        if not result["ready"]:
+            raise _WriterWaitError(result)
+        args.agy_credits = result["credits"]
+
+
+class _WriterWaitError(Exception):
+    """The Antigravity pre-run check failed; carries its result."""
+
+
+def _verify_credits(args) -> int:
+    """After an Antigravity run: read ``/credits`` again. A changed balance means the run
+    may have been charged, so its Antigravity ledger lines are marked not counted and the
+    run reports an error (1); else 0."""
+    before = getattr(args, "agy_credits", None)
+    if before is None:
+        return 0
+    from ...journal_day import build
+
+    now, why = llm_guard.read_credits()
+    if now == before:
+        return 0
+    use = build.journal_use(args.trip, args.day)
+    note = (
+        f"credits changed {before} -> {now}" if now is not None else f"credits unreadable ({why})"
+    )
+    spend.void_run(use, note)
+    print(f"ERROR: Antigravity {note} during the run; its ledger lines are marked not counted")
+    return 1
 
 
 def cmd_journal_day(args, config=None) -> int:
@@ -260,6 +295,9 @@ def cmd_journal_day(args, config=None) -> int:
     try:
         _choose_llm(args)  # before any photo or model work
         _photos_from_drive(args)
+    except _WriterWaitError as wait:
+        print(llm_guard.line(wait.args[0]), file=sys.stderr)
+        return llm_guard.EXIT_WRITER_WAIT
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"ERROR: {exc}")
         return 2
@@ -321,7 +359,14 @@ def cmd_journal_day(args, config=None) -> int:
         return _reel_only(build, args, out)
     ledger = None if args.no_used_ledger else um.UsedMedia(args.used_ledger)
     try:
-        result = _build(build, args, notes, out, facts, hints, ledger, facts_path)
+        passed = (
+            spend.check_passed()
+            if getattr(args, "agy_credits", None) is not None
+            else contextlib.nullcontext()
+        )
+        with passed:
+            result = _build(build, args, notes, out, facts, hints, ledger, facts_path)
+        credits_bad = _verify_credits(args)
         for walk in result.walks:
             print(f"walk: {walk.sentence()}")
         route = None
@@ -334,7 +379,7 @@ def cmd_journal_day(args, config=None) -> int:
                 route_failed = True
         code = _report(build, site, args, out, result, ledger, route)
         # A refused automatic route reel still fails the run, so it is seen.
-        return code or (4 if route_failed else 0)
+        return code or credits_bad or (4 if route_failed else 0)
     finally:
         if ledger is not None:
             ledger.close()

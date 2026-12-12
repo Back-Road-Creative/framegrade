@@ -33,6 +33,7 @@ from .handlers.journal_day import (
     cmd_used_media,
 )
 from .handlers.library_hygiene import cmd_library_hygiene
+from .handlers.llm_check import cmd_llm_check
 from .handlers.metrics import cmd_metrics
 from .handlers.narrate import cmd_narrate
 from .handlers.photos import cmd_photos
@@ -91,6 +92,7 @@ __all__ = [
     "cmd_day_reels",
     "cmd_journal_captions",
     "cmd_journal_day",
+    "cmd_llm_check",
     "cmd_spend",
     "cmd_journal_secret",
     "cmd_narrate",
@@ -155,6 +157,7 @@ _COMMAND_MAP = {
     "journal-secret": cmd_journal_secret,
     "used-media": cmd_used_media,
     "spend": cmd_spend,
+    "llm-check": cmd_llm_check,
     "reel-audio": cmd_reel_audio,
     "narrate": cmd_narrate,
     "publishing-status": cmd_publishing_status,
