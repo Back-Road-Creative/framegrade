@@ -881,7 +881,7 @@ def run(
                     spend.NO_MODEL,
                     {"input_tokens": 0, "output_tokens": 0, "usd": 0},
                 )
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         result.errors.append(str(exc))
         draft = None
     # The day's date: the owner's --recording-date, else the first photo's date.
