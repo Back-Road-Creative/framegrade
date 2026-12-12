@@ -218,11 +218,14 @@ jobs:
           python-version: "3.12"
 
       # A release-only change: the same tests the suite would run for them.
+      # --noconftest: this job installs no pipeline packages, and tests/conftest.py
+      # gives every test fixtures that import them. These three files use only
+      # pytest's own fixtures (tests/test_ci_hygiene.py holds them to that).
       - name: Version and changelog tests (release-only change)
         if: needs.test-shard.result == 'skipped'
         run: |
-          python3 -m pip install --quiet "$(grep -E '^pytest==' requirements.lock)" "$(grep -E '^freezegun==' requirements.lock)"
-          python3 -m pytest -o addopts= -p no:cacheprovider tests/test_version_single_source.py tests/test_changelog.py tests/test_release_tool.py
+          python3 -m pip install --quiet "$(grep -E '^pytest==' requirements.lock)"
+          python3 -m pytest --noconftest -o addopts= -p no:cacheprovider tests/test_version_single_source.py tests/test_changelog.py tests/test_release_tool.py
 
       - name: Install coverage
         if: needs.test-shard.result == 'success'
