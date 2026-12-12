@@ -220,3 +220,137 @@ def test_search_redirect_sources_are_dropped():
     }
     facts = research.parse(json.dumps({"facts": [good, redirect]}))
     assert [f.text for f in facts] == ["a"]
+
+
+# -- fixup: cleanup scope, timeout floor, env, redirects, rewrite shape -------------------
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        json.dumps({"status": "SUCCESS", "response": "x", "usage": {}}),
+        json.dumps({"conversation_id": "", "status": "SUCCESS", "response": "x", "usage": {}}),
+        json.dumps({"conversation_id": "  ", "status": "SUCCESS", "response": "x", "usage": {}}),
+        json.dumps({"conversation_id": None, "status": "SUCCESS", "response": "x", "usage": {}}),
+        json.dumps({"conversation_id": 123, "status": "SUCCESS", "response": "x", "usage": {}}),
+        "this is not json",
+    ],
+)
+def test_no_usable_id_means_no_clean(ledger, stdout):
+    run = _fake(stdout)
+    try:
+        _call(run)
+    except RuntimeError:
+        pass  # a non-JSON reply fails the call; the point is what ran
+    assert len(run.calls) == 1
+    assert run.calls[0][0][:3] != ["agy", "conversations", "clean"]
+
+
+def test_the_clean_call_gets_the_stripped_env_and_closed_stdin(ledger, monkeypatch):
+    for k, v in PAID.items():
+        monkeypatch.setenv(k, v)
+    run = _fake()
+    _call(run)
+    cmd, kw = run.calls[1]
+    assert cmd[:3] == ["agy", "conversations", "clean"]
+    assert kw["stdin"] is subprocess.DEVNULL
+    assert not set(PAID) & set(kw["env"])
+
+
+def test_a_timeout_runs_no_clean_and_reraises(ledger):
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        _call(run, timeout=60)
+    assert len(calls) == 1 and calls[0][:3] != ["agy", "conversations", "clean"]
+
+
+@pytest.mark.parametrize(
+    ("timeout", "want"),
+    [(1, "1s"), (10, "9s"), (60, "54s"), (299, "269s"), (300, "270s"), (600, "570s")],
+)
+def test_print_timeout_is_always_shorter_than_the_subprocess_timeout(ledger, timeout, want):
+    run = _fake()
+    _call(run, timeout=timeout)
+    cmd, kw = _main(run)
+    got = cmd[cmd.index("--print-timeout") + 1]
+    assert got == want
+    assert int(got[:-1]) < timeout or timeout == 1  # one second cannot go lower
+
+
+def test_the_gemini_base_url_and_any_google_cloud_variable_are_dropped(monkeypatch):
+    extra = {
+        "GOOGLE_GEMINI_BASE_URL": "http://x",
+        "GOOGLE_CLOUD_LOCATION": "l",
+        "GOOGLE_CLOUD_X": "y",
+    }
+    for k, v in extra.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("GOOGLE_FONTS_KEEP", "yes")
+    env = llm_cli.agy_env()
+    assert not set(extra) & set(env)
+    assert env["GOOGLE_FONTS_KEEP"] == "yes"
+
+
+def test_one_redirect_filter_serves_research_and_the_draft():
+    redirect = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc"
+    assert not ai._is_https_page(redirect)
+    assert ai._is_https_page("https://en.wikipedia.org/wiki/X")
+    data = {k: "" if v.get("type") == "string" else [] for k, v in ai.SCHEMA["properties"].items()}
+    data["suggested_facts"] = [{"fact": "f", "source_url": redirect}]
+    problems = ai.schema_problems(data)
+    assert any("suggested_facts[0].source_url" in p for p in problems)
+
+
+def test_dropped_redirect_facts_are_counted_in_a_warning():
+    good = {"text": "a", "source_url": "https://en.wikipedia.org/wiki/X", "kind": "context"}
+    redirect = {
+        "text": "b",
+        "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc",
+        "kind": "context",
+    }
+    other = {"text": "c", "source_url": "", "kind": "context"}  # sourceless: not counted
+    warnings: list[str] = []
+    facts = research.parse(
+        json.dumps({"facts": [good, redirect, redirect, other]}), warnings=warnings
+    )
+    assert [f.text for f in facts] == ["a"]
+    assert warnings == ["research: 2 facts dropped (search-redirect source, not a page)"]
+    clean: list[str] = []
+    research.parse(json.dumps({"facts": [good]}), warnings=clean)
+    assert clean == []
+
+
+def test_the_run_collects_the_redirect_warning(ledger, tmp_path):
+    from gomoveshift.journal_day import build
+
+    redirect = {
+        "text": "b",
+        "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc",
+        "kind": "context",
+    }
+    run = _agy_run(json.dumps({"facts": [redirect]}))
+    result = SimpleNamespace(warnings=[], out=tmp_path)
+    facts, record = build._research(result, "n", [], [], run, None, provider="antigravity")
+    assert facts == [] and record["error"] == ""
+    assert "research: 1 facts dropped (search-redirect source, not a page)" in result.warnings
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        '[{"old": "a.", "new": "b."}]',
+        '{"items": [{"old": "a.", "new": "b."}]}',
+        '{"sentences": "a. b."}',
+        '{"sentences": [{"old": "a."}]}',
+        "[1, 2]",
+    ],
+)
+def test_a_rewrite_reply_of_the_wrong_shape_means_no_rewrite(ledger, reply):
+    run = _agy_run(reply)
+    got = ai.rewrite_sentences(["a."], "notes", backend="cli", run=run, provider="antigravity")
+    assert got == {}

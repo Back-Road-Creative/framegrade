@@ -293,11 +293,15 @@ provider, and token counts that are missing or not whole numbers are written "no
 counted" (unknown), never 0.
 
 **Antigravity (`agy`) as a writer** (`--llm research=antigravity`, `--llm draft=antigravity`). It
-runs on your Antigravity plan and can never spend money: every call passes `--settings` with
-`useG1Credits` false (no paid credits) and shell commands denied, and the child process loses
-`GEMINI_API_KEY`, `GOOGLE_API_KEY`, every `GOOGLE_GENAI_*` and `CLOUDSDK_*` variable,
-`AGY_ADC_AUTH`, `GOOGLE_APPLICATION_CREDENTIALS` and `GOOGLE_CLOUD_PROJECT`, which would switch
-it to a paid billing path. The lock is built into the call, so no caller can leave it out.
+runs on your Antigravity plan. Every call passes `--settings` with `useG1Credits` false (AI
+credits off) and shell commands denied, and the child process loses `GEMINI_API_KEY`,
+`GOOGLE_API_KEY`, `GOOGLE_GEMINI_BASE_URL`, every `GOOGLE_GENAI_*`, `GOOGLE_CLOUD_*` and
+`CLOUDSDK_*` variable, `AGY_ADC_AUTH` and `GOOGLE_APPLICATION_CREDENTIALS`, which would switch
+it to a paid billing path. The lock is built into the call, so no caller can leave it out. It
+does not read agy's sign-in: a Cloud-project sign-in or `modelProvider: "gemini"` in agy's own
+settings can still bill. The check that proves AI credits are off, no cloud project is set and
+no model provider is set is `gomoveshift llm-check antigravity` (arriving in a separate change);
+run it before a journal-day run that uses Antigravity.
 There is no `--mode` (plan mode made it answer with a plan and questions, so the draft came
 back empty). Each call sends an answer format with `--json-schema`: the research format, the
 draft format, or, for the kept-draft sentence rewrite, a small `{"sentences": [...]}` format.
@@ -307,8 +311,11 @@ caps the call at 5 minutes; a source that is a search-redirect link
 (`vertexaisearch.cloud.google.com`) is dropped as not a real page. The web cannot be switched
 off for the draft: no `permissions` deny rule tried (13 forms, agy 1.5.30) stops its `search_web`
 tool, so the settings do not pretend to. After each call the conversation is deleted with
-`agy conversations clean -y <id>` (the id of that call only); a failed cleanup is a warning,
-never a failed call. `python tools/agy_acceptance.py` runs all three prompts for real and checks
+`agy conversations clean -y <id>` (the id of that call only, and only when agy's reply carried
+one); a failed cleanup is a warning, never a failed call. A call that times out has no reply,
+so no id: it can leave its conversation behind, and nothing is cleaned in its place. Research
+that drops facts for a search-redirect source adds the warning `research: N facts dropped
+(search-redirect source, not a page)`; the draft's suggested facts reject such links too. `python tools/agy_acceptance.py` runs all three prompts for real and checks
 the formats, the sources, the work dir and the cleanup.
 
 **Reruns keep the draft** (`claude-cli` and `api`). The first run saves the model's reply to

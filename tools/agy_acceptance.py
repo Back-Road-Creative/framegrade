@@ -51,9 +51,48 @@ def _agy(*args) -> str:
     return done.stdout
 
 
+def parse_ids(listing: str) -> set[str]:
+    """The conversation ids in ``agy conversations list``: a ``Saved conversations: N`` line,
+    a header row, then one row per conversation starting with its id."""
+    return {w for line in listing.splitlines() for w in line.split()[:1] if _ID.match(w)}
+
+
 def conversation_ids() -> set[str]:
-    return {w for line in _agy("conversations", "list").splitlines() for w in line.split()[:1]
-            if _ID.match(w)}  # fmt: skip
+    return parse_ids(_agy("conversations", "list"))
+
+
+CLEAN = ["agy", "conversations", "clean", "-y"]
+
+
+class Recorder:
+    """A ``run`` that passes every call through and records each model call and each
+    ``conversations clean -y <id>`` the code under test makes."""
+
+    def __init__(self, run=subprocess.run):
+        self._run = run
+        self.model_calls = 0
+        self.cleaned: list[str] = []
+
+    def __call__(self, cmd, **kw):
+        if list(cmd[:4]) == CLEAN:
+            self.cleaned.append(cmd[4] if len(cmd) > 4 else "")
+        elif cmd and cmd[0] == "agy" and "--print" in cmd:
+            self.model_calls += 1
+        return self._run(cmd, **kw)
+
+
+def clean_problems(model_calls: int, cleaned: list[str], after: set[str]) -> list[str]:
+    """What is wrong with the cleanup: no model call at all (an empty pass), not exactly
+    one clean per call, an empty id, or a cleaned id still in a later list."""
+    out = []
+    if model_calls == 0:
+        out.append("no model call was recorded")
+    if len(cleaned) != model_calls:
+        out.append(f"{len(cleaned)} cleans for {model_calls} model calls")
+    if not all(cleaned) or any(not c.strip() for c in cleaned):
+        out.append("a clean ran with an empty id")
+    out += [f"conversation {c} is still listed after its clean" for c in cleaned if c in after]
+    return out
 
 
 def draw_photos(folder: Path) -> list:
@@ -97,9 +136,11 @@ def main() -> int:
         ai.contact_sheet(cands).save(sheet, "JPEG", quality=85)
         given = {p.name for p in work.iterdir()}
 
+        rec = Recorder()
+
         def call(step, prompt, schema, **kw):
             return llm_cli.run_prompt(
-                step, prompt, "antigravity", cwd=str(work), schema=schema, **kw
+                step, prompt, "antigravity", run=rec, cwd=str(work), schema=schema, **kw
             )
 
         # research: web on, capped at 5 minutes
@@ -148,8 +189,11 @@ def main() -> int:
         )
 
         check({p.name for p in work.iterdir()} == given, "no files left in the work dir")
-    left = conversation_ids() - before
+    after = conversation_ids()
+    left = after - before
     check(not left, f"conversations cleaned (left behind: {sorted(left)})")
+    problems = clean_problems(rec.model_calls, rec.cleaned, after)
+    check(not problems, f"one clean per model call, each id gone ({problems})")
     print(f"agy {version}: {'FAILED' if failures else 'PASSED'}")
     return 1 if failures else 0
 

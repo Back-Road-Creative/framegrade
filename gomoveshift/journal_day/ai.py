@@ -187,8 +187,20 @@ def schema_problems(data, schema: dict = SCHEMA, at: str = "reply") -> list[str]
     return out
 
 
+SEARCH_REDIRECTS = frozenset({"vertexaisearch.cloud.google.com"})
+
+
+def is_search_redirect(url: str) -> bool:
+    """A search engine's redirect link (Antigravity's grounding), not a real page."""
+    try:
+        return (urlsplit(url.strip()).hostname or "").lower() in SEARCH_REDIRECTS
+    except ValueError:
+        return False
+
+
 def _is_https_page(url: str) -> bool:
-    """True for an https:// address with a dotted host and no spaces.
+    """True for an https:// address with a dotted host and no spaces, that is not a
+    search-redirect link.
 
     Parsed with urlsplit rather than a URL-shaped regex literal, which the
     outbound-hosts scanner would read as an address."""
@@ -200,7 +212,7 @@ def _is_https_page(url: str) -> bool:
     except ValueError:
         return False
     host = parts.hostname or ""
-    return parts.scheme == "https" and "." in host.strip(".")
+    return parts.scheme == "https" and "." in host.strip(".") and not is_search_redirect(url)
 
 
 @dataclass
@@ -634,9 +646,12 @@ def rewrite_sentences(
         )
     start, end = text.find("{"), text.rfind("}")
     try:
-        items = json.loads(text[start : end + 1]).get("sentences") or []
+        data = json.loads(text[start : end + 1])
     except ValueError:
         return {}
+    if schema_problems(data, SENTENCES_SCHEMA, "rewrite"):  # a list, or the wrong keys: no rewrite
+        return {}
+    items = data["sentences"]
     wanted = set(sentences)
     return {
         i["old"]: " ".join(i["new"].split())

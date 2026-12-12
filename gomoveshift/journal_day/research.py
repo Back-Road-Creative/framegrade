@@ -18,7 +18,6 @@ import json
 import shutil
 import subprocess
 from dataclasses import dataclass
-from urllib.parse import urlparse
 
 from .. import llm_cli, spend
 from . import ai
@@ -28,7 +27,6 @@ UNIDENTIFIED = "unidentified:"
 MODEL = "sonnet"
 TOOLS = "WebSearch,WebFetch"
 MAX_POINTS = 12
-SEARCH_REDIRECTS = frozenset({"vertexaisearch.cloud.google.com"})
 
 _SCHEMA = {
     "type": "object",
@@ -103,14 +101,10 @@ def _number(value, low, high):
     return float(value) if low <= value <= high else None
 
 
-def _is_redirect(url: str) -> bool:
-    """A search engine's redirect link (Antigravity's grounding), not a real page."""
-    return (urlparse(url).hostname or "").lower() in SEARCH_REDIRECTS
-
-
-def parse(text: str) -> list[Fact]:
+def parse(text: str, warnings: list[str] | None = None) -> list[Fact]:
     """The facts in a reply. Raises ``ValueError`` when it is not the right shape;
-    drops a fact with no https source (but keeps the unidentified marker)."""
+    drops a fact with no https source (but keeps the unidentified marker). Facts dropped
+    for a search-redirect source add one line to ``warnings``."""
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < start:
         raise ValueError("the reply has no JSON object")
@@ -122,6 +116,7 @@ def parse(text: str) -> list[Fact]:
     if problems:
         raise ValueError("; ".join(problems[:5]))
     facts: list[Fact] = []
+    redirects = 0
     for f in data["facts"]:
         kind, body, url = f["kind"], f["text"].strip(), f["source_url"].strip()
         if kind not in KINDS or not body:
@@ -129,19 +124,22 @@ def parse(text: str) -> list[Fact]:
         marker = kind == "identification" and body.lower().startswith(UNIDENTIFIED)
         if marker:
             url = ""
-        elif not ai._is_https_page(url) or _is_redirect(url):
+        elif not ai._is_https_page(url):
+            redirects += ai.is_search_redirect(url)
             continue
         name = str(f.get("name") or "").strip() if kind == "place-name" else ""
         lat, lon = _number(f.get("lat"), -90, 90), _number(f.get("lon"), -180, 180)
         if lat is None or lon is None:
             lat = lon = None
         facts.append(Fact(body, url, kind, name, lat, lon))
+    if redirects and warnings is not None:
+        warnings.append(f"research: {redirects} facts dropped (search-redirect source, not a page)")
     return facts
 
 
 def research(
     notes, photo_gps_points, nearby_gazetteer_names, run=subprocess.run, claude="claude",
-    provider="claude",
+    provider="claude", warnings=None,
 ):  # fmt: skip
     """The day's researched facts. Raises ``RuntimeError`` on a CLI failure and
     ``ValueError`` on an answer that is not the right shape."""
@@ -155,7 +153,7 @@ def research(
             schema=_SCHEMA,
             timeout=300 if provider == "antigravity" else 900,
         ).text
-        return parse(text)
+        return parse(text, warnings)
     if not shutil.which(claude) and run is subprocess.run:
         raise RuntimeError("research: the claude command is not on PATH")
     proc = run(
@@ -192,7 +190,7 @@ def research(
     if proc.returncode != 0 or envelope is None or envelope.get("is_error"):
         why = (str(envelope.get("result") or "") if envelope else "") or (proc.stderr or "").strip()
         raise RuntimeError(f"claude -p failed ({proc.returncode}): {why[:300]}")
-    return parse(str(envelope.get("result", "")))
+    return parse(str(envelope.get("result", "")), warnings)
 
 
 def facts_text(facts) -> str:

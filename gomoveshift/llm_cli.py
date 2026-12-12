@@ -37,9 +37,10 @@ _AGY_DROP = frozenset(
         "AGY_ADC_AUTH",
         "GOOGLE_APPLICATION_CREDENTIALS",
         "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_GEMINI_BASE_URL",
     }
 )
-_AGY_DROP_PREFIX = ("GOOGLE_GENAI_", "CLOUDSDK_")
+_AGY_DROP_PREFIX = ("GOOGLE_GENAI_", "GOOGLE_CLOUD_", "CLOUDSDK_")
 # Probed live (agy 1.5.30): no permissions deny form stops its web search (search_web), so the
 # lock below is the shell only and `web` does not change it.
 _AGY_SETTINGS = {"useG1Credits": False, "permissions": {"deny": ["command(*)"]}}
@@ -230,6 +231,13 @@ def _argv_codex(prompt, images, web, schema=None, timeout=900):
     return [*cmd, prompt]
 
 
+def _print_timeout(timeout) -> int:
+    """Seconds for agy's own limit: always under the subprocess timeout, so agy ends its
+    run and answers before ``subprocess`` kills it (90% under 300 s, else 30 s less)."""
+    t = int(timeout)
+    return max(int(t * 0.9) if t < 300 else t - 30, 1)
+
+
 def _argv_agy(prompt, images, web, schema=None, timeout=900):
     """No ``--mode`` (plan mode answers with a plan and questions), the answer format when
     given, a pinned model, and a settings lock: no paid credits, no shell commands."""
@@ -242,7 +250,7 @@ def _argv_agy(prompt, images, web, schema=None, timeout=900):
     cmd += ["--settings", json.dumps(_AGY_SETTINGS)]
     for d in dirs:
         cmd += ["--add-dir", d]
-    return [*cmd, "--print-timeout", f"{max(int(timeout) - 30, 30)}s"]
+    return [*cmd, "--print-timeout", f"{_print_timeout(timeout)}s"]
 
 
 def _agy_clean(run, conversation_id, env) -> None:
@@ -299,8 +307,8 @@ def run_prompt(
     if provider == "antigravity":
         env_out = _json(proc.stdout)
         cid = env_out.get("conversation_id") if isinstance(env_out, dict) else None
-        if isinstance(cid, str) and cid:
-            _agy_clean(run, cid, extra["env"])
+        if isinstance(cid, str) and cid.strip():  # no id, no clean: never an unscoped one
+            _agy_clean(run, cid.strip(), extra["env"])
     try:
         text, usage, model = parse(proc.stdout)
     except OutputShapeError as exc:
