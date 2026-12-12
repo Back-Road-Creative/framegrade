@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.278] - 2026-12-12
+
+### Fixed
+
+- Antigravity research in `journal-day` gets the same 15-minute limit as the other writers. Its 5-minute limit cut a live run off mid-answer (2026-12-12), so the day was drafted with no researched facts.
+
 ## [0.3.277] - 2026-12-12
 
 ### Fixed
@@ -3269,7 +3275,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.277...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.278...HEAD
+[0.3.278]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.277...v0.3.278
 [0.3.277]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.276...v0.3.277
 [0.3.276]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.275...v0.3.276
 [0.3.275]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.274...v0.3.275
