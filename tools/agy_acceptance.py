@@ -143,13 +143,13 @@ def main() -> int:
                 step, prompt, "antigravity", run=rec, cwd=str(work), schema=schema, **kw
             )
 
-        # research: web on, the same 15-minute limit as journal-day
+        # research: web on, capped at 5 minutes
         reply = call(
             "journal_research",
             research.prompt(NOTES, GPS, ["Timoleague"]),
             research._SCHEMA,
             web=True,
-            timeout=900,
+            timeout=300,
         )
         data = json.loads(reply.text)
         check(not ai.schema_problems(data, research._SCHEMA, "research"), "research fits format")
