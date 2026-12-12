@@ -133,6 +133,22 @@ SCHEMA = {
 }
 
 
+SENTENCES_SCHEMA = {  # the sentence rewrite's answer, not the draft's
+    "type": "object",
+    "properties": {
+        "sentences": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"old": {"type": "string"}, "new": {"type": "string"}},
+                "required": ["old", "new"],
+            },
+        }
+    },
+    "required": ["sentences"],
+}
+
+
 def schema_problems(data, schema: dict = SCHEMA, at: str = "reply") -> list[str]:
     """Where ``data`` breaks ``schema`` (the subset SCHEMA uses: types,
     properties, required, additionalProperties false, items), plus the limits
@@ -161,7 +177,8 @@ def schema_problems(data, schema: dict = SCHEMA, at: str = "reply") -> list[str]
         out += [
             f"suggested_facts[{i}].source_url must be an https:// page"
             for i, f in enumerate(facts)
-            if not _is_https_page(f["source_url"])
+            # A grounding redirect is dropped in _draft_from, not retried.
+            if not (_is_https_page(f["source_url"]) or is_search_redirect(f["source_url"]))
         ]
         out += [
             f"photo_alts[{i}].alt is {len(a['alt'])} characters; at most {MAX_ALT}"
@@ -171,8 +188,20 @@ def schema_problems(data, schema: dict = SCHEMA, at: str = "reply") -> list[str]
     return out
 
 
+SEARCH_REDIRECTS = frozenset({"vertexaisearch.cloud.google.com"})
+
+
+def is_search_redirect(url: str) -> bool:
+    """A search engine's redirect link (Antigravity's grounding), not a real page."""
+    try:
+        return (urlsplit(url.strip()).hostname or "").lower() in SEARCH_REDIRECTS
+    except ValueError:
+        return False
+
+
 def _is_https_page(url: str) -> bool:
-    """True for an https:// address with a dotted host and no spaces.
+    """True for an https:// address with a dotted host and no spaces, that is not a
+    search-redirect link.
 
     Parsed with urlsplit rather than a URL-shaped regex literal, which the
     outbound-hosts scanner would read as an address."""
@@ -184,7 +213,7 @@ def _is_https_page(url: str) -> bool:
     except ValueError:
         return False
     host = parts.hostname or ""
-    return parts.scheme == "https" and "." in host.strip(".")
+    return parts.scheme == "https" and "." in host.strip(".") and not is_search_redirect(url)
 
 
 @dataclass
@@ -306,7 +335,7 @@ def _draft_from(data: dict, candidates, backend: str, usage: dict) -> Draft:
     facts = [
         {"fact": str(f.get("fact", "")).strip(), "source_url": str(f.get("source_url", "")).strip()}
         for f in data.get("suggested_facts") or []
-        if str(f.get("fact", "")).strip()
+        if str(f.get("fact", "")).strip() and not is_search_redirect(str(f.get("source_url", "")))
     ][:MAX_SUGGESTED_FACTS]
     return Draft(
         heading=str(data.get("heading", "")).strip(),
@@ -614,12 +643,16 @@ def rewrite_sentences(
             model or DRAFT_MODEL,
             prompt=prompt,
             provider=provider,
+            schema=SENTENCES_SCHEMA,
         )
     start, end = text.find("{"), text.rfind("}")
     try:
-        items = json.loads(text[start : end + 1]).get("sentences") or []
+        data = json.loads(text[start : end + 1])
     except ValueError:
         return {}
+    if schema_problems(data, SENTENCES_SCHEMA, "rewrite"):  # a list, or the wrong keys: no rewrite
+        return {}
+    items = data["sentences"]
     wanted = set(sentences)
     return {
         i["old"]: " ".join(i["new"].split())
@@ -639,7 +672,7 @@ def _kept_draft(kept, candidates, backend: str, usage: dict) -> Draft:
 
 def _cli_once(
     notes, candidates, facts, hints, run, claude, retry: str, model: str = DRAFT_MODEL,
-    prompt: str | None = None, provider: str = "claude",
+    prompt: str | None = None, provider: str = "claude", schema: dict | None = None,
 ) -> tuple[str, dict]:  # fmt: skip
     with tempfile.TemporaryDirectory(prefix="journal-day-") as tmp:
         sheet = None
@@ -658,7 +691,7 @@ def _cli_once(
         if provider != "claude":  # the contact sheet (if any) rides along as an image
             reply = llm_cli.run_prompt(
                 "journal_draft", prompt, provider, run=run, cwd=tmp,
-                images=[sheet] if sheet else [], timeout=600,
+                images=[sheet] if sheet else [], timeout=600, schema=schema or SCHEMA,
             )  # fmt: skip
             return reply.text, dict(reply.usage or {})
         proc = run(

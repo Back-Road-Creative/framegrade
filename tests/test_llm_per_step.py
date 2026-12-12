@@ -352,8 +352,8 @@ def test_antigravity_reads_the_photos_read_only_and_records_tokens(ledger, tmp_p
     assert reply.text == '{"facts": []}'
     cmd = run.calls[0]
     assert cmd[:2] == ["agy", "--print"] and cmd[cmd.index("--output-format") + 1] == "json"
-    # Without --mode plan the probe's image read failed; plan mode reads, never edits.
-    assert cmd[cmd.index("--mode") + 1] == "plan"
+    # Plan mode made agy answer with a plan and questions; the lock is in --settings instead.
+    assert "--mode" not in cmd and "--settings" in cmd
     assert cmd[cmd.index("--add-dir") + 1] == str(tmp_path) and str(sheet) in cmd[2]
     (line,) = spend.read(ledger)
     assert (line["input_tokens"], line["output_tokens"]) == (13134, 88 + 738)

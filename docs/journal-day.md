@@ -243,7 +243,7 @@ and receipts.
 | Skip used photos | The used-media ledger (`docs/pipeline/192-used-media.md`): a photo within 5 pHash bits of one already posted, or a second shot of the same scene (16 bits, within 60 s), is left out, and the day's picks are recorded with their capture time | free |
 | Drop look-alikes | 64-bit DCT pHash: within 5 bits, or 16 bits when shot within 60 s (same rule as the photo sort); the better-scoring shot stays | free |
 | Places | EXIF GPS matched offline to the places the notes name, within 4 km (a GeoNames country dump such as `US.txt` or `IE.txt`, CC BY 4.0). A photo never gets a place the notes don't name | free |
-| Research | Before the draft, one `claude -p --model sonnet` call with `WebSearch,WebFetch` (Max plan, no API key) reads the notes and the photos' GPS: it names landmarks the notes only describe ("the waterfall") and tries to identify objects the notes can't. Every fact needs an `https://` source page; what no source identifies reaches the draft as "Do not name or explain X: no source identifies it". Facts are written to `research-facts.md`, added to the draft's facts (never replacing `--facts`), and a place-name fact with coordinates names the photos within 4 km. `--no-research` or `--ai none` skips it; a failure is a warning, never a block. Recorded as `research` in `run.json` | one `claude -p` call (spend step `journal_research`) |
+| Research | Before the draft, one `claude -p --model sonnet` call with `WebSearch,WebFetch` (Max plan, no API key; `--llm research=antigravity` runs it on Antigravity instead, see below) reads the notes and the photos' GPS: it names landmarks the notes only describe ("the waterfall") and tries to identify objects the notes can't. Every fact needs an `https://` source page; what no source identifies reaches the draft as "Do not name or explain X: no source identifies it". Facts are written to `research-facts.md`, added to the draft's facts (never replacing `--facts`), and a place-name fact with coordinates names the photos within 4 km. `--no-research` or `--ai none` skips it; a failure is a warning, never a block. Recorded as `research` in `run.json` | one `claude -p` call (spend step `journal_research`) |
 | Region and place line | When the notes give no region or place line (a recap day), the region each placed photo was taken in, from the same dump's admin codes (nearest entry within 15 km). The region most photos share fills it, any others join the hashtags, and the place line names them (`North Carolina`, `County Cork and County Kerry`), or reads just the country when no photo GPS matches. Each fill is a warning on the review page and a `place_notes` entry in `run.json` | free |
 | Place-name rule | A place line or area must be named in the notes, the facts file or the places the gazetteer found in the notes, and, where the gazetteer knows the name and the photos have GPS, lie within 4 km of a placed photo. A failing area is dropped; a failing place line is replaced by the region line (`North Carolina`), with the reason in `place_notes` | free |
 | Faces | OpenCV frontal-face cascade: a warning on the review page | free |
@@ -276,8 +276,7 @@ pairs comma separated, e.g. `GMS_LLM=research=gemini,draft=chatgpt`; the flag wi
 `claude` (default for every step), `gemini`, `chatgpt`, `antigravity`. Each runs only through that
 vendor's own command line, signed in on this PC, never an API key: `claude -p` (Claude
 Code), `gemini -p --output-format json` (Gemini CLI) `codex exec --json` (ChatGPT's
-Codex CLI) and `agy --print --output-format json --mode plan` (Google Antigravity; plan
-mode reads the photo sheet and edits nothing). Sign in once by running `claude`, `gemini`, `codex` or `agy` by hand. An unknown step
+Codex CLI) and `agy --print --output-format json` (Google Antigravity, below). Sign in once by running `claude`, `gemini`, `codex` or `agy` by hand. An unknown step
 or provider, or a chosen command not on PATH, stops the run before any photo or model work,
 naming the step, provider and command. `--ai none` runs no model; `--ai api` drafts
 with Claude Haiku through the API client and never calls another vendor, so `--ai api` with
@@ -292,6 +291,32 @@ strictly: a reply that is not the documented shape (Gemini `--output-format json
 `response`, Codex `--json`'s `agent_message`) stops the step with an error naming the
 provider, and token counts that are missing or not whole numbers are written "not
 counted" (unknown), never 0.
+
+**Antigravity (`agy`) as a writer** (`--llm research=antigravity`, `--llm draft=antigravity`). It
+runs on your Antigravity plan. Every call passes `--settings` with `useG1Credits` false (AI
+credits off) and shell commands denied, and the child process loses `GEMINI_API_KEY`,
+`GOOGLE_API_KEY`, `GOOGLE_GEMINI_BASE_URL`, every `GOOGLE_GENAI_*`, `GOOGLE_CLOUD_*` and
+`CLOUDSDK_*` variable, `AGY_ADC_AUTH` and `GOOGLE_APPLICATION_CREDENTIALS`, which would switch
+it to a paid billing path. The lock is built into the call, so no caller can leave it out. It
+does not read agy's sign-in: a Cloud-project sign-in or `modelProvider: "gemini"` in agy's own
+settings can still bill. The check that proves AI credits are off, no cloud project is set and
+no model provider is set is `gomoveshift llm-check antigravity` (arriving in a separate change);
+run it before a journal-day run that uses Antigravity.
+There is no `--mode` (plan mode made it answer with a plan and questions, so the draft came
+back empty). Each call sends an answer format with `--json-schema`: the research format, the
+draft format, or, for the kept-draft sentence rewrite, a small `{"sentences": [...]}` format.
+The model is pinned to `gemini-4-hydrogen-high`; set `GMS_AGY_MODEL` to change it. The ledger
+line carries that model and `"plan": "antigravity"`. Research may use agy's web search and
+caps the call at 5 minutes; a source that is a search-redirect link
+(`vertexaisearch.cloud.google.com`) is dropped as not a real page. The web cannot be switched
+off for the draft: no `permissions` deny rule tried (13 forms, agy 1.5.30) stops its `search_web`
+tool, so the settings do not pretend to. After each call the conversation is deleted with
+`agy conversations clean -y <id>` (the id of that call only, and only when agy's reply carried
+one); a failed cleanup is a warning, never a failed call. A call that times out has no reply,
+so no id: it can leave its conversation behind, and nothing is cleaned in its place. Research
+that drops facts for a search-redirect source adds the warning `research: N facts dropped
+(search-redirect source, not a page)`; the draft's suggested facts reject such links too. `python tools/agy_acceptance.py` runs all three prompts for real and checks
+the formats, the sources, the work dir and the cleanup.
 
 **Reruns keep the draft** (`claude-cli` and `api`). The first run saves the model's reply to
 `<out>/draft.json` with a hash of the notes and the photo ids. A rerun into the same `--out`

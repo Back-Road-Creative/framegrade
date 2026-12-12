@@ -166,7 +166,12 @@ def _research(result, notes, measured, note_places, runner, use, provider="claud
     try:
         with spend.run_scope(use):
             facts = rs.research(
-                notes, points, names, provider=provider, **({"run": runner} if runner else {})
+                notes,
+                points,
+                names,
+                provider=provider,
+                warnings=result.warnings,
+                **({"run": runner} if runner else {}),
             )
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         result.warnings.append(f"research skipped: {exc}")
@@ -881,7 +886,7 @@ def run(
                     spend.NO_MODEL,
                     {"input_tokens": 0, "output_tokens": 0, "usd": 0},
                 )
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         result.errors.append(str(exc))
         draft = None
     # The day's date: the owner's --recording-date, else the first photo's date.
