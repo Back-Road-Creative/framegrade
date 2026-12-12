@@ -17,6 +17,8 @@ import json
 import os
 import subprocess
 
+from . import llm_cli
+
 EXIT_WRITER_WAIT = 76  # EX_TEMPFAIL neighbour: not ready, wait until retry_at and run again
 WRITER = "antigravity"
 FLOOR_ENV = "GMS_AGY_QUOTA_FLOOR"
@@ -24,7 +26,8 @@ MODEL_ENV = "GMS_AGY_MODEL"
 DEFAULT_FLOOR = 0.10
 DEFAULT_MODEL = "gemini-4-hydrogen-high"
 TIMEOUT = 30
-LOCK = '{"useG1Credits":false,"permissions":{"deny":["command(*)"]}}'
+# Byte-identical to what llm_cli passes to the model call (json.dumps of its _AGY_SETTINGS).
+LOCK = json.dumps({"useG1Credits": False, "permissions": {"deny": ["command(*)"]}})
 NO_CHECK = "no check for this writer"
 
 
@@ -37,7 +40,7 @@ def _ask(run, argv: list[str]) -> str:
         proc = run(argv, capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         raise _NotReadyError(f"{' '.join(argv[:3])}: timed out after {TIMEOUT}s") from None
-    except OSError as exc:
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:  # ValueError: bad bytes
         raise _NotReadyError(f"agy not runnable ({exc})") from None
     if proc.returncode != 0:
         raise _NotReadyError(f"{' '.join(argv[:3])}: exit {proc.returncode}")
@@ -103,21 +106,28 @@ def _cost_problems(run) -> list[str]:
 
 def _buckets(run) -> list[dict]:
     groups = _slash(run, "usage").get("groups")
+    if not isinstance(groups, list) or not groups:
+        raise _NotReadyError("/usage: no quota groups in the reply")
     out = []
-    for group in groups if isinstance(groups, list) else []:
-        for b in group.get("buckets", []) if isinstance(group, dict) else []:
-            frac = b.get("remaining_fraction") if isinstance(b, dict) else None
-            reset, window = (
-                b.get("reset_time") if isinstance(b, dict) else None,
-                (b.get("window") if isinstance(b, dict) else None),
-            )
-            if not (_is_num(frac) and 0 <= frac <= 1 and isinstance(reset, str) and window):
+    for group in groups:
+        buckets = group.get("buckets") if isinstance(group, dict) else None
+        if not isinstance(buckets, list) or not buckets:
+            raise _NotReadyError("/usage: a quota group has no buckets")
+        for b in buckets:
+            b = b if isinstance(b, dict) else {}
+            frac, reset, window = b.get("remaining_fraction"), b.get("reset_time"), b.get("window")
+            if not (
+                _is_num(frac)
+                and 0 <= frac <= 1
+                and isinstance(reset, str)
+                and reset.strip()
+                and isinstance(window, str)
+                and window.strip()
+            ):
                 raise _NotReadyError(
                     "/usage: a bucket lacks window, remaining_fraction or reset_time"
                 )
-            out.append({"window": str(window), "remaining": frac, "reset": reset})
-    if not out:
-        raise _NotReadyError("/usage: no quota buckets in the reply")
+            out.append({"window": window, "remaining": frac, "reset": reset})
     return out
 
 
@@ -134,11 +144,15 @@ def check(writer: str, run=subprocess.run, env=None) -> dict:
     """The readiness record for ``writer``; see the module docstring. Never raises."""
     env = os.environ if env is None else env
     model = (env.get(MODEL_ENV) or "").strip() or DEFAULT_MODEL
+    name = writer.strip().lower() if isinstance(writer, str) else ""
     result = {
-        "writer": writer, "ready": True, "reason": NO_CHECK, "retry_at": None,
+        "writer": name or str(writer), "ready": True, "reason": NO_CHECK, "retry_at": None,
         "version": None, "model": None, "quota": [], "credits": None,
     }  # fmt: skip
-    if writer != WRITER:
+    if name not in llm_cli.PROVIDERS:
+        result["ready"], result["reason"] = False, f"unknown writer {writer!r}"
+        return result
+    if name != WRITER:
         return result
     result["model"] = model
     reasons: list[str] = []
@@ -148,8 +162,8 @@ def check(writer: str, run=subprocess.run, env=None) -> dict:
             return fn()
         except _NotReadyError as exc:
             reasons.append(str(exc))
-        except (AttributeError, TypeError) as exc:  # an unknown shape is never fine
-            reasons.append(f"unexpected reply shape ({exc})")
+        except Exception as exc:  # an unknown shape is never fine; check() never raises
+            reasons.append(f"unexpected reply ({type(exc).__name__}: {exc})")
         return None
 
     try:
@@ -161,6 +175,8 @@ def check(writer: str, run=subprocess.run, env=None) -> dict:
         reasons.append(f"{FLOOR_ENV} is not a number between 0 and 1")
     version = step(lambda: _ask(run, ["agy", "--version"]).strip())
     result["version"] = version or None
+    if version is not None and not version:
+        reasons.append("agy --version printed nothing")
     reasons += step(lambda: _cost_problems(run)) or []
     quota = step(lambda: _buckets(run))
     if quota is not None:

@@ -275,7 +275,7 @@ def _verify_credits(args) -> int:
     note = (
         f"credits changed {before} -> {now}" if now is not None else f"credits unreadable ({why})"
     )
-    spend.void_run(use, note)
+    spend.void_run(use, note, getattr(args, "agy_check", None))
     print(f"ERROR: Antigravity {note} during the run; its ledger lines are marked not counted")
     return 1
 
@@ -364,9 +364,13 @@ def cmd_journal_day(args, config=None) -> int:
             if getattr(args, "agy_credits", None) is not None
             else contextlib.nullcontext()
         )
-        with passed:
-            result = _build(build, args, notes, out, facts, hints, ledger, facts_path)
-        credits_bad = _verify_credits(args)
+        credits_bad = 0
+        try:
+            with passed as args.agy_check:
+                result = _build(build, args, notes, out, facts, hints, ledger, facts_path)
+        finally:  # every path re-reads /credits; a raise from _build still propagates
+            if getattr(args, "agy_credits", None) is not None:
+                credits_bad = _verify_credits(args)
         for walk in result.walks:
             print(f"walk: {walk.sentence()}")
         route = None

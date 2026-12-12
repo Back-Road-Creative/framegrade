@@ -2346,7 +2346,14 @@ def _add_llm_check_parser(subparsers: argparse._SubParsersAction) -> None:
         "llm-check",
         help="Is this model writer free to call now? For antigravity: credits off and quota left",
     )
-    p.add_argument("writer", help="The writer to check (antigravity; others need no check).")
+    from .. import llm_cli
+
+    p.add_argument(
+        "writer",
+        choices=llm_cli.PROVIDERS,
+        type=str.lower,
+        help="The writer to check (antigravity; others need no check).",
+    )
     p.add_argument(
         "--json", action="store_true", help="Print one JSON line (always; exit 76 when not ready)."
     )

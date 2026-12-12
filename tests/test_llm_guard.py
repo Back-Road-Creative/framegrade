@@ -11,7 +11,7 @@ from gomoveshift import llm_cli, llm_guard, spend
 from gomoveshift.cli.handlers import journal_day as jd
 from gomoveshift.cli.parser import _build_parser
 
-LOCK = '{"useG1Credits":false,"permissions":{"deny":["command(*)"]}}'
+LOCK = json.dumps({"useG1Credits": False, "permissions": {"deny": ["command(*)"]}})
 MODEL = "gemini-4-hydrogen-high"
 KEYS = ["writer", "ready", "reason", "retry_at", "version", "model", "quota", "credits"]
 
@@ -30,6 +30,14 @@ def _usage(five=0.95, week=0.99):
          "reset_time": "2026-12-12T13:19:41Z"},
     ]  # fmt: skip
     return {"command": {"name": "usage", "data": {"groups": [{"name": "G", "buckets": buckets}]}}}
+
+
+def _good_group():
+    return _usage()["command"]["data"]["groups"][0]
+
+
+def _usage_groups(groups):
+    return {"command": {"name": "usage", "data": {"groups": groups}}}
 
 
 def _credits(n=0):
@@ -279,10 +287,10 @@ def test_claude_usage_is_priced_as_before_even_inside_a_passed_check(ledger):
 
 
 def test_a_credits_change_voids_the_runs_lines(ledger):
-    with spend.run_scope("journal:t/day-1"), spend.check_passed():
+    with spend.run_scope("journal:t/day-1"), spend.check_passed() as cid:
         spend.record_usage("journal_draft", MODEL, AGY)
     spend.record_usage("other", "sonnet", {"output_tokens": 1})
-    assert spend.void_run("journal:t/day-1", "credits changed 0 -> 3") == 1
+    assert spend.void_run("journal:t/day-1", "credits changed 0 -> 3", check=cid) == 1
     first, other = _lines(ledger)
     assert first["counted"] is False and "credits changed" in first["why"] and "usd" not in first
     assert other["counted"] is True
@@ -292,8 +300,8 @@ def test_a_credits_change_voids_the_runs_lines(ledger):
 
 def test_journal_day_reports_an_error_when_credits_changed(ledger, monkeypatch, capsys):
     monkeypatch.setattr(llm_guard, "read_credits", lambda **k: (3, ""))
-    args = SimpleNamespace(agy_credits=0, trip="t", day=1)
-    with spend.run_scope("journal:t/day-1"), spend.check_passed():
+    args = SimpleNamespace(agy_credits=0, trip="t", day=1, agy_check=None)
+    with spend.run_scope("journal:t/day-1"), spend.check_passed() as args.agy_check:
         spend.record_usage("journal_draft", MODEL, AGY)
     assert jd._verify_credits(args) == 1
     assert "credits" in capsys.readouterr().out
@@ -313,3 +321,216 @@ def test_summary_wording_agy_only_versus_claude(ledger):
     claude_only = {"input_tokens": 1, "output_tokens": 1, "calls": 1, "usd": 0.01,
                    "unpriced": 0, "not_counted": 0}  # fmt: skip
     assert spend.summary_line(claude_only).endswith("$0.0100 as Claude reports it")
+
+
+# -- review fixes ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "groups",
+    [
+        [{"name": "Gemini"}, "GOOD"],
+        [{"name": "Gemini", "buckets": []}, "GOOD"],
+        ["junk", "GOOD"],
+    ],
+)
+def test_every_quota_group_must_have_buckets(groups):
+    groups = [_good_group() if g == "GOOD" else g for g in groups]
+    r = _check(Fake(usage=_usage_groups(groups)))
+    assert r["ready"] is False and "/usage" in r["reason"]
+
+
+@pytest.mark.parametrize(
+    "err",
+    [
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"),
+        subprocess.CalledProcessError(1, "agy"),
+    ],
+)
+def test_check_never_raises(err):
+    r = _check(Fake(raw={"/credits": err}))
+    assert r["ready"] is False and r["reason"]
+
+
+def test_writer_names_are_normalised():
+    assert _check_named(" Antigravity ", Fake())["ready"] is True
+    r = _check_named("antigravty", Fake())
+    assert r["ready"] is False and "antigravty" in r["reason"]
+    assert llm_guard.check("claude", run=Fake(), env={})["ready"] is True
+
+
+def _check_named(name, fake):
+    return llm_guard.check(name, run=fake, env={})
+
+
+def test_llm_check_parser_only_takes_known_providers(capsys):
+    assert _build_parser().parse_args(["llm-check", "antigravity"]).writer == "antigravity"
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args(["llm-check", "antigravty"])
+
+
+def test_the_guard_and_the_model_call_share_one_lock():
+    sibling = getattr(llm_cli, "_AGY_SETTINGS", None)
+    if sibling is None:
+        pytest.skip("llm_cli._AGY_SETTINGS has not merged yet")
+    assert llm_guard.LOCK == json.dumps(sibling)
+    assert sibling["useG1Credits"] is False
+
+
+@pytest.mark.parametrize(
+    "fake",
+    [
+        Fake(raw={"--version": ("\n", 0)}),  # empty version
+        Fake(
+            usage=_usage_groups(
+                [{"buckets": [{"window": "5h", "remaining_fraction": 0.9, "reset_time": ""}]}]
+            )
+        ),
+        Fake(
+            usage=_usage_groups(
+                [
+                    {
+                        "buckets": [
+                            {
+                                "window": 5,
+                                "remaining_fraction": 0.9,
+                                "reset_time": "2026-12-12T13:19:41Z",
+                            }
+                        ]
+                    }
+                ]
+            )
+        ),
+        Fake(config=_config(gcp={})),
+        Fake(config=_config(modelProvider="  ")),
+    ],
+)
+def test_nits_are_not_ready(fake):
+    assert _check(fake)["ready"] is False
+
+
+def test_summary_says_no_charge_only_when_usd_is_zero():
+    t = {"input_tokens": 1, "output_tokens": 1, "calls": 1, "plan_calls": 1, "usd": 0.02,
+         "unpriced": 0, "not_counted": 0}  # fmt: skip
+    assert "no charge" not in spend.summary_line(t)
+    assert "no charge" in spend.summary_line({**t, "usd": 0})
+
+
+def test_unreadable_credits_after_the_run_are_an_error(ledger, monkeypatch, capsys):
+    monkeypatch.setattr(llm_guard, "read_credits", lambda **k: (None, "exit 1"))
+    args = SimpleNamespace(agy_credits=0, trip="t", day=1, agy_check=None)
+    with spend.run_scope("journal:t/day-1"), spend.check_passed() as cid:
+        args.agy_check = cid
+        spend.record_usage("journal_draft", MODEL, AGY)
+    assert jd._verify_credits(args) == 1
+    assert "unreadable" in capsys.readouterr().out
+    assert _lines(ledger)[0]["counted"] is False
+
+
+def test_void_touches_only_this_checks_lines(ledger):
+    with spend.run_scope("journal:t/day-1"):
+        with spend.check_passed() as first:
+            spend.record_usage("journal_draft", MODEL, AGY)
+        with spend.check_passed() as second:
+            spend.record_usage("journal_draft", MODEL, AGY)
+    assert first != second
+    assert spend.void_run("journal:t/day-1", "credits changed", check=second) == 1
+    earlier, later = _lines(ledger)
+    assert earlier["usd"] == 0 and earlier.get("counted") is not False
+    assert later["counted"] is False and later["check"] == second
+    assert spend.void_run("journal:t/day-1", "x", check=None) == 0
+
+
+def test_void_leaves_a_concurrent_append_alone(ledger):
+    with spend.run_scope("journal:t/day-1"), spend.check_passed() as cid:
+        spend.record_usage("journal_draft", MODEL, AGY)
+    assert spend.void_run("journal:t/day-1", "w", check=cid) == 1
+    spend.record_usage("later", "sonnet", {"output_tokens": 1})
+    assert [x["step"] for x in _lines(ledger)] == ["journal_draft", "later"]
+    assert [p.name for p in ledger.parent.iterdir() if p.name.endswith(".tmp")] == []
+
+
+# -- cmd_journal_day end to end through a stubbed _build ----------------------------------
+
+
+@pytest.fixture
+def jd_run(monkeypatch, tmp_path, ledger):
+    """cmd_journal_day past every gate; _build, _report and the site lookups are stubbed."""
+    from gomoveshift.journal_day import build, site, transcripts
+
+    monkeypatch.delenv("GMS_LLM", raising=False)
+    monkeypatch.setattr(llm_cli.shutil, "which", lambda c: "/bin/" + c)
+    monkeypatch.setattr(jd, "_photos_from_drive", lambda a: None)
+    monkeypatch.setattr(
+        llm_guard, "check", lambda w, **k: {**NOT_READY, "ready": True, "credits": 0}
+    )
+    monkeypatch.setattr(transcripts, "day_notes", lambda paths: ("notes", []))
+    monkeypatch.setattr(jd, "_facts_path", lambda a: None)
+    monkeypatch.setattr(jd, "_trip_and_day", lambda s, a: ("t", 12, ""))
+    monkeypatch.setattr(site, "journey_base_region", lambda *a: ("", "none"))
+    for name in ("_build_options", "_gazetteer_input", "_sights_precheck", "_track_inputs"):
+        monkeypatch.setattr(jd, name, lambda *a, **k: None)
+    monkeypatch.setattr(jd, "_route_reel_auto", lambda *a, **k: False)
+    monkeypatch.setattr(jd, "_report", lambda *a, **k: 0)
+    monkeypatch.setattr(build, "journal_use", lambda trip, day: f"journal:{trip}/day-{day}")
+    state = {"credits": 0, "reads": 0, "ledger": ledger}
+
+    def fake_read(**k):
+        state["reads"] += 1
+        return state["credits"], ""
+
+    monkeypatch.setattr(llm_guard, "read_credits", fake_read)
+    notes = tmp_path / "n.txt"
+    notes.write_text("notes")
+    state["args"] = _build_parser().parse_args(
+        ["journal-day", "p", "--notes", str(notes), "--day", "12", "--llm", "draft=antigravity",
+         "--no-used-ledger"]
+    )  # fmt: skip
+    return state
+
+
+def _stub_build(monkeypatch, state, moves_to=None, raises=False):
+    seen = []
+
+    def build(*a, **k):
+        with spend.run_scope("journal:t/day-12"):
+            spend.record_usage("journal_draft", MODEL, AGY)
+        seen.append(_lines(state["ledger"])[-1]["usd"])
+        if moves_to is not None:
+            state["credits"] = moves_to
+        if raises:
+            raise ReachedError
+        return SimpleNamespace(walks=[], errors=[], draft="d")
+
+    monkeypatch.setattr(jd, "_build", build)
+    return seen
+
+
+def test_journal_day_prices_inside_a_check_and_voids_on_a_credits_change(jd_run, monkeypatch):
+    seen = _stub_build(monkeypatch, jd_run, moves_to=5)
+    assert jd.cmd_journal_day(jd_run["args"]) == 1
+    assert seen == [0]  # priced at $0 only inside the check
+    assert jd_run["reads"] == 1
+    line = _lines(jd_run["ledger"])[0]
+    assert line["counted"] is False and "credits changed" in line["why"]
+
+
+def test_journal_day_unchanged_credits_keeps_the_zero_and_returns_0(jd_run, monkeypatch):
+    _stub_build(monkeypatch, jd_run)
+    assert jd.cmd_journal_day(jd_run["args"]) == 0
+    assert jd_run["reads"] == 1 and _lines(jd_run["ledger"])[0]["usd"] == 0
+
+
+def test_journal_day_rereads_credits_when_build_raises(jd_run, monkeypatch):
+    _stub_build(monkeypatch, jd_run, moves_to=5, raises=True)
+    with pytest.raises(ReachedError):
+        jd.cmd_journal_day(jd_run["args"])
+    assert jd_run["reads"] == 1
+    assert _lines(jd_run["ledger"])[0]["counted"] is False
+
+
+def test_journal_day_without_antigravity_reads_no_credits(jd_run, monkeypatch):
+    jd_run["args"].llm = []
+    _stub_build(monkeypatch, jd_run)
+    assert jd.cmd_journal_day(jd_run["args"]) == 0
+    assert jd_run["reads"] == 0 and _lines(jd_run["ledger"])[0]["usd"] is None
