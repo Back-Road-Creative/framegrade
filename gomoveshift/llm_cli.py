@@ -15,12 +15,34 @@ reply carries them, else ``not_counted``. A count is never estimated.
 from __future__ import annotations
 
 import json
+import logging
+import os
 import shutil
 import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
 from . import spend
+
+log = logging.getLogger(__name__)
+
+AGY_MODEL_ENV = "GMS_AGY_MODEL"
+AGY_MODEL = "gemini-4-hydrogen-high"
+# Antigravity's paid paths: a key or Google Cloud login in the environment would move a call
+# off the plan onto billing. Dropped from every agy child process (agy_env), not by callers.
+_AGY_DROP = frozenset(
+    {
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "AGY_ADC_AUTH",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_PROJECT",
+    }
+)
+_AGY_DROP_PREFIX = ("GOOGLE_GENAI_", "CLOUDSDK_")
+# Probed live (agy 1.5.30): no permissions deny form stops its web search (search_web), so the
+# lock below is the shell only and `web` does not change it.
+_AGY_SETTINGS = {"useG1Credits": False, "permissions": {"deny": ["command(*)"]}}
 
 ENV = "GMS_LLM"
 STEPS = ("research", "draft", "captions")
@@ -165,7 +187,9 @@ def _parse_agy(out: str):
     ``{"status": "SUCCESS"|"ERROR", "response", "error", "usage": {"input_tokens",
     "output_tokens", "thinking_tokens", ...}}``. A status other than SUCCESS raises with
     its ``error`` text; tokens without integer input and output counts are unknown
-    (``None``), never zero. Thinking tokens count as output, as Gemini's do."""
+    (``None``), never zero. Thinking tokens count as output, as Gemini's do. The model is the
+    pinned id (``GMS_AGY_MODEL``), and the usage carries ``"plan": "antigravity"`` (a plan
+    call, not billed per token)."""
     env = _json(out)
     if not isinstance(env, dict) or not isinstance(env.get("response"), str):
         raise OutputShapeError("antigravity: output is not the expected JSON object")
@@ -175,20 +199,30 @@ def _parse_agy(out: str):
     n_in, n_out = _num(use.get("input_tokens")), _num(use.get("output_tokens"))
     think = _num(use.get("thinking_tokens")) or 0
     usage = None if n_in is None or n_out is None else {
-        "input_tokens": n_in, "output_tokens": n_out + think}  # fmt: skip
-    return env["response"], usage, "antigravity"
+        "input_tokens": n_in, "output_tokens": n_out + think, "plan": "antigravity"}  # fmt: skip
+    model = os.environ.get(AGY_MODEL_ENV, "").strip() or AGY_MODEL
+    return env["response"], usage, model
 
 
-def _argv_claude(prompt, images, web):
+def agy_env(base=None) -> dict:
+    """The environment for an agy child process, without the variables that would switch
+    it to a paid billing path."""
+    env = os.environ if base is None else base
+    return {
+        k: v for k, v in env.items() if k not in _AGY_DROP and not k.startswith(_AGY_DROP_PREFIX)
+    }
+
+
+def _argv_claude(prompt, images, web, schema=None, timeout=900):
     return ["claude", "-p", prompt, "--output-format", "json"]
 
 
-def _argv_gemini(prompt, images, web):
+def _argv_gemini(prompt, images, web, schema=None, timeout=900):
     at = "".join(f" @{p}" for p in images)  # Gemini CLI reads @path files in the prompt
     return ["gemini", "-p", prompt + at, "--output-format", "json"]
 
 
-def _argv_codex(prompt, images, web):
+def _argv_codex(prompt, images, web, schema=None, timeout=900):
     cmd = ["codex", *(["--search"] if web else []), "exec", "--json", "--skip-git-repo-check"]
     cmd += ["--sandbox", "read-only"]
     for p in images:
@@ -196,14 +230,41 @@ def _argv_codex(prompt, images, web):
     return [*cmd, prompt]
 
 
-def _argv_agy(prompt, images, web):
-    # Plan mode reads files and edits nothing; without it the probe's image read failed.
+def _argv_agy(prompt, images, web, schema=None, timeout=900):
+    """No ``--mode`` (plan mode answers with a plan and questions), the answer format when
+    given, a pinned model, and a settings lock: no paid credits, no shell commands."""
     dirs = dict.fromkeys(str(Path(p).parent) for p in images)
     seen = "".join(f"\nImage: {p}" for p in images)
-    cmd = ["agy", "--print", prompt + seen, "--output-format", "json", "--mode", "plan"]
+    model = os.environ.get(AGY_MODEL_ENV, "").strip() or AGY_MODEL
+    cmd = ["agy", "--print", prompt + seen, "--output-format", "json", "--model", model]
+    if schema is not None:
+        cmd += ["--json-schema", json.dumps(schema)]
+    cmd += ["--settings", json.dumps(_AGY_SETTINGS)]
     for d in dirs:
         cmd += ["--add-dir", d]
-    return [*cmd, "--print-timeout", "15m"]
+    return [*cmd, "--print-timeout", f"{max(int(timeout) - 30, 30)}s"]
+
+
+def _agy_clean(run, conversation_id, env) -> None:
+    """Delete this call's conversation (``-y`` goes before the id: agy reads flags only
+    there). A failure is logged, never raised."""
+    try:
+        done = run(
+            ["agy", "conversations", "clean", "-y", conversation_id],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            stdin=subprocess.DEVNULL,
+            env=env,
+        )
+        if done.returncode != 0:
+            log.warning(
+                "antigravity: could not delete conversation %s: %s",
+                conversation_id,
+                (done.stderr or done.stdout or "").strip()[:200],
+            )
+    except Exception as exc:  # noqa: BLE001 - cleanup must never fail the call
+        log.warning("antigravity: could not delete conversation %s: %s", conversation_id, exc)
 
 
 PROVIDER_TABLE = {
@@ -215,21 +276,31 @@ PROVIDER_TABLE = {
 
 
 def run_prompt(
-    step, prompt, provider, run=subprocess.run, images=(), cwd=None, web=False, timeout=900
-) -> Reply:
+    step, prompt, provider, run=subprocess.run, images=(), cwd=None, web=False, timeout=900,
+    schema=None,
+) -> Reply:  # fmt: skip
     """One call to ``provider``'s command; the ledger line is written here. Raises
     ``RuntimeError`` on a failed call or a reply with no text."""
     argv_for, parse = PROVIDER_TABLE[provider]
     cmd = COMMAND[provider]
     if not shutil.which(cmd) and run is subprocess.run:
         raise RuntimeError(f"{step}: the {cmd} command is not on PATH")
+    extra = {}
+    if provider == "antigravity":  # no stdin to wait on; no paid-path variables
+        extra = {"stdin": subprocess.DEVNULL, "env": agy_env()}
     proc = run(
-        argv_for(prompt, list(images), web),
+        argv_for(prompt, list(images), web, schema, timeout),
         capture_output=True,
         text=True,
         timeout=timeout,
         **({"cwd": cwd} if cwd else {}),
+        **extra,
     )
+    if provider == "antigravity":
+        env_out = _json(proc.stdout)
+        cid = env_out.get("conversation_id") if isinstance(env_out, dict) else None
+        if isinstance(cid, str) and cid:
+            _agy_clean(run, cid, extra["env"])
     try:
         text, usage, model = parse(proc.stdout)
     except OutputShapeError as exc:

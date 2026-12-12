@@ -18,6 +18,7 @@ import json
 import shutil
 import subprocess
 from dataclasses import dataclass
+from urllib.parse import urlparse
 
 from .. import llm_cli, spend
 from . import ai
@@ -27,6 +28,7 @@ UNIDENTIFIED = "unidentified:"
 MODEL = "sonnet"
 TOOLS = "WebSearch,WebFetch"
 MAX_POINTS = 12
+SEARCH_REDIRECTS = frozenset({"vertexaisearch.cloud.google.com"})
 
 _SCHEMA = {
     "type": "object",
@@ -101,6 +103,11 @@ def _number(value, low, high):
     return float(value) if low <= value <= high else None
 
 
+def _is_redirect(url: str) -> bool:
+    """A search engine's redirect link (Antigravity's grounding), not a real page."""
+    return (urlparse(url).hostname or "").lower() in SEARCH_REDIRECTS
+
+
 def parse(text: str) -> list[Fact]:
     """The facts in a reply. Raises ``ValueError`` when it is not the right shape;
     drops a fact with no https source (but keeps the unidentified marker)."""
@@ -122,7 +129,7 @@ def parse(text: str) -> list[Fact]:
         marker = kind == "identification" and body.lower().startswith(UNIDENTIFIED)
         if marker:
             url = ""
-        elif not ai._is_https_page(url):
+        elif not ai._is_https_page(url) or _is_redirect(url):
             continue
         name = str(f.get("name") or "").strip() if kind == "place-name" else ""
         lat, lon = _number(f.get("lat"), -90, 90), _number(f.get("lon"), -180, 180)
@@ -145,6 +152,8 @@ def research(
             provider,
             run=run,
             web=True,
+            schema=_SCHEMA,
+            timeout=300 if provider == "antigravity" else 900,
         ).text
         return parse(text)
     if not shutil.which(claude) and run is subprocess.run:

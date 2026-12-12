@@ -133,6 +133,22 @@ SCHEMA = {
 }
 
 
+SENTENCES_SCHEMA = {  # the sentence rewrite's answer, not the draft's
+    "type": "object",
+    "properties": {
+        "sentences": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"old": {"type": "string"}, "new": {"type": "string"}},
+                "required": ["old", "new"],
+            },
+        }
+    },
+    "required": ["sentences"],
+}
+
+
 def schema_problems(data, schema: dict = SCHEMA, at: str = "reply") -> list[str]:
     """Where ``data`` breaks ``schema`` (the subset SCHEMA uses: types,
     properties, required, additionalProperties false, items), plus the limits
@@ -614,6 +630,7 @@ def rewrite_sentences(
             model or DRAFT_MODEL,
             prompt=prompt,
             provider=provider,
+            schema=SENTENCES_SCHEMA,
         )
     start, end = text.find("{"), text.rfind("}")
     try:
@@ -639,7 +656,7 @@ def _kept_draft(kept, candidates, backend: str, usage: dict) -> Draft:
 
 def _cli_once(
     notes, candidates, facts, hints, run, claude, retry: str, model: str = DRAFT_MODEL,
-    prompt: str | None = None, provider: str = "claude",
+    prompt: str | None = None, provider: str = "claude", schema: dict | None = None,
 ) -> tuple[str, dict]:  # fmt: skip
     with tempfile.TemporaryDirectory(prefix="journal-day-") as tmp:
         sheet = None
@@ -658,7 +675,7 @@ def _cli_once(
         if provider != "claude":  # the contact sheet (if any) rides along as an image
             reply = llm_cli.run_prompt(
                 "journal_draft", prompt, provider, run=run, cwd=tmp,
-                images=[sheet] if sheet else [], timeout=600,
+                images=[sheet] if sheet else [], timeout=600, schema=schema or SCHEMA,
             )  # fmt: skip
             return reply.text, dict(reply.usage or {})
         proc = run(
