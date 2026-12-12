@@ -81,7 +81,7 @@ POST_COMMANDS = frozenset({"dispatch-queue", "publish-journal", "upload"})
 OTHER_COMMANDS = frozenset(
     {
         "analyze", "server", "console", "scan", "cleanup", "ingest", "find-stops",
-        "enqueue-plan", "enqueue-asset", "journal-captions", "journal-secret", "spend",
+        "enqueue-plan", "enqueue-asset", "journal-captions", "journal-secret", "spend", "llm-check",
         "used-media", "reel-audio", "queue", "rehearse", "drill", "review-set",
         "publishing-status", "catalog-inventory", "catalog-classify", "catalog-fetch",
         "catalog-retire-title", "metrics", "platform-decline", "post-anomaly",
