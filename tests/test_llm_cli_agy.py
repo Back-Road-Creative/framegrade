@@ -183,13 +183,14 @@ def _schema_of(run):
     return json.loads(cmd[cmd.index("--json-schema") + 1]), cmd
 
 
-def test_research_sends_its_format_with_web_on_and_a_capped_timeout(ledger):
+def test_research_sends_its_format_with_web_on_and_the_full_time_limit(ledger):
     run = _agy_run('{"facts": []}')
     research.research("notes", [], [], run=run, provider="antigravity")
     schema, cmd = _schema_of(run)
     assert schema == research._SCHEMA
     assert _settings(cmd)["permissions"]["deny"] == ["command(*)"]
-    assert cmd[cmd.index("--print-timeout") + 1] == "270s"
+    # 15 min like the other writers: 4m30s cut a live run off mid-answer (2026-12-12)
+    assert cmd[cmd.index("--print-timeout") + 1] == "870s"
 
 
 def test_the_draft_sends_the_draft_format(ledger, tmp_path):

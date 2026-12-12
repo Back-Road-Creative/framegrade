@@ -307,7 +307,7 @@ back empty). Each call sends an answer format with `--json-schema`: the research
 draft format, or, for the kept-draft sentence rewrite, a small `{"sentences": [...]}` format.
 The model is pinned to `gemini-4-hydrogen-high`; set `GMS_AGY_MODEL` to change it. The ledger
 line carries that model and `"plan": "antigravity"`. Research may use agy's web search and
-caps the call at 5 minutes; a source that is a search-redirect link
+has the same 15-minute limit as the other writers; a source that is a search-redirect link
 (`vertexaisearch.cloud.google.com`) is dropped as not a real page. The web cannot be switched
 off for the draft: no `permissions` deny rule tried (13 forms, agy 1.5.30) stops its `search_web`
 tool, so the settings do not pretend to. After each call the conversation is deleted with
