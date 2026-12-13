@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.280] - 2026-12-13
+
+### Changed
+
+- Released main at db7ed0717d75, merged with no changelog fragment: main's head db7ed0717d75 is past v0.3.279 (16c6a15cf25a).
+
 ## [0.3.279] - 2026-12-12
 
 ### Fixed
@@ -3281,7 +3287,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.279...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.280...HEAD
+[0.3.280]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.279...v0.3.280
 [0.3.279]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.278...v0.3.279
 [0.3.278]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.277...v0.3.278
 [0.3.277]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.276...v0.3.277
