@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.279] - 2026-12-12
+
+### Fixed
+
+- When an AI writer's command fails (for example an Antigravity print timeout), the spend ledger now says `call failed (exit N)` instead of `reply shape not recognised`, which looked like a parser bug.
+
 ## [0.3.278] - 2026-12-12
 
 ### Fixed
@@ -3275,7 +3281,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.278...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.279...HEAD
+[0.3.279]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.278...v0.3.279
 [0.3.278]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.277...v0.3.278
 [0.3.277]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.276...v0.3.277
 [0.3.276]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.275...v0.3.276
