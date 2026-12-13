@@ -382,3 +382,14 @@ def test_two_answers_back_to_back_keep_the_last_one(ledger):
 )
 def test_a_single_answer_or_prose_is_left_alone(ledger, response):
     assert _call(_fake(stdout=_agy_out(response))).text.strip() == response.strip()
+
+
+def test_a_failed_cli_call_is_logged_as_a_failed_call_not_a_bad_reply(ledger):
+    def run(cmd, **kw):
+        return SimpleNamespace(returncode=1, stdout="", stderr="agy print timeout after 4m30s")
+
+    with pytest.raises(RuntimeError, match="print timeout"):
+        llm_cli.run_prompt("journal_research", "p", "antigravity", run=run)
+    (line,) = [json.loads(x) for x in ledger.read_text().splitlines()]
+    assert line["counted"] is False
+    assert line["why"] == "antigravity call failed (exit 1)"

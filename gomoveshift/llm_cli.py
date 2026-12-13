@@ -330,11 +330,12 @@ def run_prompt(
     try:
         text, usage, model = parse(proc.stdout)
     except OutputShapeError as exc:
-        spend.not_counted(step, f"{provider} reply shape not recognised")
         if proc.returncode != 0:  # the CLI's own failure is the better message
+            spend.not_counted(step, f"{provider} call failed (exit {proc.returncode})")
             raise RuntimeError(
                 f"{cmd} failed for {step} ({proc.returncode}): {(proc.stderr or str(exc))[:300]}"
             ) from exc
+        spend.not_counted(step, f"{provider} reply shape not recognised")
         raise RuntimeError(f"{step}: {exc}") from exc
     if usage is None:
         spend.not_counted(step, f"{provider} reported no token counts")
