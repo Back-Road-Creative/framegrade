@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.282] - 2026-12-13
+
+### Security
+
+- The console container now drops every Linux capability, sets `no-new-privileges`, and runs on a read-only root filesystem, with tmpfs only for `/tmp` and the console user's `~/.cache` and `~/.local`. The base image in `console.Dockerfile` is pinned by digest, so a rebuild no longer picks up whatever `python:3.12-slim` points at that day.
+
 ## [0.3.281] - 2026-12-13
 
 ### Fixed
@@ -3293,7 +3299,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.281...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.282...HEAD
+[0.3.282]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.281...v0.3.282
 [0.3.281]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.280...v0.3.281
 [0.3.280]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.279...v0.3.280
 [0.3.279]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.278...v0.3.279
