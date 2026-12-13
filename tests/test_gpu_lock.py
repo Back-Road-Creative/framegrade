@@ -8,6 +8,7 @@ import json
 import multiprocessing as mp
 import os
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -462,7 +463,10 @@ def test_a_day_reel_goes_ahead_of_a_waiting_render_that_posts_later(tmp_path, vr
     monkeypatch.setenv("GMS_GPU_LOCK_PATH", str(path))
     render = _held_by(path, GPU_LOCK_OWNER)
     try:
-        _live_ticket(path, post_at="2026-12-13T14:00:00-05:00", queued_at=time.time() - 3600)
+        # The day reel ranks as posting now, so the waiting render must post
+        # after now -- a fixed date here goes stale the day it passes.
+        later = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
+        _live_ticket(path, post_at=later, queued_at=time.time() - 3600)
         with day_reels.shared_gpu_lock():
             assert (tmp_path / "gpu.lock.share-0").is_file()
     finally:
