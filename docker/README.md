@@ -143,6 +143,17 @@ repeated `-f` options.
   host holds another `*console-data*` volume, the script prints a `note:` line
   on stderr naming it (the run still succeeds).
 
+## Hardening
+
+The console runs with every capability dropped, `no-new-privileges`, and a
+read-only root filesystem (`console-base` in `console-compose.yaml`; no service
+or overlay may override those keys). The app writes only to its bind mounts,
+`/data`, and three tmpfs paths: `/tmp` and the `~/.cache` / `~/.local` roots
+that `GMS_CACHE_HOME` / `GMS_DATA_HOME` fall back to. A write anywhere else
+fails with "Read-only file system": add a mount or a tmpfs entry for it rather
+than dropping `read_only`. The base image is pinned by digest in
+`console.Dockerfile`; bump it on purpose to take upstream security fixes.
+
 ## Host data group
 
 The container user is uid 999 (`console`, created in `console.Dockerfile`). The
