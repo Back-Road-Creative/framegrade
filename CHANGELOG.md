@@ -5,6 +5,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.281] - 2026-12-13
+
+### Fixed
+
+- A GPU-lock test hard-coded a waiting render posting at 2 PM on 2026-12-13 to stand for "later than today", so it failed every CI run after that moment. The render now posts three days from the test's own clock.
+
 ## [0.3.280] - 2026-12-13
 
 ### Changed
@@ -3287,7 +3293,8 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.280...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.281...HEAD
+[0.3.281]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.280...v0.3.281
 [0.3.280]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.279...v0.3.280
 [0.3.279]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.278...v0.3.279
 [0.3.278]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.277...v0.3.278
