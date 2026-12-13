@@ -39,6 +39,22 @@ services:
       dockerfile: framegrade/docker/console.Dockerfile
     image: gomoveshift-console:latest
     restart: unless-stopped
+    # Hardening: no capabilities, no privilege gain through setuid binaries,
+    # and a read-only root filesystem. The app writes only to its mounts,
+    # /data, and the tmpfs paths below: the temp dir, and the XDG cache and
+    # data roots GMS_CACHE_HOME / GMS_DATA_HOME fall back to when unset. tmpfs
+    # contents are lost on restart, as the container layer's are on recreate.
+    # No service or overlay may override these keys
+    # (tests/test_console_compose.py).
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+      - /home/console/.cache:mode=1777
+      - /home/console/.local:mode=1777
     # The image runs as its own system user (uid 999). Every bind mount below
     # is a host directory owned by a host group with mode 2775, so without
     # membership in that group the container can read them but not write.
