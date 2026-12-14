@@ -426,6 +426,25 @@ def choose_candidates(photos: list[Photo], limit: int = 16) -> list[Photo]:
     return in_capture_order(chosen)
 
 
+KEEP_ALL_RULE = "every edited photo of the day (--keep-all-photos)"
+
+
+def keep_every_photo(photos: list[Photo], limit: int) -> list[Photo]:
+    """``--keep-all-photos``: every photo of the day is a candidate, look-alikes
+    included (``mark_duplicates`` is not run); only one already used elsewhere
+    (``used_in``) is never one. Past ``limit`` the best-scoring ``limit`` stay and the
+    rest are left out, each with the rule that says so (``pick_rule``). Returned in
+    capture order."""
+    pool = sorted((p for p in photos if not p.used_in), key=lambda p: (-p.score, p.id))
+    for rank, p in enumerate(pool, 1):
+        p.pick_rule = (
+            KEEP_ALL_RULE
+            if rank <= limit
+            else f"score rank {rank} of {len(pool)}: the website takes at most {limit} photos"
+        )
+    return in_capture_order(pool[:limit])
+
+
 TIME_EXIF = "exif"  # DateTimeOriginal, with OffsetTimeOriginal where the camera wrote it
 TIME_NAME = "file name"  # the phone's YYYYMMDD_HHMMSS name, when the EXIF has no time
 TIME_MTIME = "file mtime"

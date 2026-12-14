@@ -249,6 +249,7 @@ and receipts.
 | Faces | OpenCV frontal-face cascade: a warning on the review page | free |
 | Tidy notes, place photos | One model call (below), at most 16 candidate photos | one call or none |
 | `--keep-photos` | For photos the owner already chose (the worker's GMS cleanup passes his journal-page day): every photo in file-name order, with no ledger skip, look-alike drop, re-pick or re-sort. Each keeps the paragraph the model gave it where that holds the order, else moves up to the next photo's. Places and time order still come from each photo's own time; the checks (faces, at most 10) still apply | free |
+| `--keep-all-photos` | For a day built from all the owner's edited photos (the worker's GMS cleanup passes it with `--photos-drive-folder`): the website day keeps every photo of the folder, at most 10. No look-alike drop and no `candidate-not-placed` drop: the model still places photos under the paragraphs their words describe, and a photo no paragraph takes is numbered after the placed ones, in capture order, and goes on the website after the last paragraph with no `[photo N]` line (the site shows unmarked photos at the end). Past 10, the 10 best-scoring stay, in capture order, and the rest are `over-the-limit` in `picks.json`; `--candidates` does not apply. Still left out: a photo already used on another day (the ledger) and one the model saw a face in (`face` in `picks.json`, and a warning); a placed face still blocks the day. Facebook and Instagram take the first 5 of the website's photos (svc-media-bridge). Not with `--keep-photos` (exit 2) | free |
 | `--reel-only` | With `--apply` and `--reel-stills`: hands over only the day's photo reel, for the day an earlier `--apply` saved from the same folder (its `captions.json` and `run.json`). No model call, no website save, no captions. The stills get their GPS as the full run gives it (the GPX track and voice notes over the Google fixes, with the same `--gpx-dir`, `--gpx-drive-folder`, `--voice-notes` and `--time-zone`). A reel already in the local inbox for the day is left as it is (exit 0), so the worker's GMS reel step can re-run without a second reel. A blocked reel plan exits 2. It never makes the route film, so `--reel-only` with `--route-reel` is refused (exit 2) | free |
 | Licence plates | Each photo's enhanced file has its licence plates blurred before anything reads it, so every post photo, Instagram crop and reel still is blurred. Plates only, with the video pipeline's YOLO plate model; no face, person or vehicle blur (off since 2026-12-05). Each blurred photo is a warning on the review page. No plate model: the photo is an error, never published unblurred | free (local model) |
 | Checks | Refuse added numbers, names or brochure words; both units; photo labels; faces the model saw; caption layout. Warn on every content word the notes and facts don't have | free |
@@ -451,7 +452,10 @@ place named Sheep 277 km away and was dropped.
   whether it was picked, and why: `used-elsewhere`, `look-alike`,
   `not-a-candidate` (its score rank past the candidate limit), `placed` (the
   candidate rule, the paragraph, and what placed it: the model's draft or the
-  notes' `[photo N]` lines) or `candidate-not-placed`. Fixed before the Approve,
+  notes' `[photo N]` lines) or `candidate-not-placed`. With `--keep-all-photos`
+  there is no `look-alike` or `candidate-not-placed`: a photo past the website's 10 is
+  `over-the-limit`, a picked photo no paragraph took is `kept-after-text`, and one the
+  model saw a face in is `face`. Fixed before the Approve,
   so the originals can be deleted after the run.
 - `gps.json` (`gms.day_gps/v1`): every photo's GPS and its source (`exif`,
   `google-photos-pin` or `none`), `read_at` for a sidecar fix, and

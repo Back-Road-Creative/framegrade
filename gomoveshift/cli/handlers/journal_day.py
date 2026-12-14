@@ -710,6 +710,10 @@ def _build_options(args) -> dict:
     seconds = getattr(args, "reel_seconds", None)
     if seconds is not None and not (math.isfinite(seconds) and seconds > 0):
         raise ValueError(f"--reel-seconds must be a positive number (got {seconds})")
+    if getattr(args, "keep_photos", False) and getattr(args, "keep_all_photos", False):
+        from ...journal_day.build import KEEP_BOTH
+
+        raise ValueError(KEEP_BOTH)
     bounds = getattr(args, "gps_bounds", None)
     originals = getattr(args, "gps_originals", None)
     if originals is not None and not Path(originals).is_dir():
@@ -720,6 +724,7 @@ def _build_options(args) -> dict:
         "reel_seconds": seconds,
         "reel_keep_order": bool(getattr(args, "reel_keep_order", False)),
         "keep_photos": bool(getattr(args, "keep_photos", False)),
+        "keep_all_photos": bool(getattr(args, "keep_all_photos", False)),
         "fresh_draft": bool(getattr(args, "fresh_draft", False)),
         "gps_sidecar": getattr(args, "gps_sidecar", None),
         "gps_bounds": gps.parse_bounds(bounds) if bounds else None,
