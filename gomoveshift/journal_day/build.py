@@ -546,9 +546,14 @@ def _final_text(draft: ai.Draft, walks=()) -> str:
     return "\n\n".join([*texts, walk_paragraph(walks)] if walk_paragraph(walks) else texts)
 
 
-def pick_record(measured, skipped, candidates, numbering, draft, limit) -> dict:
+def pick_record(measured, skipped, candidates, numbering, draft, limit, keep_all=False) -> dict:
     """``picks.json``: every photo by file and sha256, whether it was picked, and the
-    rule (or the draft's placement) behind it, fixed before the day's Approve."""
+    rule (or the draft's placement) behind it, fixed before the day's Approve.
+
+    With ``keep_all`` (``--keep-all-photos``) a photo past the website's 10 is
+    ``over-the-limit``, a picked photo no paragraph took is ``kept-after-text`` (on
+    the website after the last paragraph, with no ``[photo N]`` line), and one left
+    out because the model saw a face in it is ``face``."""
     placed_in = {}
     if draft:
         for k, para in enumerate(draft.paragraphs, 1):
@@ -572,12 +577,28 @@ def pick_record(measured, skipped, candidates, numbering, draft, limit) -> dict:
                 ),
             )
         elif p not in candidates:
-            row.update(picked=False, rule="not-a-candidate", reason=p.pick_rule)
-        elif p.id in numbering:
+            rule = "over-the-limit" if keep_all else "not-a-candidate"
+            row.update(picked=False, rule=rule, reason=p.pick_rule)
+        elif p.id in numbering and p.id in placed_in:
             row.update(
                 picked=True,
                 rule="placed",
                 reason=f"candidate: {p.pick_rule}; placed in paragraph {placed_in[p.id]} by {how}",
+            )
+        elif p.id in numbering:
+            row.update(
+                picked=True,
+                rule="kept-after-text",
+                reason=(
+                    f"candidate: {p.pick_rule}; no paragraph took it ({how}): on the "
+                    "website after the last paragraph, with no [photo N] line"
+                ),
+            )
+        elif keep_all and draft and p.id in draft.faces:
+            row.update(
+                picked=False,
+                rule="face",
+                reason=f"candidate: {p.pick_rule}; the model saw a face in it ({how})",
             )
         else:
             row.update(
@@ -657,6 +678,37 @@ def keep_given_order(draft: ai.Draft, photos) -> None:
     for p in reversed(list(photos)):
         ceiling = min(ceiling, where.get(p.id, ceiling))
         draft.paragraphs[ceiling]["photos"].insert(0, p.id)
+
+
+KEEP_BOTH = "give --keep-photos or --keep-all-photos, not both"
+KEEP_ALL_HINT = (
+    "place each photo under the paragraph whose words describe it; every photo goes on "
+    "the website, and those you place nowhere follow the last paragraph"
+)
+
+
+def _keep_after_text(draft: ai.Draft, candidates, numbering: dict, result: Result) -> None:
+    """``--keep-all-photos``: each candidate no paragraph took is numbered after the
+    placed ones, in capture order, so it goes on the website after the last
+    paragraph with no ``[photo N]`` line (``post_text`` writes lines only for placed
+    photos). One the model saw a face in is left out, never published unseen; one
+    OpenCV saw a possible face in is warned about, as a placed one is."""
+    faced = set(draft.faces)
+    for p in candidates:
+        if p.id in numbering:
+            continue
+        if p.id in faced:
+            result.warnings.append(f"{p.id}: the model saw a face in it; left off the website")
+            continue
+        numbering[p.id] = len(numbering) + 1
+        if p.faces:
+            result.warnings.append(
+                f"{p.id}: OpenCV saw {p.faces} possible face(s); look before posting"
+            )
+    if len(numbering) > checks.MAX_PHOTOS:  # never: the candidates are capped at it
+        result.errors.append(
+            f"{len(numbering)} photos; the journal takes at most {checks.MAX_PHOTOS}"
+        )
 
 
 DRAFT_NAME = "draft.json"
@@ -746,6 +798,7 @@ def run(
     reel_seconds: float | None = None,
     reel_keep_order: bool = False,
     keep_photos: bool = False,
+    keep_all_photos: bool = False,
     gpx_dir: Path | None = None,
     gpx_files=(),
     voice_notes: Path | None = None,
@@ -755,6 +808,8 @@ def run(
     fresh_draft: bool = False,
     llm: dict | None = None,
 ) -> Result:
+    if keep_photos and keep_all_photos:
+        raise ValueError(KEEP_BOTH)
     out.mkdir(parents=True, exist_ok=True)
     result = Result(out=out)
     # A plan or review page from an earlier run never stands for this one.
@@ -827,7 +882,7 @@ def run(
         n = um.mark_used(measured, used, current_use=use)
         if n:
             result.warnings.append(f"{n} photo(s) already used elsewhere were left out")
-    if not keep_photos:
+    if not keep_photos and not keep_all_photos:  # --keep-all-photos: look-alikes stay.
         ph.mark_duplicates(measured)
     # The notes name the places a photo may be called, never where a photo is: only a
     # photo's coordinates place it (the nearest place the notes name within 4 km), and
@@ -851,11 +906,15 @@ def run(
         candidates = list(measured)
         for p in candidates:
             p.pick_rule = "kept as given (--keep-photos)"
+    elif keep_all_photos:  # Every photo of the day, the website's 10 at most.
+        candidates = ph.keep_every_photo(measured, checks.MAX_PHOTOS)
     else:
         candidates = ph.choose_candidates(measured, limit)
     ai_hints = hints
     if keep_photos:
         ai_hints = dict(hints or {}, photos="place every photo, in label order, P1 first")
+    elif keep_all_photos:
+        ai_hints = dict(hints or {}, photos=KEEP_ALL_HINT)
     # The floor: no place in the notes and no GPS. Every photo takes the county of the
     # journey's base (or --region), in capture order, and the preview says so plainly.
     county_only = not note_places and not any(p.gps for p in measured)
@@ -933,6 +992,8 @@ def run(
         for para in draft.paragraphs:
             for pid in para["photos"]:
                 numbering.setdefault(pid, len(numbering) + 1)
+        if keep_all_photos:
+            _keep_after_text(draft, candidates, numbering, result)
         by_id_ = {p.id: p for p in measured}
         no_gps = [pid for pid in numbering if not by_id_[pid].gps]
         if no_gps:
@@ -1099,7 +1160,7 @@ def run(
 
     (out / PICKS_NAME).write_text(
         json.dumps(
-            pick_record(measured, skipped, candidates, numbering, draft, limit),
+            pick_record(measured, skipped, candidates, numbering, draft, limit, keep_all_photos),
             indent=2,
             ensure_ascii=False,
         ),

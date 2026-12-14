@@ -1997,6 +1997,16 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "its own time.",
     )
     p.add_argument(
+        "--keep-all-photos",
+        action="store_true",
+        help="The website day keeps every photo of the folder, the website's 10 at most "
+        "(past 10 the best-scoring 10, in capture order; the rest are recorded as "
+        "over-the-limit in picks.json): no look-alike drop, and a photo no paragraph "
+        "takes goes after the last paragraph with no [photo N] line. A photo already "
+        "used on another day or one the model saw a face in is still left out. "
+        "--candidates does not apply. Not with --keep-photos.",
+    )
+    p.add_argument(
         "--reel-video-id",
         default=None,
         help="Drive file id of the day's reel: also write a day-reel request.",
