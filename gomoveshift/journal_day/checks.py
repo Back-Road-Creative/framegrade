@@ -295,9 +295,10 @@ def check(
         errors.append(f"photos with a face placed: {', '.join(faced)}")
     warnings += unplaced_said(placed, draft.faces, notes, candidates)
 
+    # The words that are published. ``social_text`` is not among them: no caption uses
+    # it (the caption spec takes the website's own sentences), so it blocks nothing.
     words = "\n".join(
-        [draft.heading, draft.social_text, draft.place_line]
-        + [para["text"] for para in draft.paragraphs]
+        [draft.heading, draft.place_line] + [para["text"] for para in draft.paragraphs]
     )
     for problem in unit_problems(words):
         errors.append(problem)
@@ -562,8 +563,15 @@ def inserted_words(notes: str, final: str, facts: str = "") -> list[str]:
     return out
 
 
-def caption_problems(caption: str, place_line: str, country: str) -> list[str]:
+def caption_problems(
+    caption: str, place_line: str, country: str, after_tags: str = "", max_chars: int = 0
+) -> list[str]:
+    """The caption spec's layout: the place first, both units, the country tag first,
+    and the hashtags last, or followed only by ``after_tags`` (Instagram's
+    ``Full story at the link in our bio.``); with ``max_chars``, at most that long."""
     out = []
+    if max_chars and len(caption) > max_chars:
+        out.append(f"{len(caption)} characters, over the {max_chars} allowed")
     if not caption.startswith(place_line):
         out.append("caption must start with the place")
     out += unit_problems(caption)
@@ -571,7 +579,12 @@ def caption_problems(caption: str, place_line: str, country: str) -> list[str]:
     first = rg.tag(country)
     if not first or not tags or tags[0] != first:
         out.append(f"hashtags must start with the country tag {first or '(no country)'}")
-    tail = caption.rstrip().split("\n")[-1]
-    if not tail.startswith("#"):
+    lines = [line for line in caption.rstrip().split("\n") if line.strip()]
+    if after_tags:
+        if not lines or lines[-1] != after_tags:
+            out.append(f"the caption must end with {after_tags!r}")
+        elif len(lines) < 2 or not lines[-2].startswith("#"):
+            out.append(f"hashtags must come just before {after_tags!r}")
+    elif not lines or not lines[-1].startswith("#"):
         out.append("hashtags must come last")
     return out

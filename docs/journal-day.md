@@ -252,7 +252,7 @@ and receipts.
 | `--keep-all-photos` | For a day built from all the owner's edited photos (the worker's GMS cleanup passes it with `--photos-drive-folder`): the website day keeps every photo of the folder, at most 10. No look-alike drop and no `candidate-not-placed` drop: the model still places photos under the paragraphs their words describe, and a photo no paragraph takes is numbered after the placed ones, in capture order, and goes on the website after the last paragraph with no `[photo N]` line (the site shows unmarked photos at the end). Past 10, the 10 best-scoring stay, in capture order, and the rest are `over-the-limit` in `picks.json`; `--candidates` does not apply. Still left out: a photo already used on another day (the ledger) and one the model saw a face in (`face` in `picks.json`, and a warning); a placed face still blocks the day. Facebook and Instagram take the first 5 of the website's photos (svc-media-bridge). Not with `--keep-photos` (exit 2) | free |
 | `--reel-only` | With `--apply` and `--reel-stills`: hands over only the day's photo reel, for the day an earlier `--apply` saved from the same folder (its `captions.json` and `run.json`). No model call, no website save, no captions. The stills get their GPS as the full run gives it (the GPX track and voice notes over the Google fixes, with the same `--gpx-dir`, `--gpx-drive-folder`, `--voice-notes` and `--time-zone`). A reel already in the local inbox for the day is left as it is (exit 0), so the worker's GMS reel step can re-run without a second reel. A blocked reel plan exits 2. It never makes the route film, so `--reel-only` with `--route-reel` is refused (exit 2) | free |
 | Licence plates | Each photo's enhanced file has its licence plates blurred before anything reads it, so every post photo, Instagram crop and reel still is blurred. Plates only, with the video pipeline's YOLO plate model; no face, person or vehicle blur (off since 2026-12-05). Each blurred photo is a warning on the review page. No plate model: the photo is an error, never published unblurred | free (local model) |
-| Checks | Refuse added numbers, names or brochure words; both units; photo labels; faces the model saw; caption layout. Warn on every content word the notes and facts don't have | free |
+| Checks | Refuse added numbers, names or brochure words in the published words (heading, place line, text; not the model's unused `social_text`); both units; photo labels; faces the model saw; caption layout. Warn on every content word the notes and facts don't have | free |
 
 `--ai` picks the one call (default `claude-cli`):
 
@@ -406,15 +406,32 @@ place named Sheep 277 km away and was dropped.
   fills in the descriptions and the place, so a phone save keeps them.
 - `instagram/`: the same photos with portrait ones cropped to 4:3, because a
   carousel takes one shape.
-- `captions.json`: Facebook caption and first comment (the day link), Instagram
-  caption, the `place` object and the photo descriptions (`alts`, by file
-  name). Each caption starts with the place, keeps both units, has
-  `Full story at the link in our bio.` on Instagram, and ends with
-  `#<Country>`, one tag per region, then `#<Area>`: `#Ireland #CountyCork
-  #SheepsHead`, `#UnitedStates #NorthCarolina #BlueRidge`. How a country names
-  its regions lives in one table (`journal_day/regions.py`): Ireland and
-  Northern Ireland say `County X`; every other country uses the region's own
-  name.
+- `captions.json`: the Facebook and Instagram captions and first comments, the
+  `place` object and the photo descriptions (`alts`, by file name). They follow the
+  caption spec shared with the phone app (svc-media-bridge `docs/caption-spec.md`;
+  its golden cases are copied to `tests/fixtures/caption_spec.json` and run by
+  `tests/test_journal_caption_spec.py`):
+  - first line: the place line, else the heading;
+  - then the day's own first one or two sentences of the website text (`[photo N]`
+    lines out; sentence 2 only when sentence 1 is under 120 characters and both
+    together at most 300; never cut, except a first sentence over 300 characters,
+    cut at a word with `…`). The model's `social_text` is still written to the draft,
+    but no caption uses it and no check blocks a run over it;
+  - Facebook: `Full story: gomoveshift.com (Journeys)` (no link: Facebook limits
+    link posts), then up to 8 hashtags;
+  - Instagram: the first five hashtags, then `Full story at the link in our bio.`
+    last, at most 2200 characters (a longer one blocks the run);
+  - first comment, both networks: the photos' place labels in photo order, repeats
+    left out, joined by ` · ` (`Kilcrohane · Sheep's Head`); with fewer than two,
+    `<date> in full on gomoveshift.com (Journeys)` on Facebook and
+    `<date> in full: link in our bio.` on Instagram. Neither carries a link.
+
+  The hashtags are `#<Country>`, then `#<Area>`, then one tag per region in order
+  (`#Ireland #SheepsHead #CountyCork`, `#UnitedStates #BlueRidge #NorthCarolina`), the
+  same order as `place.hashtags`, so Instagram's first five are the country and the
+  most specific places. How a country names its regions lives in one table
+  (`journal_day/regions.py`): Ireland and Northern Ireland say `County X`; every
+  other country uses the region's own name.
 - `review.html`: every photo with its scores and what happened to it, the
   checks, a word-level diff of the notes against the final text (added words
   marked, dropped words struck; a word whose spelling, capital or punctuation
@@ -552,8 +569,8 @@ JSON without `draft`, the same digest svc-media-bridge's cleanup keeps), a day t
 reads differently at save time was edited meanwhile, by hand or otherwise, and is
 refused with nothing uploaded or replaced. The save carries each
 photo's description as `photos[].alt` (at most 200 characters) and a `place`
-object (`line`, `country`, `region`, `area`, up to 8 `hashtags`), each field
-only when it has something in it.
+object (`line`, `country`, `region`, `area`, up to 8 `hashtags` in the caption
+spec's order: country, area, regions), each field only when it has something in it.
 Every `--apply` save is a draft by default: it adds `"draft": true`, and the site
 stores the day but keeps it off the public page until the day's one Approve on the
 phone, which makes the website day public and then posts the photos to Facebook and
@@ -577,14 +594,16 @@ One command then does the rest, with nothing posted by hand:
 
 1. **Photo post, Facebook and Instagram.** The media bridge watches the site
    (`journal-trips.json` and each trip's days) and starts the same posts for a
-   day saved by `--apply` as for a day saved on the phone: a Facebook draft with
-   the day link as the first comment, and an Instagram draft whose caption ends
-   `Full story at the link in our bio.`. Every journal day gets both, always
+   day saved by `--apply` as for a day saved on the phone: a Facebook draft and an
+   Instagram draft whose caption ends `Full story at the link in our bio.`. The
+   inbox file below carries both networks' first comments (the photos' route, else the
+   date "in full", no link); which of them the bridge sends is the bridge's
+   (svc-media-bridge `media_bridge/journal_captions.py`). Every journal day gets both, always
    (owner rule, 2026-11-30); each waits for its phone approval. The photos'
    descriptions go with them as alt text (Instagram `alt_text`, Facebook
    `alt_text_custom`) when the bridge sends them. Their words are this run's
    `captions.json`: once the site has saved the day, `--apply` leaves the
-   Facebook caption and first comment and the Instagram caption in
+   Facebook caption and first comment and the Instagram caption and first comment in
    `$GMS_DATA_HOME/journal_captions/inbox/<trip>-day<N>.json` (written atomically;
    saving the day again replaces it), and the bridge reads them each cycle with
    `gomoveshift journal-captions pending --json` (schema

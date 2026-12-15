@@ -1,0 +1,434 @@
+{
+  "spec": "docs/caption-spec.md",
+  "cases": [
+    {
+      "name": "place line first, two short sentences, eight hashtags, route of three",
+      "input": {
+        "heading": "Glenties to Portnoo",
+        "place": {
+          "line": "Ballybofey to Errigal, County Donegal",
+          "hashtags": [
+            "#Donegal",
+            "#Ireland",
+            "#WildAtlanticWay",
+            "#Errigal",
+            "#Glenveagh",
+            "#RoadTrip",
+            "#Overlanding",
+            "#Jeep"
+          ]
+        },
+        "text": "Rain at first light.\n[photo 1]\nBy noon the sun was out over Glenveagh and the lake was flat calm.\n[photo 2]\nWe stopped at Errigal on the way back.",
+        "photos": [
+          {
+            "key": "0000000000000001",
+            "place": "Ballybofey"
+          },
+          {
+            "key": "0000000000000002",
+            "place": "Glenveagh"
+          },
+          {
+            "key": "0000000000000003",
+            "place": "Glenveagh"
+          },
+          {
+            "key": "0000000000000004",
+            "place": "Errigal"
+          },
+          {
+            "key": "0000000000000005"
+          }
+        ],
+        "start": "2026-11-16",
+        "n": 3,
+        "origin": "https://gomoveshift.com"
+      },
+      "expected": {
+        "facebook": "Ballybofey to Errigal, County Donegal\n\nRain at first light. By noon the sun was out over Glenveagh and the lake was flat calm.\n\nFull story: gomoveshift.com (Journeys)\n\n#Donegal #Ireland #WildAtlanticWay #Errigal #Glenveagh #RoadTrip #Overlanding #Jeep",
+        "instagram": "Ballybofey to Errigal, County Donegal\n\nRain at first light. By noon the sun was out over Glenveagh and the lake was flat calm.\n\n#Donegal #Ireland #WildAtlanticWay #Errigal #Glenveagh\n\nFull story at the link in our bio.",
+        "fbComment": "Ballybofey · Glenveagh · Errigal",
+        "igComment": "Ballybofey · Glenveagh · Errigal"
+      }
+    },
+    {
+      "name": "heading when there is no place line; a first sentence of 120 or more stands alone; one label: fall back",
+      "input": {
+        "heading": "Glenties to Portnoo",
+        "place": {
+          "hashtags": [
+            "#Donegal",
+            "#Ireland"
+          ]
+        },
+        "text": "We left Glenties early and followed the coast road west through Ardara and Narin, stopping wherever the light broke through the clouds. Then tea.",
+        "photos": [
+          {
+            "key": "0000000000000001",
+            "place": "Portnoo"
+          },
+          {
+            "key": "0000000000000002"
+          }
+        ],
+        "start": "2026-11-16",
+        "n": 3,
+        "origin": "https://gomoveshift.com"
+      },
+      "expected": {
+        "facebook": "Glenties to Portnoo\n\nWe left Glenties early and followed the coast road west through Ardara and Narin, stopping wherever the light broke through the clouds.\n\nFull story: gomoveshift.com (Journeys)\n\n#Donegal #Ireland",
+        "instagram": "Glenties to Portnoo\n\nWe left Glenties early and followed the coast road west through Ardara and Narin, stopping wherever the light broke through the clouds.\n\n#Donegal #Ireland\n\nFull story at the link in our bio.",
+        "fbComment": "Wed 18 Nov 2026 in full on gomoveshift.com (Journeys)",
+        "igComment": "Wed 18 Nov 2026 in full: link in our bio."
+      }
+    },
+    {
+      "name": "a first sentence over 300 characters is cut at a word and ends with an ellipsis",
+      "input": {
+        "heading": "Coast road",
+        "place": {
+          "line": "Glenties to Portnoo",
+          "hashtags": [
+            "#Donegal"
+          ]
+        },
+        "text": "The coast road from Glenties runs west through Ardara and on to Narin and Portnoo, and on a clear day you can follow the line of the cliffs, the islands, the long sandy beach at Narin, the old church ruins above the strand, the low stone walls and the scattered white houses, all the way out to the point where the road ends at the pier, the boats pulled up on the slip and the wind straight off the Atlantic. We turned back at dusk.",
+        "photos": [
+          {
+            "key": "0000000000000001",
+            "place": "Glenties"
+          },
+          {
+            "key": "0000000000000002",
+            "place": "Narin"
+          },
+          {
+            "key": "0000000000000003",
+            "place": "Portnoo"
+          }
+        ],
+        "start": "2026-11-16",
+        "n": 3,
+        "origin": "https://gomoveshift.com"
+      },
+      "expected": {
+        "facebook": "Glenties to Portnoo\n\nThe coast road from Glenties runs west through Ardara and on to Narin and Portnoo, and on a clear day you can follow the line of the cliffs, the islands, the long sandy beach at Narin, the old church ruins above the strand, the low stone walls and the scattered white houses, all the way out to the…\n\nFull story: gomoveshift.com (Journeys)\n\n#Donegal",
+        "instagram": "Glenties to Portnoo\n\nThe coast road from Glenties runs west through Ardara and on to Narin and Portnoo, and on a clear day you can follow the line of the cliffs, the islands, the long sandy beach at Narin, the old church ruins above the strand, the low stone walls and the scattered white houses, all the way out to the…\n\n#Donegal\n\nFull story at the link in our bio.",
+        "fbComment": "Glenties · Narin · Portnoo",
+        "igComment": "Glenties · Narin · Portnoo"
+      }
+    },
+    {
+      "name": "[photo N] lines and inline markers are removed; a second sentence that would pass 300 is left out",
+      "input": {
+        "heading": "Errigal",
+        "place": {
+          "line": "Errigal, County Donegal",
+          "hashtags": [
+            "#Donegal",
+            "#Ireland",
+            "#WildAtlanticWay"
+          ]
+        },
+        "text": "[photo 1]\nCold [photo 2] and   clear.\n[photo 3]\nThe coast road from Glenties runs west through Ardara and on to Narin and Portnoo, and on a clear day you can follow the line of the cliffs, the islands, the long sandy beach at Narin, the old church ruins above the strand, the low stone walls and the scattered white houses, all the way out to the point where the road ends at the pier, the boats pulled up on the slip and the wind straight off the Atlantic.",
+        "photos": [
+          {
+            "key": "0000000000000001"
+          },
+          {
+            "key": "0000000000000002"
+          },
+          {
+            "key": "0000000000000003"
+          }
+        ],
+        "start": "2026-11-16",
+        "n": 3,
+        "origin": "https://gomoveshift.com"
+      },
+      "expected": {
+        "facebook": "Errigal, County Donegal\n\nCold and clear.\n\nFull story: gomoveshift.com (Journeys)\n\n#Donegal #Ireland #WildAtlanticWay",
+        "instagram": "Errigal, County Donegal\n\nCold and clear.\n\n#Donegal #Ireland #WildAtlanticWay\n\nFull story at the link in our bio.",
+        "fbComment": "Wed 18 Nov 2026 in full on gomoveshift.com (Journeys)",
+        "igComment": "Wed 18 Nov 2026 in full: link in our bio."
+      }
+    },
+    {
+      "name": "sentence 1 of 119 and both together exactly 300: both kept",
+      "input": {
+        "heading": "Glenveagh",
+        "place": {
+          "line": "Glenveagh National Park"
+        },
+        "text": "We drove north from Ballybofey on the old road, past the reservoir and forestry and up into the hills by Glenveagh too.\nAt the top the cloud lifted for a few minutes, and the whole of Errigal stood out against the sky, with the lakes below it flat and grey and the road winding down towards Dunlewey.",
+        "photos": [
+          {
+            "key": "0000000000000001",
+            "place": "Ballybofey"
+          },
+          {
+            "key": "0000000000000002",
+            "place": "Errigal"
+          }
+        ],
+        "start": "2026-11-16",
+        "n": 3,
+        "origin": "https://gomoveshift.com"
+      },
+      "expected": {
+        "facebook": "Glenveagh National Park\n\nWe drove north from Ballybofey on the old road, past the reservoir and forestry and up into the hills by Glenveagh too. At the top the cloud lifted for a few minutes, and the whole of Errigal stood out against the sky, with the lakes below it flat and grey and the road winding down towards Dunlewey.\n\nFull story: gomoveshift.com (Journeys)",
+        "instagram": "Glenveagh National Park\n\nWe drove north from Ballybofey on the old road, past the reservoir and forestry and up into the hills by Glenveagh too. At the top the cloud lifted for a few minutes, and the whole of Errigal stood out against the sky, with the lakes below it flat and grey and the road winding down towards Dunlewey.\n\nFull story at the link in our bio.",
+        "fbComment": "Ballybofey · Errigal",
+        "igComment": "Ballybofey · Errigal"
+      }
+    },
+    {
+      "name": "sentence 1 of exactly 120: it stands alone",
+      "input": {
+        "heading": "Glenveagh",
+        "place": {
+          "line": "Glenveagh National Park"
+        },
+        "text": "We drove north from Ballybofey on the old road, past the reservoir and forestry, and up into the hills by Glenveagh too. At the top the cloud lifted for a few minutes, and the whole of Errigal stood out against the sky, with the lakes below it flat and grey and the road winding down towards Dunlewey.",
+        "photos": [
+          {
+            "key": "0000000000000001",
+            "place": "Ballybofey"
+          },
+          {
+            "key": "0000000000000002",
+            "place": "ballybofey"
+          }
+        ],
+        "start": "2026-11-16",
+        "n": 3,
+        "origin": "https://gomoveshift.com"
+      },
+      "expected": {
+        "facebook": "Glenveagh National Park\n\nWe drove north from Ballybofey on the old road, past the reservoir and forestry, and up into the hills by Glenveagh too.\n\nFull story: gomoveshift.com (Journeys)",
+        "instagram": "Glenveagh National Park\n\nWe drove north from Ballybofey on the old road, past the reservoir and forestry, and up into the hills by Glenveagh too.\n\nFull story at the link in our bio.",
+        "fbComment": "Wed 18 Nov 2026 in full on gomoveshift.com (Journeys)",
+        "igComment": "Wed 18 Nov 2026 in full: link in our bio."
+      }
+    },
+    {
+      "name": "no text, no hashtags, no labels: the heading and the site name only, comments fall back",
+      "input": {
+        "heading": "  Rest   day  ",
+        "place": null,
+        "text": "",
+        "photos": [
+          {
+            "key": "0000000000000001"
+          }
+        ],
+        "start": "2026-11-16",
+        "n": 3,
+        "origin": "https://gomoveshift.com"
+      },
+      "expected": {
+        "facebook": "Rest day\n\nFull story: gomoveshift.com (Journeys)",
+        "instagram": "Rest day\n\nFull story at the link in our bio.",
+        "fbComment": "Wed 18 Nov 2026 in full on gomoveshift.com (Journeys)",
+        "igComment": "Wed 18 Nov 2026 in full: link in our bio."
+      }
+    },
+    {
+      "name": "a line without end punctuation joins the next sentence on a new line",
+      "input": {
+        "heading": "Glenveagh",
+        "place": {
+          "line": "",
+          "hashtags": [
+            "#Glenveagh",
+            "#Donegal"
+          ]
+        },
+        "text": "Glenveagh castle\nThe gardens were closed for the winter. We walked the lake path instead.",
+        "photos": [
+          {
+            "key": "0000000000000001",
+            "place": "Glenveagh"
+          },
+          {
+            "key": "0000000000000002",
+            "place": "Church Hill"
+          }
+        ],
+        "start": "2026-11-16",
+        "n": 3,
+        "origin": "https://gomoveshift.com"
+      },
+      "expected": {
+        "facebook": "Glenveagh\n\nGlenveagh castle\nThe gardens were closed for the winter.\n\nFull story: gomoveshift.com (Journeys)\n\n#Glenveagh #Donegal",
+        "instagram": "Glenveagh\n\nGlenveagh castle\nThe gardens were closed for the winter.\n\n#Glenveagh #Donegal\n\nFull story at the link in our bio.",
+        "fbComment": "Glenveagh · Church Hill",
+        "igComment": "Glenveagh · Church Hill"
+      }
+    },
+    {
+      "name": "route labels: repeats in any case, a hashtag, a link and an over-long label are dropped",
+      "input": {
+        "heading": "Ardara",
+        "place": {
+          "line": "Ardara and Narin",
+          "hashtags": [
+            "#Donegal",
+            "#Ireland",
+            "#WildAtlanticWay",
+            "#Errigal",
+            "#Glenveagh",
+            "#Narin"
+          ]
+        },
+        "text": "Wool shops in Ardara!",
+        "photos": [
+          {
+            "key": "0000000000000001",
+            "place": "Ardara"
+          },
+          {
+            "key": "0000000000000002",
+            "place": "ardara"
+          },
+          {
+            "key": "0000000000000003",
+            "place": "#Donegal"
+          },
+          {
+            "key": "0000000000000004",
+            "place": "www.example.com"
+          },
+          {
+            "key": "0000000000000005",
+            "place": "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+          },
+          {
+            "key": "0000000000000006",
+            "place": "  Narin  "
+          },
+          {
+            "key": "0000000000000007",
+            "place": "Narin"
+          }
+        ],
+        "start": "2026-11-16",
+        "n": 3,
+        "origin": "https://gomoveshift.com"
+      },
+      "expected": {
+        "facebook": "Ardara and Narin\n\nWool shops in Ardara!\n\nFull story: gomoveshift.com (Journeys)\n\n#Donegal #Ireland #WildAtlanticWay #Errigal #Glenveagh #Narin",
+        "instagram": "Ardara and Narin\n\nWool shops in Ardara!\n\n#Donegal #Ireland #WildAtlanticWay #Errigal #Glenveagh\n\nFull story at the link in our bio.",
+        "fbComment": "Ardara · Narin",
+        "igComment": "Ardara · Narin"
+      }
+    },
+    {
+      "name": "hashtags past five are kept on Facebook (up to eight) and dropped on Instagram; a malformed one is skipped",
+      "input": {
+        "heading": "Donegal",
+        "place": {
+          "line": "Donegal Town",
+          "hashtags": [
+            "#One",
+            "bad tag",
+            "#Two",
+            "#Three",
+            "#Four",
+            "#Five",
+            "#Six",
+            "#Seven",
+            "#Eight",
+            "#Nine"
+          ]
+        },
+        "text": "Market day.",
+        "photos": [
+          {
+            "key": "0000000000000001",
+            "place": "Donegal Town"
+          },
+          {
+            "key": "0000000000000002",
+            "place": "Lough Eske"
+          }
+        ],
+        "start": "2026-11-16",
+        "n": 3,
+        "origin": "https://gomoveshift.com"
+      },
+      "expected": {
+        "facebook": "Donegal Town\n\nMarket day.\n\nFull story: gomoveshift.com (Journeys)\n\n#One #Two #Three #Four #Five #Six #Seven #Eight",
+        "instagram": "Donegal Town\n\nMarket day.\n\n#One #Two #Three #Four #Five\n\nFull story at the link in our bio.",
+        "fbComment": "Donegal Town · Lough Eske",
+        "igComment": "Donegal Town · Lough Eske"
+      }
+    },
+    {
+      "name": "no date (start empty): the comments say In full alone",
+      "input": {
+        "heading": "Glenties to Portnoo",
+        "place": {
+          "line": "",
+          "hashtags": [
+            "#Ireland",
+            "#Donegal"
+          ]
+        },
+        "text": "Rain at first light.\n[photo 1]\nWe stopped at Narin.",
+        "photos": [
+          {
+            "key": "0000000000000001",
+            "place": "Portnoo"
+          }
+        ],
+        "start": "",
+        "n": 3,
+        "origin": "https://gomoveshift.com"
+      },
+      "expected": {
+        "facebook": "Glenties to Portnoo\n\nRain at first light. We stopped at Narin.\n\nFull story: gomoveshift.com (Journeys)\n\n#Ireland #Donegal",
+        "instagram": "Glenties to Portnoo\n\nRain at first light. We stopped at Narin.\n\n#Ireland #Donegal\n\nFull story at the link in our bio.",
+        "fbComment": "In full on gomoveshift.com (Journeys)",
+        "igComment": "In full: link in our bio."
+      }
+    }
+  ],
+  "copied": [
+    {
+      "name": "two long sentences copied are allowed",
+      "text": "Morning.\n[photo 1]\nWe walked the cliff path above the bay until the rain came in. The road over the Glengesh Pass climbs in tight bends to the top.\n[photo 2]\nFrom the top you can see all the way down the valley to Ardara. Then tea.",
+      "words": "Glengesh\n\nWe walked the cliff path above the bay until the rain came in. The road over the Glengesh Pass climbs in tight bends to the top.",
+      "count": 2,
+      "refused": false
+    },
+    {
+      "name": "three long sentences copied are refused",
+      "text": "Morning.\n[photo 1]\nWe walked the cliff path above the bay until the rain came in. The road over the Glengesh Pass climbs in tight bends to the top.\n[photo 2]\nFrom the top you can see all the way down the valley to Ardara. Then tea.",
+      "words": "We walked the cliff path above the bay until the rain came in. The road over the Glengesh Pass climbs in tight bends to the top. From the top you can see all the way down the valley to Ardara.",
+      "count": 3,
+      "refused": true
+    },
+    {
+      "name": "the same sentence copied twice counts once",
+      "text": "Morning.\n[photo 1]\nWe walked the cliff path above the bay until the rain came in. The road over the Glengesh Pass climbs in tight bends to the top.\n[photo 2]\nFrom the top you can see all the way down the valley to Ardara. Then tea.",
+      "words": "We walked the cliff path above the bay until the rain came in. WE WALKED THE CLIFF PATH ABOVE THE BAY UNTIL THE RAIN CAME IN. The road over the Glengesh Pass climbs in tight bends to the top.",
+      "count": 2,
+      "refused": false
+    },
+    {
+      "name": "short sentences never count",
+      "text": "Rain, then sun. Cold. Tea at four.",
+      "words": "Rain, then sun. Cold. Tea at four.",
+      "count": 0,
+      "refused": false
+    },
+    {
+      "name": "punctuation and case do not hide a copy",
+      "text": "Morning.\n[photo 1]\nWe walked the cliff path above the bay until the rain came in. The road over the Glengesh Pass climbs in tight bends to the top.\n[photo 2]\nFrom the top you can see all the way down the valley to Ardara. Then tea.",
+      "words": "WE WALKED THE CLIFF PATH ABOVE THE BAY UNTIL THE RAIN CAME IN! The road over the Glengesh Pass climbs in tight bends to the top. from the top you can see all the way down the valley to ardara.",
+      "count": 3,
+      "refused": true
+    }
+  ]
+}

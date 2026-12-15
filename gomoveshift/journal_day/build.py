@@ -38,13 +38,17 @@ import json
 import re
 import subprocess
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from PIL import Image
 
 from .. import spend
-from ..instagram_hashtags import cap_instagram_hashtags
+from ..instagram_hashtags import (
+    INSTAGRAM_MAX_HASHTAGS,
+    assert_instagram_hashtags_within_cap,
+    cap_instagram_hashtags,
+)
 from ..publishing.reel_quote import shown_text
 from . import ai, checks, places
 from . import enhance as en
@@ -105,53 +109,231 @@ def journal_use(trip: str, day: int) -> str:
 
 
 def hashtags(country: str, regions=(), area: str = "") -> str:
-    """``#<Country> #<Region>... #<Area>``: see ``regions.hashtags``."""
+    """``#<Country> #<Area> #<Region>...``: see ``regions.hashtags``."""
     return " ".join(rg.hashtags(country, regions, area))
 
 
+#: The most hashtags the site keeps in ``place.hashtags`` and Facebook's caption carries.
+PLACE_MAX_TAGS = 8
+
+
 def place_payload(draft: ai.Draft) -> dict:
-    """The ``place`` object the site's day save takes: only non-empty fields."""
+    """The ``place`` object the site's day save takes: only non-empty fields.
+    ``hashtags`` is in the caption spec's order (country, area, regions), so its first
+    five are Instagram's."""
     tags = rg.hashtags(draft.country, [draft.region, *draft.more_regions], draft.area)
     place = {
         "line": draft.place_line[:200],
         "country": draft.country[:60],
         "region": draft.region[:60],
         "area": draft.area[:60],
-        "hashtags": [t for t in tags if re.fullmatch(r"#[A-Za-z0-9]{1,40}", t)][:8],
+        "hashtags": [t for t in tags if re.fullmatch(r"#[A-Za-z0-9]{1,40}", t)][:PLACE_MAX_TAGS],
     }
     return {k: v for k, v in place.items() if v}
 
 
 def instagram_hashtags(country: str, regions=(), area: str = "") -> str:
-    """:func:`hashtags` within Instagram's cap (``INSTAGRAM_MAX_HASHTAGS``), order kept.
-    The country tag stays (the caption check wants it first), then the area, then the
-    regions in order: the most specific places before the extra regions."""
-    tags = rg.hashtags(country, regions, area)
-    keep = [rg.tag(country), rg.tag(area), *tags]
-    return " ".join(cap_instagram_hashtags(tags, keep_first=[t for t in keep if t]))
+    """:func:`hashtags` within Instagram's cap (``INSTAGRAM_MAX_HASHTAGS``): the first
+    five in their stored order (country, area, then the regions in order)."""
+    return " ".join(cap_instagram_hashtags(rg.hashtags(country, regions, area)))
+
+
+# ---- The caption spec --------------------------------------------------------------
+# One shape for the PC path and the phone app: svc-media-bridge docs/caption-spec.md,
+# whose golden cases (tests/fixtures/caption_spec.json) both repos run. The section
+# numbers below are that document's.
+
+#: Instagram's last line (section 4): no link works in an Instagram caption.
+INSTAGRAM_BIO_LINE = "Full story at the link in our bio."
+#: Instagram's caption limit, in characters (code points).
+INSTAGRAM_CAPTION_MAX = 2200
+#: A first sentence shorter than this may take the second one too (section 2, rule 5) ...
+LEAD_ONE_MAX = 120
+#: ... when both together are at most this; a longer first sentence is cut (rule 4).
+LEAD_MAX = 300
+#: A photo's place label longer than this is left out of the route (section 5).
+ROUTE_LABEL_MAX = 60
+ROUTE_JOIN = " · "
+ELLIPSIS = "…"
+
+_PHOTO_MARK = re.compile(r"\[photo[^\]]*\]", re.IGNORECASE)
+_PIECE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
+_ENDS_SENTENCE = re.compile(r"[.!?…][\"'’”)\]]*$")
+_WELL_FORMED_TAG = re.compile(r"#\w{1,60}", re.ASCII)
+# A hashtag as Instagram links one (the app's phoneInstagramCaption_ / phoneCommentOk_).
+_LINKED_TAG = re.compile(r"(^|[^\w&/#])(#\w*[^\W\d_]\w*)", re.ASCII)
+_LINK = re.compile(r"https?:|www\.|://", re.IGNORECASE)
+
+
+def _clean(text) -> str:
+    """Every run of white space as one space, trimmed (the spec's ``clean``)."""
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def site_name(origin: str = SITE) -> str:
+    """The origin's host, lower case, without its scheme, a leading ``www.`` or any path."""
+    host = re.sub(r"^[a-z][a-z0-9+.-]*://", "", (origin or "").strip(), flags=re.IGNORECASE)
+    host = host.split("/", 1)[0].lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def lead_sentences(text: str) -> str:
+    """The day's own first one or two sentences of the website text (section 2): piece
+    1, plus piece 2 when piece 1 is under :data:`LEAD_ONE_MAX` characters and both with
+    their joiner are at most :data:`LEAD_MAX`. Never cut, except a piece 1 over
+    :data:`LEAD_MAX`: its longest run of whole words that fits with ``…``. "" with no text."""
+    pieces = [
+        p for p in (_clean(x) for x in _PIECE_SPLIT.split(_PHOTO_MARK.sub("", text or ""))) if p
+    ]
+    if not pieces:
+        return ""
+    first = pieces[0]
+    if len(first) > LEAD_MAX:
+        words = first.split(" ")
+        if len(words[0]) + len(ELLIPSIS) > LEAD_MAX:
+            return first[: LEAD_MAX - len(ELLIPSIS)] + ELLIPSIS
+        run = words[0]
+        for word in words[1:]:
+            if len(run) + 1 + len(word) + len(ELLIPSIS) > LEAD_MAX:
+                break
+            run = f"{run} {word}"
+        return run.rstrip().rstrip(" ,;:–—-").rstrip() + ELLIPSIS
+    if len(pieces) > 1 and len(first) < LEAD_ONE_MAX:
+        if len(first) + 1 + len(pieces[1]) <= LEAD_MAX:
+            joiner = " " if _ENDS_SENTENCE.search(first) else "\n"
+            return f"{first}{joiner}{pieces[1]}"
+    return first
+
+
+def route_line(places) -> str:
+    """The route (section 5): the photos' place labels in photo order, ``clean``ed; a label
+    that is empty, over :data:`ROUTE_LABEL_MAX` characters or carries a link or a hashtag
+    is left out, a repeat (any case) too; joined by `` · ``."""
+    seen: list[str] = []
+    for label in places or ():
+        label = _clean(label)
+        if not label or len(label) > ROUTE_LABEL_MAX:
+            continue
+        if _LINK.search(label) or _LINKED_TAG.search(label):
+            continue
+        if label.lower() not in {s.lower() for s in seen}:
+            seen.append(label)
+    return ROUTE_JOIN.join(seen)
+
+
+def _instagram_closing(text: str) -> str:
+    """The app's ``phoneIgCaption_``: the first five hashtags in the text kept (one in
+    the summary takes one of the five), the rest dropped, then the bio line last."""
+    kept = 0
+
+    def keep(match: "re.Match[str]") -> str:
+        nonlocal kept
+        kept += 1
+        return match.group(0) if kept <= INSTAGRAM_MAX_HASHTAGS else match.group(1)
+
+    caption = _LINKED_TAG.sub(keep, text)
+    caption = re.sub(r"[ \t]{2,}", " ", re.sub(r"[ \t]+\n", "\n", caption)).strip()
+    if not caption.endswith(INSTAGRAM_BIO_LINE):
+        caption = f"{caption}\n\n{INSTAGRAM_BIO_LINE}" if caption else INSTAGRAM_BIO_LINE
+    assert_instagram_hashtags_within_cap(caption, where="journal-day caption")
+    return caption
+
+
+def caption_spec(
+    heading: str,
+    place_line: str,
+    text: str,
+    tags,
+    date_label: str = "",
+    photo_places=(),
+    origin: str = SITE,
+) -> dict:
+    """The day's suggested words for both networks, from what the site holds for the
+    day: ``{facebook, instagram, fbComment, igComment}`` (the app view's field names).
+
+    First line: the place line, else the heading. Then :func:`lead_sentences`.
+    Facebook: ``Full story: <site> (Journeys)`` and up to :data:`PLACE_MAX_TAGS`
+    well-formed hashtags in stored order. Instagram: the first five of them, then
+    ``Full story at the link in our bio.`` last. First comment, both networks: the
+    route (:func:`route_line`) with two or more labels, else the date "in full"
+    with no link. Instagram's 2200 characters are checked by the caller
+    (:func:`checks.caption_problems`), never cut here."""
+    first = _clean(place_line) or _clean(heading)
+    lead = lead_sentences(text)
+    good = [t for t in (tags or ()) if isinstance(t, str) and _WELL_FORMED_TAG.fullmatch(t)]
+    stored = good[:PLACE_MAX_TAGS]
+    site = site_name(origin)
+
+    def join(*blocks: str) -> str:
+        return "\n\n".join(b for b in blocks if b)
+
+    facebook = join(first, lead, f"Full story: {site} (Journeys)", " ".join(stored))
+    instagram = _instagram_closing(join(first, lead, " ".join(cap_instagram_hashtags(stored))))
+    route = route_line(photo_places)
+    if ROUTE_JOIN in route:
+        fb_comment = ig_comment = route
+    else:
+        # A day with no date at all (the PC path only) says "In full" alone.
+        when = f"{date_label} in full" if date_label else "In full"
+        fb_comment = f"{when} on {site} (Journeys)"
+        ig_comment = f"{when}: link in our bio."
+    return {
+        "facebook": facebook,
+        "instagram": instagram,
+        "fbComment": fb_comment,
+        "igComment": ig_comment,
+    }
+
+
+def caption_spec_case(day: dict) -> dict:
+    """:func:`caption_spec` from the golden cases' input shape (``heading``, ``text``,
+    ``place {line, hashtags}``, ``photos [{place}]``, ``start``, ``n``, ``origin``); an
+    empty or missing ``start`` means no date."""
+    place = day.get("place") or {}
+    # No ``start`` (a day with no date at all): the comments say "In full" alone.
+    start = day.get("start") or ""
+    when = date.fromisoformat(start) + timedelta(days=int(day["n"]) - 1) if start else None
+    return caption_spec(
+        day.get("heading", ""),
+        place.get("line", ""),
+        day.get("text", ""),
+        place.get("hashtags") or [],
+        day_date_label(when),
+        [(p or {}).get("place", "") for p in day.get("photos") or []],
+        day.get("origin") or SITE,
+    )
 
 
 def captions(
-    draft: ai.Draft, trip: str, day: int, numbering: dict | None = None, when=None
+    draft: ai.Draft,
+    trip: str,
+    day: int,
+    numbering: dict | None = None,
+    when=None,
+    photo_places=(),
+    walks=(),
 ) -> dict:
-    """The day's two captions. ``when`` is the day's date (a date, datetime or ``YYYY-MM-DD``): the first
-    comment leads with it, never "Day N" (owner, 2026-12-08)."""
-    tags = hashtags(draft.country, [draft.region, *draft.more_regions], draft.area)
-    ig_tags = instagram_hashtags(draft.country, [draft.region, *draft.more_regions], draft.area)
-    body = f"{draft.place_line}\n\n{draft.social_text}".strip()
-    label = day_date_label(when)
-    lead = f"{label} in full: " if label else ""
+    """The day's two captions and first comments, by the caption spec
+    (:func:`caption_spec`), from the website's own words: never ``social_text``.
+    ``when`` is the day's date (a date, datetime or ``YYYY-MM-DD``): the first comment
+    names it, never "Day N" (owner, 2026-12-08). ``photo_places``: each published
+    photo's place label, in photo order."""
+    spec = caption_spec(
+        draft.heading,
+        draft.place_line,
+        website_text(draft, walks),
+        place_payload(draft).get("hashtags", []),
+        day_date_label(when),
+        photo_places,
+    )
     alts = {
         f"{n:02d}.jpg": draft.alts[pid]
         for pid, n in (numbering or {}).items()
         if draft.alts.get(pid)
     }
     return {
-        "facebook": {
-            "caption": f"{body}\n\n{tags}",
-            "first_comment": f"{lead}{journal_url(trip, day)}",
-        },
-        "instagram": {"caption": f"{body}\n\nFull story at the link in our bio.\n\n{ig_tags}"},
+        "facebook": {"caption": spec["facebook"], "first_comment": spec["fbComment"]},
+        "instagram": {"caption": spec["instagram"], "first_comment": spec["igComment"]},
         "journal_url": journal_url(trip, day),
         "place": place_payload(draft),
         "alts": alts,
@@ -420,6 +602,13 @@ def post_text(draft: ai.Draft, numbering: dict[str, int], walks=()) -> str:
     if walk_paragraph(walks):
         out += [walk_paragraph(walks), ""]
     return "\n".join(out).rstrip() + "\n"
+
+
+def website_text(draft: ai.Draft, walks=()) -> str:
+    """The day's words as the site stores them under the heading (``post.txt`` past
+    its ``# Heading`` line), without the ``[photo N]`` lines."""
+    texts = [p["text"] for p in draft.paragraphs if p["text"]]
+    return "\n\n".join([*texts, walk_paragraph(walks)] if walk_paragraph(walks) else texts)
 
 
 def walk_paragraph(walks) -> str:
@@ -1054,13 +1243,29 @@ def run(
         )
         result.warnings.insert(0, places_flag)
     when = min((p.taken for p in measured if p.taken), default=None)
-    caps = captions(draft, trip, day, numbering, when=when) if draft else {}
+    # Each published photo's place label, in photo order: the route in the first comment.
+    by_pid = {p.id: p for p in measured}
+    photo_places = [
+        by_pid[pid].place or ""
+        for pid, _ in sorted(numbering.items(), key=lambda kv: kv[1])
+        if pid in by_pid
+    ]
+    caps = (
+        captions(
+            draft, trip, day, numbering, when=when, photo_places=photo_places, walks=result.walks
+        )
+        if draft
+        else {}
+    )
     if draft and not result.errors:
-        for key in ("facebook", "instagram"):
+        for key, last, most in (
+            ("facebook", "", 0),
+            ("instagram", INSTAGRAM_BIO_LINE, INSTAGRAM_CAPTION_MAX),
+        ):
             result.errors += [
                 f"{key} caption: {p}"
                 for p in checks.caption_problems(
-                    caps[key]["caption"], draft.place_line, draft.country
+                    caps[key]["caption"], draft.place_line, draft.country, last, most
                 )
             ]
 

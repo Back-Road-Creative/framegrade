@@ -144,7 +144,12 @@ def write_preview(
                 caps["facebook"]["caption"],
                 caps["facebook"]["first_comment"],
             )
-            body += _post_card("Instagram", first, caps["instagram"]["caption"])
+            body += _post_card(
+                "Instagram",
+                first,
+                caps["instagram"]["caption"],
+                caps["instagram"].get("first_comment", ""),
+            )
     else:
         body += "<h1>No draft</h1>"
     issues = "".join(f"<li class=err>{html.escape(e)}</li>" for e in result.errors)
