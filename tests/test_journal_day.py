@@ -217,12 +217,12 @@ def test_place_line_from_regions():
     assert rg.place_line("", []) == ""
 
 
-def test_hashtags_list_country_then_every_region_once():
+def test_hashtags_list_country_then_area_then_every_region_once():
     assert build.hashtags("Ireland", ["Cork", "Kerry", "Cork"]) == (
         "#Ireland #CountyCork #CountyKerry"
     )
     assert build.hashtags("United States", ["North Carolina"], "Blue Ridge") == (
-        "#UnitedStates #NorthCarolina #BlueRidge"
+        "#UnitedStates #BlueRidge #NorthCarolina"
     )
     assert rg.tag("Dún Laoghaire") == "#DunLaoghaire"
 
@@ -442,10 +442,12 @@ def test_dry_run_without_ai_writes_a_ready_day(day, tmp_path):
     caps = json.loads((out / "captions.json").read_text())
     fb, ig = caps["facebook"]["caption"], caps["instagram"]["caption"]
     assert fb.startswith("Kilcrohane, Sheep's Head") and fb.endswith(
-        "#Ireland #CountyCork #SheepsHead"
+        "Full story: gomoveshift.com (Journeys)\n\n#Ireland #SheepsHead #CountyCork"
     )
-    assert "Full story at the link in our bio." in ig and ig.endswith("#SheepsHead")
-    assert caps["facebook"]["first_comment"].endswith("/journeys/ireland-2026-11/#day-12")
+    assert ig.endswith("#Ireland #SheepsHead #CountyCork\n\nFull story at the link in our bio.")
+    assert "We walked 2 km" in fb  # the website's own first words
+    assert "https://" not in caps["facebook"]["first_comment"]
+    assert "https://" not in caps["instagram"]["first_comment"]
     reel = json.loads((out / "day-reel-request.json").read_text())
     # No platforms (always all three) and no time: day-reels books it after the photo post.
     assert "platforms" not in reel and "at" not in reel
@@ -1390,13 +1392,13 @@ def test_a_us_day_keeps_a_place_named_in_the_notes_and_near_the_photos(us_day, t
     assert result.place_notes == []
     caps = json.loads((tmp_path / "o" / "captions.json").read_text())
     assert caps["facebook"]["caption"].startswith("Boone\n")
-    assert caps["facebook"]["caption"].endswith("#UnitedStates #NorthCarolina #BlueRidge")
+    assert caps["facebook"]["caption"].endswith("#UnitedStates #BlueRidge #NorthCarolina")
     assert caps["place"] == {
         "line": "Boone",
         "country": "United States",
         "region": "North Carolina",
         "area": "Blue Ridge",
-        "hashtags": ["#UnitedStates", "#NorthCarolina", "#BlueRidge"],
+        "hashtags": ["#UnitedStates", "#BlueRidge", "#NorthCarolina"],
     }
 
 

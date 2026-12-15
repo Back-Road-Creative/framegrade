@@ -60,6 +60,9 @@ READERS = {
     ("gomoveshift/publishing/instagram_reel_delivery.py", "_container"): (
         "passes the approved caption on; deliver() and create_container() refuse over the cap"
     ),
+    ("gomoveshift/journal_day/build.py", "captions"): (
+        "files caption_spec's Instagram text, which cap_instagram_hashtags capped"
+    ),
     ("gomoveshift/journal_day/captions_inbox.py", "entry"): (
         "reads captions.json, which journal_day.build.captions capped"
     ),

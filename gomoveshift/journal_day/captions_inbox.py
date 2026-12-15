@@ -1,7 +1,7 @@
 """A saved journal day's captions, left for the media bridge.
 
 ``journal-day --apply`` writes the day's reviewed captions (``captions.json``:
-the Facebook caption and first comment, the Instagram caption) beside the
+the Facebook caption and first comment, the Instagram caption and first comment) beside the
 photos, but the media bridge drafts the day's posts from the website. So once
 the site has saved the day, the captions also go into this inbox, one file per
 day (``<trip>-day<N>.json``; a later save of the same day replaces it), and the
@@ -46,7 +46,7 @@ def entry(captions: dict, trip: str, day: int, journal_url: str) -> dict:
         raise ValueError("captions.json is for another day than the one saved")
     facebook = captions.get("facebook") or {}
     instagram = captions.get("instagram") or {}
-    return {
+    doc = {
         "schema": SCHEMA,
         "trip": trip,
         "day": day,
@@ -57,6 +57,12 @@ def entry(captions: dict, trip: str, day: int, journal_url: str) -> dict:
         },
         "instagram": {"caption": _text(instagram.get("caption"), "Instagram caption")},
     }
+    # The caption spec's Instagram first comment (the route, else the date "in full");
+    # older captions.json files have none.
+    comment = instagram.get("first_comment")
+    if isinstance(comment, str) and comment.strip():
+        doc["instagram"]["first_comment"] = comment
+    return doc
 
 
 def drop(inbox: Path, captions: dict, trip: str, day: int, journal_url: str) -> Path:

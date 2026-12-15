@@ -71,9 +71,11 @@ def test_the_post_captions_first_comment_leads_with_the_date():
         country="Ireland", region="County Cork", social_text="Words.",
     )  # fmt: skip
     caps = build.captions(draft, "ireland-2026-11", 12, when="2026-11-27")
+    # No route (no photo places): the date "in full", no link (caption spec).
     comment = caps["facebook"]["first_comment"]
-    assert comment.startswith("Fri 27 Nov 2026 in full: ") and not DAY_N.search(comment)
-    assert comment.endswith("/journeys/ireland-2026-11/#day-12")
+    assert comment == "Fri 27 Nov 2026 in full on gomoveshift.com (Journeys)"
+    assert not DAY_N.search(comment)
+    assert caps["instagram"]["first_comment"] == "Fri 27 Nov 2026 in full: link in our bio."
 
 
 def test_the_review_preview_names_the_date_not_the_day_number(tmp_path):

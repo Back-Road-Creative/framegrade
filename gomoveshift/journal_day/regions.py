@@ -211,10 +211,11 @@ def tag(text: str) -> str:
 
 
 def hashtags(country: str, regions, area: str = "") -> list[str]:
-    """``#<Country>``, one tag per region, then the area: the order the caption
-    check holds every post to."""
+    """``#<Country>``, the area, then one tag per region in order: the caption spec's
+    stored order (``place.hashtags``), so Instagram's first five are the country and
+    the most specific places, and the caption check finds the country first."""
     tags: list[str] = []
-    for t in [tag(country), *(tag(label(country, r)) for r in regions if r), tag(area)]:
+    for t in [tag(country), tag(area), *(tag(label(country, r)) for r in regions if r)]:
         if t and t not in tags:
             tags.append(t)
     return tags
