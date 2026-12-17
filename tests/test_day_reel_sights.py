@@ -6,6 +6,7 @@ the story of a reel past 60 s is the same reel sped up."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import subprocess
 from datetime import datetime, timezone
 
@@ -275,7 +276,15 @@ def test_day_reels_places_the_quote_over_its_shot(tmp_path, monkeypatch):
         quote_shot="sheep drive",
         quote_source=quote_source(),
     )
-    outcomes, seen = _process(tmp_path, _Drive(r=r), live=lambda link: live)
+    # A quote is checked for the places it names, so the run carries the gazetteer fixture.
+    gaz = Path(__file__).parent / "fixtures" / "geonames_IE_quote_places.txt"
+    outcomes, seen = _process(
+        tmp_path,
+        _Drive(r=r),
+        live=lambda link: live,
+        gazetteer=gaz,
+        quote_county=lambda source, fixes: "County Donegal",
+    )
     assert [o.state for o in outcomes] == ["enqueued"], outcomes[0].reason
     assert seen[0]["quote_at"] == pytest.approx(87.95, abs=0.01)
 
