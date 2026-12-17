@@ -3085,5 +3085,5 @@ if __name__ == "__main__":
     from gomoveshift import heavy_jobs, release_guard
 
     release_guard.exit_if_refused("render")
-    heavy_jobs.claim_for_render("route-story film")  # a render: stops any side job (note 199)
+    heavy_jobs.claim_for_render("route-story film")  # a render: stops any side job (note 200)
     raise SystemExit(main())

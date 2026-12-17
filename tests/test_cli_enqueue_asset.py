@@ -138,6 +138,39 @@ def test_apply_with_no_receipt_spools_and_records_an_inconclusive_attestation(tm
     assert dispatch.privacy_hold_reason(merged) is None  # blur off (owner, 2026-12-05)
 
 
+def test_apply_refused_as_duplicate_content_prints_reason_and_exits_nonzero(
+    tmp_path, video, capsys
+):
+    """A plan refused as duplicate content wrote no row; it must say so, not print
+    ``enqueued=0`` and exit 0 as if nothing was asked."""
+    first = tmp_path / "first"
+    first.mkdir()
+    second = tmp_path / "second"
+    second.mkdir()
+    other = second / "other.mp4"
+    other.write_bytes(b"different bytes, same title")
+
+    def _apply(path, bundle):
+        digest = review_hash(
+            "A Drive Through the Hills", "Scenic loop.", ["ireland"], _sha256_of(path)
+        )
+        return cmd_enqueue_asset(
+            _args(path, apply=True, confirm=digest, bundle_dir=str(bundle)),
+            _config(tmp_path),
+        )
+
+    assert _apply(video, first) == 0
+    capsys.readouterr()
+
+    rc = _apply(other, second / "bundle")
+    out = capsys.readouterr().out
+
+    assert rc == 3
+    assert "enqueued=0" in out
+    assert "refused:" in out
+    assert "duplicate_content:youtube title matches delivery" in out
+
+
 def test_caption_flags_set_each_platforms_text_and_are_covered_by_confirm(tmp_path, video):
     from gomoveshift.cli.handlers.enqueue_asset import confirm_hash
 
@@ -166,3 +199,28 @@ def test_caption_flags_set_each_platforms_text_and_are_covered_by_confirm(tmp_pa
     assert record["payloads"]["instagram"] == {"caption": reel}
     assert record["payloads"]["facebook"] == {"description": plain}
     assert record["reviewed_plan_hash"] == record_hash  # the record's own hash is unchanged
+
+
+def test_relative_bundle_dir_is_stored_as_an_absolute_sidecar_path(tmp_path, video, monkeypatch):
+    # 2026-12-08: `--bundle-dir reel-fb90` stored the relative path; the drain runs from the
+    # service directory, could not read the plan, and held the Facebook reel at its slot.
+    from pathlib import Path
+
+    expected_hash = review_hash(
+        "A Drive Through the Hills", "Scenic loop.", ["ireland"], _sha256_of(video)
+    )
+    monkeypatch.chdir(tmp_path)
+
+    rc = cmd_enqueue_asset(
+        _args(video, apply=True, confirm=expected_hash, bundle_dir="bundle"),
+        _config(tmp_path),
+    )
+
+    assert rc == 0
+    conn = open_queue_db(tmp_path)
+    try:
+        (stored,) = conn.execute("SELECT sidecar_path FROM deliveries").fetchone()
+    finally:
+        conn.close()
+    assert Path(stored).is_absolute()
+    assert Path(stored).parent == (tmp_path / "bundle").resolve()

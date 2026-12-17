@@ -198,9 +198,16 @@ class ShortText:
 def short_text(caption: str, recording_date: Optional[str]) -> ShortText:
     """A Picker reel's Short text, by the day reels' rules (module docstring).
     Raises ``ValueError`` when the caption gives no title and no filmed-on day
-    is known, or when the text breaks a ``videos.insert`` limit."""
+    is known, when the title or the caption's first line names only a place
+    (``reel_title.post_problem``), or when the text breaks a ``videos.insert`` limit."""
+    from ..reel_title import post_problem
+
     plain = day_reels.without_bio(caption)
     title = day_reels.youtube_title(plain, recording_date or "")
+    # A title or description lead that is only a place is never sent (owner, 2026-12-06).
+    problem = post_problem(title=title, captions=[("YouTube description", plain)])
+    if problem:
+        raise ValueError(problem)
     text = ShortText(
         title=title,
         description=day_reels.youtube_short_description(plain),

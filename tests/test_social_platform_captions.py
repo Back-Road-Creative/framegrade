@@ -77,9 +77,9 @@ class TestHashtagCounts:
         post = _generator().generate_post(short_index=1)
         assert post.captions["facebook"].count("#") <= 2
 
-    def test_instagram_at_most_eight_hashtags(self):
+    def test_instagram_at_most_five_hashtags(self):
         post = _generator().generate_post(short_index=1)
-        assert post.captions["instagram"].count("#") <= 8
+        assert post.captions["instagram"].count("#") <= 5
 
     def test_tiktok_at_most_four_hashtags_and_150_chars(self):
         post = _generator().generate_post(short_index=1)

@@ -30,9 +30,12 @@ from typing import Dict, List, Optional, Tuple
 
 from ...config import ConfigError
 from ...console import notify
-from ...publishing import queue_time
+from ...console.settings import console_data_dir
+from ...paths import gms_output_dir
+from ...publishing import platform_limits, queue_time
 from ...publishing.dispatch import (
     PRIVACY_ATTESTATION_GLOB,
+    PermanentDeliveryError,
     TransientMediaError,
     bind_owner_reviews,
     drain_queue,
@@ -50,7 +53,7 @@ from ...publishing.models import ShortPublishRecord
 from ...publishing.photo_adapter import PhotoPermanentError
 from ...publishing.photo_image_url import PhotoImageUrlError, image_url_for_media_path
 from ...publishing.place_label_gate import row_place_label_check
-from ...publishing.plan_io import PublishPlanFormatError, load_publish_plan
+from ...publishing.plan_io import PublishPlanFormatError, load_publish_plan, resolve_plan_path
 from ...publishing.queue import (
     TERMINAL_STATUSES,
     is_auth_blocked,
@@ -311,6 +314,31 @@ def _routed(config, platform: str) -> bool:
     return getattr(config.drive, f"publishing_route_{platform}", "off") == "first_party"
 
 
+def guard_platform_limits(handlers, loader):
+    """Wrap each facebook/instagram/youtube handler with the last look before its upload:
+    a reel over that platform's limit (``platform_limits``) is refused, never tried. The
+    row fails permanently with the violation as its reason; the pass's own hold normally
+    parks it first, so this is for a row that slipped between the two."""
+
+    def guarded(platform, inner):
+        def handler(row):
+            found = platform_limits.record_violations(
+                platform, loader(row["project_name"], row["short_index"])
+            )
+            if found:
+                raise PermanentDeliveryError(
+                    f"over {platform}'s limit, not uploaded: " + "; ".join(found)
+                )
+            inner(row)
+
+        return handler
+
+    return {
+        name: guarded(name, inner) if name in platform_limits.DELIVERY_KIND else inner
+        for name, inner in handlers.items()
+    }
+
+
 def _validate_held_scopes(conn, config, ignore: bool, reason: str) -> set:
     """U-R2: the (platform, project) pairs this drain must hold because
     ``publishing-status --validate`` names a problem on them. Computed after
@@ -359,6 +387,42 @@ def _run_queue_repair(conn, config, *, apply: bool) -> None:
         print(f"QUEUE_REPAIR skipped ({exc.__class__.__name__}: {exc})")
         return
     _run_slot_refill(conn, config, results, apply=apply)
+
+
+def _run_instagram_hashtag_repair(conn, *, apply: bool) -> None:
+    """Cut the Instagram hashtags of every queued or planned post written before
+    Instagram's 5-tag cap (``publishing/instagram_hashtag_repair.py``), BEFORE anything
+    loads a sidecar: the Instagram publish gates refuse an over-cap caption or comment,
+    so an approved post would never go out. One ``IG_HASHTAG_REPAIR`` line per change; one summary alert
+    for the pass. Never fatal: the publish gates still refuse whatever stays over the cap.
+    Without ``apply`` the changes are printed and nothing is written."""
+    from ...publishing.instagram_hashtag_repair import repair_queue
+
+    try:
+        report = repair_queue(conn, apply=apply)
+    except Exception as exc:  # noqa: BLE001
+        print(f"IG_HASHTAG_REPAIR skipped ({exc.__class__.__name__}: {exc})")
+        return
+    for line in report.lines():
+        print(line if apply else f"(dry run) {line}")
+
+
+def _run_lead_repair(conn, *, apply: bool) -> None:
+    """Re-title every queued reel whose lead names only a place with the generator's drive
+    lead (``publishing/lead_repair.py``), BEFORE the drain: the reel-title hold would keep
+    it from posting, and the nightly re-write can't reach recovery rows or asset reels. One
+    ``LEAD_REPAIR`` line per change or item left held; one summary alert for the pass.
+    Never fatal: the drain still holds whatever stays place-only. Without ``apply`` the
+    changes are printed and nothing is written."""
+    from ...publishing import lead_repair
+
+    try:
+        report = lead_repair.repair_queue(conn, apply=apply)
+    except Exception as exc:  # noqa: BLE001
+        print(f"LEAD_REPAIR skipped ({exc.__class__.__name__}: {exc})")
+        return
+    for line in report.lines():
+        print(line if apply else f"(dry run) {line}")
 
 
 def _run_refusal_rerun(conn) -> None:
@@ -528,6 +592,8 @@ def _dispatch_queue(args, config) -> int:
             print(f"shadow (never published): {shadow_count}")
 
         if not args.apply:
+            _run_instagram_hashtag_repair(conn, apply=False)
+            _run_lead_repair(conn, apply=False)
             _run_drive_cadence(conn, apply=False)
             if "youtube" in routed:
                 _run_queue_repair(conn, config, apply=False)
@@ -541,6 +607,14 @@ def _dispatch_queue(args, config) -> int:
             print("\nNo platform is routed first_party; nothing to drain.")
             logger.info("CONFIRMED_LIVE skipped: no platform is routed first_party")
             return 0
+
+        # Before anything below loads a sidecar (backfill, refusal rerun, drive cadence,
+        # the repairs, the loader): a plan queued before Instagram's 5-hashtag cap is cut
+        # to it, so its approved posts go out instead of being refused by the IG gates.
+        _run_instagram_hashtag_repair(conn, apply=True)
+        # A reel queued before the reel-title rule leads with a place only: re-titled with
+        # the drive lead here, so the drain posts it instead of holding it past its slot.
+        _run_lead_repair(conn, apply=True)
 
         # BEFORE the drain: a draft a human published in the app parks at
         # awaiting_manual_publish with next_attempt_at=9999, so the drain
@@ -701,7 +775,9 @@ def _dispatch_queue(args, config) -> int:
                 for err in (*swept.holds, *swept.errors):
                     print(f"  error: {err}")
 
-        handlers = _build_routed_handlers(conn, loader, config, routed, worker_id=worker_id)
+        handlers = guard_platform_limits(
+            _build_routed_handlers(conn, loader, config, routed, worker_id=worker_id), loader
+        )
         held_scopes = _validate_held_scopes(conn, config, ignore_validate, ignore_reason)
         # Missed slots, every kind: an approved item late for a reason a retry fixes goes
         # through this very drain; the rest are alerted after it (queue_time).
@@ -710,6 +786,11 @@ def _dispatch_queue(args, config) -> int:
             book_day_reel_slots(conn, config, pass_now)
         except Exception:  # noqa: BLE001 -- an observer must never fail the drain
             logger.exception("dispatch-queue: day-reel slot booking failed; continuing")
+        try:
+            # A row still queued over its platform's limit is held now (one push, below).
+            platform_limits.hold_over_limit_rows(conn, loader, pass_now)
+        except Exception:  # noqa: BLE001 -- an observer must never fail the drain
+            logger.exception("dispatch-queue: platform-limit hold failed; continuing")
         try:
             late = queue_time.before_drain(conn, pass_now)
         except Exception:  # noqa: BLE001 -- an observer must never fail the drain
@@ -744,6 +825,11 @@ def _dispatch_queue(args, config) -> int:
             push_day_reel_nudges(conn)
         except Exception:  # noqa: BLE001 -- an observer must never fail the drain
             logger.exception("dispatch-queue: day-reel hold push failed; continuing")
+        # A week before a publishing token expires (read once a day, one push per expiry date).
+        try:
+            push_token_expiry_alerts(config)
+        except Exception:  # noqa: BLE001 -- an observer must never fail the drain
+            logger.exception("dispatch-queue: token expiry warning failed; continuing")
 
         # (who, result) for each first-comment drain that ran: added up onto
         # the summary line, the only line the cron log keeps (see below).
@@ -1119,6 +1205,9 @@ def book_day_reel_slots(conn, config, now: str) -> None:
     )
     for line in queue_time.book_day_reels(conn, now, find):
         print(f"day reel: {line}")
+    cleared = queue_time.clear_public_day_alerts(conn, queue_time.site_day_public)
+    if cleared:
+        print(f"day reel: {cleared} 'day not public' alert(s) cleared (the day is public)")
 
 
 def record_and_push_missed_slots(conn, late, errors, data_dir=None, now=None) -> int:
@@ -1176,6 +1265,30 @@ def push_queue_alerts(conn, data_dir=None) -> int:
         )
 
     return queue_time.push_alerts(conn, send)
+
+
+def push_token_expiry_alerts(config, data_dir=None, now=None) -> int:
+    """Push the week-ahead warning for each publishing token near its expiry; returns how
+    many went out (``publishing.token_expiry_warning``)."""
+    from ...publishing import token_expiry_warning
+
+    base = Path(data_dir) if data_dir is not None else console_data_dir()
+
+    def send(key: str, text: str) -> bool:
+        return notify._deliver(  # noqa: SLF001 -- the outbox's own retry/backoff
+            data_dir,
+            "token_expiry",
+            key,
+            lambda: notify.notify("token_expiry", {"token": key.split("|")[0]}, text),
+        )
+
+    credentials_dir = getattr(getattr(config, "seo", None), "credentials_dir", None)
+    return token_expiry_warning.push_token_expiry_warnings(
+        base,
+        send,
+        now=now,
+        credentials_dir=Path(credentials_dir) if credentials_dir else None,
+    )
 
 
 def push_day_reel_holds(conn, data_dir=None) -> int:
@@ -1248,6 +1361,12 @@ def _meta_comment_factories(config, routed):
     return factories
 
 
+def _plan_fallback_dirs(config):
+    """Where a moved publish plan may be: the queue's own dir, then the output dir."""
+    storage = getattr(getattr(config, "seo", None), "storage_path", None)
+    return tuple(Path(d) for d in (storage, gms_output_dir()) if d)
+
+
 def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfaces=None):
     """The recurring story pass (``meta_surfaces.post_stories``): each published day
     reel's stories, and each recorded photo post's (``meta_surfaces.photo_contents``,
@@ -1274,8 +1393,25 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
         platforms = [p for p in platforms if p not in paused]
         if not platforms:
             return None
-        contents = _reel_story_contents(conn, load_publish_plan)
-        contents += meta_surfaces.photo_contents(conn, datetime.now(timezone.utc))
+        now = datetime.now(timezone.utc)
+
+        def _alert(line):
+            print(f"  error: {line}")
+            if alert is not None:
+                alert(line)
+            else:
+                notify.notify("meta_auto_share_on", {}, line)
+
+        contents = _reel_story_contents(
+            conn,
+            load_publish_plan,
+            now=now,
+            fallback_dirs=_plan_fallback_dirs(config),
+            on_unreadable=lambda key, line: meta_surfaces.note_plan_unreadable(
+                conn, key, line, _alert, now
+            ),
+        )
+        contents += meta_surfaces.photo_contents(conn, now)
         if not contents:
             return None
         held = publish_hold()
@@ -1293,13 +1429,6 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
 
             makers = {"facebook": FacebookStoryClient, "instagram": InstagramStoryClient}
             clients = {p: makers[p](credentials) for p in platforms}
-
-        def _alert(line):
-            print(f"  error: {line}")
-            if alert is not None:
-                alert(line)
-            else:
-                notify.notify("meta_auto_share_on", {}, line)
 
         result = meta_surfaces.post_stories(
             conn,
@@ -1323,7 +1452,7 @@ def _post_reel_stories(conn, config, routed, *, clients=None, alert=None, surfac
     return result
 
 
-def _reel_story_contents(conn, load_plan):
+def _reel_story_contents(conn, load_plan, now=None, *, fallback_dirs=(), on_unreadable=None):
     """Each video post whose Facebook or Instagram feed delivery is confirmed
     published, with what its stories need. Owner, 2026-12-04, widened 2026-12-05:
     every Facebook and Instagram post and reel gets its stories, every time, so no
@@ -1332,9 +1461,14 @@ def _reel_story_contents(conn, load_plan):
     photo ledger, ``meta_surfaces.photo_contents``, owns them), never by name. A
     post is published only after the owner's approval (that gate sits before
     dispatch), so its story inherits it. A post whose publish plan cannot be read is
-    reported and left out; the others are still listed."""
+    reported and left out; the others are still listed. With ``now`` (the hourly
+    pass), a post whose every feed post went live more than
+    ``meta_surfaces.STORY_LIFETIME`` ago is left out before its plan is read: its
+    story window is closed (Dec 7 2026: a Sep 10 reel's missing plan was reported
+    every hour). ``queue share-story`` passes no ``now`` and still finds any post."""
     from ...publishing import meta_surfaces
     from ...publishing.post_receipt import PHOTO_UPLOAD_KINDS
+    from ...publishing.story_variant import story_video
 
     rows = conn.execute(
         "SELECT project_name, short_index, platform, platform_post_id, published_at, "
@@ -1365,14 +1499,23 @@ def _reel_story_contents(conn, load_plan):
             entry["texts"].append(comment)
     contents = []
     for (project, index), entry in grouped.items():
+        if now is not None and all(
+            now - feed.live_at > meta_surfaces.STORY_LIFETIME for feed in entry["feed"].values()
+        ):
+            continue  # story window closed: never read, never reported
         key = project
         try:
-            shorts = load_plan(entry["sidecar"]).shorts
+            sidecar = resolve_plan_path(project, entry["sidecar"], fallback_dirs)
+            shorts = load_plan(sidecar).shorts
             record = next(s for s in shorts if getattr(s, "short_index", index) == index)
             if record is not shorts[0]:  # the plan's first short keeps the bare project key
                 key = f"{project}#{index}"
         except Exception as exc:  # noqa: BLE001 -- one bad plan never stops the others' stories
-            print(f"  error: stories: {project}#{index} skipped ({exc.__class__.__name__}: {exc})")
+            line = f"stories: {project}#{index} skipped ({exc.__class__.__name__}: {exc})"
+            if on_unreadable is not None:
+                on_unreadable(f"{project}#{index}", line)
+            else:
+                print(f"  error: {line}")
             continue
         if str(getattr(record, "format", "") or "") in ("photo", "carousel"):
             continue  # a photo post: the photo ledger posts its story
@@ -1381,6 +1524,20 @@ def _reel_story_contents(conn, load_plan):
         for payload, attr in ((payloads.facebook, "description"), (payloads.instagram, "caption")):
             if payload is not None and getattr(payload, attr):
                 texts.append(getattr(payload, attr))
+        try:
+            # Owner, 2026-12-06: the feeds keep the full reel; a story of a reel past
+            # 60 s gets the same reel sped up (story_variant), never cut or skipped.
+            # Made from the Instagram rendition (at most 1080x1920, 30 fps, 24 Mbps),
+            # never the master: the coast reel's 2160x3840 60 fps 83 Mbps master died
+            # at rupload with ProcessingFailedError on all 23 story tries (2026-12-05/06).
+            story_path, story_seconds = story_video(
+                ensure_instagram_rendition(Path(record.media.path)),
+                float(record.media.duration_seconds),
+            )
+        except Exception as exc:  # noqa: BLE001 -- one reel's story never stops the others'
+            print(f"  error: stories: {project}#{index} story version not made "
+                  f"({exc.__class__.__name__}: {exc})")  # fmt: skip
+            continue
         contents.append(
             meta_surfaces.Content(
                 key=key,
@@ -1388,8 +1545,8 @@ def _reel_story_contents(conn, load_plan):
                 feed=entry["feed"],
                 hand_closed=tuple(entry["hand_closed"]),
                 match_texts=tuple(texts),
-                video_path=Path(record.media.path),
-                video_seconds=float(record.media.duration_seconds),
+                video_path=story_path,
+                video_seconds=story_seconds,
             )
         )
     return contents

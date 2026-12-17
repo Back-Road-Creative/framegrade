@@ -15,6 +15,7 @@ from pathlib import Path
 from ...pipeline.journal_publisher import journey_lock
 from ...pipeline.site_sync.channel_manifest import build_channel_manifest, write_manifest
 from ...pipeline.site_sync.journey_reconcile import reconcile_journeys
+from ...pipeline.site_sync.stamp_published import stamp_published
 from ...pipeline.site_sync.videos_yaml import (
     dump_videos_yaml,
     load_videos_yaml,
@@ -114,6 +115,18 @@ def run_sync_site(
                 file=out,
             )
             for w in rec.warnings:
+                print(f"  ! {w}", file=err)
+
+            # After reconcile, so a just-embedded entry is stamped in the same run.
+            stamp = stamp_published(manifest, site_path, apply=apply)
+            stamp_verb = "stamped" if apply else "would stamp"
+            print(
+                f"Published dates: {len(stamp.stamped)} {stamp_verb}, "
+                f"{len(stamp.skipped_non_public)} skipped (non-public), "
+                f"{len(stamp.unknown)} unknown.",
+                file=out,
+            )
+            for w in stamp.warnings:
                 print(f"  ! {w}", file=err)
 
         if not apply:

@@ -343,7 +343,7 @@ class HostWorker:
         # Drive takes the lock itself after its run locks, queueing behind another render
         # (taking it in the launcher would make the child wait on its own parent); the
         # launcher takes it for everything else.
-        # A heavy side job (note 199) takes the heavy-job gate instead: it waits out a render
+        # A heavy side job (note 200) takes the heavy-job gate instead: it waits out a render
         # like a GPU-lock wait and goes back to pending when one starts while it runs.
         side = _is_side_job(argv)
         if not self._launch(

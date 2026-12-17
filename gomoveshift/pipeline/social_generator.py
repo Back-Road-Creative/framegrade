@@ -32,6 +32,11 @@ from typing import Iterable, List, Mapping, Optional, Sequence
 
 import yaml
 
+from ..instagram_hashtags import (
+    INSTAGRAM_MAX_HASHTAGS,
+    cap_instagram_hashtags,
+    trim_instagram_caption,
+)
 from ..models import ResolvedLocation
 from ..publishing.experiments import (
     SHORTS_ARMS,
@@ -43,12 +48,12 @@ from ..publishing.experiments import (
     hashtag_mode_for,
     record_shorts_arms,
 )
+from ..reel_title import choose_feature, feature_lead, lead_problem
 from ._series_utils import _strip_series_suffix, parse_lf_label
 from .content_validator import ContentValidationError, ContentValidator
 from .final_text_record import reviewable_short_tags
 from .geo_constants import US_STATE_ABBREVS
 from .owner_lines import load_owner_lines, owner_lines_path, with_owner_sentence
-from .text_format import INSTAGRAM_MAX_HASHTAGS
 from .title_decision import decide_title, shipped_title_snapshot, short_place_facts
 from .weather import WeatherCondition, WeatherResult
 
@@ -445,7 +450,7 @@ class SocialPost:
     youtube_category: str
     tiktok_title: str
     pinterest_board: str
-    first_comment: str  # Instagram first comment (extra hashtags)
+    first_comment: str  # Instagram first comment: no hashtags (see _build_first_comment)
     youtube_description: str = ""  # Short YT description (max 100 chars, for API upload)
     # This short's OWN resolved region label(s) — the county the clip's footage
     # is in (its burned OST label, region-verified upstream). The CSV region
@@ -671,6 +676,11 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
+#: A drive Short's title when the classifier named no terrain: the footage is a drive,
+#: so the drive is what it shows (owner, 2026-12-06: never the place alone).
+#: ``short_title_review`` backs exactly these words for the final-text review.
+DRIVE_TITLE_LEAD = "Driving through {location}"
+
 STAMPED_BODY_TEMPLATES = [  # place verified
     "{location}",
     "{location}, on a {weekday}",
@@ -836,12 +846,12 @@ YOUTUBE_CAPTION_TEMPLATES = [
 
 FACEBOOK_CAPTION_TEMPLATES = [
     "Passing through {location}.",
-    "Out in {location}.",
+    "Out on the road in {location}.",
     "Driving {location}.",
 ]
 
 INSTAGRAM_CAPTION_TEMPLATES = [
-    "\U0001f4cd {location}",
+    "\U0001f4cd Driving through {location}",
     "{location}, POV",
     "Driving in {location}",
 ]
@@ -1183,6 +1193,10 @@ class SocialGenerator:
         # Titles this batch already used, by title kind ("titles", "tiktok"), shared
         # with every per-short variant: a fact title never repeats within a batch.
         self._used_titles: "dict[str, set[str]]" = {}
+        #: Each fact title this generator built -> the measured place it names
+        #: ("Driving through Tryon" -> "Tryon"): the description, the place record and
+        #: the variety walk follow the place, the title leads with what the Short shows.
+        self._title_place_of: "dict[str, str]" = {}
 
     def _project_seed(self, suffix: str = "") -> int:
         """Get a deterministic seed for this project + series part."""
@@ -1292,8 +1306,11 @@ class SocialGenerator:
         stamp = title_stamp(facts.date, facts.ordinal)
         place = place or self.location_short
         named = facts.place_ok and bool(place)
+        feature = self._title_feature([place, *candidates])
         if named:
-            fact_title = self._fact_title(seed_suffix, max_len, [place, *candidates])
+            fact_title = self._fact_title(
+                seed_suffix, max_len, [place, *candidates], feature=feature
+            )
             if fact_title:
                 return fact_title
             logger.info(
@@ -1304,7 +1321,7 @@ class SocialGenerator:
             )
         slots = defaultdict(
             str,
-            location=place if named else "",
+            location=self._drive_lead(feature, place) if named else "",
             secs=str(facts.secs),
             weekday=weekday_name(facts.date),
         )
@@ -1325,7 +1342,40 @@ class SocialGenerator:
                 return candidate
         return f"{stamp}: {bodies[start].format_map(slots)}"[:max_len]
 
-    def _fact_title(self, seed_suffix: str, max_len: int, bodies: "Sequence[str]") -> str:
+    def _title_places(self, bodies: "Sequence[str]" = ()) -> "list[str]":
+        """Every place this Short's title may name: the measured bodies, its own label,
+        county and regions (``reel_title.lead_problem`` takes them out to see what is left)."""
+        return [
+            str(p)
+            for p in [*bodies, self.location_short, self.location, self.county,
+                      *(self._own_regions or [])]
+            if p
+        ]  # fmt: skip
+
+    def _title_feature(self, bodies: "Sequence[str]" = ()) -> str:
+        """What this drive Short shows, for its title (owner, 2026-12-06: a reel is never
+        titled with a place alone): the terrain the classifier named for the footage
+        ("Coastal roads"), measured before the Approve. ``""`` when it named none: the
+        title then leads with the drive itself (:meth:`_drive_lead`)."""
+        if self.terrain_type not in _CAPTION_TERRAINS:
+            return ""
+        found = choose_feature(
+            scene=[self.terrain_desc.capitalize()], places=self._title_places(bodies)
+        )
+        return found.text if found else ""
+
+    @staticmethod
+    def _drive_lead(feature: str, place: str) -> str:
+        """The title's place line: what the Short shows, then the place. The terrain
+        feature when the classifier named one ("Coastal roads, Tryon"), else the drive
+        itself (``DRIVE_TITLE_LEAD``: "Driving through Tryon")."""
+        if feature:
+            return feature_lead(feature, place)
+        return DRIVE_TITLE_LEAD.format(location=place)
+
+    def _fact_title(
+        self, seed_suffix: str, max_len: int, bodies: "Sequence[str]", feature: str = ""
+    ) -> str:
         """The first of ``bodies`` (measured places, most specific first) that fits
         ``max_len`` whole and is not a published title, not already used by this
         batch's ``seed_suffix`` titles and shares no first-3-word prefix with one
@@ -1343,15 +1393,25 @@ class SocialGenerator:
         used_prefixes = {k for k in map(title_prefix_key, [*used, *published_titles]) if k}
         # The queue gate refuses a title whose whole opener key a spooled text already holds.
         spooled = set(self._spooled_opener_keys().get("youtube", []))
-        for body in dict.fromkeys(b.strip() for b in bodies if b and b.strip()):
+        places = self._title_places(bodies)
+        for place in dict.fromkeys(b.strip() for b in bodies if b and b.strip()):
+            # The place alone is never the title: it leads with what the Short shows.
+            body = self._drive_lead(feature, place)
+            if lead_problem(body, places) is not None:
+                continue
             if len(body) > max_len or body in taken:
                 continue
             if text_opener_key(body) in spooled:
                 continue
             if title_prefix_key(body) in used_prefixes:
                 continue
+            self._title_place_of[body] = place
             return body
         return ""
+
+    def _place_of(self, title: str) -> str:
+        """The measured place a fact title of this generator names, else ``title``."""
+        return self._title_place_of.get(title, title)
 
     def _arm_title_bodies(
         self, facts: TitleFacts, place: Optional[str], arm: Optional[str], max_len: int
@@ -1366,8 +1426,12 @@ class SocialGenerator:
         from .longform_metadata import load_published_titles
 
         stamp = title_stamp(facts.date, facts.ordinal)
+        feature = self._title_feature([place])
         slots = defaultdict(
-            str, location=place, secs=str(facts.secs), weekday=weekday_name(facts.date)
+            str,
+            location=self._drive_lead(feature, place),
+            secs=str(facts.secs),
+            weekday=weekday_name(facts.date),
         )
         published = {t.strip().lower() for t in load_published_titles()}
         usable = []
@@ -1652,6 +1716,16 @@ class SocialGenerator:
                     tags.append(loc_ht)
                     seen_lower.add(loc_ht.lower())
         rng.shuffle(tags)
+        if platform == "instagram":
+            # Instagram takes INSTAGRAM_MAX_HASHTAGS: the most specific tags
+            # survive (place, region, the other location tags, terrain), generic
+            # ones fill what room is left; shuffled so captions still vary.
+            specific = [*mandatory, *([] if interactive else self.location_hashtags), *terrain_ht]
+            chosen = cap_instagram_hashtags(
+                [*mandatory, *tags], keep_first=specific, limit=min(limit, INSTAGRAM_MAX_HASHTAGS)
+            )
+            rng.shuffle(chosen)
+            return chosen
         if not mandatory:
             return tags[:limit]
         # The place and region tags are never cut by the platform limit: they
@@ -1814,8 +1888,9 @@ class SocialGenerator:
             ),
         )
 
-        # Instagram — short line + recording date + up to 8 tags. This is
-        # the legacy shared-column shape (``post.caption`` below).
+        # Instagram — short line + recording date + up to INSTAGRAM_MAX_HASHTAGS
+        # tags (the whole post's hashtags: the first comment carries none). This
+        # is the legacy shared-column shape (``post.caption`` below).
         # No weather or vehicle emoji: the weather is a brightness guess, not a fact.
         ig_base = first_sentence or self._compose_caption(
             "instagram", short_index, fmap, interactive, picked
@@ -1834,7 +1909,11 @@ class SocialGenerator:
             mandatory,
             limit=280,
         )
-        captions["instagram"] = ig_caption
+        # A hand caption or owner line may carry its own hashtags: the post's
+        # total stays within Instagram's cap, place and region tags kept first.
+        captions["instagram"] = trim_instagram_caption(
+            ig_caption, keep_first=[*mandatory, *([] if interactive else self.location_hashtags)]
+        )
 
         # TikTok — <=150 chars, <=4 tags.
         tt_base = first_sentence or self._compose_caption(
@@ -2256,80 +2335,19 @@ class SocialGenerator:
         short_index: int = 1,
         interactive: bool = False,
     ) -> str:
-        """Build Instagram first comment with extra hashtags.
+        """The Instagram first comment: no hashtags.
 
-        Rotates hashtag pools per short so each post has a different
-        set while keeping core hashtags (#POVDriving, location) constant.
-
-        When ``interactive``, the pinned comment is where the place
-        finally gets named — its FIRST line becomes
-        ``"📍 {social_location_full}"``, then the existing hashtags follow
-        unchanged.
+        Instagram counts a post's hashtags across its caption and first comment
+        together, at most ``INSTAGRAM_MAX_HASHTAGS``; the caption already carries
+        them, so the first comment is no longer a hashtag overflow (it carried up
+        to 15 more). Empty for a normal short. When ``interactive``, the pinned
+        comment is where the place finally gets named: ``"📍 {social_location_full}"``.
+        ``weather`` and ``short_index`` are kept for callers; neither changes it.
         """
-        # Core hashtags — always included.
-        # Per-component location hashtags (e.g. #DinglePeninsula
-        # #CountyKerry #Ireland) replace the legacy single smashed
-        # hashtag (#DinglePeninsulaCountyKerryIrelandPart1).
-        core = ["#POVDriving", *self.location_hashtags]
-
-        # Rotating pools — each short picks from a different starting point
-        # (terrain-specific hashtags removed; added dynamically from TERRAIN_HASHTAGS)
-        pool = [
-            "#RoadTrip",
-            "#DashCam",
-            "#Travel",
-            "#Driving",
-            "#POV",
-            "#DriveWithMe",
-            "#Explore",
-            "#Nature",
-            "#RoadTripVibes",
-            "#TravelGram",
-            "#DashcamFootage",
-            "#WanderLust",
-            "#TravelMore",
-            "#OnTheRoad",
-            "#OpenRoad",
-            "#DrivingPOV",
-            "#RoadTripLife",
-            "#ExploreMore",
-            "#DiscoverPlaces",
-            "#AdventureAwaits",
-            "#SlowTravel",
-            "#DrivingASMR",
-            "#RoadTherapy",
-            "#POVCAR",
-            "#DriveLife",
-            "#WindowView",
-            "#WeekendDrive",
-            "#NoTalking",
-            "#RelaxingDrive",
-            "#VirtualTravel",
-            "#LongDrive",
-            "#CarRide",
-        ]
-
-        # Rotate the pool per short so each gets different hashtags
-        offset = ((short_index - 1) * 3) % len(pool)
-        rotated = pool[offset:] + pool[:offset]
-        extras = rotated[:11]  # 11 from pool + 2 core + 2 terrain = 15
-
-        hashtags = core + extras
-        # Add terrain-specific hashtags
-        hashtags.extend(TERRAIN_HASHTAGS.get(self.terrain_type, [])[:2])
-
-        if weather:
-            if weather.condition == WeatherCondition.RAINY:
-                hashtags.extend(["#RainyDay", "#RainDriving"])
-            elif weather.condition == WeatherCondition.SUNNY:
-                # "#PerfectWeather" dropped: subjective
-                # weather claim on a ContentValidator-unseen hashtag surface.
-                hashtags.extend(["#SunnyDay"])
-
-        hashtag_line = " ".join(hashtags[:INSTAGRAM_MAX_HASHTAGS])  # Instagram refuses more
+        del weather, short_index
         if interactive:
-            return f"📍 {self.social_location_full}\n\n{hashtag_line}"
-        return hashtag_line
+            return f"📍 {self.social_location_full}"
+        return ""
 
     def _pick_tiktok_title(
         self,
@@ -2583,9 +2601,11 @@ class SocialGenerator:
             pois_before = dict(self._used_pois)
             # The place the fact title actually names (a later measured place when the
             # first was taken); a stamped fallback title names none.
+            named_place = self._place_of(title)
             desc_title_place = (
-                title
-                if title_place is not None and (title == title_place.body or title in title_kinds)
+                named_place
+                if title_place is not None
+                and (named_place == title_place.body or named_place in title_kinds)
                 else None
             )
             youtube_description = self._build_youtube_description(
@@ -2675,11 +2695,13 @@ class SocialGenerator:
                 place_variety=(
                     {
                         **variety,
-                        "title": PlaceChoice(title, REASON_VARIED, title_kinds[title]).to_dict(),
+                        "title": PlaceChoice(
+                            named_place, REASON_VARIED, title_kinds[named_place]
+                        ).to_dict(),
                     }
                     if title_place is not None
-                    and title != title_place.body
-                    and title in title_kinds
+                    and named_place != title_place.body
+                    and named_place in title_kinds
                     else variety
                 ),
             )
@@ -2771,6 +2793,7 @@ class SocialGenerator:
         clone._own_roads = list(roads) if roads else []
         clone._used_pois = self._used_pois
         clone._used_titles = self._used_titles
+        clone._title_place_of = self._title_place_of
         parent_places = list(self._place_strings())
         dest = getattr(self.resolved_location, "destination", None)
         if dest:

@@ -196,7 +196,7 @@ The helpers are `gms_data_home`, `gms_cache_home` and `gms_config_home` in `gomo
 | `GMS_GPU_LOCK_WAIT_S` | `120` | How long a drive run waits for a live holder of that lock before failing. Unparsable values fall back to 120. |
 | `GMS_GPU_SHARE_SLOTS` | `1` | How many more of this pipeline's jobs may run beside the render holding that lock, each in its own `gpu.lock.share-N` slot, instead of waiting for the whole card. `0` keeps the whole-GPU lock alone. A foreign holder (local inference) is never shared. |
 | `GMS_GPU_SHARE_MIN_FREE_MIB` | `3072` | Free VRAM (nvidia-smi) a job needs before it joins a render; under it, or when nvidia-smi cannot say, the job queues as before. |
-| `GMS_HEAVY_JOB_LOCK_PATH` | `heavy-job.lock` beside the GPU lock | The gate a heavy side job holds (`heavy_jobs.py`, note 199). Every process on the render box must name the same file; by default it follows `GMS_GPU_LOCK_PATH`. |
+| `GMS_HEAVY_JOB_LOCK_PATH` | `heavy-job.lock` beside the GPU lock | The gate a heavy side job holds (`heavy_jobs.py`, note 200). Every process on the render box must name the same file; by default it follows `GMS_GPU_LOCK_PATH`. |
 | `GMS_HEAVY_JOB_MIN_FREE_MIB` | `4096` | Free memory (`MemAvailable`) a heavy side job must leave. Under it the job is refused, or stopped while it runs. |
 | `GMS_HEAVY_JOB_POLL_S` | `2` | How often a running heavy side job checks for a render and for free memory. |
 | `GMS_HEAVY_JOB_GRACE_S` | `10` | SIGTERM-to-SIGKILL grace when a heavy side job is stopped; a render never waits on one longer than this (plus a second to reap it). |

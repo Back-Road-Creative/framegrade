@@ -36,7 +36,13 @@ from ..photos.develop import (
 )
 from . import grade, graded_cache
 from .dashboard import GRADE_WINDOW_M, PACE_WINDOW_S, DashboardState
-from .layout import HudLayout, hud_layout
+from .layout import (
+    PHOTO_LABEL_PAD_Y,
+    HudLayout,
+    hud_layout,
+    photo_label_font_px,
+    watermark_font_px,
+)
 from .metrics import RoutePoint
 from .profile_geometry import ProfileGeometry, ProfilePoint
 
@@ -481,7 +487,6 @@ def _draw_media_arrival(image: Image.Image, label: str, width: int, height: int)
 # purpose -- an unintrusive credit, not a second logo competing with the map
 # or the photo it sits over.
 DEFAULT_WATERMARK_TEXT = "Made with gomoveshift.com"
-_WATERMARK_HEIGHT_FRACTION = 0.016
 _WATERMARK_OPACITY = 140  # ~55% of 255
 
 
@@ -496,7 +501,7 @@ def draw_watermark(
         return (0, 0, 0, 0)
     layout = hud_layout(width, height)
     draw = ImageDraw.Draw(image, "RGBA")
-    size = max(9, round(height * _WATERMARK_HEIGHT_FRACTION))
+    size = watermark_font_px(height)
     font = _fitted_value_font(draw, text, _font(size), layout.title_safe_width, bold=False)
     stroke_width = max(1, font.size // 10)
     x, y = layout.watermark_x, layout.watermark_y
@@ -811,9 +816,9 @@ def _draw_photo_label(image: Image.Image, label: str) -> None:
     width, height = image.size
     layout = hud_layout(width, height)
     x, y = layout.photo_label_x, layout.photo_label_y
-    font = _font(max(12, width // 70), bold=True)
+    font = _font(photo_label_font_px(width), bold=True)
     draw.rounded_rectangle(
-        (x, y, x + font.getlength(label) + 28, y + font.size + 18),
+        (x, y, x + font.getlength(label) + 28, y + font.size + PHOTO_LABEL_PAD_Y),
         radius=10,
         fill=(4, 14, 18, 205),
     )

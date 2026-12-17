@@ -21,6 +21,8 @@ from gps_journey.analysis.route_analyzer import HOA_SUFFIX_PATTERNS
 from .content_validator import ContentValidator
 from .ffmpeg_filters import (
     FONT_PATH,
+    LOC_FONT_SIZE,
+    LOC_MAX_WIDTH,
     TITLE_CONNECTOR_TOKENS,
     measure_text_width,
     wrap_text_for_ffmpeg,
@@ -64,9 +66,9 @@ class _PixelSpec:
 # burn into the SAME overlay, so they share one pixel spec (their codepoint caps
 # differ only because ``lf_title`` doubles as the 100-char YouTube title).
 _LF_PIXEL_SPEC = _PixelSpec(font_size=48, max_width_px=int(1920 * 0.85), max_lines=3)
-# Shorts overlay: fontsize 48 at 1080px width, 40px side margins (``ffmpeg_filters``
-# ``LOC_FONT_SIZE`` / ``LOC_MAX_WIDTH``); 2-line cap for mobile readability.
-_SHORTS_PIXEL_SPEC = _PixelSpec(font_size=48, max_width_px=1080 - 80, max_lines=2)
+# Shorts overlay: the render's own ``ffmpeg_filters.LOC_FONT_SIZE`` / ``LOC_MAX_WIDTH``
+# (inside every platform's safe zone); 2-line cap for mobile readability.
+_SHORTS_PIXEL_SPEC = _PixelSpec(font_size=LOC_FONT_SIZE, max_width_px=LOC_MAX_WIDTH, max_lines=2)
 
 _FORMAT_PIXEL_SPEC = {
     "lf": _LF_PIXEL_SPEC,

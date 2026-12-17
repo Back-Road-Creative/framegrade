@@ -12,15 +12,22 @@ website through the signed journal API (the signing key comes from
 bridge then finds the saved day on the site and drafts its Facebook AND Instagram
 photo posts for the phone approval, as the phone journal's save does. With
 ``--reel-video``, ``--apply`` also leaves the day's reel for the next
-``day-reels`` run, which posts it to Facebook, Instagram and YouTube with the day
-link as the first comment. See ``docs/journal-day.md``.
+``day-reels`` run, which posts it to Facebook, Instagram and YouTube (or only the
+``--reel-platform`` ones) with the day link as the first comment. See ``docs/journal-day.md``.
 """
 
 from __future__ import annotations
 
+import contextlib
+import json
+import math
 import os
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
+
+from ... import llm_guard, spend
 
 SOPS_ENTRY = "journal_secret"  # the entry name in the SOPS file
 
@@ -135,13 +142,165 @@ def _trip_and_day(site, args) -> tuple[str, int, str]:
     return trip, day, "from the site's trip list and the photos' dates"
 
 
+def _early_reel_check(args) -> None:
+    """The reel flags that need no file, network or model, checked first (owner,
+    2026-12-07: a quote with no ``--reel-quote-source`` was refused only after the day
+    was saved on the site). Raises ``ValueError``; the late checks stay as well."""
+    text = " ".join((getattr(args, "reel_quote", None) or "").split())
+    if text and getattr(args, "reel_quote_source", None) is None:
+        raise ValueError(
+            "--reel-quote needs --reel-quote-source (the record from "
+            "'python -m gomoveshift.publishing.reel_quote pick'): a quote is shown "
+            "only verified, attributed and within its rights"
+        )
+    stills = list(getattr(args, "reel_stills", None) or [])
+    if stills and getattr(args, "reel_video", None):
+        raise ValueError("--reel-stills and --reel-video: give one reel, not two")
+    if stills and getattr(args, "reel_video_id", None):
+        raise ValueError("--reel-stills and --reel-video-id: give one reel, not two")
+    seconds = getattr(args, "reel_seconds", None)
+    if seconds is not None and not (math.isfinite(seconds) and seconds > 0):
+        raise ValueError(f"--reel-seconds must be a positive number (got {seconds})")
+
+
+def _retitle_kept_draft(args, out: Path) -> tuple[Path | None, str]:
+    """``--retitle``: put the new heading in the kept draft's ``post.txt`` (first line),
+    ``run.json`` (``draft.heading``) and ``review.json``, with no model call. Returns
+    ``(picks folder, "")`` or ``(None, why not)``."""
+    heading = " ".join((args.retitle or "").split()).lstrip("#").strip()
+    if not heading:
+        return None, "--retitle needs the new heading"
+    run_path = out / "run.json"
+    try:
+        run = json.loads(run_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        run = None
+    draft = run.get("draft") if isinstance(run, dict) else None
+    folders = sorted(out.glob("* post picks")) if out.is_dir() else []
+    if not isinstance(draft, dict) or len(folders) != 1 or not (folders[0] / "post.txt").is_file():
+        return (
+            None,
+            f"--retitle: no kept draft in {out} (run.json draft and one '<date> post picks')",
+        )
+    picks = folders[0]
+    old = str(draft.get("heading", ""))
+    post = (picks / "post.txt").read_text(encoding="utf-8").split("\n")
+    post[0] = f"# {heading}"
+    (picks / "post.txt").write_text("\n".join(post), encoding="utf-8")
+    draft["heading"] = heading
+    run_path.write_text(json.dumps(run, indent=2, ensure_ascii=False), encoding="utf-8")
+    review_path = picks / "review.json"
+    if review_path.is_file():
+        review = json.loads(review_path.read_text(encoding="utf-8"))
+        review["changes"] = [
+            [op, heading if old and words == old else words]
+            for op, words in review.get("changes") or []
+        ]
+        review_path.write_text(json.dumps(review, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"retitled: {old!r} -> {heading!r} (post.txt, run.json, review.json; no model call)")
+    return picks, ""
+
+
+def _retitle(args, site, build) -> int:
+    if not (args.out or args.day):
+        print("ERROR: --retitle needs --out (the folder of the run) or --day")
+        return 2
+    out = Path(args.out) if args.out else Path(args.photos).parent / f"journal-day-{args.day}"
+    picks, why = _retitle_kept_draft(args, out)
+    if picks is None:
+        print(f"ERROR: {why}")
+        return 2
+    if not args.apply:
+        print("dry run: nothing published. Run again with --apply to save the new heading.")
+        return 0
+    try:
+        args.trip, args.day, _ = _trip_and_day(site, args)
+    except site.JournalError as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    kept = SimpleNamespace(picks=picks, picked=[], errors=[], warnings=[], draft=None)
+    return _report(build, site, args, out, kept)
+
+
+def _choose_llm(args) -> None:
+    """Which CLI runs each model step (``--llm`` over ``GMS_LLM``, Claude by default).
+    Refuses an unknown step or provider, or a chosen CLI not on PATH, before any work."""
+    from ... import llm_cli
+
+    flags = getattr(args, "llm", None)
+    args.llm_choice = llm_cli.resolve(flags, os.environ)
+    if any(str(f).partition("=")[0].strip().lower() == "captions" for f in flags or []):
+        raise ValueError(
+            "--llm captions=...: journal-day writes no photo captions; "
+            "pick the captions model with 'photos generate --llm captions=PROVIDER'"
+        )
+    steps, ai = [], getattr(args, "ai", "none")
+    if ai == "api" and args.llm_choice["draft"] != llm_cli.DEFAULT:
+        raise ValueError(
+            f"--ai api drafts with the Claude API client, which cannot run "
+            f"draft={args.llm_choice['draft']}; use --ai claude-cli to pick that provider "
+            "(the API path never calls another vendor)"
+        )
+    if ai != "none":
+        if not getattr(args, "no_research", False):
+            steps.append("research")
+        if ai == "claude-cli":
+            steps.append("draft")
+    llm_cli.require(args.llm_choice, steps)
+    args.agy_credits = None
+    if any(args.llm_choice.get(step) == llm_guard.WRITER for step in steps):
+        result = llm_guard.check(llm_guard.WRITER)  # free commands only, before any model call
+        if not result["ready"]:
+            raise _WriterWaitError(result)
+        args.agy_credits = result["credits"]
+
+
+_WriterWaitError = llm_guard.WriterWaitError
+
+
+def _verify_credits(args) -> int:
+    """After an Antigravity run: read ``/credits`` again. A changed balance means the run
+    may have been charged, so its Antigravity ledger lines are marked not counted and the
+    run reports an error (1); else 0."""
+    before = getattr(args, "agy_credits", None)
+    if before is None:
+        return 0
+    from ...journal_day import build
+
+    now, why = llm_guard.read_credits()
+    if now == before:
+        return 0
+    note = (
+        f"credits changed {before} -> {now}" if now is not None else f"credits unreadable ({why})"
+    )
+    try:
+        use = build.journal_use(args.trip, args.day)
+        spend.void_run(use, note, getattr(args, "agy_check", None))
+    except Exception as exc:  # never replace the build's own error with this one
+        print(f"ERROR: Antigravity {note} during the run; its ledger lines were NOT voided ({exc})")
+        return 1
+    print(f"ERROR: Antigravity {note} during the run; its ledger lines are marked not counted")
+    return 1
+
+
 def cmd_journal_day(args, config=None) -> int:
     # Lazy: the CLI imports every handler at start-up.
     from ...journal_day import build, site, transcripts
     from ...journal_day import used_media as um
 
     try:
+        _early_reel_check(args)
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    if getattr(args, "retitle", None) is not None:
+        return _retitle(args, site, build)
+    try:
+        _choose_llm(args)  # before any photo or model work
         _photos_from_drive(args)
+    except _WriterWaitError as wait:
+        print(llm_guard.line(wait.args[0]), file=sys.stderr)
+        return llm_guard.EXIT_WRITER_WAIT
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"ERROR: {exc}")
         return 2
@@ -168,6 +327,7 @@ def cmd_journal_day(args, config=None) -> int:
         "country": args.country or "",
         "region": args.region or "",
         "area": args.area or "",
+        "feature": getattr(args, "feature", None) or "",
     }
     site_root = getattr(getattr(config, "photos", None), "site_root", "") or ""
     hints["base_region"], base_how = site.journey_base_region(site_root, args.trip, args.day)
@@ -180,6 +340,7 @@ def cmd_journal_day(args, config=None) -> int:
     route_failed = False
     try:
         _gazetteer_input(args, config)
+        _sights_precheck(args)
         _track_inputs(args, config, out)
         args.route_reel_auto = _route_reel_auto(args, config)
         if args.route_reel_auto:
@@ -201,7 +362,18 @@ def cmd_journal_day(args, config=None) -> int:
         return _reel_only(build, args, out)
     ledger = None if args.no_used_ledger else um.UsedMedia(args.used_ledger)
     try:
-        result = _build(build, args, notes, out, facts, hints, ledger, facts_path)
+        passed = (
+            spend.check_passed()
+            if getattr(args, "agy_credits", None) is not None
+            else contextlib.nullcontext()
+        )
+        credits_bad = 0
+        try:
+            with passed as args.agy_check:
+                result = _build(build, args, notes, out, facts, hints, ledger, facts_path)
+        finally:  # every path re-reads /credits; a raise from _build still propagates
+            if getattr(args, "agy_credits", None) is not None:
+                credits_bad = _verify_credits(args)
         for walk in result.walks:
             print(f"walk: {walk.sentence()}")
         route = None
@@ -214,7 +386,7 @@ def cmd_journal_day(args, config=None) -> int:
                 route_failed = True
         code = _report(build, site, args, out, result, ledger, route)
         # A refused automatic route reel still fails the run, so it is seen.
-        return code or (4 if route_failed else 0)
+        return code or credits_bad or (4 if route_failed else 0)
     finally:
         if ledger is not None:
             ledger.close()
@@ -347,6 +519,61 @@ def _gazetteer_input(args, config) -> None:
         raise ValueError(f"gazetteer {args.gazetteer}: not a file")
 
 
+def _reel_shots(args) -> list:
+    """``--reel-shots``: the JSON list of the reel's shots (start, end, label), checked
+    (``reel_sights.parse_shots``); ``[]`` with none."""
+    path = getattr(args, "reel_shots", None)
+    if not path:
+        return []
+    from ...publishing import reel_sights
+
+    try:
+        rows = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"--reel-shots {path}: {exc}") from None
+    reel_sights.parse_shots(rows, name="--reel-shots")
+    return rows
+
+
+def _sights_precheck(args) -> None:
+    """The reel's card words and shots, checked before any model call or render (owner,
+    2026-12-06): ``--reel-sights`` never says another time ("coming up") nor names a
+    county other than ``--reel-place``'s; with ``--reel-shots`` the card names the shot
+    under it and ``--reel-quote-shot`` is a shot the quote fits inside. With no
+    ``--reel-place`` the hand-over checks the county against the place the reel gets."""
+    from ...publishing import day_reels, reel_sights
+
+    sights = " ".join((getattr(args, "reel_sights", None) or "").split())
+    place = getattr(args, "reel_place", None) or ""
+    problems = reel_sights.time_word_problems(sights)
+    if sights and place.strip():
+        problems += reel_sights.sights_place_problems(sights, place=place)
+    shots = reel_sights.parse_shots(_reel_shots(args)) if getattr(args, "reel_shots", None) else ()
+    if shots and sights:
+        problems += reel_sights.card_shot_problems(sights, shots, day_reels.TITLE_CARD_SECONDS)
+    if shots:
+        problems += day_reels.story_length_problems(shots[-1].end)
+    quote_shot = getattr(args, "reel_quote_shot", None) or ""
+    quote = getattr(args, "reel_quote", None) or ""
+    if shots and quote and not quote_shot:
+        problems.append(
+            "a reel with --reel-shots names the shot its quote goes over (--reel-quote-shot)"
+        )
+    if quote_shot:
+        if not (shots and quote):
+            problems.append("--reel-quote-shot needs --reel-quote and --reel-shots")
+        else:
+            try:
+                reel_sights.quote_start_for(
+                    quote_shot, shots, card_seconds=day_reels.TITLE_CARD_SECONDS,
+                    gap=day_reels.QUOTE_GAP_SECONDS, seconds=day_reels.QUOTE_SECONDS,
+                )  # fmt: skip
+            except ValueError as exc:
+                problems.append(str(exc))
+    if problems:
+        raise ValueError("; ".join(problems))
+
+
 def _route_reel_auto(args, config) -> bool:
     """True when the route reel runs without ``--route-reel``: a raster profile is
     configured (``photos.route_reel_profile``), the day has GPX, and neither
@@ -438,12 +665,37 @@ def _route_reel(args, out: Path, result):
     return plan
 
 
+def _reel_quote(args) -> tuple[str, dict | None]:
+    """``(words, quote_source)`` for the reel's quote: the record ``reel_quote pick``
+    wrote (``--reel-quote-source``), which the gate passed. ``--reel-quote``, when given
+    too, must be its words. Raises ``ValueError``: a quote with no source record is
+    refused, never shown unattributed or unverified."""
+    from ...publishing import reel_quote
+
+    text = " ".join((getattr(args, "reel_quote", None) or "").split())
+    path = getattr(args, "reel_quote_source", None)
+    if path is None:
+        if text:
+            raise ValueError(
+                "--reel-quote needs --reel-quote-source (the record from "
+                "'python -m gomoveshift.publishing.reel_quote pick'): a quote is shown "
+                "only verified, attributed and within its rights"
+            )
+        return "", None
+    record = reel_quote.load_record(Path(path))
+    if text and text != record["text"]:
+        raise ValueError(f"--reel-quote {text!r} is not the record's {record['text']!r}")
+    return record["text"], reel_quote.request_source(record)
+
+
 def _build_options(args) -> dict:
     """The photo reel's and the GPS step's options for ``build.run``. Raises
     ``ValueError`` naming a bad flag."""
     import math
 
     from ...journal_day import gps
+
+    _reel_quote(args)  # a bad quote stops the run here, before any work
 
     stills = list(getattr(args, "reel_stills", None) or [])
     if stills and getattr(args, "reel_video", None):
@@ -458,6 +710,10 @@ def _build_options(args) -> dict:
     seconds = getattr(args, "reel_seconds", None)
     if seconds is not None and not (math.isfinite(seconds) and seconds > 0):
         raise ValueError(f"--reel-seconds must be a positive number (got {seconds})")
+    if getattr(args, "keep_photos", False) and getattr(args, "keep_all_photos", False):
+        from ...journal_day.build import KEEP_BOTH
+
+        raise ValueError(KEEP_BOTH)
     bounds = getattr(args, "gps_bounds", None)
     originals = getattr(args, "gps_originals", None)
     if originals is not None and not Path(originals).is_dir():
@@ -468,6 +724,8 @@ def _build_options(args) -> dict:
         "reel_seconds": seconds,
         "reel_keep_order": bool(getattr(args, "reel_keep_order", False)),
         "keep_photos": bool(getattr(args, "keep_photos", False)),
+        "keep_all_photos": bool(getattr(args, "keep_all_photos", False)),
+        "fresh_draft": bool(getattr(args, "fresh_draft", False)),
         "gps_sidecar": getattr(args, "gps_sidecar", None),
         "gps_bounds": gps.parse_bounds(bounds) if bounds else None,
         "gps_originals": originals,
@@ -479,6 +737,7 @@ def _build_options(args) -> dict:
 
 
 def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
+    quote, quote_source = _reel_quote(args)
     return build.run(
         Path(args.photos),
         notes,
@@ -491,19 +750,25 @@ def _build(build, args, notes, out, facts, hints, ledger, facts_path=None):
         hints=hints,
         limit=args.candidates,
         reel_video_id=args.reel_video_id or "",
-        reel_quote=getattr(args, "reel_quote", None) or "",
+        reel_quote=quote,
+        reel_quote_source=quote_source,
         reel_place=getattr(args, "reel_place", None) or "",
         reel_at=getattr(args, "reel_at", None),
         reel_photo_post_at=getattr(args, "reel_photo_post_at", None),
         reel_approved_in_chat=getattr(args, "reel_approved_in_chat", None),
+        reel_platforms=getattr(args, "reel_platform", None),
         recording_date=args.recording_date or "",
         used=ledger,
         facts_file=str(facts_path or ""),
+        research=not getattr(args, "no_research", False),
+        llm=getattr(args, "llm_choice", None),
         **_build_options(args),
     )
 
 
 def _report(build, site, args, out, result, ledger=None, route=None) -> int:
+    if getattr(result, "draft_status", ""):
+        print(result.draft_status)
     for w in result.warnings:
         print(f"warning: {w}")
     for e in result.errors:
@@ -513,6 +778,10 @@ def _report(build, site, args, out, result, ledger=None, route=None) -> int:
         print(f"review: {page}")
     else:
         print("review: no review page was written for this run")
+    _preview_reel(build, args, out, result)
+    preview = out / build.PREVIEW_PAGE
+    if preview.is_file():
+        print(f"preview: {preview}")
     if result.errors:
         print("blocked: nothing was written for publishing")
         return 2
@@ -547,6 +816,7 @@ def _report(build, site, args, out, result, ledger=None, route=None) -> int:
             alts=caps.get("alts") or {},
             place=caps.get("place") or {},
             draft=want_draft,
+            expect_digest=getattr(args, "site_digest", None),
         )
     except site.JournalError as exc:
         print(f"ERROR: {exc}")
@@ -626,6 +896,7 @@ def _hand_over_route_reel(build, args, out, route, day_public: bool) -> int:
             country=country,
             place=rg.label(country, region) if region else "",
             approved_in_chat=getattr(args, "reel_approved_in_chat", None),
+            platforms=getattr(args, "reel_platform", None),
         )
     except (OSError, ValueError) as exc:
         print(f"ERROR: route reel not handed over: {exc}")
@@ -684,6 +955,13 @@ def cmd_journal_captions(args, config=None) -> int:
     return 0
 
 
+def _shown_quote(args) -> str:
+    """What the reel burns for its quote: the words, then the attribution."""
+    from ...publishing.reel_quote import shown_text
+
+    return shown_text(*_reel_quote(args))
+
+
 def _reel_only(build, args, out) -> int:
     """``--reel-only``: hand over just the day's photo reel, for the day the last
     ``--apply`` saved from this folder (its ``captions.json`` and ``run.json`` in the
@@ -693,6 +971,12 @@ def _reel_only(build, args, out) -> int:
 
     if not (args.apply and getattr(args, "reel_stills", None)) or args.reel_video:
         print("ERROR: --reel-only needs --apply and --reel-stills (a photo reel)")
+        return 2
+    if getattr(args, "route_reel", False):
+        print(
+            "ERROR: --reel-only hands over the photo reel alone and never makes the route "
+            "film, so --route-reel cannot go with it; run the route film without --reel-only"
+        )
         return 2
     if not (out / "captions.json").is_file():
         print(f"ERROR: --reel-only: no saved day in {out}; save it with --apply first")
@@ -705,7 +989,7 @@ def _reel_only(build, args, out) -> int:
     result = build.plan_reel_only(
         Path(args.photos), out, opts["reel_stills"], keep_order=opts["reel_keep_order"],
         focus=opts["reel_focus"], seconds=opts["reel_seconds"],
-        quote=getattr(args, "reel_quote", None) or "", gpx_dir=opts["gpx_dir"],
+        quote=_shown_quote(args), gpx_dir=opts["gpx_dir"],
         gpx_files=opts["gpx_files"], voice_notes=opts["voice_notes"], time_zone=opts["time_zone"],
     )  # fmt: skip
     for w in result.warnings:
@@ -718,17 +1002,13 @@ def _reel_only(build, args, out) -> int:
     return _hand_over_reel(build, args, out, day_public=False)
 
 
-def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
-    """Leave the day's reel in the local inbox: the next ``day-reels --apply``
-    blurs it, adds the site and title card, and queues it for Facebook,
-    Instagram and YouTube with the day link as the first comment. day-reels holds
-    a reel whose day is not public on the site yet (a draft waiting for its
-    Approve), so the link never goes out before the page it points at."""
-    import json
-
+def _reel_common(build, args, out: Path) -> dict:
+    """The day reel's request fields (caption, title, place, quote, ...), from the saved
+    run. Raises ``ValueError`` for a quote or caption the reel cannot carry. The
+    hand-over and the preview render both read it, so they cannot differ."""
     from ...publishing import day_reels
-    from ..handlers.day_reels import local_inbox_dir
 
+    quote, quote_source = _reel_quote(args)
     caps = json.loads((out / "captions.json").read_text(encoding="utf-8"))
     run_path = out / "run.json"
     run = json.loads(run_path.read_text(encoding="utf-8")) if run_path.exists() else {}
@@ -738,9 +1018,6 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
         when = dates[0][:10] if dates else ""
     # The title card's flag follows the journey's country (none when unknown).
     country = str((run.get("draft") or {}).get("country") or "")
-    from ...journal_day import used_media as um
-
-    use = f"{um.REEL_PREFIX}{args.trip}/day-{args.day}"
     place = getattr(args, "reel_place", None) or ""
     if not place and not args.reel_video:
         # A photo reel's floor: the day's county (the journey's base county when the
@@ -750,32 +1027,122 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
 
         region = str((run.get("draft") or {}).get("region") or "")
         place = rg.label(country, region) if region else ""
-    common = dict(
+    return dict(
         reel_id=f"{args.trip}-day{args.day}",
         caption=day_reels.reel_caption(caps["instagram"]["caption"]),
         recording_date=when,
         journal_url=build.journal_url(args.trip, args.day),
         title_card=args.reel_title,
         country=country,
-        quote=getattr(args, "reel_quote", None) or "",
+        quote=quote,
+        quote_source=quote_source,
+        sights=getattr(args, "reel_sights", None) or "",
+        shots=_reel_shots(args) or None,
+        quote_shot=getattr(args, "reel_quote_shot", None) or "",
         place=place,
         at=getattr(args, "reel_at", None),
         photo_post_at=getattr(args, "reel_photo_post_at", None),
         approved_in_chat=getattr(args, "reel_approved_in_chat", None),
+        platforms=getattr(args, "reel_platform", None),
     )
+
+
+def _local_reel_request(common: dict):
+    """The ``DayReelRequest`` the hand-over would drop for ``common``."""
+    from ...publishing import day_reels
+
+    doc = day_reels._local_request_doc(**common)
+    return day_reels.parse_request(f"{common['reel_id']}.json", json.dumps(doc))
+
+
+def _reel_inputs_digest(args, common: dict) -> str:
+    """The digest of what the finished reel is rendered from (title, place, flag, quote,
+    source bytes): what the preview rendered and the queue will render."""
+    from ...publishing import day_reels
+
+    request = _local_reel_request(common)
+    inputs = day_reels.reel_render_inputs(
+        request,
+        common["journal_url"],
+        day_reels._file_sha256(Path(args.reel_video)),
+        request.country,
+    )
+    return day_reels.reel_render_inputs_sha256(inputs)
+
+
+def _preview_reel(build, args, out, result) -> None:
+    """Show the day's reel in ``preview.html`` as the FINISHED render (the stabilise,
+    grade and title card the queue would burn), or say it is not approvable."""
+    from ...journal_day import reel_preview as rp
+
+    video = getattr(args, "reel_video", None)
+    if not (video or getattr(args, "reel_video_id", None)) or result.errors or not result.draft:
+        return
+    if not video:
+        rp.apply(out, None, why="the reel is a Drive file (--reel-video-id): not rendered here")
+        print("reel preview: NOT the finished version, not approvable (Drive file, not rendered)")
+        return
+    try:
+        common = _reel_common(build, args, out)
+        record = rp.render(out, Path(video), _local_reel_request(common), common["journal_url"])
+    except (ValueError, OSError) as exc:
+        rp.apply(out, None, why=str(exc))
+        print(f"reel preview: NOT the finished version, not approvable: {exc}")
+        return
+    rp.apply(out, record)
+    if record["status"] == "finished":
+        print(f"reel preview: finished render {out / record['file']}")
+    else:
+        print(f"reel preview: NOT the finished version, not approvable: {record['reason']}")
+
+
+def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
+    """Leave the day's reel in the local inbox: the next ``day-reels --apply``
+    blurs it, adds the site and title card, and queues it for Facebook,
+    Instagram and YouTube with the day link as the first comment. day-reels holds
+    a reel whose day is not public on the site yet (a draft waiting for its
+    Approve), so the link never goes out before the page it points at."""
+    from ...publishing import day_reels
+    from ..handlers.day_reels import local_inbox_dir, local_state_dir
+
+    try:
+        common = _reel_common(build, args, out)
+    except ValueError as exc:
+        print(f"ERROR: reel not handed over: {exc}")
+        return 4
+    from ...journal_day import used_media as um
+
+    use = f"{um.REEL_PREFIX}{args.trip}/day-{args.day}"
+    place = common["place"]
+    from ...publishing import reel_sights
+
+    sights_problems = reel_sights.sights_place_problems(common["sights"], place=place)
+    if sights_problems:  # refused here, before the Approve, not at render time
+        for problem in sights_problems:
+            print(f"ERROR: reel not handed over: {problem}")
+        return 4
     if not args.reel_video:
         # A photo reel: its plan and the developed stills it renders from, both
         # written before the Approve. day-reels renders that plan and nothing else.
         try:
             request = day_reels.drop_local_photo_reel(
                 local_inbox_dir(), out / build.REEL_PLAN_NAME, out / build.REEL_STILLS_DIR,
-                **common,
+                state_dir=local_state_dir(), **common,
             )  # fmt: skip
         except (OSError, ValueError) as exc:
             print(f"ERROR: reel not handed over: {exc}")
             return 4
         print(f"reel: plan {build.REEL_PLAN_NAME} fixed before the Approve; day-reels renders it")
     else:
+        from ...journal_day import reel_preview as rp
+
+        try:  # the owner approves what posts: only the finished render, as previewed
+            common["preview_inputs_sha256"] = rp.require_finished(
+                out, _reel_inputs_digest(args, common)
+            )
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: reel not handed over: {exc}")
+            return 4
         ledger = None if getattr(args, "no_used_ledger", False) else um.UsedMedia(args.used_ledger)
         try:
             hashes = um.video_frame_hashes(Path(args.reel_video)) if ledger else []
@@ -797,10 +1164,10 @@ def _hand_over_reel(build, args, out, day_public: bool = True) -> int:
     if getattr(args, "reel_approved_in_chat", None):
         print(f"reel: approved in chat, recorded when it is queued: {args.reel_approved_in_chat}")
     if day_public:
-        print(
-            f"reel: handed to day-reels ({request.name}); it goes to Facebook, Instagram and "
-            "YouTube"
+        named = ", ".join(
+            p.capitalize() for p in (getattr(args, "reel_platform", None) or day_reels.PLATFORMS)
         )
+        print(f"reel: handed to day-reels ({request.name}); it goes to {named}")
     else:
         print(
             f"reel: handed to day-reels ({request.name}); it holds until day {args.day} is "

@@ -32,6 +32,7 @@ from typing import Callable, List, Optional
 
 from keycut import keyframe_at_or_before, probe_keyframes
 
+from .. import reel_safe_zone
 from ..config import Config, get_config
 from .color import detect_nvenc
 from .encoding_constants import (
@@ -102,6 +103,8 @@ def _short_ost_fingerprint(
     )
     if reframe != "center":
         raw += f"\x00reframe={reframe}"
+    # Shorts burned before the safe-zone backing boxes (2026-12-07) re-render on resume.
+    raw += "\x00ost=safe-zone-v1"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -321,6 +324,9 @@ def render_short_ffmpeg(
     else:
         crop_filter = build_crop_filter(src_width, src_height, track=track)
     ost_filter = build_ost_filter(location, subscribe_text, duration)
+    # Shorts are re-posted as FB/IG/YT reels: refuse text under any platform's UI or
+    # without a backing box before ffmpeg runs (raises SafeZoneError).
+    reel_safe_zone.check_filter_graph(ost_filter, DEFAULT_OUTPUT_WIDTH, DEFAULT_OUTPUT_HEIGHT)
 
     video_filter = f"{crop_filter},{ost_filter}"
 

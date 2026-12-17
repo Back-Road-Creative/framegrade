@@ -375,3 +375,15 @@ def test_the_real_graph_client_makes_exactly_these_calls(setup):
         ("GET", f"{GRAPH}/222/media"),
     ]
     assert receipt.permalink == reel[0]["permalink"], "read off the confirming read"
+
+
+def test_a_caption_over_instagrams_hashtag_cap_sends_nothing(setup):
+    """Five hashtags go out; six are refused before any call (never trimmed here)."""
+    db, identifier, clock, _, make = setup
+    client = Client()
+    six = "Out on the hill. #A #B #C #D #E #F"
+    over = Mock(side_effect=lambda i: _proof(i, clock, caption=six))
+    with pytest.raises(InstagramReelNotPostedError, match="6 hashtags"):
+        make(client, authorize=over).deliver(identifier)
+    assert client.calls == []
+    assert _ledger(db, identifier)["state"] == "not_sent"

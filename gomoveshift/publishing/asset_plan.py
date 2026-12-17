@@ -23,6 +23,7 @@ import json
 from pathlib import Path
 from typing import Mapping, Optional, Sequence, Tuple
 
+from ..instagram_hashtags import trim_instagram_caption
 from .dispatch import PRIVACY_INCONCLUSIVE, PRIVACY_OWNER_REVIEWED, PRIVACY_REQUIRED_CLASSES
 from .media_fingerprint import fingerprint_media
 from .models import KNOWN_PLATFORMS
@@ -112,9 +113,12 @@ def _youtube_payload(title: str, description: str, tags: Sequence[str]) -> dict:
     return {"title": title, "description": description, "tags": list(tags), "category": ""}
 
 
-def _instagram_payload(title: str, description: str) -> dict:
-    caption = f"{title}\n\n{description}" if description else title
-    return {"caption": caption}
+def _instagram_payload(title: str, description: str, caption: Optional[str] = None) -> dict:
+    """Instagram's payload: ``caption`` when given, else title + description, with its
+    hashtags cut to Instagram's cap (``INSTAGRAM_MAX_HASHTAGS``, the first written kept)."""
+    if caption is None:
+        caption = f"{title}\n\n{description}" if description else title
+    return {"caption": trim_instagram_caption(caption)}
 
 
 def _facebook_payload(description: str) -> dict:
@@ -148,6 +152,8 @@ def build_asset_sidecar(
     caption: Optional[str] = None,
     first_comment: Optional[Mapping[str, str]] = None,
     facebook_caption: Optional[str] = None,
+    required_platforms: Sequence[str] = REEL_PLATFORMS,
+    place_gate: bool = True,
 ) -> dict:
     """Build a ``{"shorts": [record]}`` document ``load_publish_plan``
     accepts for a single standalone asset. Raises ``ValueError`` on an
@@ -161,7 +167,8 @@ def build_asset_sidecar(
 
     ``caption``, when given, is the whole post text for Instagram (its
     ``caption``) and Facebook (its ``description``), byte for byte, instead
-    of the title + description composition. A day reel's caption is one
+    of the title + description composition -- except that Instagram's copy has
+    its hashtags cut to Instagram's cap (``INSTAGRAM_MAX_HASHTAGS``). A day reel's caption is one
     owner-written line, not a title with a body. ``facebook_caption``, when
     given, is Facebook's text instead of ``caption`` (a day reel's Instagram
     caption carries a bio line Facebook must not).
@@ -171,7 +178,13 @@ def build_asset_sidecar(
     link: a standalone asset has no full drive. A platform left out gets no
     comment. Raises ``ValueError`` for a platform not in ``platforms`` or a
     blank text. Raises ``ValueError`` for a reel (:func:`is_reel`) whose
-    ``platforms`` leave out any of :data:`REEL_PLATFORMS`."""
+    ``platforms`` leave out any of ``required_platforms`` (default
+    :data:`REEL_PLATFORMS`; a day reel whose owner named a subset passes it).
+
+    Raises ``ValueError`` for a reel whose drive record does not prove a measured county
+    place line and the site text (:func:`asset_reel_place.reel_place_problem`; no override).
+    ``place_gate=False`` is for a day reel only: it renders its own place line and site text
+    and checks them itself (``day_reels.required_text_problems``)."""
     unknown = sorted(set(platforms) - KNOWN_PLATFORMS)
     if unknown:
         raise ValueError(f"build_asset_sidecar: unknown platform(s): {unknown}")
@@ -189,12 +202,21 @@ def build_asset_sidecar(
 
     media = fingerprint_media(Path(video))
     if is_reel(media):
-        missing = [p for p in REEL_PLATFORMS if p not in platforms]
+        missing = [p for p in required_platforms if p not in platforms]
         if missing:
             raise ValueError(
                 "build_asset_sidecar: a reel goes to Facebook, Instagram and YouTube; "
                 f"this one leaves out {missing}. Nothing was queued."
             )
+        if place_gate:
+            from .asset_reel_place import reel_place_problem
+
+            problem = reel_place_problem(media.path, media.duration_seconds, media.sha256)
+            if problem:
+                raise ValueError(
+                    f"build_asset_sidecar: a reel needs a measured county place line and "
+                    f"the site text; {problem}. Nothing was queued."
+                )
     if project_name is None:
         project_name = f"asset:{media.sha256[:8]}"
 
@@ -202,9 +224,7 @@ def build_asset_sidecar(
     if "youtube" in platforms:
         payloads["youtube"] = _youtube_payload(title, description, tags)
     if "instagram" in platforms:
-        payloads["instagram"] = (
-            {"caption": caption} if caption is not None else _instagram_payload(title, description)
-        )
+        payloads["instagram"] = _instagram_payload(title, description, caption)
     if "facebook" in platforms:
         text = facebook_caption if facebook_caption is not None else caption
         payloads["facebook"] = _facebook_payload(text if text is not None else description)
@@ -231,7 +251,7 @@ def build_asset_sidecar(
             "display_timezone": display_timezone,
         },
         "recording_date": recording_date,
-        "sampled_regions": [],
+        "sampled_regions": list(drive_short_regions(media.path)),
         "parent_lf_video_id": "",
         "parent_lf_publish_at": scheduled_at_utc,
         "payloads": payloads,
@@ -243,6 +263,19 @@ def build_asset_sidecar(
     if first_comment is not None:
         record["first_comment_by_platform"] = dict(first_comment)
     return {"shorts": [record]}
+
+
+def drive_short_regions(media_path) -> Tuple[str, ...]:
+    """The regions (``sampled_regions``) the drive render measured for this exact file,
+    ``()`` when it is not one of a drive's Shorts.
+
+    The render's own record of a drive's Short is its publish plan or preview entry
+    (:func:`asset_reel_place.drive_short_entry`); that entry names the county its GPS
+    voted, which a reel cut from that Short may say."""
+    from .asset_reel_place import drive_short_entry
+
+    entry, _ = drive_short_entry(media_path)
+    return tuple(str(r) for r in (entry or {}).get("sampled_regions") or () if str(r).strip())
 
 
 def write_asset_bundle(

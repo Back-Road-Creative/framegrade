@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 from urllib.parse import urlsplit
 
+from .. import reel_title
 from .facebook_adapter import (
     FacebookAuthBlockedError,
     FacebookReelsAdapter,
@@ -30,6 +31,12 @@ log = logging.getLogger(__name__)
 
 class ReelAuthorizationError(Exception):
     """No new provider operation has been authorized."""
+
+
+class ReelTitleRefusedError(ReelAuthorizationError):
+    """The reel's caption opens with a line that is only a place: nothing was sent and
+    no attempt recorded; the reel stays held, with a health incident, until its words
+    are fixed (``reel_title.caption_lead_problem``, owner 2026-12-06)."""
 
 
 class ReelDeliveryPendingError(Exception):
@@ -274,6 +281,10 @@ class FacebookReelDelivery:
         if self._row(identifier) is not None:
             return self.reconcile(identifier)
         proof = self._authorized(identifier)
+        lead = reel_title.caption_lead_problem(proof.caption, where="Facebook first line")
+        if lead:  # before any attempt row or provider call: held, said, never posted
+            reel_title.record_hold_incident("facebook", str(identifier), lead)
+            raise ReelTitleRefusedError(lead)
         binding = _binding(proof)
         conflict = False
         try:

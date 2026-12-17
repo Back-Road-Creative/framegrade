@@ -73,8 +73,12 @@ def _batch(n=len(TOWNS)):
 def test_description_opens_with_the_titles_measured_place():
     posts = _batch()
     for post in posts:
-        assert post.youtube_title in TOWNS
-        assert post.youtube_description.startswith(f"{post.youtube_title} — POV drive."), (
+        # the title leads with the drive, then its measured place (owner, 2026-12-06)
+        lead = "Driving through "
+        assert post.youtube_title.startswith(lead), post.youtube_title
+        place = post.youtube_title[len(lead) :]
+        assert place in TOWNS
+        assert post.youtube_description.startswith(f"{place} — POV drive."), (
             post.youtube_description
         )
 

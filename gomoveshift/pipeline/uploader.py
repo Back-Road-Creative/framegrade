@@ -1145,8 +1145,11 @@ class PipelineUploader:
         """Return ``{"id", "size"}`` for THE one matching non-trashed file, or
         ``None`` when there is none (a non-Drive-shaped response reads as none).
 
-        Two or more matches raise :class:`AmbiguousDriveNameError`: reusing or
-        updating the first would pick a copy by chance. A failed lookup raises
+        Two or more matches that are byte-identical (same ``md5Checksum`` and
+        ``size``) count as one file: the oldest is used and the extras are logged.
+        Matches that differ, or that lack an ``md5Checksum``, raise
+        :class:`AmbiguousDriveNameError`: reusing or updating the first would pick a
+        copy by chance. A failed lookup raises
         :class:`DriveUploadError` instead of falling back to ``create()``, since a
         create beside a file the lookup missed is how a second same-named copy is
         made."""
@@ -1156,7 +1159,11 @@ class PipelineUploader:
         )
         try:
             results = _drive_execute(
-                drive.files().list(q=q, fields="files(id, size)", spaces="drive")
+                drive.files().list(
+                    q=q,
+                    fields="files(id, name, size, md5Checksum, createdTime)",
+                    spaces="drive",
+                )
             )
         except Exception as exc:
             raise DriveUploadError(
@@ -1168,9 +1175,11 @@ class PipelineUploader:
             return None
         found = [f for f in files if isinstance(f, dict) and "id" in f]
         if len(found) > 1:
-            raise AmbiguousDriveNameError(
-                drive_names.refusal(f"{name} in Drive folder {folder_id}", [[name] * len(found)])
-            )
+            where = f"{name} in Drive folder {folder_id}"
+            same = drive_names.collapse_identical(found, where)
+            if same is None:
+                raise AmbiguousDriveNameError(drive_names.refusal(where, [[name] * len(found)]))
+            return same[0]
         return found[0] if found else None
 
     def _refuse_ambiguous_names(self, drive, folder_id: str, names: List[str]) -> None:
@@ -1183,13 +1192,13 @@ class PipelineUploader:
         if not names:
             return
         local = drive_names.ambiguous(names)
-        remote: Dict[str, List[str]] = {}
+        remote: Dict[str, List[dict]] = {}
         q = f"'{folder_id}' in parents and trashed=false"
         token: Optional[str] = None
         while True:
             kwargs: Dict[str, object] = {
                 "q": q,
-                "fields": "nextPageToken, files(id, name)",
+                "fields": "nextPageToken, files(id, name, size, md5Checksum, createdTime)",
                 "spaces": "drive",
                 "pageSize": 1000,
             }
@@ -1210,15 +1219,17 @@ class PipelineUploader:
                 )
             for item in files:
                 if isinstance(item, dict) and isinstance(item.get("name"), str):
-                    remote.setdefault(drive_names.name_key(item["name"]), []).append(item["name"])
+                    remote.setdefault(drive_names.name_key(item["name"]), []).append(item)
             token = page.get("nextPageToken")
             if not token:
                 break
         groups = list(local)
         for name in dict.fromkeys(names):
             copies = remote.get(drive_names.name_key(name), [])
-            if len(copies) > 1:
-                groups.append(sorted(copies))
+            if len(copies) > 1 and not drive_names.collapse_identical(
+                copies, f"Drive folder {folder_id}"
+            ):
+                groups.append(sorted(c["name"] for c in copies))
         if groups:
             raise AmbiguousDriveNameError(
                 drive_names.refusal(f"Drive folder {folder_id}", sorted(groups))

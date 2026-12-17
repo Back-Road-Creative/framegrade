@@ -30,6 +30,7 @@ __all__ = [
     "cmd_day_reels",
     "credentials_path",
     "local_inbox_dir",
+    "local_state_dir",
 ]
 
 _FOLDER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{9,127}")
@@ -38,6 +39,11 @@ _FOLDER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{9,127}")
 def local_inbox_dir() -> Path:
     """Where ``journal-day --apply --reel-video`` leaves a reel for this command."""
     return gms_data_home() / "day_reels" / "inbox"
+
+
+def local_state_dir() -> Path:
+    """Where ``day-reels`` keeps its ledger and work folders (``state_dir``)."""
+    return gms_data_home() / "day_reels"
 
 
 def credentials_path() -> Path:
@@ -137,6 +143,18 @@ def _authorize(args) -> int:
     return 0
 
 
+def _free_clips(project: str) -> None:
+    """Forget a discarded local reel's clip frames in the used-media ledger: it
+    never went out, so another day's reel may use those clips."""
+    from ...journal_day import used_media as um
+
+    use = um.reel_use(project)
+    if not use:
+        return
+    with um.UsedMedia() as ledger:
+        print(f"DAY_REEL freed {ledger.forget(use)} clip frame(s) of {use}")
+
+
 def _queue_action(args, config, now: str) -> int:
     """``pending``, ``discard`` and ``already-posted``: the reel's own queue rows."""
     from ...publishing import day_reel_gate
@@ -185,11 +203,14 @@ def _queue_action(args, config, now: str) -> int:
                 print(f"DAY_REEL {reel['state']}{approved} {reel['project']}: {platforms}{hold}")
             return 0
         project = getattr(args, "project", None) or ""
+        if args.action == "edit-words":
+            return _edit_words(conn, args, project, now)
         try:
             if args.action == "discard":
                 evidence = getattr(args, "evidence", None) or "day-reels discard on the box"
                 gone = day_reel_gate.discard(conn, project, evidence=evidence, now=now)
                 print(f"DAY_REEL discarded {project}: cancelled {gone}")
+                _free_clips(project)
             elif args.action == "record-approval" and getattr(args, "from_day_approval", False):
                 results = day_reel_gate.approve_from_day(
                     conn, evidence=getattr(args, "evidence", None) or "",
@@ -244,27 +265,85 @@ def _queue_action(args, config, now: str) -> int:
         conn.close()
 
 
-def _push_request_alerts(state_dir: Path, outcomes, now: str) -> None:
-    """A refused reel, or one held past the grace, reaches the phone (never fails the run)."""
+def _push_request_alerts(state_dir: Path, outcomes, now: str) -> int:
+    """A refused reel, one held past the grace, or a source that could not be read reaches the
+    phone (never fails the run). Returns how many alerts could not be pushed: with no push
+    address that is an error the run says out loud, and the alerts stay due for the next."""
+    from ...console import notify
     from ...publishing import day_reel_request_alerts as alerts
 
     try:
+        moment = datetime.fromisoformat(now)
+        alerts.note_ledger(state_dir, now)  # refusals written before a run died
         alerts.note(state_dir, outcomes, now)
-        sent = alerts.push_due(state_dir, datetime.fromisoformat(now), alerts.notify_sender())
+        sent = alerts.push_due(state_dir, moment, alerts.notify_sender())
         if sent:
             print(f"DAY_REELS pushed {sent} alert(s) about reels not queued")
+        unsent = len(alerts.due(state_dir, moment))
+        if unsent:
+            why = notify.destination_problem() or "the push did not go out; retried next run"
+            print(f"DAY_REELS {unsent} alert(s) not pushed: {why}")
+        return unsent
     except Exception as exc:  # noqa: BLE001 -- an alert never fails the run
         print(f"DAY_REELS alert push failed: {type(exc).__name__}: {exc}")
+        return 0
+
+
+def _load_shots(path):
+    """The shots of ``--shots`` (a JSON list of ``{label, start, end}``); None without it."""
+    from ...publishing import reel_sights
+    from ...publishing.day_reels import StandaloneRenderError
+
+    if not path:
+        return None
+    try:
+        return reel_sights.parse_shots(json.loads(Path(path).read_text()), name="--shots")
+    except (OSError, ValueError) as exc:  # json.JSONDecodeError is a ValueError
+        raise StandaloneRenderError(f"--shots {path} could not be used: {exc}") from exc
 
 
 def _render_clip(args) -> int:
     """``day-reels render-clip``: a standalone phone reel for the owner to watch."""
-    from ...publishing.day_reels import StandaloneRenderError, render_standalone_clip
+    from ...publishing import refusals
+    from ...publishing.asset_plan import REEL_PLATFORMS
+    from ...publishing.day_reels import (
+        StandaloneRenderError,
+        render_standalone_clip,
+        standalone_preflight,
+    )
 
-    if args.source is None or args.out is None:
+    check = bool(getattr(args, "check", False))
+    if args.source is None or (args.out is None and not check):
         print("Error: render-clip needs --source <clip> and --out <folder>")
         return 2
+    platforms = tuple(getattr(args, "reel_platform", None) or REEL_PLATFORMS)
+    if check:  # the same list the render runs first; nothing rendered, nothing written
+        try:
+            shots = _load_shots(getattr(args, "shots", None))
+        except StandaloneRenderError as exc:
+            print(f"RENDER_CLIP faults (1): {exc}")
+            return refusals.EXIT_FAULTS
+        found = standalone_preflight(
+            args.source,
+            args.out,
+            place=args.place or "",
+            title=getattr(args, "title", None) or "",
+            country=getattr(args, "country", None) or None,
+            quote=getattr(args, "quote", None) or "",
+            quote_source=getattr(args, "quote_source", None) or "",
+            quote_shot=getattr(args, "quote_shot", None) or "",
+            shots=shots,
+            platforms=platforms,
+        )
+        if found.ready:
+            print("RENDER_CLIP ready")
+            return refusals.EXIT_READY
+        print(f"RENDER_CLIP faults ({len(found.faults)}):")
+        for line in refusals.lines(found.faults):
+            print(f"  {line}")
+        return refusals.EXIT_FAULTS
     try:
+        shots = _load_shots(getattr(args, "shots", None))
         receipt = render_standalone_clip(
             args.source,
             args.out,
@@ -273,6 +352,10 @@ def _render_clip(args) -> int:
             country=getattr(args, "country", None) or None,
             quote=getattr(args, "quote", None) or "",
             as_shot=bool(getattr(args, "as_shot", False)),
+            quote_source=getattr(args, "quote_source", None) or "",
+            quote_shot=getattr(args, "quote_shot", None) or "",
+            shots=shots,
+            platforms=platforms,
         )
     except StandaloneRenderError as exc:
         print(f"RENDER_CLIP refused: {exc}")
@@ -283,9 +366,46 @@ def _render_clip(args) -> int:
     print(f"RENDER_CLIP place shown: {receipt['place_shown'] or '(none)'}")
     print(f"RENDER_CLIP title card: {receipt['title_card'] or '(none)'}")
     print(f"RENDER_CLIP quote: {receipt['quote'] or '(none)'}")
+    if receipt.get("quote_window"):
+        start, end = receipt["quote_window"]
+        print(f"RENDER_CLIP quote window: {start:g}-{end:g} s")
+    if receipt.get("quote_verification"):
+        print(f"RENDER_CLIP quote source: {receipt['quote_verification']['url']} (verified)")
     for note in receipt["notes"]:
         print(f"RENDER_CLIP note: {note}")
     return 0
+
+
+def _edit_words(conn, args, project: str, now: str) -> int:
+    """``edit-words``: JSON on stdout always. Exit 0 written (or nothing to change), 2 refused
+    (``{"ok": false, "refused": <code>, "reason": ...}``, nothing written)."""
+    from ...publishing import day_reel_words
+
+    try:
+        shas = getattr(args, "sha256", None) or []
+        if len(shas) != 1 or not getattr(args, "words_digest", None):
+            raise day_reel_words.WordsRefusedError(
+                "invalid", "edit-words needs one --sha256, --words-digest and --words-file"
+            )
+        try:
+            words = json.loads(Path(args.words_file).read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError) as exc:
+            raise day_reel_words.WordsRefusedError(
+                "invalid", f"the words file is unreadable: {exc}"
+            )
+        result = day_reel_words.edit_words(
+            conn, project, media_sha256=shas[0], shown_digest=args.words_digest,
+            words=words, now=now,
+        )  # fmt: skip
+        code = 0
+    except day_reel_words.WordsRefusedError as exc:
+        result = {
+            "schema": day_reel_words.SCHEMA, "ok": False, "project": project,
+            "refused": exc.code, "reason": exc.reason,
+        }  # fmt: skip
+        code = 2
+    print(json.dumps(result))
+    return code
 
 
 def cmd_day_reels(args, config) -> int:
@@ -293,7 +413,7 @@ def cmd_day_reels(args, config) -> int:
         return _authorize(args)
     if args.action == "render-clip":
         return _render_clip(args)
-    if args.action in ("pending", "discard", "already-posted", "record-approval"):
+    if args.action in ("pending", "discard", "already-posted", "record-approval", "edit-words"):
         now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         return _queue_action(args, config, now)
 
@@ -323,34 +443,51 @@ def cmd_day_reels(args, config) -> int:
             )
         )
 
-    # Reels left on this machine first: they need no Drive sign-in.
-    try:
-        run(LocalInbox(local_inbox_dir()))
-    except DriveReadError as exc:
-        print(f"DAY_REELS local inbox failed: {exc}")
-        rc = 1
+    from ...console import notify
+    from ...publishing import day_reel_request_alerts as alerts
 
-    path = credentials_path()
-    if not path.exists():
-        print(
-            f"DAY_REELS Drive skipped: no Drive sign-in at {path} "
-            "(run: gomoveshift day-reels authorize)"
-        )
-    else:
-        creds = _decrypt(path)
-        drive = RcloneDrive(
-            folder_id=creds["folder_id"],
-            token=creds["rclone_token"],
-            client_id=creds.get("client_id", ""),
-            client_secret=creds.get("client_secret", ""),
-        )
+    def read(source, name: str) -> None:
+        """Process one source; a read failure is alerted (and cleared once it reads again)."""
+        nonlocal rc
         try:
-            run(drive)
+            run(source)
         except DriveReadError as exc:
-            print(f"DAY_REELS failed: {exc}")
+            print(f"DAY_REELS {name} failed: {exc}")
             rc = 1
+            if args.apply:
+                alerts.note_failure(state_dir, name, str(exc), now)
+        else:
+            if args.apply:
+                alerts.clear_failure(state_dir, name)
+
+    try:
+        # Reels left on this machine first: they need no Drive sign-in.
+        read(LocalInbox(local_inbox_dir()), "local inbox")
+        path = credentials_path()
+        if not path.exists():
+            print(
+                f"DAY_REELS Drive skipped: no Drive sign-in at {path} "
+                "(run: gomoveshift day-reels authorize)"
+            )
+        else:
+            creds = _decrypt(path)
+            drive = RcloneDrive(
+                folder_id=creds["folder_id"],
+                token=creds["rclone_token"],
+                client_id=creds.get("client_id", ""),
+                client_secret=creds.get("client_secret", ""),
+            )
+            read(drive, "drive")
+    except Exception as exc:  # anything else: the refusals already written still reach the phone
+        if args.apply:
+            alerts.note_failure(state_dir, "day-reels run", f"{type(exc).__name__}: {exc}", now)
+            _push_request_alerts(state_dir, outcomes, now)
+        raise
     if args.apply:
-        _push_request_alerts(state_dir, outcomes, now)
+        alerts.clear_failure(state_dir, "day-reels run")
+        unsent = _push_request_alerts(state_dir, outcomes, now)
+        if unsent and notify.destination_problem():
+            rc = rc or 1  # no push address: an error every run until one is set
     if not outcomes and rc == 0:
         print("DAY_REELS no requests")
     for outcome in outcomes:

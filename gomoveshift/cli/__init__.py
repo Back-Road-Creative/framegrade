@@ -33,7 +33,9 @@ from .handlers.journal_day import (
     cmd_used_media,
 )
 from .handlers.library_hygiene import cmd_library_hygiene
+from .handlers.llm_check import cmd_llm_check
 from .handlers.metrics import cmd_metrics
+from .handlers.narrate import cmd_narrate
 from .handlers.photos import cmd_photos
 from .handlers.pipeline import cmd_pipeline
 from .handlers.platform_decline import cmd_platform_decline
@@ -90,8 +92,10 @@ __all__ = [
     "cmd_day_reels",
     "cmd_journal_captions",
     "cmd_journal_day",
+    "cmd_llm_check",
     "cmd_spend",
     "cmd_journal_secret",
+    "cmd_narrate",
     "cmd_reel_audio",
     "cmd_used_media",
     "cmd_enqueue_asset",
@@ -153,7 +157,9 @@ _COMMAND_MAP = {
     "journal-secret": cmd_journal_secret,
     "used-media": cmd_used_media,
     "spend": cmd_spend,
+    "llm-check": cmd_llm_check,
     "reel-audio": cmd_reel_audio,
+    "narrate": cmd_narrate,
     "publishing-status": cmd_publishing_status,
     "catalog-classify": cmd_catalog_classify,
     "catalog-inventory": cmd_catalog_inventory,
@@ -248,7 +254,7 @@ def main():
     if refused is not None:
         return refused
 
-    # A render always wins (note 199): a heavy side job runs under the gate, which refuses
+    # A render always wins (note 200): a heavy side job runs under the gate, which refuses
     # it while a render runs and stops it the moment one starts; a render that takes no GPU
     # lock claims the box here, stopping any side job first (at most its grace).
     from .. import heavy_jobs

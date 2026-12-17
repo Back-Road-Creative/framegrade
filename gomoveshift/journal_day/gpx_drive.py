@@ -66,16 +66,12 @@ def fetch(drive, days: list[date], dest: Path) -> tuple[list[Path], list[str]]:
     # path winning), so a name more than one file answers to (case ignored) would read
     # one copy by chance: refuse the day's GPX before any read.
     chosen_keys = {drive_names.name_key(e["name"]) for e in chosen}
-    clashes = [
-        sorted(e.get("path", e["name"]) for e in entries if drive_names.name_key(e["name"]) == key)
-        for key in sorted(
-            {
-                drive_names.name_key(group[0])
-                for group in drive_names.ambiguous(e["name"] for e in entries)
-            }
-            & chosen_keys
-        )
-    ]
+    entries, clashes = drive_names.collapse_entries(
+        entries,
+        [e for e in entries if drive_names.name_key(e["name"]) in chosen_keys],
+        "GPX on Drive",
+    )
+    chosen = [e for e in chosen if e in entries]
     if clashes:
         from ..publishing.day_reels import DriveReadError
 

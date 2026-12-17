@@ -273,6 +273,24 @@ class TestResumeGate:
             setattr(changed.drive, name, value)
             assert blur_gate.blur_inputs(changed) != fp, name
 
+    def test_resume_blurred_master_with_blur_off_is_re_encoded(self, tmp_path, monkeypatch, caplog):
+        """Blur went off (owner decision, 2026-12-05) but a resume reused the day master
+        a blurred run left: every LF and reel cut from it stayed blurred."""
+        master = self._resume_env(tmp_path, monkeypatch, marked=True)
+        monkeypatch.setattr(blur_gate, "_BLUR_ARMED", False)
+        reason = blur_gate.master_blur_inputs_changed(Config(), master)
+        assert reason and "blur is now off" in reason
+        caplog.set_level("WARNING")
+        out = dme.encode_day_master(_batch(tmp_path), tmp_path, config=Config())
+        assert out != master  # not reused (the test batch has no episodes to re-encode)
+        assert "blur is now off" in caplog.text and "re-encoding" in caplog.text
+
+    def test_resume_unblurred_master_with_blur_off_is_reused(self, tmp_path, monkeypatch):
+        master = self._resume_env(tmp_path, monkeypatch, marked=False)
+        monkeypatch.setattr(blur_gate, "_BLUR_ARMED", False)
+        assert blur_gate.master_blur_inputs_changed(Config(), master) is None
+        assert dme.encode_day_master(_batch(tmp_path), tmp_path, config=Config()) == master
+
     def test_resume_skip_blur_no_ops_the_gate(self, tmp_path, monkeypatch):
         master = self._resume_env(tmp_path, monkeypatch, marked=False)
         cfg = Config()

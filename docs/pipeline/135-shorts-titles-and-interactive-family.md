@@ -418,9 +418,12 @@ refuses that shape and the whole publish plan with it.
 - **YouTube** — description-style, 1–2 sentences naming place + terrain, a trailing
   `Filmed <month year>.` line, no hashtag wall (0–2 tags).
 - **Facebook** — one line (a question or a fact about the place), ≤2 hashtags.
-- **Instagram** — short line + recording-date emoji line + up to 8 hashtags (location
-  hashtags per component, terrain tag, `#POVDriving`/`#RoadTrip`) — the legacy shared
-  shape, held to 280 chars (only this platform's text gets that cut; YouTube's does not).
+- **Instagram** — short line + recording-date emoji line + up to 5 hashtags
+  (`instagram_hashtags.INSTAGRAM_MAX_HASHTAGS`, Instagram's per-post cap since Dec 2025;
+  location hashtags per component first, then terrain, then `#POVDriving`/`#RoadTrip`) —
+  the legacy shared shape, held to 280 chars (only this platform's text gets that cut;
+  YouTube's does not). The first comment carries no hashtags: Instagram counts the
+  caption's and the first comment's together.
 - **TikTok** — ≤150 chars, place + terrain, ≤4 hashtags.
 
 **Place + region tags are mandatory (non-interactive, 2+ location components).** The

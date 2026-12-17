@@ -1,4 +1,4 @@
-"""A heavy side job never runs while a render runs (note 199).
+"""A heavy side job never runs while a render runs (note 200).
 
 2026-12-06: a render failed with ffmpeg "Cannot allocate memory" while a side job held about
 11 GB; that job checked free memory once, at its start. Each boundary test here fails against a

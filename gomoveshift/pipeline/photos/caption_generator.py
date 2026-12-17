@@ -18,8 +18,9 @@ from typing import List, Optional
 
 import yaml
 
-from ... import spend
+from ... import llm_cli, llm_guard, spend
 from ..._process_group import kill_group, popen_kwargs
+from ...instagram_hashtags import INSTAGRAM_MAX_HASHTAGS
 from .._atomic_write import atomic_write_yaml
 from ..content_validator import ContentValidator
 from .generation_provenance import GenerationProvenance
@@ -49,8 +50,9 @@ def default_caption_dir() -> Path:
 _CONTENT_VALIDATOR = ContentValidator()
 
 # Hashtags are capped in count and per-tag length so an over-long LLM list
-# can't bloat the CSV.
-_MAX_HASHTAGS = 30
+# can't bloat the CSV. The count is Instagram's cap: the photo's hashtags ride
+# in the shared CSV Text, which is its Instagram caption.
+_MAX_HASHTAGS = INSTAGRAM_MAX_HASHTAGS
 _MAX_HASHTAG_LEN = 100
 
 
@@ -310,7 +312,8 @@ def _build_prompt(
     if is_engagement_style:
         output_fields += " Prefer a question format."
     output_fields += (
-        "\n3. hashtags: 5-8 relevant hashtags as a JSON array (without # prefix).\n"
+        f"\n3. hashtags: at most {INSTAGRAM_MAX_HASHTAGS} relevant hashtags as a JSON array "
+        "(without # prefix), the most specific first (the place before general travel tags).\n"
         "4. first_comment_hook: A single surprising-detail sentence for "
         "Instagram first comment (max 100 chars, no hashtags)."
     )
@@ -896,6 +899,14 @@ class CaptionGenerator:
         self.endpoint = endpoint  # unused, kept for interface compat
         self.model = model
         self.caption_dir = caption_dir or default_caption_dir()
+        self.llm_flags: list[str] = []  # ``--llm`` pairs; they win over ``GMS_LLM``
+
+    def _selection(self) -> dict:
+        return llm_cli.resolve(self.llm_flags, os.environ)
+
+    def _provider(self) -> str:
+        """Which CLI writes the captions: ``--llm captions=`` over ``GMS_LLM`` (Claude default)."""
+        return self._selection()["captions"]
 
     def ensure_week_unwritten(self, week_start: str) -> Path:
         """Refuse to clobber an existing review file; return the free path.
@@ -905,6 +916,12 @@ class CaptionGenerator:
         calls this BEFORE selection (so a doomed run takes no holds and burns
         no LLM spend); generate_batch keeps it as a backstop.
         """
+        selection = self._selection()
+        llm_cli.require(selection, ["captions"])  # before any selection
+        if selection["captions"] == llm_guard.WRITER:
+            result = llm_guard.check(llm_guard.WRITER)  # free commands only, as journal-day does
+            if not result["ready"]:
+                raise llm_guard.WriterWaitError(result)
         cache_path = self.caption_dir / f"{week_start}_captions.yaml"
         if cache_path.exists():
             raise FileExistsError(
@@ -1186,6 +1203,10 @@ Return ONLY valid JSON with the field(s) {fields_list}:
         not exposed in ``ps`` / ``/proc/<pid>/cmdline`` to other users.
         """
         import subprocess
+
+        provider = self._provider()
+        if provider != "claude":
+            return llm_cli.run_prompt("photo_captions", prompt, provider, timeout=600).text
 
         argv = ["claude", "-p", "--model", self.model, "--output-format", "json"]
         argv += ["--permission-mode", "default"]

@@ -27,7 +27,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Iterable, Optional, Union
 
 from gomoveshift.pipeline.text_format import hashtags_in
 
@@ -296,6 +296,24 @@ def _record(raw: Any, path: Path, index: int) -> ShortPublishRecord:
         if isinstance(exc, PublishPlanFormatError):
             raise
         raise _fail(path, f"{exc} ({ctx})") from exc
+
+
+def resolve_plan_path(
+    project: str, recorded: Optional[Union[str, Path]], fallback_dirs: Iterable[Union[str, Path]]
+) -> Optional[str]:
+    """Where a project's publish plan is: the row's ``recorded`` sidecar path when that file
+    exists, else ``<dir>/<project>/<project>_publish_plan.json`` or
+    ``<dir>/<project>_publish_plan.json`` (the queue loader's ``sidecar_dir`` convention) in
+    each of ``fallback_dirs``, first hit. With no hit, ``recorded`` unchanged, so the caller
+    reports what the row says. Used where a run's output moved after the row was recorded."""
+    if recorded and Path(recorded).is_file():
+        return str(recorded)
+    name = f"{project}_publish_plan.json"
+    for directory in fallback_dirs:
+        for candidate in (Path(directory) / project / name, Path(directory) / name):
+            if candidate.is_file():
+                return str(candidate)
+    return str(recorded) if recorded else None
 
 
 def load_publish_plan(sidecar_path: Union[str, Path]) -> PublishPlan:

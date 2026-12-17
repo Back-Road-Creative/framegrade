@@ -162,6 +162,12 @@ def _map_inset_zone_arg(raw: str) -> str:
     return raw
 
 
+def _sha256_arg(raw: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{64}", raw):
+        raise argparse.ArgumentTypeError(f"not a sha256 hex digest: {raw!r}")
+    return raw
+
+
 def _comma_components(s: str) -> list[str]:
     """Split a label on commas, strip whitespace, drop empties."""
     return [c.strip() for c in s.split(",") if c.strip()]
@@ -1628,7 +1634,11 @@ def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
         help="A platform to publish to (repeatable): youtube, instagram, facebook, tiktok.",
     )
     p.add_argument(
-        "--at", required=True, metavar="ISO_UTC", help="Scheduled publish time, UTC ISO-8601."
+        "--at",
+        default=None,
+        metavar="ISO_UTC",
+        help="Scheduled publish time, UTC ISO-8601. Omitted: the next free slot by the "
+        "brand's shorts schedule, the one a day reel would get (printed in the dry run).",
     )
     p.add_argument("--display-timezone", default="UTC", help="Timezone the schedule is shown in.")
     p.add_argument(
@@ -1692,6 +1702,14 @@ def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
         "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"'.",
     )
     p.add_argument(
+        "--owner-platforms",
+        default=None,
+        metavar="EVIDENCE",
+        help="A reel goes to Facebook, Instagram and YouTube unless the owner named fewer "
+        "in a chat: this is that message, in the --approved-in-chat form, and the reel "
+        "then goes only to the --platform values given.",
+    )
+    p.add_argument(
         "--privacy-owner-reviewed",
         action="store_true",
         help="No detector record: the owner watched this exact render and approved it "
@@ -1705,6 +1723,13 @@ def _add_enqueue_asset_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Queue a day reel that is still waiting for its approval anyway (it holds "
         "until approved, with a queued_unapproved alert). Without this, or "
         "--approved-in-chat, an unapproved day reel is refused and nothing is queued.",
+    )
+    p.add_argument(
+        "--check",
+        action="store_true",
+        help="Run every refusal this command would make (the file, its platform limits, the "
+        "render receipt, the metadata, the owner's words, the review hash), print 'ready' or "
+        "every fault with its fix, and stop. Writes nothing, queues nothing. Exit 0 ready, 2 not.",
     )
 
 
@@ -1724,6 +1749,7 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
             "discard",
             "already-posted",
             "record-approval",
+            "edit-words",
             "render-clip",
         ),
         default="run",
@@ -1734,7 +1760,8 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         "never posted there again. record-approval: after the media bridge verified the "
         "owner's signed Approve on the day page, or for an approval the owner gave in a chat "
         "(--project --sha256 --evidence); or the day's own Approve for every reel of that day "
-        "(--from-day-approval). render-clip: one phone clip made into a standalone reel "
+        "(--from-day-approval). edit-words: the owner's own words for a reel not yet approved "
+        "(--project --sha256 --words-digest --words-file); prints JSON. render-clip: one phone clip made into a standalone reel "
         "(no journal day, no Day N card) for the owner to watch: stabilised, graded, "
         "with a receipt for enqueue-asset (--source --out [--place] "
         "[--title --country --quote] [--as-shot]); "
@@ -1751,6 +1778,14 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         help="With authorize: the Drive folder id that holds the request files.",
     )
     p.add_argument("--json", action="store_true", help="With pending: print JSON.")
+    p.add_argument(
+        "--words-digest", default=None,
+        help="With edit-words: the words_digest 'pending' showed the owner.",
+    )  # fmt: skip
+    p.add_argument(
+        "--words-file", type=Path, default=None,
+        help="With edit-words: a JSON file of the whole word set (the keys 'pending' shows).",
+    )  # fmt: skip
     p.add_argument("--source", type=Path, default=None, help="With render-clip: the phone clip.")
     p.add_argument(
         "--out", type=Path, default=None,
@@ -1763,7 +1798,8 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
     )  # fmt: skip
     p.add_argument(
         "--title", default="",
-        help="With render-clip: the opening title card (one line, at most 40 characters).",
+        help="With render-clip: the opening title card (at most 40 characters; shown on one "
+        "line or two, as the day reel's card is, so it must read at that size).",
     )  # fmt: skip
     p.add_argument(
         "--country", default=None,
@@ -1775,9 +1811,37 @@ def _add_day_reels_parser(subparsers: argparse._SubParsersAction) -> None:
         "written into it (\"... - Name\"); at most 90 characters.",
     )  # fmt: skip
     p.add_argument(
+        "--quote-source", default="",
+        help="With render-clip and --quote: an https page carrying the quote's exact words "
+        "(a lyric host such as letras.com, genius.com or azlyrics.com counts); the quote is "
+        "checked on it word for word before anything renders, and is refused without it.",
+    )  # fmt: skip
+    p.add_argument(
+        "--quote-shot", default="",
+        help="With render-clip: the label of the shot (in --shots) the quote is centred in, "
+        "timed as the queue-time step times it.",
+    )  # fmt: skip
+    p.add_argument(
+        "--shots", type=Path, default=None,
+        help="With render-clip --quote-shot: a shots.json, a list of "
+        "{label, start, end} that runs from 0 s without a gap.",
+    )  # fmt: skip
+    p.add_argument(
         "--as-shot", action="store_true",
         help="With render-clip: skip stabilise and grade (the clip is already stabilised "
         "and enhanced).",
+    )  # fmt: skip
+    p.add_argument(
+        "--check", action="store_true",
+        help="With render-clip: run every refusal the render would make (clip, title, quote "
+        "and its source, place, each platform's length limit), print 'ready' or every fault "
+        "with its fix, and stop. Nothing is rendered or written. Exit 0 ready, 2 not.",
+    )  # fmt: skip
+    p.add_argument(
+        "--reel-platform", action="append", choices=("facebook", "instagram", "youtube"),
+        default=None,
+        help="With render-clip: a platform the reel will go to (repeatable; default all "
+        "three). Its length limit is checked before anything renders.",
     )  # fmt: skip
     p.add_argument("--project", default=None, help="The reel's queue project (day-reel-<id>).")
     p.add_argument(
@@ -1843,8 +1907,24 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--ai",
         choices=("none", "claude-cli", "api"),
         default="claude-cli",
-        help="none: no model, zero tokens. claude-cli: one 'claude -p --model haiku' call on "
+        help="none: no model, zero tokens. claude-cli: one 'claude -p --model sonnet' call on "
         "this machine's Claude plan. api: one Claude Haiku API call (needs ANTHROPIC_API_KEY; billed).",
+    )
+    p.add_argument(
+        "--llm",
+        action="append",
+        default=None,
+        metavar="STEP=PROVIDER",
+        help="Which signed-in command line runs a model step: research, draft or captions on "
+        "claude (default), gemini or chatgpt (the codex command). Repeat it for more steps; "
+        "GMS_LLM holds the same pairs, comma separated, and this flag wins. Applies to "
+        "--ai claude-cli; --ai none runs no model.",
+    )
+    p.add_argument(
+        "--no-research",
+        action="store_true",
+        help="Skip the web research that runs before the draft (it names landmarks the notes "
+        "only describe and looks up what they cannot identify). --ai none skips it too.",
     )
     p.add_argument(
         "--facts",
@@ -1863,7 +1943,22 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--heading", default=None, help="Heading when the notes have no '# ' first line."
     )
+    p.add_argument(
+        "--retitle",
+        default=None,
+        metavar="HEADING",
+        help="Change only the heading of a run already made in --out: post.txt's first "
+        "line, run.json and review.json, with no model call. With --apply it then saves "
+        "the kept draft (use --replace for a day already on the site).",
+    )
     p.add_argument("--place", default=None, help="Place line for captions (used with --ai none).")
+    p.add_argument(
+        "--feature",
+        default=None,
+        help="What the day's photos and reel show (a waterfall, a trail, the cows), from your "
+        "own notes: it leads the place line when that is only a county, so a reel is never "
+        "titled with a place alone. Beats the GPS feature and the scene description.",
+    )
     p.add_argument(
         "--country",
         default=None,
@@ -1887,11 +1982,29 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--candidates", type=int, default=16, help="How many photos the AI step sees (default 16)."
     )
     p.add_argument(
+        "--fresh-draft",
+        action="store_true",
+        help="Write the journal text fresh. Without it, a rerun into the same --out folder "
+        "keeps the last draft (draft.json) while the notes and photos are unchanged: it is "
+        "re-checked against your notes and facts, and only the sentences still flagged are "
+        "rewritten.",
+    )
+    p.add_argument(
         "--keep-photos",
         action="store_true",
         help="Use every photo in the folder, in file-name order: no re-pick, re-sort or "
         "look-alike drop (the owner already chose them). Each still gets its place from "
         "its own time.",
+    )
+    p.add_argument(
+        "--keep-all-photos",
+        action="store_true",
+        help="The website day keeps every photo of the folder, the website's 10 at most "
+        "(past 10 the best-scoring 10, in capture order; the rest are recorded as "
+        "over-the-limit in picks.json): no look-alike drop, and a photo no paragraph "
+        "takes goes after the last paragraph with no [photo N] line. A photo already "
+        "used on another day or one the model saw a face in is still left out. "
+        "--candidates does not apply. Not with --keep-photos.",
     )
     p.add_argument(
         "--reel-video-id",
@@ -1908,15 +2021,46 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--reel-title",
         default=None,
-        help="The words of the reel's opening title card (default 'Day N'); they must "
-        "name the day ('Day N Recap'). Every day reel opens with its Day N card.",
+        help="The words of the reel's opening title card (default: the day's date, "
+        "'Wed 25 Nov 2026'); they must name the day ('Wed 25 Nov 2026 Recap'). Every day "
+        "reel opens with its date card.",
     )
     p.add_argument(
         "--reel-quote",
         default=None,
-        help="One line (a proverb or saying) the reel shows after its title card, "
-        "placed where it covers no scenery. Goes into the day-reel request from "
-        "--reel-video or --reel-video-id; day-reels refuses one that cannot fit.",
+        help="The reel's Irish quote, shown after its title card where it covers no "
+        "scenery. Needs --reel-quote-source and must be its words. Goes into the day-reel "
+        "request from --reel-video or --reel-video-id; day-reels refuses one that cannot fit.",
+    )
+    p.add_argument(
+        "--reel-quote-source",
+        type=Path,
+        default=None,
+        help="The quote record 'python -m gomoveshift.publishing.reel_quote pick' wrote: "
+        "its words, kind (song lyric, poem, prose), tier (Dave King's and Christy Moore's "
+        "own songs first), rights, attribution (shown on screen), cited source page "
+        "(verified word for word) and fit to the clip. The reel shows no quote without one.",
+    )
+    p.add_argument(
+        "--reel-sights",
+        default=None,
+        help="The day's sights ('Assaranca Waterfall and Granny's Pass'): the reel's "
+        "opening card over the flag in place of the date, and the head of its title and "
+        "descriptions on every platform (the date still leads the title). Refused when it "
+        "says another time ('coming up'), names another county or cannot be read.",
+    )
+    p.add_argument(
+        "--reel-shots",
+        default=None,
+        help="JSON file: the reel's shots in order, [{start, end, label}] in seconds, "
+        "each label what it shows. The card must name the shot under it, the quote goes "
+        "over --reel-quote-shot, and a reel too long for a 2x story is refused.",
+    )
+    p.add_argument(
+        "--reel-quote-shot",
+        default=None,
+        help="The --reel-shots label the quote is shown over (approved with the quote): "
+        "centred in that shot, never across a cut. Required with a quote and shots.",
     )
     p.add_argument(
         "--reel-place",
@@ -1948,6 +2092,15 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "'approved_in_chat'), recorded verbatim with the reel's queued rows and bound to "
         "the render queued, so it posts in its slot with no further approval: "
         "'chat message <message id> by owner at <ISO time>: \"<quoted words>\"'.",
+    )
+    p.add_argument(
+        "--reel-platform",
+        action="append",
+        choices=("facebook", "instagram", "youtube"),
+        default=None,
+        help="Send the reel only to this platform (day-reel request 'platforms'); repeat "
+        "for more. Without it the reel goes to Facebook, Instagram and YouTube. The "
+        "3-hour gap after the day's photo post and the 2-hour spacing still apply.",
     )
     p.add_argument(
         "--reel-stills",
@@ -2117,6 +2270,15 @@ def _add_journal_day_parser(subparsers: argparse._SubParsersAction) -> None:
         "--replace", action="store_true", help="With --apply: overwrite a day already on the site."
     )
     p.add_argument(
+        "--site-digest",
+        type=_sha256_arg,
+        default=None,
+        metavar="SHA256",
+        help="With --apply: the day's digest as read before this run (svc-media-bridge's "
+        "marker, '' -> no day). A day that reads differently at save time was edited "
+        "meanwhile and is refused, never replaced.",
+    )
+    p.add_argument(
         "--public",
         action="store_true",
         help=(
@@ -2189,6 +2351,28 @@ def _add_spend_parser(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("--json", action="store_true", help="Print JSON.")
 
 
+def _writer_name(text: str) -> str:
+    return text.strip().lower()  # the same normalisation as llm_guard.check
+
+
+def _add_llm_check_parser(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser(
+        "llm-check",
+        help="Is this model writer free to call now? For antigravity: credits off and quota left",
+    )
+    from .. import llm_cli
+
+    p.add_argument(
+        "writer",
+        choices=llm_cli.PROVIDERS,
+        type=_writer_name,
+        help="The writer to check (antigravity; others need no check).",
+    )
+    p.add_argument(
+        "--json", action="store_true", help="Print one JSON line (always; exit 76 when not ready)."
+    )
+
+
 def _add_journal_secret_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "journal-secret",
@@ -2214,6 +2398,28 @@ def _add_reel_audio_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     p.add_argument("videos", nargs="+", type=Path, help="Clips or reels to measure.")
     p.add_argument("--json", action="store_true", help="Print the scores as JSON.")
+
+
+def _add_narrate_parser(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser(
+        "narrate",
+        help="Turn a short script into a voice-over in the owner's cloned voice (CPU only, slow; "
+        "needs the voice extra)",
+    )
+    p.add_argument("script", type=Path, help="Text file holding the script.")
+    p.add_argument("--out", type=Path, required=True, help="Voice WAV to write.")
+    p.add_argument("--reference", type=Path, required=True, help="Owner reference WAV.")
+    p.add_argument(
+        "--model", default=None, help="VoxCPM2 model folder (default: GOMOVESHIFT_VOICE_MODEL)."
+    )
+    p.add_argument("--say-as", type=Path, default=None, help="JSON of word -> respelling.")
+    p.add_argument("--video", type=Path, default=None, help="Video to lay the voice over.")
+    p.add_argument("--mux", type=Path, default=None, help="Output video (with --video).")
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print sentences, settings and a time estimate; load no model.",
+    )
 
 
 def _add_dispatch_queue_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -2311,6 +2517,21 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         "--apply",
         action="store_true",
         help="Insert the recovery row (default: dry run -- run every gate, write nothing).",
+    )
+    cx = actions.add_parser(
+        "cancel",
+        help="Cancel ONE non-terminal delivery row (terminal status 'cancelled') and record "
+        "who/why in the response_log audit. Refuses a published, failed, already-cancelled "
+        "or live-leased row. Dry run unless --apply (alias --yes); never calls a platform",
+    )
+    cx.add_argument("--id", type=int, required=True, help="Delivery id of the row to cancel.")
+    cx.add_argument("--reason", required=True, help="Why, recorded verbatim on the audit log.")
+    cx.add_argument(
+        "--apply",
+        "--yes",
+        dest="apply",
+        action="store_true",
+        help="Cancel the row (default: dry run -- run every gate, write nothing).",
     )
     hb = actions.add_parser(
         "heartbeat",
@@ -2424,10 +2645,14 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Every live queue alert, every kind of item, newest first: queued before its "
         "approval (queued_unapproved), failed a queue-time check (queue_check_failed), "
         "missed its slot (slot_missed), a day reel's journal day not public when queued "
-        "(day_not_public), its photo post time unreadable (photo_post_unknown) or still "
+        "(day_not_public), its photo post time unreadable (photo_post_unknown), no free slot "
+        "to book it (no_reel_slot) or still "
         "not live a day on (photo_post_waiting), released late and moved to its next slot "
         "(reslotted_late), re-rendered after its approval (rerendered_after_approval), "
-        "a red proof receipt of an item that posted (receipt_red). Read-only",
+        "a red proof receipt of an item that posted (receipt_red), Instagram hashtags cut to "
+        "the cap before posting (instagram_hashtags_trimmed), place-only reel leads re-titled "
+        "or still held (reel_leads_retitled), a reel over a chosen platform's length or size "
+        "limit refused or held (platform_limit). Read-only",
     )
     qa.add_argument("--json", action="store_true", help="One gms.queue_alerts/v1 document.")
     qa.add_argument(
@@ -2439,10 +2664,14 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
             "queue_check_failed",
             "day_not_public",
             "photo_post_unknown",
+            "no_reel_slot",
             "photo_post_waiting",
             "reslotted_late",
             "rerendered_after_approval",
             "receipt_red",
+            "instagram_hashtags_trimmed",
+            "reel_leads_retitled",
+            "platform_limit",
         ),
         default=None,
         help="Only this kind; repeatable.",
@@ -2549,6 +2778,21 @@ def _add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
         type=Path,
         default=None,
         help="Directory holding publish-plan sidecars (default: seo.storage_path), as dispatch-queue.",
+    )
+    ll = actions.add_parser(
+        "live-lead-worklist",
+        help="Write a tools/retitle_apply.py worklist CSV for the published YouTube reels whose "
+        "live title names only a place, and list what can't be fixed (an asset reel with no "
+        "owner-noted feature, an unreadable sidecar, a published Instagram caption: no "
+        "caption-edit client). Local file write only; calls no platform",
+    )
+    ll.add_argument("--out", type=Path, required=True, help="The worklist CSV to write.")
+    ll.add_argument(
+        "--notes",
+        type=Path,
+        default=None,
+        help="JSON {content key (e.g. asset:92dc876b): [owner's note naming what the reel shows]} "
+        "for asset and day reels, which get no drive lead.",
     )
     fc = actions.add_parser(
         "edit-facebook-caption",
@@ -3397,6 +3641,14 @@ def _add_photos_parser(subparsers: argparse._SubParsersAction) -> None:
         type=_photo_week,
         default="",
         help="Week start date (strict YYYY-MM-DD, default: today)",
+    )
+    gen.add_argument(
+        "--llm",
+        action="append",
+        default=None,
+        metavar="captions=PROVIDER",
+        help="Which signed-in command line writes the captions: claude (default), gemini or "
+        "chatgpt (the codex command). GMS_LLM captions=PROVIDER is the fallback; this flag wins.",
     )
     gen.add_argument(
         "--count",
@@ -4873,11 +5125,11 @@ command groups (run `gomoveshift <command> --help` for any of them):
   analyze a video    analyze, process, scan, review-set
   route story        route-story-prepare, route-story-proof, route-story-verify, route-story-film,
                      privacy-road
-  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, journal-captions, journal-secret, used-media, reel-audio, dispatch-queue, queue, publishing-status,
+  publishing queue   enqueue-plan, enqueue-asset, day-reels, journal-day, journal-captions, journal-secret, used-media, reel-audio, narrate, dispatch-queue, queue, publishing-status,
                      rehearse, drill, publish-journal, schedule, sync-site, reconcile-playlists, clip-claims,
                      youtube-auth
   catalog            catalog-inventory, catalog-classify, catalog-fetch, catalog-retire-title
-  metrics            metrics, platform-decline, post-anomaly, comments, spend
+  metrics            metrics, platform-decline, post-anomaly, comments, spend, llm-check
   photos             photos
 """
 
@@ -4982,8 +5234,10 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_journal_captions_parser(subparsers)
     _add_journal_secret_parser(subparsers)
     _add_spend_parser(subparsers)
+    _add_llm_check_parser(subparsers)
     _add_used_media_parser(subparsers)
     _add_reel_audio_parser(subparsers)
+    _add_narrate_parser(subparsers)
     _add_dispatch_queue_parser(subparsers)
     _add_queue_parser(subparsers)
     _add_rehearse_parsers(subparsers)

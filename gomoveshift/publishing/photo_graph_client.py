@@ -55,8 +55,14 @@ from typing import Any, Dict, Optional, Tuple
 
 import requests
 
+from gomoveshift.instagram_hashtags import assert_instagram_hashtags_within_cap
 from gomoveshift.publishing.meta_auth import graph_error_tag
-from gomoveshift.publishing.meta_graph import graph_base_url, graph_get, graph_post
+from gomoveshift.publishing.meta_graph import (
+    META_THROTTLE_CODES,
+    graph_base_url,
+    graph_get,
+    graph_post,
+)
 from gomoveshift.publishing.photo_adapter import (
     PhotoAuthBlockedError,
     PhotoPermanentError,
@@ -67,7 +73,7 @@ from gomoveshift.publishing.photo_image_url import verify_image_url
 
 _AUTH_ERROR_CODES = frozenset({190})
 _AUTH_ERROR_SUBCODES = frozenset({458, 459, 460, 463, 467})
-_RATE_LIMIT_CODES = frozenset({4, 17, 32, 613})
+_RATE_LIMIT_CODES = META_THROTTLE_CODES
 
 
 class PhotoPublishingLimitError(PhotoRetryableError):
@@ -179,7 +185,8 @@ class MetaPhotoGraphClient:
         """POST ``.../media`` with ``image_url`` — verifies the URL is
         actually reachable first (see the module docstring: this wire
         shape is documentation inference, unexercised against a live
-        account)."""
+        account). A caption over Instagram's hashtag cap is refused first."""
+        assert_instagram_hashtags_within_cap(caption, where="instagram photo caption")
         self._verify_or_raise(image_url)
         body = self._post(
             f"{self._base}/{self._account_id}/media",
@@ -211,7 +218,9 @@ class MetaPhotoGraphClient:
         — mirrors the documented shape and the endpoint
         ``InstagramReelsAdapter.create_container`` already calls for a Reel,
         but the carousel-specific fields are unexercised against a live
-        account (see the module docstring)."""
+        account (see the module docstring). A caption over Instagram's
+        hashtag cap is refused first."""
+        assert_instagram_hashtags_within_cap(caption, where="instagram carousel caption")
         body = self._post(
             f"{self._base}/{self._account_id}/media",
             data={

@@ -12,6 +12,8 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
+from _quote_helpers import quote_record, quote_source
+from _reel_preview_helpers import preview_reel
 from PIL import Image
 
 from gomoveshift.journal_day import ai, build, checks, places, site
@@ -215,12 +217,12 @@ def test_place_line_from_regions():
     assert rg.place_line("", []) == ""
 
 
-def test_hashtags_list_country_then_every_region_once():
+def test_hashtags_list_country_then_area_then_every_region_once():
     assert build.hashtags("Ireland", ["Cork", "Kerry", "Cork"]) == (
         "#Ireland #CountyCork #CountyKerry"
     )
     assert build.hashtags("United States", ["North Carolina"], "Blue Ridge") == (
-        "#UnitedStates #NorthCarolina #BlueRidge"
+        "#UnitedStates #BlueRidge #NorthCarolina"
     )
     assert rg.tag("Dún Laoghaire") == "#DunLaoghaire"
 
@@ -337,7 +339,10 @@ def _model_json():
                 "text": "We walked 2 km (about 1.2 miles) from Kilcrohane along the shore.",
                 "photos": ["P1", "p2"],
             },
-            {"text": "Later the wind came up and we went back for tea.", "photos": ["P3"]},
+            {
+                "text": "When the wind rose later on, we headed back for tea.",
+                "photos": ["P3"],
+            },
         ],
         "place_line": "Kilcrohane, Sheep's Head",
         "social_text": "We walked from Kilcrohane along the shore.",
@@ -402,7 +407,7 @@ def test_cli_backend_reads_the_result_envelope(day):
 
     cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
     draft = ai.via_cli(NOTES, cands, run=runner)
-    assert seen["cmd"][:2] == ["claude", "-p"] and "haiku" in seen["cmd"]
+    assert seen["cmd"][:2] == ["claude", "-p"] and "sonnet" in seen["cmd"]
     assert draft.backend == "claude-cli" and draft.usage["usd"] == 0.004
     assert draft.paragraphs[1]["photos"] == [cands[2].id]
 
@@ -428,19 +433,21 @@ def test_dry_run_without_ai_writes_a_ready_day(day, tmp_path):
         reel_video_id="1AbCdEfGhIjK",
     )
     assert result.errors == [], result.errors
-    picks = out / "Day 12 post picks"
+    picks = _written_picks(out)
     post = (picks / "post.txt").read_text()
-    assert post.startswith("# Day 12: Kilcrohane\n")
+    assert post.startswith("# Kilcrohane\n")  # the notes' "Day 12:" is left out
     n = len(list(picks.glob("*.jpg")))
     assert n == 5 and all(f"[photo {i}]" in post for i in range(1, n + 1))  # look-alike dropped
-    assert post.index("[photo 1]") < post.index("We walked")
+    assert post.index("We walked") < post.index("[photo 1]")  # words first, then their photos
     caps = json.loads((out / "captions.json").read_text())
     fb, ig = caps["facebook"]["caption"], caps["instagram"]["caption"]
     assert fb.startswith("Kilcrohane, Sheep's Head") and fb.endswith(
-        "#Ireland #CountyCork #SheepsHead"
+        "Full story: gomoveshift.com (Journeys)\n\n#Ireland #SheepsHead #CountyCork"
     )
-    assert "Full story at the link in our bio." in ig and ig.endswith("#SheepsHead")
-    assert caps["facebook"]["first_comment"].endswith("/journeys/ireland-2026-11/#day-12")
+    assert ig.endswith("#Ireland #SheepsHead #CountyCork\n\nFull story at the link in our bio.")
+    assert "We walked 2 km" in fb  # the website's own first words
+    assert "https://" not in caps["facebook"]["first_comment"]
+    assert "https://" not in caps["instagram"]["first_comment"]
     reel = json.loads((out / "day-reel-request.json").read_text())
     # No platforms (always all three) and no time: day-reels books it after the photo post.
     assert "platforms" not in reel and "at" not in reel
@@ -472,7 +479,7 @@ def test_a_failed_check_writes_nothing_to_publish(day, tmp_path):
         day.folder, NOTES, 12, out, "ireland-2026-11", backend="claude-cli", runner=runner
     )
     assert any("1890" in e for e in result.errors)
-    assert not (out / "Day 12 post picks").exists() and not (out / "captions.json").exists()
+    assert not list(out.glob("* post picks")) and not (out / "captions.json").exists()
     assert "Blocked" in (out / "review.html").read_text()
 
 
@@ -510,7 +517,7 @@ def test_keep_photos_places_every_photo_in_name_order(day, tmp_path):
     assert result.errors == [], result.errors
     names = [f"{n}.jpg" for n in KEPT]
     assert [p.id for p in result.picked] == names  # Nothing dropped, order as named.
-    post = (out / "Day 12 post picks" / "post.txt").read_text()
+    post = (_written_picks(out) / "post.txt").read_text()
     lines = [x for x in post.splitlines() if x.startswith("[photo")]
     assert lines == [f"[photo {i}]" for i in range(1, 7)]
     # The model's placement stands where it keeps the order: 01 (its P1, second
@@ -1073,6 +1080,7 @@ def test_apply_hands_the_reel_to_day_reels_for_all_three(tmp_path, monkeypatch, 
         recording_date=None,
         no_used_ledger=True,
     )
+    preview_reel(args, out)
     assert jd._hand_over_reel(build, args, out) == 0
     doc = json.loads((inbox / "ireland-2026-11-day15.json").read_text())
     assert "platforms" not in doc
@@ -1103,6 +1111,7 @@ def test_a_reel_handed_over_for_a_draft_day_says_it_holds_until_public(
         recording_date="2026-11-30",
         no_used_ledger=True,
     )
+    preview_reel(args, out)
     assert jd._hand_over_reel(build, args, out, day_public=False) == 0
     text = capsys.readouterr().out
     assert "holds until day 15 is public on the site (the day's Approve)" in text
@@ -1158,11 +1167,13 @@ def test_a_reel_made_of_clips_already_posted_is_refused(tmp_path, monkeypatch, c
             no_used_ledger=False,
         )
 
+    preview_reel(args(15), out)
     assert jd._hand_over_reel(build, args(15), out) == 0
     with um.UsedMedia(ledger) as led:
         assert {u.use for u in led.uses()} == {"reel:ireland-2026-11/day-15"}
         assert um.reused_reel(led, frames, "reel:ireland-2026-11/day-15") == ""  # its own rebuild
         led.record(0x1, "journal:ireland-2026-11/day-16", "photo.jpg")
+    preview_reel(args(16), out)
     assert jd._hand_over_reel(build, args(16), out) == 4
     assert "already went out in reel:ireland-2026-11/day-15" in capsys.readouterr().out
     assert not (tmp_path / "inbox" / "ireland-2026-11-day16.json").exists()
@@ -1278,7 +1289,13 @@ def test_without_ai_puts_photos_where_the_notes_mark_them(day):
     assert draft.social_text == "A long wet drive first."
     numbering = {pid: i for i, pid in enumerate([in_time[0].id, in_time[1].id, in_time[2].id], 1)}
     post = build.post_text(draft, numbering)
-    assert post.index("[photo 1]") < post.index("A stop") < post.index("[photo 2]")
+    # The words come first, then the photos they describe (JP, 2026-12-11).
+    assert (
+        post.index("A stop")
+        < post.index("[photo 1]")
+        < post.index("So here")
+        < post.index("[photo 2]")
+    )
 
 
 def test_without_ai_spreads_photos_when_the_notes_mark_none(day):
@@ -1375,13 +1392,13 @@ def test_a_us_day_keeps_a_place_named_in_the_notes_and_near_the_photos(us_day, t
     assert result.place_notes == []
     caps = json.loads((tmp_path / "o" / "captions.json").read_text())
     assert caps["facebook"]["caption"].startswith("Boone\n")
-    assert caps["facebook"]["caption"].endswith("#UnitedStates #NorthCarolina #BlueRidge")
+    assert caps["facebook"]["caption"].endswith("#UnitedStates #BlueRidge #NorthCarolina")
     assert caps["place"] == {
         "line": "Boone",
         "country": "United States",
         "region": "North Carolina",
         "area": "Blue Ridge",
-        "hashtags": ["#UnitedStates", "#NorthCarolina", "#BlueRidge"],
+        "hashtags": ["#UnitedStates", "#BlueRidge", "#NorthCarolina"],
     }
 
 
@@ -1512,7 +1529,7 @@ def test_review_shows_the_diff_and_the_suggested_facts_but_never_inserts_them(da
     html = (out / "review.html").read_text()
     assert "Changes from your notes" in html and "<ins>strong</ins>" in html
     assert "Suggested facts" in html and "https://example.org/pier" in html
-    assert "1890" not in (out / "Day 12 post picks" / "post.txt").read_text()
+    assert "1890" not in (_written_picks(out) / "post.txt").read_text()
     record = json.loads((out / "run.json").read_text())
     assert record["inserted_words"] == ["strong"]
     assert record["draft"]["suggested_facts"][0]["fact"] == "The pier was rebuilt in 1890."
@@ -1662,6 +1679,7 @@ def test_the_reel_hand_over_passes_the_journeys_country(tmp_path, monkeypatch):
         recording_date="2026-06-03",
         no_used_ledger=True,
     )
+    preview_reel(args, out)
     assert jd._hand_over_reel(build, args, out) == 0
     doc = json.loads((tmp_path / "inbox" / "usa-2026-06-day3.json").read_text())
     assert doc["country"] == "United States"
@@ -1770,7 +1788,7 @@ def test_picks_folder_carries_the_phone_review(day, tmp_path):
         runner=_cli(data),
     )
     assert result.errors == [], result.errors
-    review = json.loads((out / "Day 12 post picks" / build.REVIEW_FILE).read_text())
+    review = json.loads((_written_picks(out) / build.REVIEW_FILE).read_text())
     assert review["schema"] == build.REVIEW_SCHEMA and review["day"] == 12
     assert review["trip"] == "ireland-2026-11"
     assert ["+", "strong"] in review["changes"]
@@ -1782,7 +1800,7 @@ def test_picks_folder_carries_the_phone_review(day, tmp_path):
     assert any(w.startswith("words not in your notes") for w in review["warnings"])
 
 
-def _quote_day(day, tmp_path, quote):
+def _quote_day(day, tmp_path, quote, source=None):
     out = tmp_path / "out"
     result = build.run(
         day.folder,
@@ -1794,15 +1812,25 @@ def _quote_day(day, tmp_path, quote):
         hints={"place": "Kilcrohane", "country": "Ireland", "county": "Cork"},
         reel_video_id="1AbCdEfGhIjK",
         reel_quote=quote,
+        reel_quote_source=source,
     )
     return out, result
 
 
 def test_a_reel_quote_goes_into_the_day_reel_request(day, tmp_path):
-    out, result = _quote_day(day, tmp_path, "  There's hope   with the sea.  ")
+    # Intentionally changed (Irish quote gate, Dec 6 2026): a quote carries its source.
+    source = quote_source()
+    out, result = _quote_day(day, tmp_path, "  There's hope   with the sea.  ", source)
     assert result.errors == [], result.errors
     reel = json.loads((out / "day-reel-request.json").read_text())
     assert reel["quote"] == "There's hope with the sea."
+    assert reel["quote_source"] == source
+
+
+def test_a_reel_quote_without_its_source_is_an_error_not_a_request(day, tmp_path):
+    out, result = _quote_day(day, tmp_path, "There's hope with the sea.")
+    assert any("day-reel request not written" in e and "no source" in e for e in result.errors)
+    assert not (out / "day-reel-request.json").exists()
 
 
 def test_a_reel_quote_day_reels_would_refuse_is_an_error_not_a_request(day, tmp_path):
@@ -1860,18 +1888,44 @@ def test_a_handed_over_reel_carries_its_quote(tmp_path, monkeypatch):
     video.write_bytes(b"reel")
     inbox = tmp_path / "inbox"
     monkeypatch.setattr(dr_cli, "local_inbox_dir", lambda: inbox)
+    record = tmp_path / "quote.json"
+    record.write_text(json.dumps(quote_record("There's hope with the sea.")))
     args = SimpleNamespace(
         trip="ireland-2026-11",
         day=19,
         reel_video=video,
         reel_title=None,
         reel_quote="There's hope with the sea.",
+        reel_quote_source=record,
         recording_date="2026-12-04",
         no_used_ledger=True,
     )
+    preview_reel(args, out)
     assert jd._hand_over_reel(build, args, out) == 0
     doc = json.loads((inbox / "ireland-2026-11-day19.json").read_text())
     assert doc["quote"] == "There's hope with the sea."
+    assert doc["quote_source"]["author"] == "Test Songwriter"
+
+
+def test_a_handed_over_quote_without_its_record_is_refused(tmp_path, monkeypatch, capsys):
+    from gomoveshift.cli.handlers import day_reels as dr_cli
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "captions.json").write_text(json.dumps({"instagram": {"caption": "Day 19."}}))
+    video = tmp_path / "reel.mp4"
+    video.write_bytes(b"reel")
+    inbox = tmp_path / "inbox"
+    monkeypatch.setattr(dr_cli, "local_inbox_dir", lambda: inbox)
+    args = SimpleNamespace(
+        trip="ireland-2026-11", day=19, reel_video=video, reel_title=None,
+        reel_quote="There's hope with the sea.", recording_date="2026-12-04",
+        no_used_ledger=True,
+    )  # fmt: skip
+    assert jd._hand_over_reel(build, args, out) == 4
+    assert "--reel-quote-source" in capsys.readouterr().out
+    assert not inbox.exists() or not list(inbox.iterdir())
 
 
 def test_parser_accepts_a_reel_quote(tmp_path):
@@ -1897,3 +1951,479 @@ def test_the_cleanup_prompt_interprets_dictated_notes_rather_than_transcribing_t
     # The guard rails stay: nothing invented, no brochure words.
     assert "Add nothing he did not write" in ai.SYSTEM
     assert "No brochure words" in rule
+
+
+def test_parser_accepts_a_reel_quote_source(tmp_path):
+    from gomoveshift.cli.parser import _build_parser
+
+    a = _build_parser().parse_args(
+        ["journal-day", str(tmp_path), "--notes", "n.txt", "--reel-quote-source", "q.json"]
+    )
+    assert a.reel_quote_source == Path("q.json")
+
+
+def test_a_reel_quote_without_its_record_stops_the_run_before_any_work():
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    args = SimpleNamespace(reel_quote="There's hope with the sea.")
+    with pytest.raises(ValueError, match="--reel-quote-source"):
+        jd._build_options(args)
+
+
+# --- preview.html -----------------------------------------------------------
+
+
+def test_a_dry_run_writes_a_self_contained_preview(day, tmp_path):
+    out = tmp_path / "out"
+    result = build.run(
+        day.folder,
+        NOTES,
+        12,
+        out,
+        "ireland-2026-11",
+        gazetteer=day.gaz,
+        hints={"place": "Kilcrohane, Sheep's Head", "country": "Ireland", "county": "Cork"},
+        facts="The pier was rebuilt in 1890 <b>.",
+    )
+    assert result.errors == [], result.errors
+    page = (out / "preview.html").read_text(encoding="utf-8")
+    assert "file://" not in page
+    # Self-contained: nothing is fetched when it opens (no stylesheet or font link).
+    assert "<link" not in page and "googleapis" not in page
+    assert "Preview only" in page and "nothing published" in page
+    import html as _html
+
+    for para in result.draft.paragraphs:
+        assert _html.escape(para["text"]) in page
+    caps = json.loads((out / "captions.json").read_text())
+    assert _html.escape(caps["facebook"]["caption"]) in page
+    assert _html.escape(caps["instagram"]["caption"]) in page
+    assert _html.escape(caps["facebook"]["first_comment"]) in page
+    placed = sum(len(p["photos"]) for p in result.draft.paragraphs)
+    assert placed >= 1
+    assert page.count('<img src="data:image/jpeg;base64,') >= placed
+    assert "Facts used" in page and "1890 &lt;b&gt;" in page
+    record = json.loads((out / "run.json").read_text())
+    assert record["preview"] == "preview.html"
+
+
+def test_a_blocked_run_still_writes_the_preview(day, tmp_path):
+    def runner(cmd, **kw):
+        data = _model_json()
+        data["paragraphs"][0]["text"] = (
+            "We walked 2 km (about 1.2 miles); the pier dates from 1890."
+        )
+        return SimpleNamespace(
+            returncode=0, stdout=json.dumps({"result": json.dumps(data)}), stderr=""
+        )
+
+    out = tmp_path / "out"
+    result = build.run(
+        day.folder, NOTES, 12, out, "ireland-2026-11", backend="claude-cli", runner=runner
+    )
+    assert result.errors
+    page = (out / "preview.html").read_text(encoding="utf-8")
+    assert "file://" not in page and "1890" in page and "Blocked" in page
+
+
+def test_a_run_with_no_photos_still_writes_a_preview(tmp_path):
+    empty = tmp_path / "none"
+    empty.mkdir()
+    out = tmp_path / "out"
+    result = build.run(empty, NOTES, 12, out, "ireland-2026-11")
+    assert result.errors
+    assert "Blocked" in (out / "preview.html").read_text(encoding="utf-8")
+
+
+def test_the_summary_prints_the_preview_path(day, tmp_path, capsys):
+    from gomoveshift.cli.handlers import journal_day as h
+
+    out = tmp_path / "out"
+    result = build.run(day.folder, NOTES, 12, out, "ireland-2026-11")
+    args = SimpleNamespace(apply=False)
+    try:
+        h._report(build, site, args, out, result)
+    except Exception:  # the rest of the summary is not under test
+        pass
+    printed = capsys.readouterr().out
+    assert f"preview: {out / 'preview.html'}" in printed
+
+
+# --- the draft must read as written prose, not dictation ---------------------
+
+DICTATED = [
+    "I'm out here at the waterfall, with the water coming down over the rocks below it.",
+    "Now I'm headed on to The Pass.",
+    "I got a picture of it.",
+]
+DICTATION_NOTES = (
+    "So I'm out here at the waterfall and the water is coming down over the rocks "
+    "below it and it is loud. Then on to The Pass."
+)
+
+
+@pytest.mark.parametrize("sentence", DICTATED)
+def test_transcribed_flags_the_dictated_examples(sentence):
+    assert checks.transcribed([{"text": sentence, "photos": []}], "") == [sentence]
+
+
+def test_transcribed_flags_a_long_run_copied_from_the_notes():
+    para = "The water was coming down over the rocks below it and it is loud, a long way."
+    assert checks.transcribed([para], DICTATION_NOTES) == [para]
+
+
+def test_transcribed_leaves_clean_written_prose_alone():
+    clean = [
+        {"text": "The falls drop over dark rocks into a loud pool.", "photos": []},
+        {"text": "From there the road climbed on to The Pass.", "photos": ["P1"]},
+    ]
+    assert checks.transcribed(clean, DICTATION_NOTES) == []
+
+
+def _dictated_json():
+    data = _model_json()
+    data["paragraphs"][1]["text"] = "Now I'm headed on to The Pass."
+    return data
+
+
+def test_a_transcribed_draft_is_retried_once_and_the_clean_one_used(day):
+    runner = _cli(_dictated_json(), _model_json())
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    draft = ai.via_cli(NOTES, cands, run=runner)
+    assert len(runner.calls) == 2 and draft.warnings == []
+    assert draft.paragraphs[1]["text"].startswith("When the wind")
+    prompt = runner.calls[1][2]
+    assert "Now I'm headed on to The Pass." in prompt and "past-tense" in prompt
+
+
+def test_still_transcribed_after_the_retry_keeps_the_draft_with_a_warning(day):
+    runner = _cli(_dictated_json(), _dictated_json())
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    draft = ai.via_cli(NOTES, cands, run=runner)
+    assert len(runner.calls) == 2
+    assert draft.paragraphs[1]["text"] == "Now I'm headed on to The Pass."
+    assert len(draft.warnings) == 1 and "Now I'm headed on to The Pass." in draft.warnings[0]
+
+
+def test_the_api_backend_retries_a_transcribed_draft_too(day):
+    replies = [_dictated_json(), _model_json()]
+
+    class Messages:
+        def create(self, **kw):
+            text = json.dumps(replies.pop(0))
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[SimpleNamespace(type="text", text=text)],
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            )
+
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    draft = ai.via_api(NOTES, cands, client=SimpleNamespace(messages=Messages()), model="m")
+    assert replies == [] and draft.warnings == []
+
+
+def test_the_draft_defaults_to_sonnet_and_keeps_an_override(day):
+    runner = _cli(_model_json(), _model_json())
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    ai.via_cli(NOTES, cands, run=runner)
+    assert runner.calls[0][runner.calls[0].index("--model") + 1] == "sonnet"
+    ai.via_cli(NOTES, cands, run=runner, model="opus")
+    assert runner.calls[1][runner.calls[1].index("--model") + 1] == "opus"
+
+
+def test_the_rules_ask_for_past_tense_prose_and_a_whole_day_summary():
+    assert "past tense" in ai.SYSTEM and "never narrate as dictation" in ai.SYSTEM.lower()
+    assert "in order" in ai.SYSTEM and "whole day" in ai.SYSTEM
+
+
+# Photo labels, not descriptions (JP 2026-12-06: listing what a photo shows "reads like AI").
+@pytest.mark.parametrize(
+    "alt",
+    [
+        "Green hills under low grey cloud with a winding road below",
+        "Brown slopes, cloud and a lake",
+        "A stream; conifers behind",
+    ],
+)
+def test_a_photo_description_that_lists_what_is_seen_is_a_problem(alt):
+    assert any("label" in p for p in checks.alt_problems(alt, NOTES, "", NOTES))
+
+
+@pytest.mark.parametrize(
+    "alt", ["Granny's Pass", "Sheep on the road", "A stone pier on calm water"]
+)
+def test_a_short_photo_label_passes(alt):
+    assert checks.alt_problems(alt, "Granny's Pass, sheep, pier", "", "Granny's Pass") == []
+
+
+def test_a_dropped_photo_description_falls_back_to_the_photos_place():
+    draft = _draft()
+    draft.alts = {"IMG_0.jpg": "Brown slopes, low cloud and a lake edged with conifers"}
+    cands = _cands()
+    cands[0].place = "Kilcrohane"
+    warnings = build._check_alts(draft, cands, None, NOTES, "", f"{NOTES}\nKilcrohane")
+    assert draft.alts == {"IMG_0.jpg": "Kilcrohane"}
+    assert any("place label" in w for w in warnings)
+
+
+def test_the_prompt_asks_for_a_label_and_forbids_listing_what_is_seen():
+    rule = next(line for line in ai.SYSTEM.splitlines() if line.startswith("9."))
+    assert "label" in rule and "never list" in rule.lower()
+    assert "literal description" not in rule
+
+
+def test_the_prompt_answers_a_question_the_notes_ask_from_facts():
+    # Day 21: the notes said "We'll have to figure out what that is" about a carved
+    # post; FACTS named the sculptor and the coin custom, but the draft left both out.
+    rule = next(line for line in ai.SYSTEM.splitlines() if line.startswith("2."))
+    assert "answer it" in rule and "FACTS" in rule
+    assert "never write that it is unknown" in rule.lower()
+
+
+# Day 21: the voice note said "I got a picture of it" about the farmer's sheep, but
+# the sheep photo was left out of the post.
+SAID_NOTES = (
+    "Voice note 13:50\nI'm out here at the waterfall.\n\n"
+    "Voice note 13:57\nThe local farmer was moving his sheep.\n"
+    "I got a picture of it so yeah, now I'm headed to The Pass."
+)
+
+
+def _timed(*hm):
+    return [
+        ph.Photo(path=Path(f"T{h:02d}{m:02d}.jpg"), taken=datetime(2026, 12, 6, h, m))
+        for h, m in hm
+    ]
+
+
+def test_a_picture_the_notes_say_he_took_is_the_photo_just_before_the_note():
+    cands = _timed((13, 48), (13, 54), (14, 5))
+    assert checks.said_photos(SAID_NOTES, cands) == {
+        "T1354.jpg": "I got a picture of it so yeah, now I'm headed to The Pass."
+    }
+
+
+def test_notes_that_mention_no_picture_name_no_photo():
+    cands = _timed((13, 48), (13, 54))
+    assert checks.said_photos("Voice note 13:57\nThe farmer was moving sheep.", cands) == {}
+
+
+def test_a_picture_too_long_before_the_note_is_not_matched():
+    assert checks.said_photos(SAID_NOTES, _timed((13, 30))) == {}
+
+
+def test_the_brief_asks_for_each_picture_he_says_he_took():
+    text = ai.brief(SAID_NOTES, _timed((13, 48), (13, 54)))
+    assert "PICTURES HE SAYS HE TOOK" in text and "P2" in text
+
+
+def test_a_said_picture_left_out_of_the_post_is_a_warning():
+    cands = _timed((13, 48), (13, 54))
+    got = checks.unplaced_said(["T1348.jpg"], [], SAID_NOTES, cands)
+    assert got and "T1354.jpg" in got[0] and "I got a picture of it" in got[0]
+    assert checks.unplaced_said(["T1354.jpg"], [], SAID_NOTES, cands) == []
+
+
+def test_a_draft_leaving_out_a_said_picture_is_retried_with_it(day, monkeypatch):
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    first, second = _model_json(), _model_json()
+    first["faces"] = second["faces"] = []
+    second["paragraphs"][1]["photos"] = ["P3", "P4"]
+    monkeypatch.setattr(checks, "said_photos", lambda notes, c: {c[3].id: "I got a picture of it"})
+    runner = _cli(first, second)
+    draft = ai.via_cli(NOTES, cands, run=runner)
+    assert len(runner.calls) == 2 and cands[3].id in draft.paragraphs[1]["photos"]
+    assert "I got a picture of it" in runner.calls[1][2]
+
+
+def test_the_face_rule_is_about_a_recognisable_face_not_a_distant_figure():
+    rule = next(line for line in ai.SYSTEM.splitlines() if line.startswith("5."))
+    assert "recognise" in rule and "distant" in rule
+
+
+def test_a_photo_label_that_is_a_named_place_is_checked_whole(tmp_path):
+    # Day 21: "Assaranca Waterfall" lost its first word and "Waterfall" matched a
+    # townland 320 km away, so the label was dropped.
+    gaz = tmp_path / "IE.txt"
+    gaz.write_text("1\tWaterfall\tWaterfall\t\t51.86\t-8.60\n", encoding="utf-8")
+    here = [(54.79, -8.40)]
+    allowed = "Our first stop was Assaranca Waterfall."
+    ok = places.check_place_names(
+        "Assaranca Waterfall", allowed, gaz, here, skip_first_word=True, text_check=False
+    )
+    assert ok == []
+    far = places.check_place_names(
+        "Big Waterfall", allowed, gaz, here, skip_first_word=True, text_check=False
+    )
+    assert far and "Waterfall" in far[0]
+
+
+def test_a_photo_label_that_is_a_common_word_in_the_notes_is_no_place(tmp_path):
+    # Day 21: the label "Sheep" matched a place named Sheep 277 km away and was dropped,
+    # though the notes say "moving his sheep": a word he uses in lower case is no name.
+    gaz = tmp_path / "IE.txt"
+    gaz.write_text("1\tSheep\tSheep\t\t52.10\t-9.90\n", encoding="utf-8")
+    here = [(54.79, -8.40)]
+    allowed = "The local farmer was moving his sheep."
+    assert (
+        places.check_place_names(
+            "Sheep", allowed, gaz, here, skip_first_word=True, text_check=False
+        )
+        == []
+    )
+
+
+def test_a_place_the_notes_name_short_gets_its_full_name_from_the_facts():
+    notes = "Leaving the waterfall headed towards The Pass. Now I'm headed to the Pass."
+    facts = "- Granny's Pass, a mountain road through the Slievetooey range near Ardara."
+    assert checks.full_names(notes, facts) == {"the Pass": "Granny's Pass"}
+    assert checks.unnamed_places("Then we drove to the Pass.", notes, facts) == ["Granny's Pass"]
+    assert checks.unnamed_places("Then up Granny's Pass.", notes, facts) == []
+    assert checks.full_names("We walked the waterfall.", facts) == {}
+
+
+def test_a_question_in_the_notes_is_listed_for_the_draft_to_answer():
+    notes = (
+        "Voice note 13:50\nPeople stuck coins in the cracks. We'll have to figure out "
+        "what that is, it's right out in front.\nIt was lovely."
+    )
+    assert checks.asked(notes) == [
+        "We'll have to figure out what that is, it's right out in front."
+    ]
+    assert checks.asked("Why is it called that? I loved it.") == ["Why is it called that?"]
+    assert checks.asked("It was a lazy Sunday.") == []
+    b = ai.brief(notes, [], facts="- Coin trees are an old custom.")
+    assert "QUESTIONS HE ASKS" in b and "figure out what that is" in b
+
+
+def _with_text(text):
+    data = _model_json()
+    data["faces"] = []
+    data["paragraphs"][1]["text"] = text
+    return data
+
+
+def test_a_sentence_that_adds_a_scene_is_sent_back_once(day):
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    notes = NOTES + "\nThe local farmer was moving his sheep."
+    added = "The local farmer was moving his sheep, so the car waited while they passed by."
+    clean = "The local farmer was moving his sheep."
+    runner = _cli(_with_text(added), _with_text(clean))
+    draft = ai.via_cli(notes, cands, run=runner)
+    assert len(runner.calls) == 2 and draft.paragraphs[1]["text"] == clean
+    assert "waited" in runner.calls[1][2] and "he did not say" in runner.calls[1][2]
+    assert checks.added_sentences([{"text": clean}], notes) == []
+
+
+def test_a_short_place_name_is_sent_back_for_its_full_name(day):
+    cands = [ph.measure(p) for p in ph.list_photos(day.folder)][:4]
+    notes = NOTES + "\nNow I'm headed to The Pass."
+    facts = "- Granny's Pass, a mountain road near Ardara."
+    runner = _cli(
+        _with_text("Then I headed to the Pass."), _with_text("Then I headed to Granny's Pass.")
+    )
+    draft = ai.via_cli(notes, cands, facts=facts, run=runner)
+    assert len(runner.calls) == 2 and "Granny's Pass" in draft.paragraphs[1]["text"]
+    assert "Granny's Pass" in runner.calls[1][2]
+
+
+# --- a day is named by its date, never "Day N" (owner, 2026-12-08) -------------
+
+_KILCROHANE_HINTS = {
+    "place": "Kilcrohane, Sheep's Head",
+    "country": "Ireland",
+    "county": "Cork",
+    "area": "Sheep's Head",
+}
+
+
+@pytest.mark.parametrize(
+    ("heading", "plain"),
+    [
+        ("Day 12: Kilcrohane", "Kilcrohane"),
+        ("day 3 - Boone", "Boone"),
+        ("Days 4-5: The Burren", "The Burren"),
+        ("Day 21", ""),
+        ("Daybreak at Kilcrohane", "Daybreak at Kilcrohane"),
+        ("Day trip to Bantry", "Day trip to Bantry"),
+        ("Kilcrohane", "Kilcrohane"),
+    ],
+)
+def test_the_heading_loses_a_day_number_opener(heading, plain):
+    from gomoveshift.journal_day.day_date import without_day_number
+
+    assert without_day_number(heading) == plain
+
+
+def test_the_picks_folder_and_heading_name_the_date_not_the_day_number(day, tmp_path):
+    out = tmp_path / "out"
+    result = build.run(
+        day.folder, NOTES, 12, out, "ireland-2026-11", gazetteer=day.gaz, hints=_KILCROHANE_HINTS
+    )
+    assert result.errors == [], result.errors
+    assert result.picks == out / "2025-09-20 post picks"
+    assert not list(out.glob("Day * post picks"))
+    post = (result.picks / "post.txt").read_text()
+    assert post.startswith("# Kilcrohane\n") and "Day 12" not in post
+
+
+def test_the_owners_recording_date_names_the_picks_folder(day, tmp_path):
+    out = tmp_path / "out"
+    result = build.run(
+        day.folder, NOTES, 12, out, "ireland-2026-11", gazetteer=day.gaz,
+        hints=_KILCROHANE_HINTS, recording_date="2025-09-21",
+    )  # fmt: skip
+    assert result.errors == [], result.errors
+    assert result.picks == out / "2025-09-21 post picks"
+
+
+def _written_picks(out):
+    """The one picks folder a build wrote (named by the day's date)."""
+    (folder,) = out.glob("* post picks")
+    return folder
+
+
+def _media_bridge_digest(held):
+    """The digest svc-media-bridge's journal_cleanup._marker takes of the site's day."""
+    import hashlib
+    import json
+
+    held = {k: v for k, v in held.items() if k != "draft"}
+    return hashlib.sha256(json.dumps(held, sort_keys=True).encode()).hexdigest()
+
+
+def test_a_day_changed_since_it_was_read_is_never_replaced(tmp_path):
+    """A hand edit saved while the model wrote is refused before any upload."""
+    read = {"heading": "Day 12", "text": "As read", "photos": [], "draft": True}
+    fake = FakeSite({"12": dict(read, text="Edited by hand meanwhile")})
+    client = site.JournalClient("https://gomoveshift.com", "k", session=fake)
+    with pytest.raises(site.JournalError, match="changed on the site since it was read"):
+        site.publish(
+            client, "ireland-2026-11", 12, _picks(tmp_path), replace=True,
+            expect_digest=_media_bridge_digest(read),
+        )  # fmt: skip
+    assert [m for m, _ in fake.calls] == ["GET"]
+    assert fake.days["12"]["text"] == "Edited by hand meanwhile"
+
+
+def test_an_unchanged_day_is_replaced_and_the_draft_flag_is_not_counted(tmp_path):
+    read = {"heading": "Day 12", "text": "As read", "photos": [], "draft": True}
+    fake = FakeSite({"12": dict(read, draft=False)})
+    client = site.JournalClient("https://gomoveshift.com", "k", session=fake)
+    done = site.publish(
+        client, "ireland-2026-11", 12, _picks(tmp_path), replace=True,
+        expect_digest=_media_bridge_digest(read),
+    )  # fmt: skip
+    assert done["replaced"] is True
+    assert site.day_digest(None) == ""
+
+
+def test_journal_day_takes_a_site_digest_and_refuses_a_bad_one():
+    from gomoveshift.cli.parser import _build_parser
+
+    good = "a" * 64
+    base = ["journal-day", "photos", "--notes", "n.txt", "--apply", "--replace"]
+    assert _build_parser().parse_args([*base, "--site-digest", good]).site_digest == good
+    assert _build_parser().parse_args(base).site_digest is None
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args([*base, "--site-digest", "not-a-digest"])

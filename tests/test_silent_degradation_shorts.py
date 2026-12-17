@@ -87,7 +87,7 @@ def _stub_ffmpeg(monkeypatch, tmp_path):
     monkeypatch.setattr(se, "_detect_nvenc_cached", lambda: False)
     monkeypatch.setattr(se, "get_video_dimensions", lambda p: (3840, 2160))
     monkeypatch.setattr(se, "build_crop_filter", lambda w, h: "crop=1080:1920")
-    monkeypatch.setattr(se, "build_ost_filter", lambda loc, sub, dur: "drawtext=_OST_")
+    # Not stubbed: render_short_ffmpeg safe-zone checks the real text graph before ffmpeg.
 
     def _fake_run(cmd, *a, **kw):
         # Emulate ffmpeg creating the output file so render_short_ffmpeg returns True.

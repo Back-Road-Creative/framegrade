@@ -99,7 +99,8 @@ def test_delay_is_five_minutes():
 # --- enqueue ----------------------------------------------------------------
 
 
-def test_enqueue_sets_text_for_three_platforms_and_none_for_tiktok(conn, tmp_path):
+def test_enqueue_sets_text_for_youtube_and_instagram_none_for_tiktok(conn, tmp_path):
+    # A long-form Short: Facebook takes no drive Shorts (owner cadence), so it gets no row.
     record = _record(selected=("youtube", "instagram", "facebook", "tiktok"))
     record.update(parent_lf_video_id="PARENT1", parent_lf_publish_at=_PARENT_PUBLIC)
     path = _write_sidecar(tmp_path, [record])
@@ -108,7 +109,6 @@ def test_enqueue_sets_text_for_three_platforms_and_none_for_tiktok(conn, tmp_pat
     assert got == {
         "youtube": _TEXT,
         "instagram": _TEXT,
-        "facebook": _TEXT,
         "tiktok": None,
     }
 
@@ -966,6 +966,7 @@ _JOURNAL = "https://gomoveshift.com/journeys/trip/#day-3"
 def test_enqueue_uses_the_records_own_comment_for_the_platforms_it_names(conn, tmp_path):
     # A day reel has no full drive: its route names the comment itself.
     record = _record(selected=("youtube", "instagram", "facebook"))
+    record["lf_index"] = 0  # a day reel, not a long-form Short
     record["first_comment_by_platform"] = {"youtube": _JOURNAL, "facebook": _JOURNAL}
     enqueue_from_plan_sidecar(conn, _write_sidecar(tmp_path, [record]))
     got = dict(conn.execute("SELECT platform, first_comment_text FROM deliveries").fetchall())

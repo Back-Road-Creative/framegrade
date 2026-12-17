@@ -52,7 +52,7 @@ def _run(tmp_path, folder, gaz, **kw):
     )
     assert result.errors == [], result.errors
     run = json.loads((out / "run.json").read_text())
-    review = json.loads((out / "Day 12 post picks" / build.REVIEW_FILE).read_text())
+    review = json.loads((_picks(out) / build.REVIEW_FILE).read_text())
     return result, run, review, out
 
 
@@ -216,3 +216,9 @@ def test_nothing_set_for_the_day_gives_the_country_and_the_flag(tmp_path, gaz):
     flag = "Places: country only (no GPS, no places in notes, no base county for the journey)"
     assert result.warnings[0] == flag
     assert result.draft.place_line == "Ireland" and result.draft.region == ""
+
+
+def _picks(out):
+    """The one picks folder a build wrote (named by the day's date)."""
+    (folder,) = out.glob("* post picks")
+    return folder

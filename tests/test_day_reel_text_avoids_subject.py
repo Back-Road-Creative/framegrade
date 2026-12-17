@@ -167,3 +167,94 @@ def test_subjects_are_never_guessed_without_the_model(monkeypatch, tmp_path):
     monkeypatch.setattr(day_reels, "_subject_model", lambda: None)
     with pytest.raises(RuntimeError, match="subject"):
         REAL_FIND_SUBJECTS(tmp_path / "in.mp4", FRAME)
+
+
+# --- the stack moves between shots when no one position clears the whole reel ------------
+
+from gomoveshift import reel_subject  # noqa: E402  (kept beside the tests that use it)
+
+# Day 21 (98.6 s, 1080x1920): per-shot subject hulls measured with find_subjects.
+_DAY21_SHOTS = (
+    (0.0, 26.933, (209, 0, 701, 559)),
+    (26.933, 35.533, (157, 205, 1080, 1159)),
+    (35.533, 75.733, None),
+    (75.733, 82.333, None),
+    (82.333, 98.6, (0, 541, 1080, 1405)),
+)
+
+
+def _day21_samples():
+    fps = day_reels._SUBJECT_FPS
+    return [
+        reel_subject.Sample(i / fps, box)
+        for start, end, box in _DAY21_SHOTS
+        if box is not None
+        for i in range(round(start * fps), round(end * fps))
+    ]
+
+
+def _stack_boxes(layout):
+    return {
+        "site": day_reels.site_box(FRAME, layout=layout),
+        "place": day_reels.place_box(PLACE, FRAME, layout=layout),
+    }
+
+
+def test_the_stack_moves_between_shots_when_no_one_position_clears_the_reel():
+    samples = _day21_samples()
+    whole = reel_subject.hull(samples, 0, None)
+    assert whole == (0, 0, 1080, 1405)
+    layout, record = day_reels.plan_text_layout(FRAME, samples, title="Day 21", place=PLACE)
+    segments = layout.stack_segments
+    assert len(segments) > 1
+    # On screen the whole reel: no gap, from 0 to the end.
+    assert segments[0][0] == 0 and segments[-1][1] is None
+    for (_, end, _), (start, _, _) in zip(segments, segments[1:]):
+        assert end == start
+    step = 1 / day_reels._SUBJECT_FPS
+    for start, end, seg in segments:
+        subject = reel_subject.hull(samples, start, end, step)
+        for name, box in _stack_boxes(seg).items():
+            assert _inside(box), (start, name)
+            if subject:
+                assert not _hits(box, subject), (start, end, name, box, subject)
+    assert record["bands"]["stack_segments"][0]["start"] == 0
+    assert len(record["bands"]["stack_segments"]) == len(segments)
+    assert record["bands"]["stack_subject_px"] == 0
+    # The burned graph shows every segment under its own window and the gate passes.
+    vf = day_reels.site_text_filter("Day 21", PLACE, None, frame=FRAME, layout=layout)
+    boxes = reel_safe_zone.check_filter_graph(vf, *FRAME)
+    assert "gte(t," in vf and "between(t," in vf
+    day_reels._check_subject_clear(boxes, samples, record)
+    assert record["subject_clear"] is True
+    # The title card keeps clear of the stack segments on screen with it.
+    title = day_reels.text_boxes(FRAME, "Day 21", layout=layout)["title"]
+    for start, end, seg in segments:
+        if start < day_reels.TITLE_CARD_SECONDS:
+            for x, y, w, h in _stack_boxes(seg).values():
+                assert not _hits(title, (x, y, x + w, y + h)), (start, title)
+
+
+def test_the_stack_moves_at_the_callers_shot_boundaries():
+    samples = _day21_samples()
+    cuts = [26.933, 35.533, 75.733, 82.333]
+    layout, _ = day_reels.plan_text_layout(FRAME, samples, place=PLACE, cuts=cuts)
+    assert {start for start, _, _ in layout.stack_segments} <= {0.0, *cuts}
+
+
+def test_the_gate_still_refuses_a_segment_with_no_clear_position():
+    wall = [reel_subject.Sample(i / 5, (0, 0, W, H)) for i in range(0, 100)]
+    layout, record = day_reels.plan_text_layout(FRAME, wall, place=PLACE)
+    vf = day_reels.site_text_filter("", PLACE, None, frame=FRAME, layout=layout)
+    boxes = reel_safe_zone.check_filter_graph(vf, *FRAME)
+    with pytest.raises(day_reels.SubjectCoveredError):
+        day_reels._check_subject_clear(boxes, wall, record)
+
+
+def test_one_position_stays_one_position_when_the_whole_reel_clears():
+    samples = [reel_subject.Sample(i / 5, (209, 0, 701, 559)) for i in range(0, 100)]
+    layout, record = day_reels.plan_text_layout(FRAME, samples, title="Day 21", place=PLACE)
+    assert layout.stack_segments == ()
+    assert "stack_segments" not in record["bands"]
+    vf = day_reels.site_text_filter("Day 21", PLACE, None, frame=FRAME, layout=layout)
+    assert "gte(t," not in vf and vf.count("enable=") == vf.count("lt(t,")

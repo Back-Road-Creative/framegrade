@@ -1029,10 +1029,14 @@ def marked_blur_inputs(final_output: Path) -> Optional[str]:
 
 def master_blur_inputs_changed(config, master_path: Path) -> Optional[str]:
     """Why a blurred cached master must be re-encoded under this run's blur inputs, or
-    None when it may be reused (blur not required, or the marker's fingerprint matches).
+    None when it may be reused (blur not required and no marker, or the marker's fingerprint matches).
     A marker without a fingerprint (an older run) can't show which inputs it used, so
-    it is re-encoded too: reusing it is the bug this guards."""
+    it is re-encoded too: reusing it is the bug this guards. With blur off, a master that
+    still carries the marker was blurred by an earlier run, so it is re-encoded unblurred
+    rather than reused (a resume after blur went off, 2026-12-07)."""
     if not blur_required(config):
+        if _marker_path(master_path).exists():
+            return "it was blurred, and blur is now off"
         return None
     recorded = marked_blur_inputs(master_path)
     if recorded is None:

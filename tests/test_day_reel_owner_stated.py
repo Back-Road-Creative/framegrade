@@ -386,6 +386,9 @@ def test_journal_day_hands_place_at_and_photo_post_at_to_day_reels(tmp_path, mon
         reel_at="2026-12-04T19:00:00+00:00",
         reel_photo_post_at="2026-12-04T09:30:00+00:00",
     )
+    from tests._reel_preview_helpers import preview_reel
+
+    preview_reel(args, out)  # the hand-over needs the finished reel previewed
     assert jd._hand_over_reel(build, args, out) == 0
     doc = json.loads((inbox / "ireland-2026-11-day19.json").read_text())
     assert doc["place"] == "County Donegal"

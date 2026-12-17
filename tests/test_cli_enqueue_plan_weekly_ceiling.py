@@ -222,3 +222,14 @@ def _final_text_review_not_under_test(monkeypatch):
     from gomoveshift.publishing import youtube_adapter
 
     monkeypatch.setattr(youtube_adapter, "short_review_refusal", lambda record: None)
+
+
+@pytest.fixture(autouse=True)
+def _reel_spacing_not_under_test(monkeypatch):
+    """These tests queue several shorts at the one ``SCHEDULED`` time to drive the caps;
+    the 2 h reel spacing (tests/test_reel_spacing.py) is not what they assert."""
+    from datetime import timedelta
+
+    from gomoveshift.publishing import day_reel_schedule
+
+    monkeypatch.setattr(day_reel_schedule, "REEL_SPACING", timedelta(0))

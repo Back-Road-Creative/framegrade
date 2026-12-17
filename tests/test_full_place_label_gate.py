@@ -101,6 +101,10 @@ def _check(record, stages, places, destination=_no_destination):
         ("Sep 19, 3rd stretch: Kinsale, County Cork", ["County Cork", "Kinsale"]),
         ("Sep 19, 1st stretch: 38 seconds on a Friday", []),
         ("A drive along the coast of County Cork, Ireland", ["County Cork"]),
+        # The drive lead (social_generator.DRIVE_TITLE_LEAD) is not part of the place:
+        # lead_repair re-titled place-only reels this way on 2026-12-07.
+        ("Sep 19, 3rd stretch: Driving through County Cork, on a Friday", ["County Cork"]),
+        ("Sep 19, 4th stretch: 38 seconds, Driving through Clonakilty", ["Clonakilty"]),
     ],
 )
 def test_title_places(title, places):
@@ -264,10 +268,18 @@ def test_one_short_is_judged_once_for_all_its_platform_rows(tmp_path):
         stage_dirs_fn=lambda _project, _sidecar: [stages],
     )
     rows = [
-        {"id": i, "project_name": "proj", "short_index": 6, "sidecar_path": None} for i in (1, 2, 3)
+        {"id": i, "project_name": "proj", "short_index": 6, "sidecar_path": None, "platform": p}
+        for i, p in enumerate(("youtube", "instagram", "facebook"))
     ]
     assert [check(r) for r in rows] == [None, None, None]
     assert len(lookups) == 1
+
+
+def test_a_lead_retitled_with_the_drive_lead_is_judged_on_its_place(tmp_path):
+    """2026-12-07: 'Driving through County Cork' was read as the place, so every reel
+    lead_repair re-titled was held for a place no geocoder knows."""
+    record = _record("Sep 19, 1st stretch: Driving through County Cork, on a Friday")
+    assert _check(record, _stages(tmp_path), lambda _q: []) is None
 
 
 def test_check_place_labels_lists_what_would_be_held_and_changes_nothing(
@@ -305,3 +317,29 @@ def test_check_place_labels_lists_what_would_be_held_and_changes_nothing(
         assert tuple(row.fetchone()) == ("queued", 0)
     finally:
         conn.close()
+
+
+def test_an_asset_reel_is_backed_by_the_county_its_drive_measured(tmp_path):
+    """An asset reel's sidecar written before it carried the county still passes: the
+    drive render's own record of the same file names it."""
+    lf_dir = tmp_path / "proj" / "shorts" / "lf_01"
+    lf_dir.mkdir(parents=True)
+    short = lf_dir / "short_06.mp4"
+    short.write_bytes(b"x")
+    preview = {
+        "kind": "publish_preview",
+        "shorts": [{"media": {"path": str(short)}, "sampled_regions": ["County Cork"]}],
+    }
+    (tmp_path / "proj" / "proj_publish_preview.json").write_text(json.dumps(preview))
+    record = _record("Sep 17, 1st stretch: Driving through County Cork", regions=())
+    record.media.path = str(short)
+    assert (
+        full_place_problem(
+            record, [tmp_path / "none"], places_fn=lambda _q: [], destination_fn=_no_destination
+        )
+        is None
+    )
+    record.media.path = str(lf_dir / "short_09.mp4")
+    assert "can't be found" in full_place_problem(
+        record, [tmp_path / "none"], places_fn=lambda _q: [], destination_fn=_no_destination
+    )

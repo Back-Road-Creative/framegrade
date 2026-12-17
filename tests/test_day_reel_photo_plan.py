@@ -196,7 +196,7 @@ def test_journal_day_plans_the_reel_and_keeps_its_stills(tmp_path):
     out = tmp_path / "out"
     result = build.run(
         folder, "# Day 12\n\nA calm day by the shore.", 12, out, "ireland-2026-11",
-        hints={"country": "Ireland", "county": "Cork"},
+        hints={"country": "Ireland", "county": "Cork", "feature": "The shore"},
         reel_stills=["IMG_0.jpg", "IMG_1.jpg"], reel_quote="Slow down.", reel_seconds=0.4,
     )  # fmt: skip
     assert result.errors == [], result.errors
@@ -249,7 +249,10 @@ def test_the_hand_over_drops_the_plan_for_day_reels(tmp_path, monkeypatch):
     assert jd._hand_over_reel(build, args, out) == 0
     request = json.loads((inbox / f"{REEL_ID}.json").read_text())
     assert request["reel_plan_sha256"] == rp.sha256_file(out / build.REEL_PLAN_NAME)
-    assert jd._hand_over_reel(build, args, out) == 4  # never handed over twice
+    before = (inbox / f"{REEL_ID}.json").stat().st_mtime_ns
+    # The same day run again keeps its hand-over: nothing rewritten, no error.
+    assert jd._hand_over_reel(build, args, out) == 0
+    assert (inbox / f"{REEL_ID}.json").stat().st_mtime_ns == before
 
 
 def test_a_photo_reel_with_no_place_given_takes_the_days_county(tmp_path, monkeypatch):
@@ -335,3 +338,66 @@ def test_reel_only_needs_reel_stills_and_apply(tmp_path):
     (folder / "notes.txt").write_text("x")
     assert jd.cmd_journal_day(_reel_only_args(folder, reel_stills=[])) == 2
     assert jd.cmd_journal_day(_reel_only_args(folder, apply=False)) == 2
+
+
+def test_a_photo_reels_plan_holds_the_quote_with_its_attribution(tmp_path):
+    """The plan fixes what is burned (the words, then the attribution) before the
+    Approve; a request whose words and source do not give that is refused."""
+    from _quote_helpers import quote_source
+
+    from gomoveshift.publishing import reel_quote
+
+    words, source = "Go on down to the sea", quote_source()
+    out = tmp_path / "day"
+    doc = rp.make_plan(
+        _stills(tmp_path / "originals", n=1), out / "reel-stills", seconds=0.4, fps=10,
+        quote=reel_quote.shown_text(words, source), allow_low_quality=True,
+    )  # fmt: skip
+    plan = rp.write_plan(doc, out / rp.PLAN_NAME)
+    common = dict(
+        reel_id=REEL_ID, caption=CAPTION, recording_date="2026-11-25", journal_url=DAY_10,
+        quote=words,
+    )  # fmt: skip
+    with pytest.raises(ValueError, match="is not the plan's"):
+        day_reels.drop_local_photo_reel(tmp_path / "inbox", plan, out / "reel-stills", **common)
+    request = day_reels.drop_local_photo_reel(
+        tmp_path / "inbox", plan, out / "reel-stills", quote_source=source, **common
+    )
+    sent = json.loads(request.read_text())
+    assert sent["quote"] == words and sent["quote_source"] == source
+
+
+def test_reel_only_refuses_an_explicit_route_reel(tmp_path, capsys):
+    """--reel-only hands over the photo reel alone, so it never made the route film;
+    asking for both used to drop --route-reel without a word."""
+    from gomoveshift.cli.handlers import journal_day as jd
+
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    (folder / "notes.txt").write_text("x")
+    assert jd.cmd_journal_day(_reel_only_args(folder, route_reel=True)) == 2
+    out = capsys.readouterr().out
+    assert "--reel-only" in out and "--route-reel" in out
+
+
+def test_a_photo_reel_is_copied_without_its_folders_permission_bits(tmp_path, monkeypatch):
+    """2026-12-09 (Dec 9): the hourly drain runs with RestrictSUIDSGID=yes, so copying
+    the inbox folder's setgid bit onto the copy (shutil.copytree's copystat) was
+    refused with EPERM and the day's reel was never rendered."""
+    import os
+    import shutil
+
+    inbox = tmp_path / "inbox"
+    source = inbox / f"ireland-day24{day_reels.PHOTO_REEL_SUFFIX}"
+    source.mkdir(parents=True)
+    (source / "01.png").write_bytes(b"png")
+    (source / "reel-plan.json").write_text("{}")
+
+    def refused(*_a, **_k):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(shutil, "copystat", refused)
+    monkeypatch.setattr(os, "chmod", refused)
+    copy = day_reels.LocalInbox(inbox).fetch_photo_reel("ireland-day24", tmp_path / "work")
+    assert sorted(p.name for p in copy.iterdir()) == ["01.png", "reel-plan.json"]
+    assert (copy / "01.png").read_bytes() == b"png"

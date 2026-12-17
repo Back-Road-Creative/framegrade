@@ -99,7 +99,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         stop_record = jobs / f"{job_id}.heavy.json"
         if side_job:
             # A heavy side job waits out a render as a GPU-lock wait does, then runs under
-            # the heavy-job gate (note 199); its stop record says if it was refused or stopped.
+            # the heavy-job gate (note 200); its stop record says if it was refused or stopped.
             stop_record.unlink(missing_ok=True)
             held = heavy_jobs.wait_until_clear(float(spec.get("lock_wait_s") or 0))
             if held is not None:

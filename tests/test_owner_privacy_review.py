@@ -81,18 +81,35 @@ def _fake_ffprobe(monkeypatch):
     )  # fmt: skip
 
 
+def _measured_receipt(video, place="County Donegal"):
+    """The standalone render's receipt beside the file: a place the clip's GPS measured."""
+    from gomoveshift.publishing.day_reels import STANDALONE_RECEIPT_SCHEMA
+
+    doc = {
+        "schema": STANDALONE_RECEIPT_SCHEMA,
+        "output_sha256": hashlib.sha256(video.read_bytes()).hexdigest(),
+        "place_shown": place,
+    }
+    video.with_name(f"{video.stem}.receipt.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
 @pytest.fixture
 def video(tmp_path):
     path = tmp_path / "short_01.mp4"
     path.write_bytes(b"sheep as shot")
+    _measured_receipt(path)  # a reel carries a measured county (asset_reel_place)
     return path
+
+
+#: Leads with what the reel shows: a place-only line is refused at plan time (#911).
+DESCRIPTION = "Sheep on the road in County Donegal."
 
 
 def _args(video, **over):
     fields = {
         "video": str(video), "platform": ["facebook", "instagram", "youtube"],
         "at": "2026-12-06T12:00:00+00:00", "display_timezone": "UTC", "metadata": None,
-        "title": "Irish sheep", "description": "County Donegal.", "tag": ["ireland"],
+        "title": "Irish sheep", "description": DESCRIPTION, "tag": ["ireland"],
         "receipt": None, "bundle_dir": None, "confirm": None, "apply": False, "shadow": False,
         "approved_in_chat": None, "await_approval": False, "privacy_owner_reviewed": False,
     }  # fmt: skip
@@ -106,23 +123,24 @@ def _config(tmp_path):
 
 def _confirm(video):
     sha = hashlib.sha256(video.read_bytes()).hexdigest()
-    return asset_plan.review_hash("Irish sheep", "County Donegal.", ["ireland"], sha)
+    return asset_plan.review_hash("Irish sheep", DESCRIPTION, ["ireland"], sha)
 
 
-def test_the_flag_without_the_owner_words_is_refused(tmp_path, video):
-    with pytest.raises(SystemExit, match="approved-in-chat"):
-        cmd_enqueue_asset(_args(video, privacy_owner_reviewed=True), _config(tmp_path))
+def test_the_flag_without_the_owner_words_is_refused(tmp_path, video, capsys):
+    # Listed with any other refusal (not a first-fault exit), and nothing is written.
+    assert cmd_enqueue_asset(_args(video, privacy_owner_reviewed=True), _config(tmp_path)) == 1
+    assert "--privacy-owner-reviewed needs --approved-in-chat" in capsys.readouterr().out
     assert not (tmp_path / asset_plan.ASSET_ATTESTATION_FILENAME).exists()
 
 
-def test_the_flag_with_a_detector_receipt_is_refused(tmp_path, video):
+def test_the_flag_with_a_detector_receipt_is_refused(tmp_path, video, capsys):
     receipt = tmp_path / "r.json"
     receipt.write_text("{}")
     args = _args(
         video, privacy_owner_reviewed=True, approved_in_chat=EVIDENCE, receipt=str(receipt)
     )
-    with pytest.raises(SystemExit, match="receipt"):
-        cmd_enqueue_asset(args, _config(tmp_path))
+    assert cmd_enqueue_asset(args, _config(tmp_path)) == 1
+    assert "replaces a detector record; drop --receipt" in capsys.readouterr().out
 
 
 def test_applied_with_the_owner_words_the_render_is_not_held(tmp_path, video):

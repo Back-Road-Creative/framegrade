@@ -10,8 +10,11 @@ Every host `gomoveshift/**/*.py` names, and what it is for. See `docs/pipeline/8
 | `console.cloud.google.com` | Setup hint text printed to the operator (not fetched by this service) | Drive/YouTube credential setup instructions | GET-only | default |
 | `copernicus-dem-30m.s3.amazonaws.com` | Copernicus GLO-30 DEM fallback bucket | Route Story offline map bundle | GET-only | default |
 | `data-osi.opendata.arcgis.com` | Tailte Eireann 2026 statutory county GeoJSON download, SHA-256 verified before caching | Retained-route boundary proof (Ireland) | GET-only | default |
+| `developers.facebook.com` | Meta documentation link printed in a platform-limit refusal (not fetched by this service) | Reel platform-limit refusals | GET-only | default |
 | `drive.google.com` | Drive share-link parsing and thumbnail/CSV link building | Shorts/thumbnail hosting behind the Metricool CSV | GET-only | default |
 | `elevation.nationalmap.gov` | USGS 3DEP elevation for the trip bounding box | Route Story offline map bundle | GET-only | default |
+| `en.wikipedia.org` | Cited source page of a public-domain day reel quote (reel_quote_pool), read once by `python -m gomoveshift.publishing.reel_quote pick` to verify its words | Day reel quote verification (before the Approve) | GET-only | opt-in |
+| `en.wikisource.org` | Cited source page of a public-domain day reel quote (reel_quote_pool), read once by `python -m gomoveshift.publishing.reel_quote pick` to verify its words | Day reel quote verification (before the Approve) | GET-only | opt-in |
 | `gibs.earthdata.nasa.gov` | NASA GIBS imagery fallback | Route Story offline map bundle | GET-only | default |
 | `github.com` | One-time face-detector model fetch, SHA256-verified | Privacy blur | GET-only | default |
 | `gomoveshift.com` | Confirms a just-published photo URL is live before handing it to Meta | Photo publishing / brand site | GET-only | default |
@@ -35,6 +38,7 @@ Every host `gomoveshift/**/*.py` names, and what it is for. See `docs/pipeline/8
 | `services-eu1.arcgis.com` | First redirect of the pinned Tailte county download (ArcGIS replica cache) | Retained-route boundary proof (Ireland) | GET-only | default |
 | `stg-arcgisazurecdataprodeu1.az.arcgis.com` | Second redirect of the pinned Tailte county download (ArcGIS export CDN) | Retained-route boundary proof (Ireland) | GET-only | default |
 | `studio.youtube.com` | Endscreen setup hint text printed to the operator (not fetched) | YouTube endscreen sidecar | GET-only | default |
+| `support.google.com` | YouTube help link printed in a platform-limit refusal (not fetched by this service) | Reel platform-limit refusals | GET-only | default |
 | `tiles.maps.eox.at` | EOX Sentinel-2 cloudless 2016 imagery (CC BY 4.0) for tracks outside the United States | Route Story offline map bundle | GET-only | default |
 | `upload.us.tiktokapis.com` | TikTok Direct Post video upload target | TikTok publishing | media/data out | opt-in |
 | `www.facebook.com` | Web origin used to build a clickable permalink from Graph's relative `permalink_url` (not fetched) | Meta (Facebook/Instagram) Reels publishing | GET-only | opt-in |

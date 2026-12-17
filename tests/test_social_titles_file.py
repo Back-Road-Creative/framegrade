@@ -172,4 +172,5 @@ class TestDrivePublishPathHandTitleOverride:
             require_verified_places=True,
         )
         assert out[1][0].youtube_title == "Guess this coastal road"
-        assert out[1][1].youtube_title == "County Cork"  # uncovered short composes
+        # uncovered short composes: the drive, then its place (never the place alone)
+        assert out[1][1].youtube_title == "Driving through County Cork"

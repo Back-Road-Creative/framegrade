@@ -34,10 +34,13 @@ in without touching the plumbing.
 phone clip's place check and its privacy render, two steps, each one function:
 `stabilise_phone_clip` (`stabilize.stabilise_clip`, OpenCV: corners tracked frame to
 frame at up to 1280 px wide, one shift-and-roll per frame pair, the camera path
-smoothed over 31 frames, each frame warped onto it inside a 4 % zoom so no edge shows,
+smoothed twice (about 1 s to take out shake, then about 2 s over that to even out a pan
+that was rushed in spots, so speed surges settle toward a constant pace), each frame
+warped onto it inside a 4 % zoom (raised in 0.5 % steps to at most 8 % only when the
+corrections do not fit; each correction is clamped to the margin, so no edge shows),
 in 16-bit YUV 4:4:4 so the clip's depth, range and colour tags are kept; kept only
-when `judge_stabilisation` finds the shake residual fell and the borders stayed
-clean; otherwise the clip goes on as shot and the reason is recorded) and
+when `judge_stabilisation` finds the measure that called for work (shake residual
+and/or pace unevenness) fell and the borders stayed clean; otherwise the clip goes on as shot and the reason is recorded) and
 `grade_phone_clip` (`clip_grade.grade_clip`: frames sampled across the clip in its
 probed range, one measured correction from `compute_correction` in video mode, baked
 into a LUT with the measured denoise and sharpen, squeezed to limited range). An HDR

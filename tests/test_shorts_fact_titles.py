@@ -1,8 +1,9 @@
 """A drive Short's title names the place its own clip measured, never a stamp.
 
 The final-text review backs one cited place per title (a town held for every
-retained second, or a county the clip voted) and no road, so the title is that
-place and nothing else: no "Nth stretch", no "N seconds", no weekday. Two
+retained second, or a county the clip voted) and no road. The title leads with what
+the Short shows, the drive, then that place ("Driving through Tryon"; owner,
+2026-12-06: never the place alone): no "Nth stretch", no "N seconds", no weekday. Two
 Shorts that would get the same title take the next measured place; only when no
 measured place is left does the one Short fall back to its stamped title.
 """
@@ -72,8 +73,8 @@ def _titles(posts):
 
 def test_title_is_the_most_specific_measured_town_not_a_stamp():
     (post,) = _run([_route("Tryon")])
-    assert post.youtube_title == "Tryon"
-    assert post.tiktok_title == "Tryon"
+    assert post.youtube_title == "Driving through Tryon"
+    assert post.tiktok_title == "Driving through Tryon"
     assert short_place_facts(
         post.youtube_title,
         "Tryon",
@@ -85,7 +86,7 @@ def test_title_is_the_most_specific_measured_town_not_a_stamp():
 
 def test_no_town_names_the_voted_county():
     (post,) = _run([None])
-    assert post.youtube_title == "Polk County"
+    assert post.youtube_title == "Driving through Polk County"
 
 
 def test_no_title_carries_a_stamp_length_or_weekday():
@@ -105,7 +106,7 @@ def test_a_town_the_review_would_refuse_is_never_named():
     partial["places"][0]["retained_seconds"] = 12.0
     (post,) = _run([partial])
     assert "Saluda" not in post.youtube_title
-    assert post.youtube_title == "Polk County"
+    assert post.youtube_title == "Driving through Polk County"
 
 
 def test_batch_titles_are_unique_and_pass_the_prefix_gate():
@@ -114,12 +115,15 @@ def test_batch_titles_are_unique_and_pass_the_prefix_gate():
     titles = [p.youtube_title for p in posts]
     assert len(set(titles)) == len(titles)
     assert shared_prefix_groups(titles) == {}
-    assert titles[:2] == ["Tryon", "Saluda"]
+    assert titles[:2] == ["Driving through Tryon", "Driving through Saluda"]
 
 
 def test_same_place_twice_takes_the_next_measured_place():
     posts = _run([_route("Tryon"), _route("Tryon"), _route("Tryon")])
-    assert [p.youtube_title for p in posts[:2]] == ["Tryon", "Polk County"]
+    assert [p.youtube_title for p in posts[:2]] == [
+        "Driving through Tryon",
+        "Driving through Polk County",
+    ]
 
 
 def test_with_no_measured_place_left_one_short_falls_back_to_its_stamp(caplog):
@@ -132,9 +136,9 @@ def test_with_no_measured_place_left_one_short_falls_back_to_its_stamp(caplog):
 
 
 def test_a_published_title_is_never_repeated(monkeypatch):
-    monkeypatch.setattr(lm, "load_published_titles", lambda: {"Tryon"})
+    monkeypatch.setattr(lm, "load_published_titles", lambda: {"Driving through Tryon"})
     (post,) = _run([_route("Tryon")])
-    assert post.youtube_title == "Polk County"
+    assert post.youtube_title == "Driving through Polk County"
 
 
 @pytest.mark.parametrize("published", [set(), {"Virginia to Pennsylvania in 4K — Part 1 of 3"}])
@@ -148,7 +152,7 @@ def test_a_place_title_never_shares_its_first_three_words_with_a_published_title
     (post,) = _run([_route("Virginia to Pennsylvania")])
     blocked = {k for k in map(title_prefix_key, published) if k}
     if not blocked:
-        assert post.youtube_title == "Virginia to Pennsylvania"
+        assert post.youtube_title == "Driving through Virginia to Pennsylvania"
     for title in (post.youtube_title, post.tiktok_title):
         assert title_prefix_key(title) not in blocked, title
 
@@ -171,7 +175,7 @@ def test_a_place_a_spooled_title_already_opens_with_is_skipped():
         location=LABEL,
         project_name="drive",
         series_part=1,
-        spooled_texts={"youtube": ["Tryon"]},
+        spooled_texts={"youtube": ["Driving through Tryon"]},
         experiments=(),
     )
     (post,) = gen.generate_all(
@@ -181,7 +185,7 @@ def test_a_place_a_spooled_title_already_opens_with_is_skipped():
         per_short_route_records=[_route("Tryon")],
         per_short_title_facts=[TitleFacts(DATE, 1, 38, True)],
     )
-    assert post.youtube_title == "Polk County"
+    assert post.youtube_title == "Driving through Polk County"
 
 
 def test_another_projects_queued_bare_place_title_is_not_reused(monkeypatch, tmp_path):
@@ -197,7 +201,7 @@ def test_another_projects_queued_bare_place_title_is_not_reused(monkeypatch, tmp
 
     def fake_recent(conn, **kw):
         calls.append(kw)
-        return {"youtube": ["Tryon"]}
+        return {"youtube": ["Driving through Tryon"]}
 
     monkeypatch.setattr(anti_spam_gate, "recent_platform_texts", fake_recent)
     gen = SocialGenerator(location=LABEL, project_name="drive", series_part=1, experiments=())
@@ -209,8 +213,8 @@ def test_another_projects_queued_bare_place_title_is_not_reused(monkeypatch, tmp
         per_short_title_facts=[TitleFacts(DATE, 1, 38, True)],
     )
     assert calls == [{"exclude_projects": {"drive"}}]
-    assert post.youtube_title != "Tryon"
-    assert post.youtube_title == "Columbus"
+    assert post.youtube_title != "Driving through Tryon"
+    assert post.youtube_title == "Driving through Columbus"
 
 
 def test_shared_used_titles_keep_titles_unique_across_calls():
@@ -226,7 +230,8 @@ def test_shared_used_titles_keep_titles_unique_across_calls():
             used_titles=used,
         )
         titles.append(post.youtube_title)
-    assert titles[0] == "Tryon" and titles[1] == "Polk County"
+    assert titles[0] == "Driving through Tryon"
+    assert titles[1] == "Driving through Polk County"
 
 
 def test_a_fallback_title_never_repeats_the_previous_shorts_title_place():
@@ -237,7 +242,7 @@ def test_a_fallback_title_never_repeats_the_previous_shorts_title_place():
         location=LABEL,
         project_name="drive",
         series_part=1,
-        spooled_texts={"youtube": ["Tryon"]},
+        spooled_texts={"youtube": ["Driving through Tryon"]},
         experiments=(),
     )
     (post,) = gen.generate_all(
@@ -259,7 +264,7 @@ def test_the_place_record_names_the_place_the_title_says():
         location=LABEL,
         project_name="drive",
         series_part=1,
-        spooled_texts={"youtube": ["Tryon"]},
+        spooled_texts={"youtube": ["Driving through Tryon"]},
         experiments=(),
     )
     first, second = gen.generate_all(
@@ -269,7 +274,7 @@ def test_the_place_record_names_the_place_the_title_says():
         per_short_route_records=[_route("Tryon")] * 2,
         per_short_title_facts=[TitleFacts(DATE, k, 38, True) for k in (1, 2)],
     )
-    assert first.youtube_title == "Polk County"
+    assert first.youtube_title == "Driving through Polk County"
     assert first.place_variety["title"]["body"] == "Polk County"
     assert "Polk County" not in second.youtube_title
 

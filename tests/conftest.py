@@ -225,6 +225,19 @@ def day_reel_clips_have_no_subject(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def journal_photos_have_no_plates(monkeypatch):
+    """``journal-day`` reads each post photo for licence plates with the plate model before
+    writing it; no test loads that model: every photo shows no plate unless a test says
+    otherwise (``test_journal_day_enhance.py``'s plate tests drive the blur)."""
+    if not HAS_GOMOVESHIFT:
+        return
+    from gomoveshift.journal_day import enhance as _enhance
+
+    monkeypatch.setattr(_enhance, "plate_detector", lambda: object())
+    monkeypatch.setattr(_enhance, "plate_boxes", lambda rgb, detector: [])
+
+
+@pytest.fixture(autouse=True)
 def reset_retired_key_warning_memo():
     """``RETIRED_CONFIG_KEY`` logs once per process; each test starts with nothing warned."""
     from gomoveshift import config as _config

@@ -285,7 +285,7 @@ def launch(store, project, *, automatic=False, now=None):
                     "disk",
                 }
                 # The heavy-job gate refused or stopped the last launch for a render or for
-                # memory (note 199): a wait, never a crash, so no restart is spent on it.
+                # memory (note 200): a wait, never a crash, so no restart is spent on it.
                 held = heavy_jobs.read_retry_stop(_heavy_stop_path(store.root, project))
                 if held is not None and float(held.get("at_epoch") or 0) >= float(
                     state.get("last_launch_at") or 0

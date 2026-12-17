@@ -206,7 +206,7 @@ login, and Meta's list of permissions that "do not expire" names the Page ones a
 `instagram_*` one ([Meta: authentication vs data access](https://developers.facebook.com/docs/facebook-login/auth-vs-data)).
 When it lapses, Instagram publishing, first comments and insights stop; Facebook keeps
 working. The record should hold the date as `data_access_expires_at` (from `/debug_token`; nothing
-when Meta reports none). A digest can run `python -m gomoveshift.publishing.token_expiry` for the day counts, falling back to `issued_at` + 90 days for older records; it warns 14 days ahead.
+when Meta reports none). A digest can run `python -m gomoveshift.publishing.token_expiry` for the day counts, falling back to `issued_at` + 90 days for older records; it warns 14 days ahead. The hourly `dispatch-queue` drain also pushes a warning 7 days before the Meta user token, Instagram data access or TikTok refresh token expires (`publishing/token_expiry_warning.py`): once per token per expiry date, credentials read once a day, and one push when an expiry cannot be read. YouTube's record carries no expiry, so it has no row.
 
 **Quota corroborates the shared-pool warning above:** a probe run before this pipeline has
 published anything can still show non-zero `quota_usage`, consumed entirely outside it —

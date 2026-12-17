@@ -11,6 +11,12 @@ Now a refusal is pushed on the run that makes it, and a hold once it has lasted
 :data:`HOLD_ALERT_AFTER`, one push per request and state, retried on later runs until
 delivered. A request that stops being held is forgotten, so a later hold alerts again.
 State lives in ``<day_reels state>/request_alerts/``.
+
+Nothing written can stay unsaid. A refusal is written to its request ledger the moment it
+happens, so :func:`note_ledger` also reads the ledgers: a run that died after refusing
+(a Drive read error on a later request, a crash) still pushes it next run. A source that
+cannot be read (:func:`note_failure`) is pushed too, once per failure, until a run reads it
+again (:func:`clear_failure`).
 """
 
 from __future__ import annotations
@@ -27,7 +33,10 @@ from typing import Any, Callable, Dict, Iterable, List
 #: photo post, so an hour or two of waiting is already eating into its slot.
 HOLD_ALERT_AFTER = timedelta(hours=2)
 ALERT_DIR = "request_alerts"
-ALERTED_STATES = ("refused", "held")
+#: ``failed``: a request source (a Drive folder, the local inbox) a run could not read.
+ALERTED_STATES = ("refused", "held", "failed")
+#: A refusal in a ledger older than this predates the alerts; it is not pushed now.
+LEDGER_LOOKBACK = timedelta(days=14)
 
 
 def _dir(state_dir: Path) -> Path:
@@ -73,6 +82,41 @@ def note(state_dir: Path, outcomes: Iterable[Any], now_utc: str) -> None:
         })  # fmt: skip
 
 
+def note_ledger(state_dir: Path, now_utc: str) -> None:
+    """Record every refusal in the request ledgers (``requests/*.json``) the run may not have
+    returned: a refusal is written at once, its outcome only when the run finishes."""
+    folder = Path(state_dir) / "requests"
+    if not folder.is_dir():
+        return
+    now = datetime.fromisoformat(now_utc)
+    for path in sorted(folder.glob("*.json")):
+        doc = _read(path)
+        if doc.get("state") != "refused" or not doc.get("name"):
+            continue
+        try:
+            age = now.timestamp() - path.stat().st_mtime
+        except OSError:
+            continue
+        if age > LEDGER_LOOKBACK.total_seconds():
+            continue
+        note(state_dir, [_Seen(str(doc["name"]), "refused", str(doc.get("reason", "")))], now_utc)
+
+
+class _Seen:
+    def __init__(self, name: str, state: str, reason: str) -> None:
+        self.name, self.state, self.reason = name, state, reason
+
+
+def note_failure(state_dir: Path, source: str, reason: str, now_utc: str) -> None:
+    """A request source a run could not read (``source``: ``drive`` or ``local inbox``)."""
+    note(state_dir, [_Seen(source, "failed", reason)], now_utc)
+
+
+def clear_failure(state_dir: Path, source: str) -> None:
+    """The source was read: forget its failure, so a later one alerts again."""
+    _path(state_dir, source, "failed").unlink(missing_ok=True)
+
+
 def due(state_dir: Path, now: datetime) -> List[Dict[str, Any]]:
     """Alerts the phone has not had: every refusal, and holds older than the grace."""
     out = []
@@ -96,6 +140,11 @@ def due(state_dir: Path, now: datetime) -> List[Dict[str, Any]]:
 def text_of(alert: Dict[str, Any]) -> str:
     if alert["state"] == "refused":
         return f"day reel {alert['name']} was refused and will not post: {alert['reason']}"
+    if alert["state"] == "failed":
+        return (
+            f"day reel requests in {alert['name']} could not be read, so none there was "
+            f"processed: {alert['reason']}"
+        )
     return (
         f"day reel {alert['name']} has been held since {alert['first_seen']} and is not "
         f"queued yet: {alert['reason']}"

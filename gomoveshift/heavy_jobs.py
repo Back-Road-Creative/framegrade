@@ -1,4 +1,4 @@
-"""One gate for heavy side jobs: a render always wins (note 199).
+"""One gate for heavy side jobs: a render always wins (note 200).
 
 A heavy side job is work that can wait for a render to finish: bulk photo develops,
 astro stacks, model downloads and exports, video scans, proof renders, and any job
@@ -96,6 +96,7 @@ SIDE_JOB_COMMANDS = frozenset(
     {
         "analyze",
         "find-stops",
+        "narrate",  # VoxCPM on torch, CPU only: the 2026-12-06 side job that held 11 GB
         "reel-audio",
         "route-story-prepare",
         "route-story-proof",
@@ -150,6 +151,7 @@ LIGHT_COMMANDS = frozenset(
         "library-hygiene",
         "rehearse",
         "drill",
+        "llm-check",  # asks a model provider whether it is free to call
         ("review-set", "scan"),
         ("review-set", "stops"),
         ("review-set", "pairs"),
@@ -181,6 +183,7 @@ MODULE_ENTRY_POINTS = {
     "gomoveshift/pipeline/redrive_ost.py": "light",  # OST text only, no encode
     "gomoveshift/pipeline/thumbnail_text_overlay.py": "light",
     "gomoveshift/publishing/day_reel_text_check.py": "light",
+    "gomoveshift/publishing/reel_quote.py": "light",  # picks a quote record, no encode
     "gomoveshift/publishing/token_expiry.py": "light",
     "gomoveshift/tracking/volume.py": "light",
 }
@@ -189,7 +192,8 @@ MODULE_ENTRY_POINTS = {
 #: so a new heavy path is classified before it ships.
 HEAVY_LIBRARY_MODULES = {
     "gomoveshift/analysis/ocr.py": "render and side",  # drive analysis; analyze, find-stops
-    "gomoveshift/cli/handlers/photos.py": "side",  # photos astro / night / develop handlers
+    "gomoveshift/cli/handlers/photos.py": "side",
+    "gomoveshift/narration.py": "side",  # narrate: VoxCPM on torch  # photos astro / night / develop handlers
     "gomoveshift/pipeline/blur_gate.py": "render",  # drive privacy blur (onnxruntime)
     "gomoveshift/pipeline/photos/aesthetic.py": "side and light",  # photos sort; generate
     "gomoveshift/pipeline/photos/astro_calibrate.py": "side",  # photos astro
@@ -896,7 +900,7 @@ def status(gate: Optional[Path] = None) -> dict:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m gomoveshift.heavy_jobs",
-        description="Run a heavy side job under the render gate (note 199).",
+        description="Run a heavy side job under the render gate (note 200).",
     )
     sub = parser.add_subparsers(dest="action", required=True)
     run = sub.add_parser("run", help="run CMD as a heavy side job")

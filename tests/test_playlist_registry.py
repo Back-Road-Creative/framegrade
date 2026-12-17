@@ -480,3 +480,34 @@ def test_only_ensure_playlist_creates_or_renames():
             if "playlists().insert" in body or "playlists().update" in body:
                 writers.add(node.name)
     assert writers == {"ensure_playlist"}
+
+
+def test_a_trip_name_that_already_says_road_trip_is_not_doubled():
+    trip = reg.Trip(
+        "ireland-2025-09", date(2025, 9, 1), date(2025, 9, 30), "Ireland Road Trip", "ireland"
+    )
+    assert reg.trip_title(trip) == "Ireland Road Trip – Sep 2025"
+    lower = reg.Trip("rockies-2025", date(2025, 8, 1), date(2025, 8, 9), "Rockies road trip", None)
+    assert reg.trip_title(lower) == "Rockies road trip – Aug 2025"
+
+
+def test_a_live_journey_with_no_end_date_runs_for_its_journal_days(tmp_path):
+    journeys = tmp_path / "content" / "journeys"
+    journeys.mkdir(parents=True)
+    (journeys / "ireland-2026-11.md").write_text(
+        "---\ntitle: Ireland — November 2026\nlive_journal: true\nfinished: false\n"
+        "trip:\n  start_date: '2026-11-16'\n  journal_days: 46\n---\nbody\n"
+    )
+    (trip,) = reg.load_trips(tmp_path)
+    assert (trip.start, trip.end) == (date(2026, 11, 16), date(2026, 12, 31))
+    assert reg.trip_title(trip) == "Ireland Road Trip – Nov–Dec 2026"
+
+
+def test_a_finished_journey_with_no_end_date_is_still_skipped(tmp_path):
+    journeys = tmp_path / "content" / "journeys"
+    journeys.mkdir(parents=True)
+    (journeys / "x.md").write_text(
+        "---\ntitle: X\nlive_journal: true\nfinished: true\n"
+        "trip:\n  start_date: '2026-11-16'\n  journal_days: 46\n---\nbody\n"
+    )
+    assert reg.load_trips(tmp_path) == []

@@ -25,6 +25,7 @@ Default home: ``$GMS_USED_MEDIA_DB``, else
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -183,6 +184,20 @@ class UsedMedia:
 
 
 REEL_PREFIX = "reel:"
+#: A local video reel's queue project: ``day-reel-<trip>-day<n>`` (journal-day's
+#: ``reel_id`` with day-reels' ``day-reel-`` prefix).
+_LOCAL_REEL_PROJECT = re.compile(r"day-reel-(?P<trip>[a-z0-9][a-z0-9-]*)-day(?P<day>\d+)")
+
+
+def reel_use(project: str) -> str:
+    """The ledger use a local video reel's clips were recorded under, or "".
+
+    ``day-reels discard`` forgets it: a reel that never went out must not
+    refuse another day's reel made from the same clips."""
+    m = _LOCAL_REEL_PROJECT.fullmatch(project or "")
+    return f"{REEL_PREFIX}{m['trip']}/day-{int(m['day'])}" if m else ""
+
+
 REEL_FRAME_EVERY_S = 2.0
 REEL_REUSE_SHARE = 0.5  # half the sampled frames already in another reel = a reused reel
 

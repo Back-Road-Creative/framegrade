@@ -92,6 +92,21 @@ def place_label_problem(record: PublishRecord) -> Optional[str]:
     return None
 
 
+def reel_title_problem(record: PublishRecord, platform: Optional[str] = None) -> Optional[str]:
+    """Why a queued reel's title or caption lead may not publish: it names only a place
+    (``reel_title.record_problem``: the YouTube title and the first line of the YouTube,
+    Facebook and Instagram text). The drain holds it like a bare-country label until its
+    text is rewritten (``queue sync-short-text``) or it is cancelled. With ``platform``
+    (the row's) only the text that platform posts is judged: another platform's live post
+    can't be rewritten, so a hold on its text would never clear."""
+    from ..reel_title import record_problem
+
+    problem = record_problem(record, platform)
+    if problem is None:
+        return None
+    return f"{problem}; rewrite its text (queue sync-short-text) or cancel it"
+
+
 #: A Short's media is ``short_<rank>.<ext>`` (``route_remeasure._RANK``).
 _RANK_RE = re.compile(r"short_(\d+)\.", re.IGNORECASE)
 #: The clip range and the media's duration may differ by an encode's rounding only.
@@ -123,6 +138,18 @@ def _first_part(label: str) -> str:
     return label.strip()
 
 
+def _strip_drive_lead(body: str) -> str:
+    """``body`` without the generator's drive lead (``social_generator.DRIVE_TITLE_LEAD``,
+    "Driving through {location}"): "Driving through County Cork" names "County Cork".
+    ``lead_repair`` re-titles place-only reels with that lead (2026-12-07)."""
+    from ..pipeline.social_generator import DRIVE_TITLE_LEAD
+
+    prefix = DRIVE_TITLE_LEAD.split("{location}", 1)[0]
+    if prefix and body.lower().startswith(prefix.lower()):
+        return body[len(prefix) :].strip()
+    return body
+
+
 def title_places(record: PublishRecord) -> List[str]:
     """Every place the record's YouTube title names, as the record spells it: each of
     the record's own candidate places (``anti_spam_gate._place_candidates``) the title
@@ -145,7 +172,7 @@ def title_places(record: PublishRecord) -> List[str]:
         body = stamped.group("body").strip()
         if not _PLACE_FREE_RE.match(body):
             body = _WEEKDAY_TAIL_RE.sub("", _SECONDS_LEAD_RE.sub("", body)).strip()
-            place = _first_part(body)
+            place = _first_part(_strip_drive_lead(body))
             if place and _key(place) not in {_key(p) for p in found}:
                 found.append(place)
     return found
@@ -216,6 +243,15 @@ def find_clip_sources(
     return None, "no shorts audit found (" + ", ".join(tried) + ")"
 
 
+def _regions(record: PublishRecord) -> Sequence[str]:
+    """The regions the clip's GPS voted: the record's own, or for an asset reel cut from
+    a drive Short, the drive render's record of the same file
+    (``asset_plan.drive_short_regions``)."""
+    from .asset_plan import drive_short_regions
+
+    return tuple(record.sampled_regions) or drive_short_regions(record.media.path)
+
+
 def _backed_without_trace(place: str, record: PublishRecord) -> bool:
     """A county or state the clip's GPS voted, or a valid bracket-route label: the
     render's own region gates already tie these to the clip."""
@@ -223,7 +259,7 @@ def _backed_without_trace(place: str, record: PublishRecord) -> bool:
 
     key = _key(place)
     backed = set()
-    for region in record.sampled_regions:
+    for region in _regions(record):
         county, _, state = (part.strip() for part in region.partition(","))
         backed.update({_key(region), _key(county), _key(state)})
     if bracket_record_valid(record.bracket_route):
@@ -234,7 +270,7 @@ def _backed_without_trace(place: str, record: PublishRecord) -> bool:
 
 def _scope(record: PublishRecord) -> Tuple[str, str]:
     """The clip's voted ``(county, state)``: the query scope the render used."""
-    for region in record.sampled_regions:
+    for region in _regions(record):
         county, _, state = (part.strip() for part in region.partition(","))
         if county:
             return county, state
@@ -311,23 +347,26 @@ def row_place_label_check(
     if destination_fn is None:
         from ..pipeline.gps_enrichment import _resolve_short_destination as destination_fn
     cached_places = lru_cache(maxsize=256)(lambda query: tuple(places_fn(query) or ()))
-    # One Short is queued once per platform; its verdict is the same for each row.
-    verdicts: Dict[Tuple[str, int, Optional[str]], Optional[str]] = {}
+    # One Short is queued once per platform; each row is judged on its own platform's text.
+    verdicts: Dict[Tuple[str, int, Optional[str], Optional[str]], Optional[str]] = {}
 
     def check(row: Mapping[str, Any]) -> Optional[str]:
         sidecar = row["sidecar_path"] if "sidecar_path" in row.keys() else None
-        key = (row["project_name"], row["short_index"], sidecar)
+        platform = row["platform"] if "platform" in row.keys() else None
+        key = (row["project_name"], row["short_index"], sidecar, platform)
         if key not in verdicts:
-            verdicts[key] = _check(row, sidecar)
+            verdicts[key] = _check(row, sidecar, platform)
         return verdicts[key]
 
-    def _check(row: Mapping[str, Any], sidecar: Optional[str]) -> Optional[str]:
+    def _check(
+        row: Mapping[str, Any], sidecar: Optional[str], platform: Optional[str]
+    ) -> Optional[str]:
         try:
             record = load_record(row["project_name"], row["short_index"])
         except Exception as exc:  # noqa: BLE001 -- the handler reports an unreadable record
             logger.debug("place label gate: record for delivery %s unreadable: %s", row["id"], exc)
             return None
-        problem = place_label_problem(record)
+        problem = place_label_problem(record) or reel_title_problem(record, platform)
         if problem is None and full and _is_short(record):
             problem = full_place_problem(
                 record,

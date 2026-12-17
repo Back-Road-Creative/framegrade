@@ -120,7 +120,13 @@ class FakeDrive:
             )
             whole = f"'{item['parent']}' in parents and trashed=false"
             if (q == one and not folder) or (q == folder_q and folder) or q == whole:
-                matches.append({k: v for k, v in item.items() if k in ("id", "name", "size")})
+                matches.append(
+                    {
+                        k: v
+                        for k, v in item.items()
+                        if k in ("id", "name", "size", "md5Checksum", "createdTime")
+                    }
+                )
         if pageSize is None:
             return _Exec({"files": matches})
         start = int(pageToken or 0)
@@ -321,9 +327,11 @@ def test_every_read_by_name_checks_the_names_first():
         for fn in _functions(path):
             if fn.name == "read_request" or not _calls(fn, "read_request"):
                 continue
+            # collapse_entries is the same gate: it refuses every name whose copies differ.
             gated = any(
                 isinstance(c.func.value, ast.Name) and c.func.value.id == "drive_names"
-                for c in _calls(fn, "ambiguous")
+                for attr in ("ambiguous", "collapse_entries")
+                for c in _calls(fn, attr)
             )
             readers.append((path.relative_to(PACKAGE).as_posix(), fn.name, gated))
     assert readers, "the scan found no reader: it no longer sees the code"

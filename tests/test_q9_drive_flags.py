@@ -475,7 +475,9 @@ def test_short_fingerprint_default_is_byte_identical_and_reframe_changes_it():
 
     from gomoveshift.pipeline.shorts_extractor import _short_ost_fingerprint as fp
 
-    old = hashlib.sha256("Loc\x00Sub\x001.0000:2.0000".encode()).hexdigest()
+    # The default carries the text-style tag only (Shorts burned before the safe-zone
+    # backing boxes re-render); "center" is still the default, a reframe still changes it.
+    old = hashlib.sha256("Loc\x00Sub\x001.0000:2.0000\x00ost=safe-zone-v1".encode()).hexdigest()
     assert fp("Loc", "Sub", 1.0, 2.0) == old
     assert fp("Loc", "Sub", 1.0, 2.0, reframe="center") == old
     assert fp("Loc", "Sub", 1.0, 2.0, reframe="tracked") != old

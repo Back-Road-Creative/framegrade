@@ -386,6 +386,15 @@ def resolve_trip_day(trips_text: str, slug: str | None, dates, day: int | None) 
     return chosen[0], n
 
 
+def day_digest(day: dict | None) -> str:
+    """The site's day as svc-media-bridge fingerprints it (journal_cleanup._marker):
+    sha256 of its sorted JSON without the ``draft`` flag; "" for no day."""
+    if not isinstance(day, dict):
+        return ""
+    held = {k: v for k, v in day.items() if k != "draft"}
+    return hashlib.sha256(json.dumps(held, sort_keys=True).encode()).hexdigest()
+
+
 def publish(
     client: JournalClient,
     slug: str,
@@ -395,6 +404,7 @@ def publish(
     alts: dict[str, str] | None = None,
     place: dict | None = None,
     draft: bool = True,
+    expect_digest: str | None = None,
 ) -> dict:
     """Upload the picks folder's photos and save the day, with each photo's
     description (``alts``, by file name) and the ``place`` when given: as a draft by
@@ -405,7 +415,11 @@ def publish(
     asked: the site keeps an already public day public on an edit, and a site
     without drafts drops the flag and shows the day at once. ``site_has_drafts`` is
     the site's own word on that: a site that knows drafts answers a save with a
-    ``draft`` field, one that does not answers without it. No host is assumed."""
+    ``draft`` field, one that does not answers without it. No host is assumed.
+
+    ``expect_digest`` (:func:`day_digest` of the day as the caller read it before
+    the model ran): a day that reads differently now was edited meanwhile (a hand
+    edit) and is refused before any upload, so it is never written over."""
     if not SLUG.match(slug):
         raise JournalError(f"bad trip slug {slug!r}")
     lines = (picks / "post.txt").read_text(encoding="utf-8").strip().split("\n")
@@ -414,6 +428,10 @@ def publish(
     heading, text = lines[0][2:].strip(), "\n".join(lines[1:]).strip()
     photos = sorted(p for p in picks.iterdir() if re.fullmatch(r"\d{2}\.jpg", p.name))[:MAX_PHOTOS]
     existing = client.day(slug, n)
+    if expect_digest is not None and day_digest(existing) != expect_digest:
+        raise JournalError(
+            "the day changed on the site since it was read (a hand edit?); nothing was replaced"
+        )
     if existing and not replace:
         raise JournalError(
             f"day {n} is already on the site ({existing.get('heading', '')!r}); "

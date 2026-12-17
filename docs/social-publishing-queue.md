@@ -243,10 +243,17 @@ exactly the file that produced the row, never a directory guess.
   as `nctopa-*` and `ireland-*`). Photo deliveries are left to the photo ledger
   (`meta_surfaces.photo_contents`), by upload kind. Once the feed delivery is confirmed
   published, the pass posts the Instagram story and checks Facebook's own card (posting
-  it once if Meta made none), within `meta_surfaces.STORY_POST_WINDOW` (12 hours) of the
+  it once if Meta made none), within `meta_surfaces.STORY_POST_WINDOW` (24 hours) of the
   feed post going live. A plan's first short is keyed by the bare project name, a later
-  one `<project>#<short_index>`. A post whose publish plan cannot be read is reported
-  (`stories: <project>#<n> skipped`) and the pass goes on. `tests/test_reel_stories_hand_closed.py`
+  one `<project>#<short_index>`. The plan is the row's recorded sidecar path or, when that file is
+  gone (the run's output moved), `<project>_publish_plan.json` under `seo.storage_path` or the
+  output dir (`plan_io.resolve_plan_path`, also used by `drive_cadence`'s sidecar lookup). A post
+  whose plan is still unreadable is reported ONCE as a `META STORY FAILED` alert
+  (`meta_surfaces.note_plan_unreadable`, one `meta_surface_alerts` row per post) and the pass goes
+  on; later passes stay quiet. The recurring pass leaves out,
+  before reading any plan, a post whose every feed post went live more than
+  `meta_surfaces.STORY_LIFETIME` (the window plus 2 hours) ago, so a months-old reel is
+  neither read nor reported; `queue share-story` still finds any live post. `tests/test_reel_stories_hand_closed.py`
   walks every name shape and fails if a project-name filter returns.
 - **The same content never queues twice under two names**: the queue's own
   uniqueness knows a row only by `(project, short_index, platform)`, and a day reel is
@@ -466,6 +473,14 @@ however many long-forms are queued, in total:
 | Facebook | none |
 
 Trip posts (day reels, `asset:` rows, the media bridge's photo posts) are never held.
+
+**What counts as a drive Short.** A row whose project name ends `_lfNN`, or whose record in
+its publish-plan sidecar (found by `sidecar_path` + `short_index`) has a `parent_lf_video_id`
+or an `lf_index` of 1 or more. The queue normally holds long-form Shorts under the base
+project (`nctopa-2026-03-05-rec0063`, short 18), so the sidecar record is the real test; asset
+records (`lf_index` 0, empty parent) and `day-reel-` / `asset:` names stay trip. A row whose
+sidecar can't be read (a plan on an unmounted drive) is logged and treated as not a drive
+Short: the gate lets it post as before the cap, and the plan never moves or cancels it. Sidecars are read once per run.
 
 * **Before every drain** (`dispatch-queue`, also printed by a dry run) each queued drive row
   over the cap moves to the first day it fits, at its own time of day (later by the hour while it would sit
@@ -1060,18 +1075,49 @@ Without `--reason` it is refused. With it, the run proceeds and one
 `response_log` row per platform is written (`action='ignore_validate'`,
 `reason` = JSON with the command, the reason and the overridden rows).
 
+## Platform limits
+
+`publishing/platform_limits.py` is the one table of what each platform accepts of a reel, each
+entry with its source page and read date (2026-12-08): Facebook reels 3-90 s; Instagram reels
+3 s-15 min, 300 MB, 25 Mbps, 23-60 fps; YouTube Shorts up to 180 s (`MAX_SHORT_SECONDS` in
+`day_reels.py` reads it); stories are listed but not enforced (`story_variant` speeds a story up).
+A post is never attempted on a platform whose limits the file breaks:
+
+1. **Queue time.** `enqueue-asset` and the day-reel enqueue refuse the file whole, listing every
+   violation (`Facebook reels allow 90 s; this is 98.6 s`). `enqueue-asset --apply` pushes the
+   refusal once (a `platform_limit` queue alert); a day reel's refusal goes out through its usual
+   request-alert push. Dropping that platform lets the file queue (a subset needs the owner's chat
+   choice, `--owner-platforms`).
+2. **Each queue pass.** A row still `queued` that is over its platform's limit is parked at
+   `needs_operator` (the drain never selects it; `error_class` `PlatformLimit`) and one
+   `platform_limit` alert names every violation for the item. The next pass finds no `queued` row
+   to hold, so nothing is pushed again.
+3. **Upload time.** The dispatch path checks the record once more right before the Facebook,
+   Instagram or YouTube upload and fails the row permanently rather than try.
+
+Bitrate and frame rate are checked only where a caller measured them; the queue's record holds
+duration and size.
+
 ## Standalone assets
 
 A route-story film or other Waypost product with no drive run behind it has no
 `pipeline_state.json`, so it skips `enqueue-plan` for its own door: `gomoveshift enqueue-asset
 <video> --platform ... --at ... --title ... --confirm <hash>` (`cli/handlers/enqueue_asset.py`,
-builder in `publishing/asset_plan.py`).
+builder in `publishing/asset_plan.py`). `--at` is optional: omitted, the door picks the next
+free slot by the brand's shorts schedule (`day_reel_schedule.reel_slot`, the day reels' own
+choice), prints it in the dry run and folds it into the review hash. Any refusal it prints is
+also pushed once, through the day reels' alert channel (`day_reel_request_alerts.notify_sender`).
 
 **The review hash is this door's Gate C/D equivalent.** `asset_plan.review_hash(title,
 description, tags, sha256)` covers the four fields a human reviews. A dry run (no `--apply`)
 prints that hash and writes nothing; `--apply --confirm <hash>` proceeds only when the confirm
 value matches the hash recomputed from the CURRENT content, else refuses with "content changed
 since review" (exit 2).
+
+**A refused plan is an error, not an empty success.** When `enqueue_from_plan_sidecar` refuses the
+record (final-text review, or `duplicate_content:` -- another live row already holds the title or
+file) and enqueues nothing, the command prints one `refused: <project> short <n>: <reason>` line per
+refusal and exits 3. It used to print `enqueued=0 already_present=0` and exit 0.
 
 **Blur disabled by owner 2026-12-05.** No render detects, masks or blurs, so the publish gate
 does not hold for privacy: `dispatch.privacy_hold_reason` always returns `None` (a missing,
@@ -1089,6 +1135,14 @@ only with both, and the drain's `PrivacyAttestationLoader` turns it back to `inc
 that sha256 is a file in the row's own publish plan (`dispatch.bind_owner_reviews`), so a changed
 or different render stays held. Worst-wins ranks it below `verified` and above `inconclusive`.
 
+**A reel to fewer than all three platforms** -- a reel (vertical or square, a Short's length)
+goes to Facebook, Instagram and YouTube; `--platform` naming fewer is refused unless
+`--owner-platforms 'chat message <id> by owner at <ISO time>: "<words>"'` carries the owner's
+own choice (the `--approved-in-chat` form, `day_reel_gate.chat_evidence`; free text is refused
+and nothing is written). The reel then goes only to the `--platform` values given, and the dry
+run prints the choice with those words. A story follows only a Facebook or Instagram post, so a
+YouTube-only reel gets none.
+
 **The bundle is a normal sidecar directory** -- `<project>_publish_plan.json` plus an attestation
 file matching `dispatch.PRIVACY_ATTESTATION_GLOB`, written into `--bundle-dir` (default: next to
 the video) so the existing drain serves it unchanged. There is no rollback
@@ -1100,12 +1154,21 @@ The console's Publishing tab has a matching "Enqueue a standalone asset" form
 
 **A standalone phone reel** (a clip the owner wants out on its own, not as a day's reel) is
 rendered with `gomoveshift day-reels render-clip --source <clip> --out <folder> [--place ...]
-[--title ... --country ...] [--quote ...] [--as-shot]` (`day_reels.render_standalone_clip`): the day reel's
+[--title ... --country ...] [--quote ... --quote-source <url> [--quote-shot <label> --shots <shots.json>]] [--as-shot]` (`day_reels.render_standalone_clip`): the day reel's
 own steps (place check on the clip's GPS, stabilise and grade, render (no blur: disabled by owner 2026-12-05) on the GPU or the
 CPU while a backlog render holds it, location check, vertical Short) with no Day N card, and
 nothing queued. `--title` is its opening title card, with `--country`'s flag over it (a day
 reel's card and flag, any words); `--quote` fades in after it, its speaker written into it
-(`"..." —Name`). Both are refused before any render when a day reel request would refuse them.
+(`"..." —Name`). Both are refused before any render when a day reel request would refuse them;
+the title is checked on the layout the queue-time burn uses (one line, or two split at the
+balancing word), so a 37-character two-line title renders at the size a day reel's card has.
+A quote needs `--quote-source <https page>`: `reel_quote.verify` checks its words (without
+the `- Name`) on that page word for word, and refuses before any render when the page cannot be
+read or lacks them (lyric hosts such as letras.com, genius.com and azlyrics.com count); the
+verification (url, sha256, checked_at) goes in the receipt's `quote_verification`.
+`--quote-shot <label> --shots <shots.json>` (a list of `{label, start, end}`) centres the quote
+in that shot with `reel_sights.quote_start_for`, as the queue does; the receipt records
+`quote_shot` and `quote_window`, and the command prints the window.
 `--as-shot` skips the stabilise and grade for a clip the owner has already stabilised and enhanced. The owner watches
 `short_01.mp4`; on the owner's OK it goes through this door with its receipt:
 `enqueue-asset <folder>/short_01.mp4 --platform facebook --platform instagram --platform youtube
@@ -1114,6 +1177,39 @@ reel's card and flag, any words); `--quote` fades in after it, its speaker writt
 --approved-in-chat '<evidence>'`. `--caption`/`--facebook-caption` are covered by the
 `--confirm` hash. Once published on Facebook and Instagram it gets its stories from the
 recurring story pass, as every `enqueue-asset` reel does.
+
+**Every refusal comes up front, and `--check` lists them.** `day-reels render-clip` and
+`enqueue-asset` run every refusal check before any work (`day_reels.standalone_preflight`,
+`enqueue_asset.enqueue_asset_preflight`, both returning `refusals.Fault` lists of what is wrong
+and the fix), so a run refuses once with all faults, never one per attempt: the text and quote
+checks, the quote's source page, the place, each chosen platform's length limit
+(`platform_limits`; `render-clip` takes `--reel-platform`, default all three) and, for
+`enqueue-asset`, the metadata, the owner's words and platform choice, the receipt, the reel's
+render receipt and the `--confirm` hash. `--check` runs the same list, prints `ready` (exit 0)
+or each fault (exit 2) and stops: nothing renders, no bundle is written, the queue is never
+opened (without `--at` it skips the slot pick). A quote source already verified for this reel
+(the receipt in `--out`, or a request file's source record) is reused, never fetched again.
+Not covered: queue-time checks that need queue rows (an item's state, approvals), the CPU
+render's run time, and the post-write `verify_media`.
+
+**A reel needs a measured county place line and the site text, or it is refused.**
+`build_asset_sidecar` (`publishing/asset_reel_place.py`) runs before the bundle is written or
+anything is queued, and there is no override: `--privacy-owner-reviewed`/`--approved-in-chat`
+cover privacy only, never the place. The proof is a record of the exact file, never a list:
+
+- a drive Short (`<project>/shorts/lf_NN/`): its `<project>_publish_plan.json` (or
+  `_publish_preview.json`) entry has a GPS-voted `sampled_regions`, and the drive's
+  `shorts_ost_audit_<date>.json` row for its rank and LF has `place_source: clip_gps`, a place
+  line and clip `regions`. A Short rendered placeless (`placeless_label`), with a bracket label or
+  with an inherited label is refused with "no measured county". It must also run past
+  `ffmpeg_filters.WEBSITE_CTA_MIN_SHORT_SECONDS`, the length at which `build_ost_filter` burns
+  `WEBSITE_TEXT`;
+- a standalone phone reel (`day-reels render-clip`): the `short_01.receipt.json` beside it, bound
+  to the file by `output_sha256`, shows a `place_shown` (empty when no county was found);
+- any other vertical file has no record and is refused, naming what is missing. A landscape
+  film is not a reel and is not gated.
+
+Day reels pass `place_gate=False`: they check their own text (`required_text_problems`).
 
 ## Day reels from Drive
 
@@ -1125,11 +1221,14 @@ The request is a JSON file in one private Drive folder: `{"schema": "gms.day_ree
 waits for its slot), an optional `"journal_url"` (must end in `#day-N`), an optional
 `"title_card"`, an optional `"place"`, an optional `"country"`, an optional `"quote"` and an
 optional `"photo_post_at"` (below).
-A `"platforms"` list is no longer needed and is ignored if present (every reel goes to all
-three). Unknown fields or bad values refuse it. A request name that more than one file in the
+An optional `"platforms"` list (a non-empty list of distinct names from `facebook`, `instagram`,
+`youtube`) sends the reel to only those platforms (owner, 2026-12-07: "1 short only", the Day 21
+reel to YouTube Shorts alone); absent, it goes to all three. Anything else in it refuses the
+request, naming the bad value, and nothing is queued. Unknown fields or bad values refuse it. A request name that more than one file in the
 folder answers to (the same name twice, a case variant, or a Drive `name (1).json` copy) is held
 unread, every copy of it, with one `day_reel_ambiguous_name` health incident naming them; no
 ledger is written, so it goes once the extra copy is removed (`gomoveshift/drive_names.py`).
+This hold stays whole for requests: their listing carries no content hash, so identical request copies are not collapsed (the uploader and journal-day photo/GPX reads collapse byte-identical copies by `md5Checksum` plus size).
 
 **When it posts (owner rules R11, R2).** About 3 h after its day's photo post went live, at a
 brand calendar slot, never "now" (`publishing/day_reel_schedule.py`). The photo post is published
@@ -1138,8 +1237,9 @@ by the media bridge through its own social queue; `GMS_PHOTO_POST_QUEUE_DB` name
 Facebook row whose first comment carries the reel's journal day link (`#day-1` never matches
 `#day-12`) and has a `published_at`. The slot is the first of every region's `shorts_times` in
 `brand.yaml` `seo.cadence` (in that cadence's own `timezone`) at or after the latest of photo
-post + 3 h, the request's `"at"` and now, skipping any slot another day reel already holds (two
-reels never share a slot). Its time is never guessed. Only a cadence with no shorts hour (or an
+post + 3 h, the request's `"at"` and now, skipping any slot within `day_reel_schedule.REEL_SPACING` (2 h)
+of a reel already on the queue (any short: day reel, `enqueue-asset` reel or pipeline Short; two
+reels never sit closer than that). Its time is never guessed. Only a cadence with no shorts hour (or an
 owner-stated time that is not a time) still holds the reel before any download (`not booked yet
 (...)`). Otherwise the reel renders and queues at once and only its slot waits (see "Its slot waits
 for the photo post" below).
@@ -1154,7 +1254,7 @@ request's owner-stated `photo_post_at`; every queued row then moves to the usual
 3 h, a calendar slot, never before the request's own `at`). A time that can't be read records a
 `photo_post_unknown` alert (pushed at once; the reel keeps waiting, the owner-stated time is not
 used in its place); still not live 24 h after it was queued, one `photo_post_waiting` alert (pushed).
-Both go once it is booked. `day-reels pending --json` says `slot_waits_for_photo_post` (and
+A reel the brand has no free slot for (`NoReelSlotError`) records its own `no_reel_slot` alert (pushed at once), not a photo post one. Both go once it is booked. `day-reels pending --json` says `slot_waits_for_photo_post` (and
 `slot_at` is null) while it waits.
 
 **The photo post's time from Meta.** With no spool row, `day_reel_live.build_photo_post_lookup`
@@ -1219,7 +1319,29 @@ exact render like a day-page approval, decided at the message's own time: passed
 is written in the same transaction as the rows, so a reel approved once needs nothing more to post
 in its slot (see "Queue-time checks" below). A line in any other form is refused and nothing is
 queued. `record-approval` takes either kind. `day-reels discard --project day-reel-<id>` (or Discard on the day page)
-cancels all three, refused once any has started. `day-reels pending [--json]` lists what waits.
+cancels all three, refused once any has started. A discarded local video reel
+(`day-reel-<trip>-day<n>`) also has its clip frames forgotten in the used-media ledger
+(`used_media.reel_use`): it never went out, so another day's reel may use those clips. `day-reels pending [--json]` lists what waits.
+
+**Editing the words (before Approve).** `day-reels pending --json` also carries, per reel, every word it
+posts: `facebook_description`, `instagram_caption`, `youtube_title`, `youtube_description`,
+`youtube_tags` (a list) and `first_comments` (`facebook`, `instagram`, `youtube`), plus `words_digest`
+(sha256 of the canonical JSON of that set; `words` is unchanged). `day-reels edit-words --project
+day-reel-<id> --sha256 <media sha> --words-digest <digest shown> --words-file <json>` (the file holds
+exactly those keys) rewrites the publish-plan sidecar the poster reads and the unposted first-comment
+text on the three rows, keeps `reviewed_plan_hash`, and logs a `day_reel_edit_words` row in
+`response_log`. It always prints one JSON object (`gms.day_reel_edit_words/v1`) and exits 0 (written,
+or nothing changed: `changed: []`) or 2 (`ok: false`, `refused: <code>`, `reason`, nothing written).
+Codes: `media_changed` and `words_changed` (the owner saw another render or other words),
+`approved` (edit before the Approve tap: the approval is bound to the render, so an approved or
+discarded reel is never edited), `in_flight` (a row is leased, started, posted or has posted its
+comment), `invalid` (YouTube title 1-100 characters with no angle brackets, tags 450 characters,
+Instagram caption 2200 characters and 5 hashtags across caption + first comment, a blank Facebook
+description, a missing or unknown key, a plan that will not load, or YouTube words the poster's
+final-text review would refuse: it runs now when the reel has `sampled_regions`; a GPS-less reel has
+none), `not_found`. A re-render of an edited reel is refused (the request lives in Drive and is never
+written back, so it would replace the edit): discard the reel to start over from the request's words. A
+run again with the same inputs reuses the render, keeps the edit and reports `kept`.
 Right before each upload the reel is looked for on that platform: a mark from `day-reels
 already-posted --project --platform --url`, else the account's latest 50 posts (Instagram media, the
 Page's reels and videos, the channel's uploads) whose words carry the reel's caption, from 3 days
@@ -1275,9 +1397,10 @@ sits alone. A request with no `"country"` (a Drive request) takes its trip's `co
 `/journal-trips.json`: the trip its journal link names, else the one whose posting window covers
 the recording date. When no country is found, including a failed lookup (logged; the render
 goes on), the card has no flag, never another country's.
-`journal-day --apply --reel-video` writes the journey's country. `"title_card": "Day 15
-Recap"` changes the words (one line, at most 40 characters); they must name the link's day, or
-the request is refused.
+`journal-day --apply --reel-video` writes the journey's country. `"title_card": "Wed 25 Nov
+2026 Recap"` changes the words (one line, at most 40 characters); they must name the day by its
+date (`Wed 25 Nov 2026`; a `Day N` the owner types is accepted), or the request is refused. With
+no `title_card` the card is the date. The link still needs its `#day-N` (the internal key).
 
 **Place line (R6).** The place is burned for the whole reel, one line above the site name and
 sharing its edge (it moves with the site off the subject; see below) (one line, at most 40 characters; a long name is drawn smaller to fit),
@@ -1304,6 +1427,51 @@ Google Photos map pin; with no still placed by GPS it follows the no-GPS rule ab
 `journal-day` hands a photo reel with no `--reel-place` the day's county (the journey's base
 county when the notes name no place and no photo has GPS), so it shows that county, or no line
 when the geocoder can't show it is one; the reel still posts.
+
+**Which quote** (`publishing/reel_quote.py`, owner Dec 6 2026). A quote needs its
+`"quote_source"` record, or the request is refused: its kind (`song_lyric`, `poem`, `prose`),
+its tier in the owner's preference order (`own_song`: Dave King's (Flogging Molly) and Christy
+Moore's own songs; `performed_original`: the original Irish songwriter of a song they perform;
+`irish_songwriter`; `poet_author`), its rights (`public_domain`, `traditional`, `copyrighted`),
+its attribution (author and work, the year where known), its cited `source_url` with the
+`verified` record (`url`, page `sha256`, `checked_at`) of the word-for-word check against that
+page, and what the clip `shows` that the quote `fits`. A copyrighted line is at most 12 words; any
+line at most 20 plain words. The reel burns the words, then ` — Author, Work (Year)`; with its
+attribution it must still fit the quote's five lines. `python -m gomoveshift.publishing.reel_quote
+pick --shows sea,hills [--candidates FILE.json] --out QUOTE.json` ranks the public-domain pool
+(`reel_quote_pool.py`) and the AI's suggestions (`... brief` prints what it is asked for): fit to
+what the clip shows first, then, among fits within 0.2 of the best, the tier, then public domain
+or traditional over copyrighted, then the closer fit, then the plainer words; it verifies the
+winner on its page and writes the record `journal-day --reel-quote-source` takes. No copyrighted
+lyric is kept in the repository: such a line is suggested and verified at run time.
+**Sights card.** `"sights": "Assaranca Waterfall and Granny's Pass"` (one line of at most 60
+characters; owner, 2026-12-06: the sights "with the Irish flag instead of day 21") is the opening
+card's words for its 3 s, over the flag, on one line or split at the balancing word
+(`day_reels.sights_card_lines`), placed and checked like any title card. It never says another
+time (`coming up`, `next`, `later`...: "it's not coming up, it's right now";
+`reel_sights.time_word_problems`) nor names another county (`reel_sights.sights_place_problems`).
+The day still leads the YouTube title, `<date>: <sights>, <place>`, and the Facebook, Instagram and
+YouTube texts open with the sights on their own line (`day_reels.lead_with_sights`).
+
+**Shots.** `"shots": [{"start": 0, "end": 26.9, "label": "Assaranca Waterfall"}, ...]` (a mixed
+reel's stretches, in order, from `mixed_reel_adhoc.py shots`) let day-reels check words against the
+footage before any render: the card must name every shot under it, and a reel with shots and a
+quote must name the shot the quote goes over (`"quote_shot"`), where it is centred, never across a
+cut and never under the card (`reel_sights.quote_start_for`). The pairing of quote and shot is
+approved with the quote; the code guarantees it lands there.
+
+**Story version.** Every Facebook and Instagram post and reel gets its stories; a story of a reel
+longer than 59 s posts the same reel sped up evenly (`story_variant.story_video`: `setpts` and
+`atempo`, pitch kept), made once beside the reel (`<reel>.story.mp4`, `.story.json` with the reel's
+sha256) and remade when the reel changes. A reel needing more than 2x is refused before render
+(`story_variant.story_length_problems`). A reel that fits in time but not in Meta's story file
+spec (`story_variant.story_spec_problems`: over 95 MB, or not 8-bit 4:2:0 H.264/HEVC) gets the
+same story version at speed 1.0: H.264 yuv420p, bitrate capped so the file fits
+(`story_variant.story_video_bitrate`), AAC 128 kb/s 48 kHz. Instagram stories take "File size:
+100MB maximum" (reels 300 MB), so a reel that posts can still be refused as a story: the
+Baltimore reel (Dec 7, 37 s, 103.5 MB 10-bit HEVC) died at rupload with ProcessingFailedError.
+A story version still over the cap is refused and nothing is kept.
+
 
 **Quote.** `"quote": "Solitude is an invitation for the soul to come alive."` (one line of at
 most 90 characters) fades in 0.5 s after the title card has gone (at the start with no card),
@@ -1334,7 +1502,14 @@ classes person and bird to giraffe, 5 frames a second read 540 px wide, each box
 no model the render is refused, never guessed. Each line must miss the box round every detection
 over the seconds it is on screen plus one sampling step either side (`reel_subject.hull`), so a
 moving subject can't slip between samples: the place line and the site the whole reel, the flag
-and title their 3 s, the quote its 5 s. The place-over-site stack is placed first, then the title
+and title their 3 s, the quote its 5 s. The stack is
+placed at one position when that clears the whole reel's hull; when none does (a long multi-shot
+reel whose subjects together cover the frame, Day 21), it stays on screen the whole reel but moves
+between time segments, each placed against its own hull with the same candidates, safe zone and
+readable sizes (never smaller, never dropped): at the shot boundaries when the caller has them,
+else wherever the subject's samples start and stop. Each segment is a drawtext `enable` window
+the gate checks against that window's hull; the title and quote clear the segments on screen with
+them; a segment with no clear position still refuses the render. The place-over-site stack is placed first, then the title
 card and the quote in the rows it leaves; each tries its usual place, then the other alignments
 (left, centre, right), wrapped forms (a title on two lines or beside its flag, a place on two
 lines, a quote at 0.5 or 0.4 of the width) and other heights in the platform safe zone, never
@@ -1344,14 +1519,14 @@ band as before). With none clear it takes the least overlap, and the gate after 
 touches the subject's box in its seconds fails it before anything is encoded, the reel is refused
 (pushed to the phone like any refusal) and the ledger keeps the layout. The render evidence's
 `text_layout` records the subject boxes, each line's box, alignment and line count, and the
-subject pixels under it. `python -m gomoveshift.publishing.day_reel_text_check CLIP --title
+subject pixels under it (`bands.stack_segments`: each segment's window, subject and boxes). `python -m gomoveshift.publishing.day_reel_text_check CLIP --title
 "Day 19" --country IE --place "County Donegal" --quote "..." --png boxes.png` prints the same for
 one real clip (every detection's box, the chosen boxes, the gate's verdict) and draws them on a
 frame; it encodes and queues nothing.
 
-**First comment.** On Facebook and YouTube the first comment is `Day N in full: <journal day
-link>` when the link names a day (`#day-N`); a link without a day anchor is posted bare.
-Instagram gets no comment (links there are not clickable).
+**First comment.** On Facebook and YouTube the first comment is `<date> in full: <journal day
+link>` (`Wed 25 Nov 2026 in full: ...`, never "Day N") when the link names a day (`#day-N`); a link without a day anchor is posted bare.
+Instagram's is `<date> in full: link in our bio.` (links there are not clickable, so it names the bio link; it carries no hashtag, so the 5-hashtag cap on caption + comment is unchanged).
 
 **Blur disabled by owner 2026-12-05.** The reel is never held for privacy classes. It is
 downloaded, passed through `_render_private_video` (now an ffmpeg stream copy that strips
@@ -1367,16 +1542,25 @@ says `rendered on the CPU`; the evidence has `render_device: cpu`. A CPU render 
 refuses the reel as on the GPU; one that could not run or finish in 20 minutes holds it for the
 next hour.
 
-**Every day reel goes to Facebook, Instagram and YouTube**, whatever `platforms` lists: a
-request naming fewer platforms is not narrowed (owner rule, 2026-11-30). It is a YouTube Short
-whether or not `platforms` lists `"youtube"`: the
-render is saved as `short_01.mp4` (the YouTube filename guard) and queued for YouTube beside the
-other platforms. A render YouTube would not take as a Short (landscape, or longer than 180 s)
-is refused whole, never queued without YouTube (the outcome line says `not queued: ...`). Any
+**A day reel goes to Facebook, Instagram and YouTube** unless its request's `platforms` names a
+subset (owner, 2026-12-07; before that a shorter list was ignored, 2026-11-30). The Approve, the
+hold for a missing row and the discard cover the platforms the reel was queued for, never fewer.
+Its 3-hour gap after the photo post and 2-hour spacing are the same. A Facebook or Instagram
+story follows only a reel's published Facebook or Instagram post, so a YouTube-only reel has
+none. The render is saved as `short_01.mp4` (the YouTube filename guard) and queued for each
+named platform. A render YouTube would not take as a Short (landscape, or longer than 180 s)
+is refused whole (the outcome line says `not queued: ...`), and so is a render over any
+chosen platform's own limit (see "Platform limits" below). Any
 route that builds a reel's bundle (`build_asset_sidecar`: day-reels and `enqueue-asset`) refuses
 a vertical or square video of 180 s or less whose platforms leave out Facebook, Instagram or
-YouTube, before anything is written. The Short's title is the caption's first line without hashtags (at most
-100 characters), its tags are the caption's hashtags, and its description is the caption, then
+YouTube, before anything is written, unless the caller names the subset (only a day reel's
+request does). A day reel's Short title (`day_reel_title`) opens with the
+day's date (`Wed 25 Nov 2026`) and is never only a place name (owner, 2026-12-06: "County Donegal" is "a horrible
+title"): the request's `sights` give `<date>: <sights>, <place>`; otherwise the caption's first line when it names more than a
+place, else its first sentence after the place line; a title that would still be only a place
+falls back to `<date>, <place>, GoMoveShift` (at most 100 characters). Other Shorts take the
+caption's first line without hashtags (at most
+100 characters). Its tags are the caption's hashtags, and its description is the caption, then
 `Read the full day: <link>`, then `#Shorts`. The link is the request's optional `"journal_url"`
 (an `https://gomoveshift.com/` page); without one it is the live journal day the reel was filmed
 on, read from the site's public `/journal-trips.json` (day *n* is the trip's `start` + *n* - 1,
@@ -1465,6 +1649,12 @@ writes a delivery row: `enqueue_from_plan_sidecar` writes every record's rows (`
 no commit) and runs every record's check inside one transaction per plan, so they commit together
 or not at all; `queue.recover_terminal_delivery` checks the row it inserts the same way.
 
+- **`queue cancel --id N --reason TEXT`** cancels ONE non-terminal row (status `cancelled`) and
+  appends an `operator_cancel` `response_log` row (who/why, the row's prior status). Dry run unless
+  `--apply` (alias `--yes`). It refuses, writing nothing, a row that is published, failed,
+  `missing_remote` or already cancelled, one under a live worker lease, one with a durable photo
+  attempt, an unknown id and a blank reason. `restore-cancelled` is the way back for a YouTube row.
+
 - **Hand routes** (`enqueue-plan`, `enqueue-asset`, `queue add`, `queue recover-terminal`, `queue
   restore-cancelled`, a console one-off calling `enqueue_from_plan_sidecar(..., route="hand")`): a
   problem refuses (`queue_time.QueueCheckRefusedError`, or `RecoveryRefusedError` for a recovery;
@@ -1487,8 +1677,18 @@ or not at all; `queue.recover_terminal_delivery` checks the row it inserts the s
   `enqueue-asset`, `queue add`) asks whether its journal day is public before the write
   (`enqueue_from_plan_sidecar(day_public=...)`, `queue_time.site_day_public`). A day that is not,
   or a read that fails, records a `day_not_public` alert at once (never a refusal: the day can still
-  go public before the slot); it is pushed once the reel is approved. A refused platform token on
+  go public before the slot); it is pushed once the reel is approved, and cleared on the next dispatch pass once the day is
+  public (`queue_time.clear_public_day_alerts`), so the Approve is not met by a stale push. A refused platform token on
   that read is re-raised for the pass to pause, never read as "not public".
+- **Reel spacing.** A reel whose slot on a platform is within `day_reel_schedule.REEL_SPACING`
+  (2 h; owner, 2026-12-05: each reel needs 2 to 3 hours alone before the next) of a different
+  reel already queued on that platform is a `reel_spacing` problem
+  (`day_reel_schedule.spacing_conflict`): a hand route refuses it, naming the other reel, its
+  time and the earliest allowed time; a pipeline route records a `queue_check_failed` alert. The
+  same reel on Facebook, Instagram and YouTube at one time is not a conflict; cancelled,
+  `failed_permanent` and shadow rows and a day reel still awaiting its photo post hold no slot.
+  The queue holds shorts only, so every non-shadow row counts. The day-reel slot finder
+  (`next_slot`) skips such slots, so a booked reel never lands inside the gap.
 - A shadow row is a rehearsal and is not checked.
 
 For a day reel the check is `day_reel_gate.queue_time_problem`: the part of the drain's
@@ -1496,6 +1696,22 @@ For a day reel the check is `day_reel_gate.queue_time_problem`: the part of the 
 render, links a journal day). Alerts live in `queue_alerts`, one per kind, item and slot;
 `queue_time.alerts` reads them, newest first, and drops one once its item is posted everywhere,
 discarded or cancelled, or `ALERT_TTL` (7 days) old.
+
+**No alert can be lost** (`tests/test_no_lost_alerts.py` walks the registries below):
+
+- Every alert kind (`queue_time.ALERT_KINDS`) is either in `PUSH_KINDS` or names the push that
+  covers it in `PUSHED_ELSEWHERE` (`queued_unapproved`: the day reel's Approve nudge, first look
+  and again two hours before its slot; `day_not_public`: pushed once approved; `reslotted_late`:
+  the hold push). `queue_check_failed` is pushed. Each kind has its own phone title
+  (`notify._readable`), never "needs a look". `queue_time.alert_kind` maps a problem to its kind.
+- `day-reels --apply` pushes a refusal even when the run died after writing it:
+  `day_reel_request_alerts.note_ledger` reads the refusals in the request ledgers (the last 14
+  days) as well as the run's outcomes. A Drive or inbox read error, and a crash before the push
+  step, are pushed too (state `failed`, once per failure; the next clean read forgets it).
+- No push address (`notify.UNAVAILABLE`, or a send that answers nothing) is never a delivery: the
+  alert stays pending in the outbox and due, is retried every cycle (no attempt is spent, so it is
+  never given up), and the run says `DAY_REELS N alert(s) not pushed: <why>` and exits 1.
+  `outbox_status` (`/healthz`) counts `unavailable` passes.
 
 `tests/test_queue_time_guard.py` scans the package: a new `INSERT INTO deliveries`, a new caller of
 `queue.enqueue` / `queue.enqueue_row`, a call of `enqueue_from_plan_sidecar` that does not pass
@@ -1556,10 +1772,15 @@ Facebook.
 **Feeds.** `gomoveshift queue alerts [--json] [--kind K]` prints `{"schema": "gms.queue_alerts/v1",
 "alerts": [{kind, project, short_index, day_link, slot_at, reason, cause, at, platforms,
 approval_source}]}`, newest first; `kind` is `queued_unapproved` / `slot_missed` /
-`queue_check_failed` / `day_not_public` / `photo_post_unknown` / `photo_post_waiting` / `reslotted_late` /
-`rerendered_after_approval` / `receipt_red`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
+`queue_check_failed` / `day_not_public` / `photo_post_unknown` / `no_reel_slot` / `photo_post_waiting` / `reslotted_late` /
+`rerendered_after_approval` / `receipt_red` / `instagram_hashtags_trimmed` / `reel_leads_retitled`, `slot_at` and `at` are ISO-8601 UTC, `approval_source` is `day_page` /
 `chat` / `plan_review` / null. A `receipt_red` alert (a red proof receipt, one per red platform of an item
-that has posted, `cause` naming the failed field) is about a posted item, so it stays its 7 days.
+that has posted, `cause` naming the failed field) is about a posted item, so it stays its 7 days. An
+`instagram_hashtags_trimmed` alert is one pass's summary of the Instagram hashtag repair
+(`publishing/instagram_hashtag_repair.py`: queued or planned posts written before Instagram's 5-hashtag
+cap, each item with its delivery ids and the tags dropped, then anything it could not repair), filed
+under the project `instagram-hashtag-repair` with the summary's digest as `slot_at`; it is pushed once
+and stays its 7 days.
 `day-reels pending --json` keeps `gms.day_reels_pending/v1` (additive): each
 reel adds `slot_at` (ISO-8601 UTC or null), `hold_reason` (the gate's owner reason now, else the
 drain's last hold, or null), `slot_missed` (bool) and `approval_source`, and the document adds
@@ -1649,6 +1870,38 @@ that raises holds the row too (fail closed). Facebook photo reconcile rows are n
 checked. The row publishes once its text is fixed (a re-render, `queue
 sync-short-text`) or the operator cancels it.
 
+The same pass holds a reel or Short whose YouTube title, or the first line of its
+YouTube description, Facebook description or Instagram caption, names only a place
+(`place_label_gate.reel_title_problem`, the shared `reel_title.record_problem`; owner,
+2026-12-06, after a cow reel went out titled "County Donegal"). Its places, hashtags,
+"GoMoveShift", grammar words, numbers and date stamp are taken out, and something must be
+left: the feature the reel shows. Enqueue refuses the same rows first (incident
+`reel_title_refused`), and the media bridge's Facebook, Instagram and YouTube consumers
+send nothing for such a reel and say why. `tests/test_reel_title_gate.py` holds every reel
+title builder and upload client to the check. The drain judges each row on the text its own
+platform posts (YouTube: title and description; Facebook: description; Instagram: caption;
+any other platform: every text). Another platform's post may already be live and can't be
+rewritten, so a hold on its text would never clear: on 2026-12-07 Instagram row 313 missed
+its slot for a YouTube title live since Dec 2. Enqueue still judges every text.
+
+A reel queued before that rule is re-titled instead of held past its slot. At the start of
+every `dispatch-queue` pass, beside the Instagram hashtag repair and before the drain,
+`publishing/lead_repair.py` reads every sidecar a non-terminal delivery points at (recovery
+rows and asset reels included; the nightly `sync-short-text` reaches neither) and, for each
+text whose platform still has a queued row, replaces the place in a place-only lead with the
+generator's own drive lead (`social_generator.DRIVE_TITLE_LEAD`): "Sep 19, 3rd stretch:
+County Cork, on a Friday" becomes "Sep 19, 3rd stretch: Driving through County Cork, on a
+Friday". It uses only a place the post names (sampled regions, bracket label, route record,
+the stamped body's place), never a bare country, and writes only when the new lead passes
+the reel-title rule, the YouTube final-text review (for a YouTube title) and
+`load_publish_plan` on the exact bytes. The sidecar keeps its format and its
+`reviewed_plan_hash`, so a queued row keeps its `plan_hash`; a post already live keeps its
+text. Each change prints a `LEAD_REPAIR` line (`(dry run)` without `--apply`, which writes
+nothing), and a pass that changed something or left a lead held raises one
+`reel_leads_retitled` alert (project `reel-lead-repair`, the summary's digest as `slot_at`,
+pushed once, kept 7 days) and one `response_log` row. A lead it can't fix stays held and is
+named there. `tests/test_lead_repair.py` covers it.
+
 For a Short (media `short_<rank>`) the gate then reruns the render's full place rule
 (`place_label_gate.full_place_problem`) on every place its title names and on the burned
 on-screen label. It reads the clip's GPS back from the run's stages
@@ -1659,7 +1912,12 @@ be within 0.5 km of a clip fix with no same-name beach or headland nearby that t
 does not reach, or be the destination the clip is inside. Anything else (a townland off
 the road, the parent drive's destination, a clip with no GPS naming a town) is held. A
 county, state or region the record measured, and a valid dated bracket label, pass
-without a lookup. A town whose stages are gone, or whose audit entry does not match the
+without a lookup. A reel queued through `enqueue-asset` from one of a drive's Shorts
+(`<project>/shorts/lf_NN/short_*.mp4`) carries the county that drive measured for the same
+file (`asset_plan.drive_short_regions`, read from `<project>_publish_plan.json` or
+`<project>_publish_preview.json`); a sidecar written before it did is read the same way at
+the check. A title's drive lead ("Driving through County Cork") is read as the place after
+it. A town whose stages are gone, or whose audit entry does not match the
 media length, is held (fail closed). Geocoder answers are kept for the pass and one
 Short is judged once for all its platform rows.
 
@@ -1671,3 +1929,13 @@ hold and why. It is read-only: no row changes, no incident, no platform call.
 `/publishing/reconcile` (`gomoveshift/console/reconcile.py`) sorts every non-shadow delivery into queued / uploaded / remotely scheduled (`published_at_source=platform_scheduled`, not yet a publication) / published (platform-confirmed or reconciled) / awaiting manual (e.g. TikTok pack or inbox) / unverified (operator-confirmed, legacy, `awaiting_ig_reconcile`, `missing_remote`). Coverage gaps list, per platform and format, each Eastern-time day inside the horizon (`tiktok_pack.SWEEP_HORIZON_DAYS`) with nothing queued, uploaded, scheduled, published or awaiting a person. Failures split into recovered (a later row names it in `recovers_delivery_id` and is published or remotely scheduled), recovery in flight, and unresolved; an unresolved Instagram failure also reports any earlier published row for the same short. The page never writes, retries or republishes.
 
 The Publishing tab uses the same split for a `published` row: its Status cell reads published, remotely scheduled or unverified (`pubqueue.published_kind`, shared with this view), never plain "published" for a row the platform has not confirmed.
+
+## A live reel titled with only a place (`queue live-lead-worklist`)
+
+`gomoveshift queue live-lead-worklist --out PATH.csv [--notes notes.json]` lists the published
+YouTube reels whose live title names only a place and writes the `tools/retitle_apply.py`
+worklist for them (drive Shorts: the drive lead; asset and day reels: a feature from `--notes`,
+else unfixable). Published Instagram reels with a place-only caption are listed as "instagram:
+caption edit not supported". It reads the queue and the sidecars and writes only the CSV; apply
+the CSV with `tools/retitle_apply.py` (dry run first). A post already live is the one
+`lead_repair.repair_queue` leaves alone. Details: `docs/pipeline/77-back-catalog-retitle-worklist-applier.md`.

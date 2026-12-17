@@ -5,6 +5,469 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.282] - 2026-12-13
+
+### Security
+
+- The console container now drops every Linux capability, sets `no-new-privileges`, and runs on a read-only root filesystem, with tmpfs only for `/tmp` and the console user's `~/.cache` and `~/.local`. The base image in `console.Dockerfile` is pinned by digest, so a rebuild no longer picks up whatever `python:3.12-slim` points at that day.
+
+## [0.3.281] - 2026-12-13
+
+### Fixed
+
+- A GPU-lock test hard-coded a waiting render posting at 2 PM on 2026-12-13 to stand for "later than today", so it failed every CI run after that moment. The render now posts three days from the test's own clock.
+
+## [0.3.280] - 2026-12-13
+
+### Changed
+
+- Released main at db7ed0717d75, merged with no changelog fragment: main's head db7ed0717d75 is past v0.3.279 (16c6a15cf25a).
+
+## [0.3.279] - 2026-12-12
+
+### Fixed
+
+- When an AI writer's command fails (for example an Antigravity print timeout), the spend ledger now says `call failed (exit N)` instead of `reply shape not recognised`, which looked like a parser bug.
+
+## [0.3.278] - 2026-12-12
+
+### Fixed
+
+- Antigravity research in `journal-day` gets the same 15-minute limit as the other writers. Its 5-minute limit cut a live run off mid-answer (2026-12-12), so the day was drafted with no researched facts.
+
+## [0.3.277] - 2026-12-12
+
+### Fixed
+
+- An Antigravity reply that repeats its JSON answer on a second line (agy 1.5.30) is read as the last answer, so `journal-day` research and the draft no longer fail with "Extra data". Any other reply is unchanged.
+
+## [0.3.276] - 2026-12-12
+
+### Fixed
+
+- `photos generate` and `photos batch` run the Antigravity `llm-check` before any photo is selected when captions are set to Antigravity, and exit 76 with its JSON line when the check fails (AI credits on, a Google Cloud project or model provider set, or quota used up), as `journal-day` does.
+
+## [0.3.275] - 2026-12-12
+
+### Added
+
+- `gomoveshift llm-check <writer> --json` proves, with the free Antigravity commands only, that a run cannot be charged (credits off, no cloud project or model provider, pinned model present) and that quota is left (every 5-hour and weekly bucket at or above `GMS_AGY_QUOTA_FLOOR`, default 10%). It prints one JSON line and exits 76 when not ready.
+- `journal-day` runs the same check before any model call when research or draft uses Antigravity, and exits 76 with that line on stderr when it fails, so a caller can wait for `retry_at`.
+- The check fails closed on every shape: every quota group must hold buckets, an empty version, reset time or window is not ready, a writer name is normalised (and an unknown one is not ready), and `llm-check` takes only the known providers.
+- A passed `llm-check` prices the run's Antigravity calls at $0 in the spend ledger, and the summary says "at no charge (Antigravity plan quota)" when no Claude call ran. If the credits balance changes during the run, its Antigravity lines are marked not counted and the run reports an error.
+- `journal-day` re-reads `/credits` even when the run raises, and a changed balance voids only that invocation's Antigravity ledger lines (each is stamped with a per-run check id), not earlier checked runs of the same day. The void runs under the ledger's lock, so a line appended meanwhile is kept.
+
+### Fixed
+
+- Antigravity (`agy`) as the journal-day writer now answers: it no longer runs in plan mode (which returned an empty draft), sends the research, draft or sentence-rewrite answer format, pins the model (`GMS_AGY_MODEL`, default `gemini-4-hydrogen-high`), locks out paid credits and shell commands, drops the API-key and Google Cloud variables from its process, deletes each call's conversation (only when agy returned its id), keeps its own time limit under the call's, and ignores search-redirect sources (research warns how many it dropped).
+- A journal-day draft that ran past its time limit crashed the command with a traceback. It now ends as a draft error, the same as any other draft failure.
+
+## [0.3.274] - 2026-12-11
+
+### Fixed
+
+- A journal day's paragraph now comes before the photos it describes, not after them.
+
+## [0.3.273] - 2026-12-11
+
+### Added
+
+- `antigravity` is a writer choice for every model step (`--llm STEP=antigravity` or
+  `GMS_LLM`). It runs Google Antigravity's own signed-in `agy` command in read-only
+  plan mode, reads the photo sheet, and records its token counts in the spend ledger.
+  An error reply is refused, never read as empty text.
+
+## [0.3.272] - 2026-12-09
+
+### Added
+
+- `day-reels pending --json` shows every word a day reel posts (Facebook description, Instagram caption,
+  YouTube title, description and tags, and the three first comments) with a `words_digest`, and
+  `day-reels edit-words` writes the owner's version into the publish plan and the unposted first comments,
+  so what he edits is exactly what posts. It refuses once the reel is approved, started or leased, when
+  the render or words are not the ones he saw, or when a platform limit is broken, or when the poster's final-text review would refuse the YouTube words. A re-render of an
+  edited reel is refused instead of replacing the edit; a run again with the same inputs keeps it.
+
+### Changed
+
+- A day reel's Instagram first comment is now `<date> in full: link in our bio.` (links in Instagram
+  comments do not open, so it points at the bio link; no link, no hashtag). Before, Instagram got none.
+
+### Fixed
+
+- The journal day no longer picks hand-held look-alike photos (the same scene a few steps or a slight turn apart, 18-30 pHash bits apart). `mark_duplicates` now also compares shots taken within 15 minutes of each other by structure (ORB match verified by RANSAC, or edge and colour layout) and keeps the best-scoring one. The used-media ledger match is unchanged.
+
+## [0.3.271] - 2026-12-09
+
+### Fixed
+
+- A day run again after a rejected preview no longer redoes finished work. Handing over the same photo reel plan again keeps the existing hand-over untouched; a changed plan replaces it while day-reels has not taken the reel, and is refused once it has. A photo reel already rendered from the same plan and words is used as it is instead of being rendered again; any changed input, or a missing or damaged record beside the render, renders it again as before.
+
+## [0.3.270] - 2026-12-09
+
+### Fixed
+
+- A photo reel waiting in the local inbox was never rendered by the hourly drain: copying its folder also copied the folder's setgid bit, which the drain's sandbox (`RestrictSUIDSGID=yes`) refuses. The folder's files are now copied without permission bits.
+
+## [0.3.269] - 2026-12-09
+
+### Added
+
+- `journal-day --apply --site-digest SHA256`: a day that changed on the site since the
+  caller read it (a hand edit made while the model wrote) is refused before any upload,
+  so a cleanup never writes over it.
+
+### Fixed
+
+- `day-reels discard` now frees a discarded local video reel's clips in the used-media ledger. The reel never went out, so another day's reel made from the same clips is no longer refused as "already went out".
+
+## [0.3.268] - 2026-12-09
+
+### Added
+
+- `day-reels render-clip` and `enqueue-asset` run every refusal check (quote source, place, render receipt, each platform's limits, the owner's words) before any work and refuse once, listing every fault with its fix. `--check` on both prints `ready` or the faults and stops (exit 0 or 2) without rendering, writing a bundle or opening the queue. A quote source already verified for the reel is reused from its receipt or request file, never fetched again. `render-clip` takes `--reel-platform` (default all three) for the limit check.
+- `enqueue-asset` stores the publish plan's absolute path. A relative `--bundle-dir` was stored as given; the drain runs from the service directory, could not read the plan, and held the post at its slot (Day 21 Facebook reel, 2026-12-08).
+- The hourly queue drain now pushes a warning a week before the Meta user token, Instagram data access or TikTok refresh token expires (once per token per expiry date, read once a day), and once when an expiry cannot be read, so posting does not stop on an expired token.
+
+### Fixed
+
+- Every refusal and hold now reaches the owner's phone. `queue_check_failed` alerts are pushed;
+  `day-reels --apply` pushes a refusal it wrote even if the run then died, and pushes a Drive or
+  inbox read error or a crash; a missing push address is retried every cycle, reported on the run
+  (`DAY_REELS N alert(s) not pushed`, exit 1) and counted by `/healthz`, and a send that answers
+  nothing is no longer recorded as delivered. One test walks every alert kind and request state.
+
+## [0.3.267] - 2026-12-09
+
+### Added
+
+- One table of each platform's reel limits (`publishing/platform_limits.py`, every entry with its source). `enqueue-asset` and the day-reel enqueue refuse a file over any chosen platform's limit, listing each violation, and push the refusal once. Each queue pass parks a still-queued row that is over (`needs_operator`, one push), and the dispatch path checks again right before the Facebook, Instagram or YouTube upload.
+- `sync-site --journeys` now stamps YouTube's own `snippet.publishedAt` as `published` on every site video entry (`days[].videos[]` on journey pages incl. the archive, and `scenic_drive` on scenic-drive pages) that lacks one, for public videos only, so the site's `VideoObject` carries `uploadDate`. An existing `published` is never overwritten, non-public or unknown ids are counted and left alone, and the edit is one inserted line per entry, leaving the rest of each page byte-identical.
+
+### Changed
+
+- `queue enqueue-asset` now pushes its refusals to the phone (one push per refused run, the
+  day reels' channel), and `--at` is optional: omitted, it picks the next free brand shorts
+  slot, prints it in the dry run and covers it in the review hash.
+- `journal-day` names the picks folder by the day's date (`2026-12-08 post picks`), the name the phone's **Load from Drive** looks for first, instead of `Day N post picks`. The date is `--recording-date`, else the first photo's date; a day with no date at all keeps the old name and says so. `--retitle` finds either name.
+- A heading that opens with a day number (`Day 12: Kilcrohane`, `Days 4-5: The Burren`) loses it, so no "Day N" reaches the post. Notes headed only `Day N` get the day's date (`Sat 20 Sep 2025`) as their heading.
+- The 180 s Short ceiling now reads from that table; YouTube behaviour is unchanged.
+
+## [0.3.266] - 2026-12-08
+
+### Changed
+
+- A day is now named by its date (`Wed 25 Nov 2026`), never "Day N", in text people read: the day reel's opening card, YouTube title and first comment, the journal-day Facebook first comment, and the review preview's heading line. The day number stays the internal key (`--day N`, `#day-N` links, `Day N post picks` folder names).
+- A custom `--reel-title` / `title_card` may name the day by its date (a "Day N" the owner types is still accepted).
+
+## [0.3.265] - 2026-12-08
+
+### Fixed
+
+- A day reel now books from whichever of the day's photo posts (Facebook or Instagram) is confirmed live first, so an Instagram-only day no longer leaves the reel waiting. When neither is confirmed and one is stuck with no known outcome, the owner is alerted at once with a plain reason instead of after a day; a reel held for an unusable `photo_post_at` or schedule raises its health incident on the first run.
+- `journal-day --photos-drive-folder` now warns how many of the day's phone videos it left out (the reel from that folder is photos only), and names how many photos the 60-photo and 80 MB limits leave out.
+- `journal-day --reel-only --route-reel` is refused with a clear message instead of quietly dropping the route film.
+- A day reel with no free brand slot raises a `no_reel_slot` alert instead of being called "photo post time can't be read".
+- The `day_not_public` alert is cleared on the next dispatch pass once the day is public, so it is no longer pushed after the Approve.
+- `docs/journal-day.md` no longer says no route can queue a reel to fewer than three platforms (`--reel-platform` can); the day-reel rules (R11, R2 and the rest) are written down in `docs/day-reel-rules.md`.
+
+## [0.3.264] - 2026-12-08
+
+### Added
+
+- `gomoveshift narrate SCRIPT --out VOICE.wav --reference REF.wav` turns a short script into a voice-over in the owner's cloned voice (VoxCPM2, CPU only, optional `voice` extra), with per-sentence caching, a receipt, say-as respellings and an optional `--video/--mux` that ducks the video's own sound under the voice.
+
+### Changed
+
+- `queue enqueue-asset` now pushes its refusals to the phone (one push per refused run, the
+  day reels' channel), and `--at` is optional: omitted, it picks the next free brand shorts
+  slot, prints it in the dry run and covers it in the review hash.
+
+## [0.3.263] - 2026-12-08
+
+### Fixed
+
+- `queue live-lead-worklist`: a drive-lead retitle past YouTube's 100-character title limit
+  drops closing hashtags (left to right, keeping each that still fits) instead of being refused;
+  words alone past the limit are listed unfixable with that reason.
+- `tools/retitle_apply.py` checks a title's hashtags against the row's new `plan_description`
+  (the plan's YouTube description) instead of the live one-line description, which never has
+  hashtags; the 2026-12-08 live run refused all 36 approved rows for that reason.
+
+## [0.3.262] - 2026-12-08
+
+### Added
+
+- `gomoveshift queue live-lead-worklist --out PATH.csv`: a `tools/retitle_apply.py` worklist
+  for published YouTube reels whose live title names only a place. Drive Shorts get the drive
+  lead; asset reels get a feature from owner notes or are listed unfixable; unreadable sidecars
+  and published Instagram captions (no edit client) are named.
+- `tools/retitle_apply.py` refuses a `place-only-lead` row whose suggested title still names
+  only a place.
+
+## [0.3.261] - 2026-12-08
+
+### Added
+
+- `gomoveshift queue cancel --id N --reason TEXT [--apply|--yes]`: the audited way to cancel one delivery row (dry run by default; refuses published, failed, already-cancelled or live-leased rows; records an `operator_cancel` audit row).
+
+### Fixed
+
+- The story step and the drive-cadence sidecar lookup now find a publish plan whose recorded path went stale (the run's output moved) under the queue dir or the output dir, instead of failing every pass.
+- A published post whose publish plan is unreadable everywhere is reported once as a story alert instead of printing the same skip on every hourly pass.
+
+## [0.3.260] - 2026-12-08
+
+### Added
+
+- Each model step of a journal day (`research`, `draft`, and the weekly photo `captions`) can run on Claude (default), Gemini or ChatGPT through that vendor's own signed-in command line (`claude`, `gemini`, `codex`): `journal-day --llm STEP=PROVIDER`, or `GMS_LLM` for the worker. An unknown provider or a missing command refuses before any work, and every provider's call lands in the spend ledger with the model it reported.
+- `day-reels render-clip --quote-shot LABEL --shots shots.json` times the quote inside a named shot
+  the way the queue-time reel does; the receipt and output record the quote window.
+- `day-reels render-clip --quote-source URL` verifies the quote word for word on that page before
+  anything renders and records the verification in the receipt; a quote with no source, or one the
+  page does not carry, is refused.
+
+### Fixed
+
+- The "META AUTO-SHARE: Crossposted copy detected" alert no longer fires on the pipeline's own
+  posts. A Facebook reel shows twice on a Page: under its video id and as a Page feed post that
+  attaches the video. The check counted the feed entry as a second copy, so every reel since 12-04
+  raised the alert. The feed read now gets each post's attached video, and a post is the pipeline's
+  own when its id, or the video it attaches, is a feed post that any content in the pass recorded.
+  Two posts that share a caption no longer flag each other. A real extra copy is still reported.
+- The journal-day preview now shows the finished reel, not the raw mix. With
+  `--reel-video`, the preview step renders the reel the way the queue does (stabilise and
+  grade, then the title card with flag, place line, `gomoveshift.com` and quote) into
+  `<out>/reel-preview/`, links it from `preview.html`, and records what it was rendered
+  from in `reel-preview.json`. A reel that could not be rendered is shown as "not the
+  finished version, not approvable". The hand-over to `day-reels` is refused unless the
+  preview rendered it finished from the same video, title, place, flag and quote, and the
+  request carries `preview_inputs_sha256`; `day-reels` refuses a reel whose inputs differ.
+- `journal-day --ai api` with `draft=gemini` or `draft=chatgpt` (flag or `GMS_LLM`) is now refused before any work instead of silently drafting on Claude; the API path never calls another vendor. `journal-day --llm captions=...` is refused too, since journal-day writes no photo captions.
+- The weekly photo captions take `gomoveshift photos generate --llm captions=PROVIDER` (over `GMS_LLM`).
+- Gemini and ChatGPT (Codex) replies are parsed strictly: an unrecognised output shape stops the step with an error naming the provider, and missing token counts show as "not counted", not 0.
+- `day-reels render-clip` checks the title card on the same one-or-two-line layout the real burn
+  uses, so a title such as "Assaranca Waterfall and Granny's Pass" is no longer refused as too long.
+
+## [0.3.259] - 2026-12-07
+
+### Added
+
+- `enqueue-asset --owner-platforms '<chat evidence>'`: a reel the owner sent to fewer than all three platforms in a chat (owner, 2026-12-07: "1 short only") queues to only the `--platform` values given, and the dry run prints that choice with the owner's words. Without it a reel to fewer than all three is still refused; free text in its place is refused and nothing is written. A finished render the owner watched can now go out as a YouTube Short alone without re-rendering it through `day-reels`.
+
+### Fixed
+
+- `queue enqueue-asset` now refuses a reel that does not carry a measured county place line and
+  the site text, before anything is written or queued. A drive Short must have a GPS-voted
+  county in its drive record and a `clip_gps` place line in the drive's shorts audit (a placeless,
+  bracket or inherited label is refused); a standalone phone reel must have its render receipt
+  showing a place; any other vertical file with no record is refused. No county, no reel, and
+  the owner-approval flags do not override it.
+- A resume no longer reuses a cached day master that an earlier run blurred once blur is off.
+  The master still carried its `.blurred` marker, so the reuse check passed and every long-form
+  and reel cut from it stayed blurred. With blur off, a marked master is now re-encoded without
+  blur, and the encode drops the marker.
+- Byte-identical copies of a Drive file with one name (same `md5Checksum` and size, the usual re-upload) now count as one file. The upload gate, the existing-copy lookup, and the journal-day photo and GPX reads use the oldest copy (then the smallest id) and log the extra copies' names and ids at WARNING, so a run no longer waits for the owner to delete them by hand. Copies whose contents differ, or that have no `md5Checksum` (a Google-native file), are still refused and named. Day-reel request names are unchanged: their listing carries no hash.
+- Drive Short text now clears every platform's interface and has a dark backing box. Shorts are
+  posted again as Facebook, Instagram and YouTube reels, but their place line, YouTube line and
+  `gomoveshift.com` were burned with no box. A long place line wrapped at a fixed 40 px margin and
+  ran under the right-hand button column. Each line now sits on a box, the place line wraps inside
+  the safe zone, and every Short's text is checked against the safe zone before ffmpeg runs; a Short
+  that fails the check is refused and not encoded. Shorts burned before this change re-render on
+  resume.
+- The hourly story pass no longer reads the publish plan of every reel ever posted. A post
+  whose story window closed (`meta_surfaces.STORY_LIFETIME`) is left out before its plan is
+  read, so a Sep 10 reel with a missing plan stops being reported as a story error every hour.
+  `queue share-story` still finds any live post. The docs now give the story window as
+  24 hours, matching `STORY_POST_WINDOW`.
+
+## [0.3.258] - 2026-12-07
+
+### Fixed
+
+- A reel's Facebook and Instagram stories no longer post the reel file as it is when it breaks
+  Meta's story file spec. A reel over 95 MB, or not 8-bit 4:2:0 H.264/HEVC, now gets a story
+  version at full speed (H.264 yuv420p, bitrate capped so it fits). Instagram stories take 100 MB
+  at most, against 300 MB for reels. The Baltimore reel (37 s, 103.5 MB 10-bit HEVC) posted as a
+  reel but failed as a story with ProcessingFailedError.
+
+## [0.3.257] - 2026-12-07
+
+### Added
+
+- A day reel's request can name the platforms it goes to: `"platforms"` is a non-empty list of distinct names from `facebook`, `instagram`, `youtube`, and the reel is queued, approved and posted to only those (absent means all three, as before). Anything else refuses the request naming the bad value and queues nothing. `journal-day --reel-platform {facebook,instagram,youtube}` (repeatable) writes it into the request. The photo-post gap and reel spacing are unchanged, and a Facebook or Instagram story follows only a reel's own post there, so a YouTube-only reel has none (owner, 2026-12-07: "1 short only").
+
+### Fixed
+
+- A reel queued from one of a drive's Shorts keeps the county the drive measured, and the
+  upload check reads "Driving through County Cork" as County Cork. Both held the re-rendered
+  Baltimore reel (2026-12-07) for a place its own drive had measured.
+
+## [0.3.256] - 2026-12-07
+
+### Fixed
+
+- The drain's reel-title hold judges each queued row only on the text its own platform posts. An Instagram or Facebook reel is no longer held for a YouTube title that is already live and can't be rewritten (Instagram row 313 missed its 2026-12-07 slot that way). Enqueue still judges every text.
+
+## [0.3.255] - 2026-12-07
+
+### Changed
+
+- The clip stabiliser now evens out an uneven pan, not only shake: a second, roughly 2 s smoothing of the camera path settles speed surges toward a constant pace. Each correction is clamped to the zoom margin (4 %, raised in steps to at most 8 % only when the corrections do not fit), so no edge shows. The judge measures pace unevenness next to the shake residual and treats a clip as needing work when either is over its bar; a steady clip is still left as shot. The stabilise record gains `input_pace`, `output_pace`, `trigger` and `zoom`.
+
+### Fixed
+
+- A queued reel whose title or caption first line names only a place ("Sep 19, 3rd stretch: County Cork") is now re-titled with the generator's drive lead ("Sep 19, 3rd stretch: Driving through County Cork") at the start of each dispatch pass, instead of being held until its slot passes. It covers restored (recovery) rows and asset reels, which the nightly text re-write skipped. It writes only when the new lead passes the reel-title rule, the YouTube review and every plan gate, never touches a post already live, and sends one summary alert per pass naming each change and anything still held. `dispatch-queue` without `--apply` prints the changes and writes nothing.
+
+## [0.3.254] - 2026-12-07
+
+### Fixed
+
+- A long multi-shot day reel no longer refuses because the place and site lines had nowhere to sit clear of every shot's subject together. The stack stays on screen the whole reel but moves between time segments, each placed clear of its own segment's subject; the title and quote keep clear of the segments on screen with them, and the receipt's `text_layout` records each segment.
+
+## [0.3.253] - 2026-12-07
+
+### Added
+
+- `journal-day --retitle "New heading"` changes only the heading of a run kept in `--out` (`post.txt` first line, `run.json` `draft.heading`, `review.json`) with no model call; with `--apply` it saves the kept draft.
+
+### Fixed
+
+- The long-form drive Short cap (Instagram 1 a day, YouTube 1 every other day, Facebook none) now applies to Shorts queued under their base project name. It only matched `_lfNN` project names, which the queue never holds, so nothing was capped. A row now counts as a drive Short when its publish-plan sidecar record has an `lf_index` or `parent_lf_video_id`; a row whose sidecar cannot be read is logged and posts as before. Long-form Shorts queued for Facebook are no longer given a row there.
+- A reel's Facebook and Instagram stories are now made from its Instagram copy (at most 1080x1920, 30 fps, 24 Mbps) instead of the full-size master. A 4K, 60 fps master was refused by Instagram's story upload on every try, so the coast reel's story never posted. If the copy can't be made, the reel gets no story and the log says why.
+- `journal-day --reel-quote` without `--reel-quote-source` (and `--reel-stills` with `--reel-video`) is refused first thing, before the notes are read, the model runs or the day is saved on the site.
+- A `journal-day` rerun into the same `--out` folder keeps the last draft (`draft.json`) while the notes and photos are unchanged. A facts line you add clears a flagged sentence with no model call; sentences still flagged are rewritten alone and every other sentence stays as it was, so a rerun no longer brings a new batch of invented words. `--fresh-draft` writes the text from scratch. The preview says "draft: kept from previous run", "draft: kept, N sentences rewritten" or "draft: written fresh".
+
+## [0.3.252] - 2026-12-07
+
+### Added
+
+- Sights card (owner, 2026-12-06): a day reel request's `sights` (`journal-day --reel-sights "Assaranca Waterfall and Granny's Pass"`) is the opening card's words over the flag in place of `Day N`, on one line or two, never shrunk under the readable floor. The card may not point to another time ("coming up", "next", "later": `reel_sights.time_word_problems`) nor name another county. The sights lead the YouTube title (`Day N: <sights>, <place>`) and the Facebook, Instagram and YouTube texts.
+- Shots (`journal-day --reel-shots shots.json`, a mixed reel's `[{start, end, label}]`): the card must name the shot under it (`reel_sights.card_shot_problems`), and a reel with shots and a quote names the shot the quote goes over (`--reel-quote-shot`): the quote is centred there, never across a cut and never under the card (`reel_sights.quote_start_for`). All refused before any render.
+- Story version (`publishing/story_variant.py`): the feeds and YouTube keep the full reel; a Facebook or Instagram story of a reel past 59 s posts the same reel sped up evenly (pitch kept), made once beside the reel and remade when the reel changes. A reel that would need more than 2x is refused before render.
+- `tools/adhoc/mixed_reel_adhoc.py`: the Day 21 one-off (clips whole, best photo per spot between them, the named clip slowed); its `shots` step writes the shots file from the approved plan.
+- Day reel quotes now come from Irish musicians and songwriters as well as poets and authors (owner, 2026-12-06). `publishing/reel_quote.py` ranks candidates by fit to what the clip shows, then the owner's order: Dave King's (Flogging Molly) and Christy Moore's own songs, the original Irish songwriters of songs they perform, other Irish songwriters, then poets and authors; a public-domain or traditional line beats a copyrighted one, and plainer words break ties. `python -m gomoveshift.publishing.reel_quote pick` verifies the winner word for word on its cited page and writes the record `journal-day --reel-quote-source` takes; `... brief` prints what the AI is asked to suggest. The curated pool holds public-domain lines only.
+
+### Changed
+
+- A day reel's YouTube title is never only a place name (owner, 2026-12-06): it opens with `Day N`, then the sights, else the caption's first line or first sentence after the place line (`day_reels.day_reel_title`); a title that would still be only a place falls back to `Day N, <place>, GoMoveShift`.
+- Instagram captions carry at most 5 hashtags (Instagram, 18 Dec 2025: "Instagram will gradually update the number of hashtags that you can include in a caption for a reel or post to five"; the Graph API reference's 30 is stale). One constant, `gomoveshift/instagram_hashtags.py` `INSTAGRAM_MAX_HASHTAGS = 5`, and one trim (`trim_instagram_caption` / `cap_instagram_hashtags`) that keeps the most specific tags (place, county, country, terrain) before general ones. Every Instagram caption builder uses it: Shorts captions, the Metricool CSVs (Shorts and photos), photo captions and their LLM prompt (was "5-8 hashtags"), journal-day captions, day reels, asset sidecars and the publish plan. Facebook and YouTube are unchanged.
+- The Instagram first comment no longer carries overflow hashtags: caption plus first comment total at most 5. The Shorts first comment was up to 15 hashtags and is now empty (interactive shorts keep their 📍 location line); the photo first comment keeps its journey link without hashtags; a CSV first comment is trimmed to the room the caption leaves.
+- A day-reel request's `quote` needs its `quote_source` record or it is refused: kind (song lyric, poem, prose), tier, rights, attribution, cited source page with its verification, and fit to the clip. A copyrighted line is at most 12 words. The reel shows the attribution (artist or author, work, year where known) after the words. `journal-day --reel-quote` without `--reel-quote-source` stops the run.
+
+### Fixed
+
+- The last step before Instagram text leaves refuses more than 5 hashtags instead of trimming: the Metricool CSV write, `validate_payloads`, `enqueue-from-plan`, the reels and photo Graph clients (container, carousel, first comment and its edit), and the reel and photo deliveries. A post queued or planned earlier with more than 5 Instagram hashtags is repaired first (below), so it still posts; only what the repair can't fix is refused. `tests/test_instagram_hashtag_cap_source_gate.py` fails CI when an Instagram caption path skips the shared cap, a publish gate stops refusing, or an Instagram hashtag limit or prompt goes above 5.
+- Posts queued or planned before the cap are repaired, not refused (`gomoveshift/publishing/instagram_hashtag_repair.py`). At the start of every `dispatch-queue` pass (before the first-comment backfill, the refusal rerun, the drive cadence and the loader; the dry run prints what it would do) and before `enqueue-from-plan` reads a sidecar, each Instagram caption over 5 hashtags is cut to the 5 most specific (the Short's own place and region tags first), and each Instagram first comment (in the plan and the queued, unposted `first_comment_text`) to the room the caption leaves. Only the dropped hashtags change: the rest of the text, the plan's other fields, its `reviewed_plan_hash` and its JSON format stay as they were; Facebook, YouTube and TikTok are untouched; a second run changes nothing. The sidecar is replaced atomically, only once the repaired copy loads. Each pass records one `instagram_hashtags_trimmed` queue alert naming every item, its delivery ids and the tags dropped, plus anything it could not repair, pushed once through the notify outbox (and one `response_log` row). The publish gates are unchanged, so a plan the repair cannot read or fix is still refused.
+- Playlist titles for a journey already named "... Road Trip" no longer read "Road Trip Road Trip" (Ireland, Rockies).
+- A journey still being written (`live_journal: true`, not finished, no `end_date`) now gets its trip playlist: it runs for its `journal_days`. The current Ireland trip was skipped.
+- A reel or Short is never titled, or opened, with a place alone (owner, 2026-12-06: the cow reel went out on YouTube as "County Donegal"). Root cause: the journal day's caption opens with its place line, and a day whose notes named no place got the county alone as that line; the reel's YouTube title and its Facebook and Instagram first line were that line. A drive Short could likewise be titled with its measured place and nothing else, and an Instagram and a Facebook opener were the place alone. One shared check, `gomoveshift/reel_title.py`, refuses a title or first line that, with its places, hashtags, "GoMoveShift", grammar words, numbers and date stamp taken out, has nothing left. It runs at plan time (the journal day before the Approve, the day reel hand-over, the drive Short title builder, enqueue with a `reel_title_refused` incident) and again at upload (the queue drain's hold on YouTube, Facebook and Instagram, and the media bridge's Facebook, Instagram and YouTube consumers, which send nothing and say why). A place line that is only a place now leads with what the day shows, from `--feature` or the notes (the model's new `feature` field, kept only when its words are in the notes), else a named feature within 0.5 km of a photo's GPS (the shared place resolver, once installed), else the model's photo description; a reel day with none is blocked before the Approve. A drive Short's title leads with what it shows before its measured place: its classified terrain ("Coastal roads, County Cork"), else the drive itself ("Driving through Tryon"; its stamped fallback keeps the lead), and the final-text review backs exactly those generator words; a queued Short whose title is still the place alone is held until `queue sync-short-text` rewrites it. `tests/test_reel_title_gate.py` fails CI when a reel title builder or upload client skips the check.
+
+## [0.3.251] - 2026-12-07
+
+### Added
+
+- `gomoveshift journal-day` writes `<out>/preview.html` on every run, a blocked one included: the journal entry with its photos in place, a mock Facebook and Instagram post, the facts used and the warnings, in one self-contained file (photos embedded, no `file://` links) that opens from a phone. The summary prints `preview: <path>` beside `review:`, and `run.json` records it.
+
+## [0.3.250] - 2026-12-06
+
+### Changed
+
+- A journal draft is sent back once when a sentence adds words the notes and facts never use, or when it names a place short that the facts name in full ("Granny's Pass"); the brief lists the questions the notes ask, to be answered from the facts.
+- A photo label that is a common word in the notes ("Sheep") is no longer dropped as a far-away place.
+
+## [0.3.249] - 2026-12-06
+
+### Added
+
+- A photo the voice notes say he took ("I got a picture of it") is always placed in the post; a small, distant figure no longer counts as a face.
+- Every journal photo has its licence plates blurred (plates only, the video pipeline's plate model) before it is posted or used in a reel; no plate model means no photo.
+
+## [0.3.248] - 2026-12-06
+
+### Added
+
+- A journal-day draft that still reads as dictation (a long run copied from the notes, "I'm out here", "now I'm headed", "I got a picture of it", filler) is sent back once with the sentences named. If it comes back the same it is kept, with a warning on the review page listing the sentences.
+
+- Journal photo descriptions are now short labels (at most 6 words, no commas): the place a photo was taken, or one plain subject. A description that lists what the photo shows is replaced with the photo's place label, with a warning.
+- A question the notes ask ("we'll have to figure out what that is") is answered in the entry from the facts, never left as "nobody knew".
+
+### Changed
+
+- The journal-day draft now defaults to the `sonnet` model on the `claude-cli` backend (it was `haiku`, which kept returning near-verbatim dictation). The rules ask for past-tense, written-desk prose and a `social_text` that covers the whole day in order.
+
+## [0.3.247] - 2026-12-06
+
+### Added
+
+- `gomoveshift journal-day` researches the day before it drafts: one `claude -p` call with web search finds the proper name of each landmark the notes only describe ("the waterfall", "the pass") from the photos' GPS, and tries to identify objects the notes say they do not know. Every fact carries an https source; what no source identifies is told to the draft as "Do not name or explain X". The facts are written to `research-facts.md`, added to the draft's FACTS beside `--facts`, listed under `research` in `run.json`, and a researched place with coordinates names the photos within 4 km. `--no-research` or `--ai none` skips it; a research failure is a warning and the run goes on.
+
+## [0.3.246] - 2026-12-06
+
+### Added
+
+- Sights card (owner, 2026-12-06): a day reel request's `sights` (`journal-day --reel-sights "Assaranca Waterfall and Granny's Pass"`) is the opening card's words over the flag in place of `Day N`, on one line or two, never shrunk under the readable floor. The card may not point to another time ("coming up", "next", "later": `reel_sights.time_word_problems`) nor name another county. The sights lead the YouTube title (`Day N: <sights>, <place>`) and the Facebook, Instagram and YouTube texts.
+- Shots (`journal-day --reel-shots shots.json`, a mixed reel's `[{start, end, label}]`): the card must name the shot under it (`reel_sights.card_shot_problems`), and a reel with shots and a quote names the shot the quote goes over (`--reel-quote-shot`): the quote is centred there, never across a cut and never under the card (`reel_sights.quote_start_for`). All refused before any render.
+- Story version (`publishing/story_variant.py`): the feeds and YouTube keep the full reel; a Facebook or Instagram story of a reel past 59 s posts the same reel sped up evenly (pitch kept), made once beside the reel and remade when the reel changes. A reel that would need more than 2x is refused before render.
+- `tools/adhoc/mixed_reel_adhoc.py`: the Day 21 one-off (clips whole, best photo per spot between them, the named clip slowed); its `shots` step writes the shots file from the approved plan.
+- A drive's title is checked before Phase A: a `--per-lf-location` / `--placeless-label` label or a checkpointed bracket route that is only a country ("Ireland"), or that duplicates a live channel title, stops the run as a `title` pre-flight blocker (naming the clashing video) instead of after the scoring pass. A stale country-level bracket record earns no label.
+
+### Changed
+
+- A day reel's YouTube title is never only a place name (owner, 2026-12-06): it opens with `Day N`, then the sights, else the caption's first line or first sentence after the place line (`day_reels.day_reel_title`); a title that would still be only a place falls back to `Day N, <place>, GoMoveShift`.
+
+### Fixed
+
+- `gomoveshift enqueue-asset --apply` no longer prints `enqueued=0 already_present=0` and exits 0 when the plan was refused (for example `duplicate_content:youtube title matches delivery 427`). It prints each refusal reason and exits 3 when nothing was enqueued because of a refusal.
+
+## [0.3.245] - 2026-12-06
+
+### Added
+
+- A photo posted to the Facebook feed alone (a media-bridge Picker photo) now gets its Instagram story too. `photo_story_step(..., instagram_client=...)` (Facebook photo posts only) records and posts it after the Facebook story: it is authorized by the confirmed Facebook post and needs no Instagram feed post. Instagram's image story container takes only a public `image_url`, so right before the container the Facebook story client reads the confirmed photo's largest stored copy (`GET /{photo}?fields=images`, `FacebookStoryClient.photo_image_url`) and accepts it only as an https address on `fbcdn.net` (`meta_surfaces.facebook_cdn_image`); anything else is refused for good with one alert. A failed read or container is not asked again in the same pass; a publish with no answer is settled by reading the account (see the story retries entry). The recurring story pass knows these stories from `meta_story_copies`.
+- Exactly one story per platform per approved photo: a photo story with the approved photo's sha256 claims `(sha256, surface)` in `meta_story_assets` (primary key) in the same transaction as its reservation, before any request. Another content holding that claim (pending, unknown or live) refuses the story (`duplicate`, one `META STORY CHECK` alert). After posting, the read-back must show exactly one story of the post, else one alert; nothing is deleted. A story refused for good, or released with nothing made, frees its claim. `tests/test_story_one_per_asset.py` fails on a missing story or two stories of one photo on either platform (reruns, a second pass, a crash after the claim, a lost answer, the same photo as two jobs).
+- `gomoveshift.places`: one shared, deterministic place resolver. `resolve_place(lat, lon)` / `place_label(lat, lon)` name a GPS point at county level or finer (a town or village within 3 km when the gazetteer has one), from the official county polygons already pinned for the boundary proof (Census TIGER 2026 counties, Tailte Éireann 2026 counties) and a GeoNames gazetteer read from `GMS_GAZETTEER_DIR` (default `<cache home>/geonames`). The run's cached Nominatim client is only the last source. Answers are cached on disk (`GMS_PLACES_CACHE_DIR`) by rounded coordinates and data version. A point with no county (open water, or no data) raises `PlaceUnknown` with the reason; a country alone is never answered. `route_label(points)` gives "County Kerry to County Cork" in travel order, and `nearby_features(points)` lists peaks, passes, beaches, headlands, lakes, islands, bays, waterfalls and valleys near a route with distance and compass bearing. Nothing is downloaded: with no data on disk the resolver says so in its reason.
+- Reels are kept at least 2 hours apart on each platform
+  (`day_reel_schedule.REEL_SPACING`): the day-reel slot finder skips any slot that
+  close to a queued reel (now any short, not only day reels), and queue-time
+  refuses a reel booked inside the gap on a hand route (an alert on a pipeline
+  route), naming the other reel and the earliest allowed time.
+- `gomoveshift day-reels render-clip --source <clip> --out <folder> [--place ...] [--title ... --country ...] [--quote ...] [--as-shot]` makes one phone clip into a standalone reel (no journal day, no Day N card) the way a day reel's clip is made: place checked on the clip's GPS (the county by default), stabilised and graded, rendered with the site and sound fix burned in (no blur: disabled by owner 2026-12-05), location metadata checked gone, vertical within a Short's length. `--title` opens it with a title card under `--country`'s flag; `--quote` fades in after, its speaker written into it. It writes `short_01.mp4` and `short_01.receipt.json`; nothing is queued. The receipt's `privacy` block is what `enqueue-asset --receipt` reads.
+- `gomoveshift enqueue-asset --caption/--facebook-caption` give Instagram and Facebook their whole post text (Instagram's with the bio line, Facebook's without). Both are covered by the `--confirm` hash, so a caption changed after review is refused; without them the hash is unchanged.
+
+### Changed
+
+- The bracket route (`--bracket-gpx`, and `queue attest-bracket-place`) names each bracket fix through the resolver, so an official county polygon wins over a Nominatim answer that held only the country. A fix the resolver cannot place falls back to the live answer as before.
+- Phase D re-measures a Short's route record that has no `bins` (measured before the zero-tolerance place gate) from the day's `gps_points_<date>.json` before it composes the Short's text, and writes it back to the day sidecar. A row with no GPS fix in its clip, no geocoder or a failed measurement is left as it was, and the place gate still refuses it.
+
+### Fixed
+
+- A GPS-less drive whose bracket fixes sit in two different counties of one country (Kerry-to-Cork, 41.6 h apart) is no longer refused as the bare country "Ireland": it earns the county leg "County Kerry to County Cork" (level `counties`, before-county then after-county), the counterpart of the two-state leg. It is claimed under the country gap cap (48 h), backs only its own title, and Shorts keep the whole label without placing a clip in one county. An unresolved county on either end still earns no label, and a resumed drive re-labels from its stored fixes.
+- On a portrait trail film the "Made with gomoveshift.com" mark no longer covers the photo's place label. Both were laid out on the same row, so every photo card had the mark drawn across the place name (Day 20, 2026-12-06). The place label now sits one row above the mark, sized from the same text sizes the mark and label are drawn with, and a test renders both at 720, 1080 and 2160 wide and fails if they touch. Landscape is unchanged.
+- A drive that fails because no county-or-finer place exists (`PlaceUnknown`, or bracket fixes that agree only on the country) is a new heal class, `place_unknown`. Its fingerprint is the resolver and its data on disk instead of the package versions, so heal tries it once, then refuses it with the reason and sends one alert, and tries again only when the place data, the resolver, the manifest row or the config changes. Before, every release relaunched it hourly (the Kerry fix-up job, 2026-12-05).
+- A render no longer starts on a Framegrade install that lacks merges already on `main`
+  (2026-12-06: #887 and #888 merged after v0.3.238 and renders kept running v0.3.238).
+  Every render path (long forms, photo reels and stills, day reels, journal days, Route
+  Story films, and the `python -m` render modules) refuses with exit 75 until the
+  installed commit is `main`'s head, read in the same cached `git ls-remote` as the
+  release tags; an unknown head or install commit refuses too. One phone alert per stuck
+  install. Every CLI command and `__main__` module must be classified in
+  `release_guard`, or the tests fail.
+- A Facebook or Instagram story is no longer dropped by a failure before its publish call. 2026-12-06, the Irish cows reel: Instagram's rate limit (#4) at the container status read, before `media_publish`, was filed as "sent, answer lost", never asked again, and the window closed. Now a story client makes exactly one publish call (`photo_stories`, a video story's `finish`, `media_publish`) through `meta_surfaces.publish_call`; every request before it fails as `StoryNotSentError` (nothing public) and is asked again, a rate limit after a backoff (5 min doubling to 1 h, or Meta's own `Retry-After` / `estimated_time_to_regain_access` when longer), with the Instagram container kept and the platform left alone for the rest of the pass. After 6 tries one alert says so (no other route posts a story) and asking goes on every hour inside the window.
+- No story is posted twice. Only a failure of the publish call itself is `unconfirmed` (`StoryPublishUnknownError`, written in one place, `_lost`). It is never re-posted blindly: after 30 min the account is read (Instagram: the container's own status; else any story made since the attempt that is no other content's) and the story is posted again only when the account shows none from that attempt. A reservation left by a pass that died is settled the same way. `queue share-story --apply` settles a lost answer the same way before posting.
+- Meta's throttle codes are one set, `meta_graph.META_THROTTLE_CODES` (4, 17, 32, 613, 80001 Pages, 80002 Instagram), shared by the Facebook, Instagram and photo clients; 80001 and 80002 were read as permanent refusals.
+- The story window is Meta's 24 h (`STORY_POST_WINDOW`, the one constant, also `post_receipt.STORY_READABLE_FOR`) for the story pass and `queue share-story --apply` alike; a story recorded missed under the old 12 h window is asked again inside 24 h. The window closing on a story not confirmed is said once.
+- A post-check (`meta_surfaces.story_gaps`, run by every story pass) says once per post and surface when a live feed post has no confirmed Facebook or Instagram story an hour after it went live and no other alert covers it.
+- A lost publish answer confirmed from the account read now runs the same exactly-one check as a posted story: a second story made since the request is said once (nothing deleted, nothing posted).
+- An Instagram container whose status says `PUBLISHED` (`StoryContainerPublishedError`, never published again, with or without an id in the status) is matched on the account, as the story made since the container that is no other content's, and recorded with the story's own id; the container's id from the status read is no longer taken for the story's, so a live story no longer gets a false "does not read back" alert. Only a story that never reads back is said, once.
+- A copied photo story's Facebook read refused for volume is backed off like any rate limit (throttled, Meta's wait kept, Facebook left alone for the rest of the pass) instead of a plain "not sent".
+
+## [0.3.244] - 2026-12-06
+
+### Fixed
+
+- A Drive file is never picked by name when more than one file answers to that name. The Drive uploader took the first match when a folder held two same-named files (or folders); it now refuses the whole batch before any upload, case ignored, naming every clash. A failed lookup no longer falls back to creating a second copy. Day reel requests and GPSLogger GPX files that two Drive files answer to (the same name, a case variant, or for requests a Drive `name (1)` copy) are held unread, with one `day_reel_ambiguous_name` health incident that closes when the copy is gone. The journal day's Drive photos and GPX, read from a trip folder tree, refuse the day when one photo or track name is in two folders (case ignored), instead of keeping the first by path or the newest copy. A test fails if a new Drive lookup skips the gate.
+
 ## [0.3.243] - 2026-12-06
 
 ### Added
@@ -2836,7 +3299,46 @@ All notable changes to this project are recorded here. The format follows
   `../install.md`. `tests/test_docs_relative_links.py` fails any relative
   Markdown link in the repo root or `docs/` that does not resolve.
 
-[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.243...HEAD
+[Unreleased]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.282...HEAD
+[0.3.282]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.281...v0.3.282
+[0.3.281]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.280...v0.3.281
+[0.3.280]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.279...v0.3.280
+[0.3.279]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.278...v0.3.279
+[0.3.278]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.277...v0.3.278
+[0.3.277]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.276...v0.3.277
+[0.3.276]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.275...v0.3.276
+[0.3.275]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.274...v0.3.275
+[0.3.274]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.273...v0.3.274
+[0.3.273]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.272...v0.3.273
+[0.3.272]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.271...v0.3.272
+[0.3.271]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.270...v0.3.271
+[0.3.270]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.269...v0.3.270
+[0.3.269]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.268...v0.3.269
+[0.3.268]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.267...v0.3.268
+[0.3.267]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.266...v0.3.267
+[0.3.266]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.265...v0.3.266
+[0.3.265]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.264...v0.3.265
+[0.3.264]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.263...v0.3.264
+[0.3.263]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.262...v0.3.263
+[0.3.262]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.261...v0.3.262
+[0.3.261]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.260...v0.3.261
+[0.3.260]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.259...v0.3.260
+[0.3.259]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.258...v0.3.259
+[0.3.258]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.257...v0.3.258
+[0.3.257]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.256...v0.3.257
+[0.3.256]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.255...v0.3.256
+[0.3.255]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.254...v0.3.255
+[0.3.254]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.253...v0.3.254
+[0.3.253]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.252...v0.3.253
+[0.3.252]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.251...v0.3.252
+[0.3.251]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.250...v0.3.251
+[0.3.250]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.249...v0.3.250
+[0.3.249]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.248...v0.3.249
+[0.3.248]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.247...v0.3.248
+[0.3.247]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.246...v0.3.247
+[0.3.246]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.245...v0.3.246
+[0.3.245]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.244...v0.3.245
+[0.3.244]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.243...v0.3.244
 [0.3.243]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.242...v0.3.243
 [0.3.242]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.241...v0.3.242
 [0.3.241]: https://github.com/Back-Road-Creative/framegrade/compare/v0.3.240...v0.3.241

@@ -268,6 +268,10 @@ def _whole(phrase: str, hay: str) -> bool:
     return bool(key) and f" {key} " in hay
 
 
+def _lower_use(run: str, allowed: str) -> bool:
+    return re.search(r"(?<![\w'’])" + re.escape(run.lower()) + r"(?![\w'’])", allowed) is not None
+
+
 def check_place_names(
     text: str,
     allowed: str,
@@ -292,10 +296,20 @@ def check_place_names(
     runs = []
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
         found = _NAME_RUN.findall(sentence.strip())
-        if skip_first_word and found and sentence.strip().startswith(found[0]):
+        # A run the notes or facts name whole ("Assaranca Waterfall") is a name,
+        # first word and all: cut, its tail can match some other place.
+        if (
+            skip_first_word
+            and found
+            and sentence.strip().startswith(found[0])
+            and not _whole(found[0].strip(" ."), hay)
+        ):
             first, _, rest = found[0].partition(" ")
             found = ([rest] if rest else []) + found[1:]
         runs += [r.strip(" .") for r in found if r.strip(" .")]
+    # A word his notes use in lower case ("moving his sheep") is a word, not a place,
+    # though a label starts it with a capital ("Sheep"): Day 21's matched a townland.
+    runs = [r for r in runs if r.lower() == r or not _lower_use(r, allowed)]
     problems = []
     unknown = [
         r for r in runs if not _whole(r, hay) and " ".join(_norm(r).split()) not in exempt_keys

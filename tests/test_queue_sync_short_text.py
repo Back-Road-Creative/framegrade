@@ -134,9 +134,11 @@ def test_a_changed_short_is_rewritten_and_passes_the_review(tmp_path):
     for c in changes:
         rec = _youtube(plan, c.short_index)
         assert rec.payloads.youtube.title == c.new_title != c.old_title
-        # the measured place (the town, then the county), else the stamped title
+        # the drive, then the measured place (the town, then the county), else the stamped
+        # title (never the place alone; owner, 2026-12-06)
         title = rec.payloads.youtube.title
-        assert title.split(" #", 1)[0] in {"Harrow", "Ashby County"} or title.startswith(
+        lead = {"Driving through Harrow", "Driving through Ashby County"}
+        assert title.split(" #", 1)[0] in lead or title.startswith(
             f"Mar 5, {ORDINALS[c.short_index - 1]} stretch:"
         )
         assert short_review_refusal(rec) is None
@@ -232,7 +234,7 @@ def test_stamp_date_slot_and_arm_tags_are_preserved(tmp_path):
     assert new["schedule"] == old["schedule"]
     assert new["experiment_arms"] == old["experiment_arms"]
     assert new["media"] == old["media"]
-    assert new["payloads"]["youtube"]["title"].split(" #", 1)[0] == "Harrow"
+    assert new["payloads"]["youtube"]["title"].split(" #", 1)[0] == "Driving through Harrow"
     assert new["payloads"]["tiktok"] == old["payloads"]["tiktok"]
 
 
@@ -582,7 +584,8 @@ def test_a_stored_arm_is_rendered_not_replaced_by_legacy_text(tmp_path):
     plan, conn = _world(tmp_path, [_short(1, arms={"yt_hashtag_set": "road"})])
     [change] = sync_short_text(conn, apply=True, now=NOW)
     assert change.status == "changed"
-    assert _youtube(plan, 1).payloads.youtube.title.split(" #", 1)[0] == "Harrow"
+    title = _youtube(plan, 1).payloads.youtube.title
+    assert title.split(" #", 1)[0] == "Driving through Harrow"
     assert "#RoadTrip" in _youtube(plan, 1).payloads.youtube.description
     assert _youtube(plan, 1).experiment_arms == {"yt_hashtag_set": "road"}
 
@@ -716,7 +719,8 @@ def test_a_rewritten_short_does_not_repeat_the_place_of_a_kept_successor(tmp_pat
     # the kept successor never changes, so refusing the Short for its place would repeat
     # every night: the generator is steered off that place and names the clip's other one
     assert [c.status for c in changes] == ["changed"], changes[0].reason
-    assert _youtube(plan, 1).payloads.youtube.title.split(" #", 1)[0] == "Ashby County"
+    title = _youtube(plan, 1).payloads.youtube.title
+    assert title.split(" #", 1)[0] == "Driving through Ashby County"
 
 
 def test_a_kept_hand_titled_successor_never_refuses_a_short_with_no_other_place(

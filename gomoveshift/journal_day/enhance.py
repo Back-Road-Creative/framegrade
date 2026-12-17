@@ -22,10 +22,18 @@ original's content (sha256) and the method's identity, so a re-run of the day
 develops nothing it has developed before, and any change to the photo or to the
 develop code develops it again. A photo that cannot be developed is an error that
 names it: the day never falls back to the raw photo.
+
+Licence plates are blurred in the enhanced file, before anything reads it, so no post
+photo, Instagram crop or reel still can show one: the video pipeline's YOLO plate
+model (SHA-checked) finds them, and only plates; no face, person or vehicle detector
+runs (the owner turned those off, 2026-12-05). How many were blurred is kept beside
+the file (``<name>.plates``, only when there were any) for the day's warnings. No plate model, no enhanced file:
+the photo is an error, never published unblurred.
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 from pathlib import Path
@@ -36,8 +44,11 @@ import numpy as np
 ENHANCED_DIR = "enhanced"
 #: Changes when this module's own file layout changes (not the develop code: its
 #: identity is already in every key).
-ENHANCE_SCHEMA = "1"
+ENHANCE_SCHEMA = "2"  # 2: licence plates blurred
 ENHANCED_SUFFIX = ".jpg"
+PLATES_SUFFIX = ".plates"
+#: plate detector settings: the video blur's own (``redactcam.detect_image`` defaults)
+PLATE_CONF, PLATE_TILE_PX, PLATE_MAX_AREA_FRAC = 0.4, 1280, 0.01
 
 Render = Callable[[], np.ndarray]
 
@@ -107,6 +118,53 @@ def _write(rgb: np.ndarray, target: Path) -> None:
     export_jpeg(rgb, target)
 
 
+@functools.cache
+def plate_detector():
+    """The licence-plate detector, built once, or ``None`` when the model can't be had."""
+    from redactcam.detect import build_image_detectors
+
+    from ..analysis import resolve_plate_model
+    from ..config import DriveConfig
+
+    model = resolve_plate_model(DriveConfig())
+    return None if model is None else build_image_detectors(plate_model_path=model)[1]
+
+
+def plate_boxes(rgb: np.ndarray, detector) -> list[tuple[int, int, int, int]]:
+    """``(x, y, w, h)`` of each licence plate in an upright RGB frame."""
+    import cv2
+    from redactcam.detect import detect_plates, frame_tiles
+
+    frame = cv2.cvtColor(np.ascontiguousarray(rgb), cv2.COLOR_RGB2BGR)
+    tiles = frame_tiles(frame.shape[1], frame.shape[0], PLATE_TILE_PX, 0.15)
+    found = detect_plates(frame, detector, PLATE_CONF, tiles, PLATE_MAX_AREA_FRAC)
+    return [tuple(int(v) for v in b) for b in found]
+
+
+def blur_boxes(rgb: np.ndarray, boxes) -> np.ndarray:
+    """``rgb`` with each ``(x, y, w, h)`` box, padded a quarter each way, blurred past reading."""
+    from PIL import Image, ImageFilter
+
+    im = Image.fromarray(np.asarray(rgb))
+    for x, y, w, h in boxes:
+        px, py = w // 4 + 2, h // 4 + 2
+        area = (
+            max(0, x - px),
+            max(0, y - py),
+            min(im.width, x + w + px),
+            min(im.height, y + h + py),
+        )
+        region = im.crop(area)
+        im.paste(region.filter(ImageFilter.GaussianBlur(max(region.size) / 6)), area[:2])
+    return np.asarray(im)
+
+
+def plates_blurred(enhanced: Path) -> int:
+    """How many licence plates :func:`enhance` blurred in this enhanced file."""
+    side = Path(f"{enhanced}{PLATES_SUFFIX}")
+    return int(side.read_text().strip() or 0) if side.is_file() else 0
+
+
 def enhance(path: Path, cache_dir: Path, enhancer: Callable | None = None) -> Path:
     """The enhanced file for the photo at ``path``, developed now or found in
     ``cache_dir``. Raises :class:`EnhanceError` naming the photo when it can't be."""
@@ -116,7 +174,14 @@ def enhance(path: Path, cache_dir: Path, enhancer: Callable | None = None) -> Pa
         identity, render = enhancer(path)
         target = Path(cache_dir) / cache_name(path, _sha256(path), identity)
         if not target.is_file():
-            _write(render(), target)
+            detector = plate_detector()
+            if detector is None:
+                raise RuntimeError("the licence-plate model could not be loaded")
+            rgb = render()
+            boxes = plate_boxes(rgb, detector)
+            _write(blur_boxes(rgb, boxes) if boxes else rgb, target)
+            if boxes:
+                Path(f"{target}{PLATES_SUFFIX}").write_text(str(len(boxes)))
     except Exception as exc:
         raise EnhanceError(f"{path.name}: could not be enhanced: {exc}") from exc
     return target
@@ -126,6 +191,7 @@ def prune(cache_dir: Path, keep) -> int:
     """Remove the enhanced files in ``cache_dir`` this run did not use (an older
     develop, or a photo no longer in the folder). Returns how many went."""
     keep = {Path(p).name for p in keep}
+    keep |= {f"{name}{PLATES_SUFFIX}" for name in keep}
     gone = 0
     cache_dir = Path(cache_dir)
     if not cache_dir.is_dir():

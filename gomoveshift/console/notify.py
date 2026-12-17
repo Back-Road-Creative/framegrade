@@ -214,6 +214,7 @@ def outbox_status(data_dir: Optional[Path] = None) -> Dict[str, Any]:
         "pending": len(pending),
         "exhausted": sum(1 for e in pending.values() if e.get("attempts", 0) >= limit),
         "delivery_failures": int(stats.get("delivery_failures", 0)),
+        "unavailable": int(stats.get("unavailable", 0)),
         "last_failure_at": stats.get("last_failure_at"),
         "last_success_at": stats.get("last_success_at"),
     }
@@ -238,10 +239,13 @@ def _deliver(data_dir: Optional[Path], bucket: str, key: str, send) -> bool:
     result = send()
     stats = box["stats"]
     if result is UNAVAILABLE:
+        # No address to push to: an error every cycle, never a delivery and never given up.
         box["pending"].setdefault(ident, {"attempts": 0, "next_at": now.isoformat()})
+        stats["unavailable"] = int(stats.get("unavailable", 0)) + 1
+        stats["last_unavailable_at"] = now.isoformat()
         _save_outbox(path, box)
         return False
-    if result is False:
+    if not result:  # False, or a send that answered nothing: not a delivery either
         attempts = (entry or {}).get("attempts", 0) + 1
         delay = min(
             _env_float("GMS_NOTIFY_BACKOFF_MIN", _DEFAULT_BACKOFF_MIN) * 2 ** (attempts - 1),
@@ -327,6 +331,22 @@ def _tiktok_pack_mode() -> bool:
         return False
 
 
+#: The push title of each queue alert kind (anything else is "needs a look").
+_ALERT_HEADS = {
+    "photo_post_unknown": "photo post time can't be read",
+    "no_reel_slot": "no free slot for its reel",
+    "photo_post_waiting": "still waiting for its photo post",
+    "rerendered_after_approval": "re-rendered after approval",
+    "day_not_public": "its journal day is not public",
+    "reslotted_late": "moved to its next slot",
+    "instagram_hashtags_trimmed": "Instagram hashtags cut to 5 before posting",
+    "reel_leads_retitled": "reel title replaced before posting",
+    "platform_limit": "over a platform's limit",
+    "queue_check_failed": "held: it would not post as queued",
+    "queued_unapproved": "waiting for your approval",
+}
+
+
 def _queue_message(
     event: str, identity: Dict[str, Any], status: str, row: Dict[str, Any]
 ) -> Tuple[str, str, Dict[str, Any]]:
@@ -387,14 +407,7 @@ def _readable(event: str, identity: Dict[str, Any], status: str) -> Tuple[str, s
     if event == "queue_alert":
         project = str(identity.get("project") or "A post")
         body = _clip(_redact(str(status)), _DETAIL_MAX)
-        heads = {
-            "photo_post_unknown": "photo post time can't be read",
-            "photo_post_waiting": "still waiting for its photo post",
-            "rerendered_after_approval": "re-rendered after approval",
-            "day_not_public": "its journal day is not public",
-            "reslotted_late": "moved to its next slot",
-        }
-        head = heads.get(str(identity.get("kind")), "needs a look")
+        head = _ALERT_HEADS.get(str(identity.get("kind")), "needs a look")
         return f"{project}: {head}", body, {"priority": 4, "tags": ["warning"]}
     if event == "queue_slot_missed":
         project = str(identity.get("project") or "A post")

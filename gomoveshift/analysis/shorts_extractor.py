@@ -957,7 +957,7 @@ if __name__ == "__main__":
 
     from gomoveshift import heavy_jobs
 
-    heavy_jobs.claim_for_render("shorts extractor")  # a render: stops any side job (note 199)
+    heavy_jobs.claim_for_render("shorts extractor")  # a render: stops any side job (note 200)
     if len(sys.argv) < 2:
         print("Usage: python shorts_extractor.py <video_path> [num_shorts] [--render]")
         print("\nExample:")

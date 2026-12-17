@@ -31,6 +31,19 @@ _TITLE_SAFE_WIDTH_FRACTION = 0.88
 _WATERMARK_MARGIN_X_FRACTION = (1 - _TITLE_SAFE_WIDTH_FRACTION) / 2
 _WATERMARK_MARGIN_Y_FRACTION = 0.02
 
+# Text sizes shared with ``hud`` so the layout can stack rows that cannot
+# overlap: the maker's mark and the photo place label.
+WATERMARK_HEIGHT_FRACTION = 0.016
+PHOTO_LABEL_PAD_Y = 18
+
+
+def watermark_font_px(height: int) -> int:
+    return max(9, round(height * WATERMARK_HEIGHT_FRACTION))
+
+
+def photo_label_font_px(width: int) -> int:
+    return max(12, width // 70)
+
 
 @dataclass(frozen=True)
 class HudLayout:
@@ -132,7 +145,15 @@ def hud_layout(width: int, height: int) -> HudLayout:
         watermark_y=watermark_y,
         watermark_anchor="ms",
         photo_label_x=int(width * 0.055),
-        photo_label_y=int(arrival_top - slot * 1.5),
+        # Above the watermark row, never on it: the mark is centred and wide,
+        # so a label sharing its row is drawn over (Day 20 trail film).
+        photo_label_y=int(
+            watermark_y
+            - watermark_font_px(height) * 1.3
+            - _PORTRAIT_STACK_GAP_PX
+            - photo_label_font_px(width)
+            - PHOTO_LABEL_PAD_Y
+        ),
         short_bottom_safe_px=bottom_safe,
         profile_left=int(width * 0.045),
         profile_right=int(width * 0.955),

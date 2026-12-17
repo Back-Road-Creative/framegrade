@@ -826,7 +826,7 @@ def test_the_cli_takes_notes_and_voice_notes_from_transcripts(tmp_path, capsys):
         "warning: voice note Voice 99.txt left out: no YYMMDD_HHMMSS recording time in its "
         "file name" in printed
     )
-    post = (out / "Day 20 post picks" / "post.txt").read_text(encoding="utf-8")
+    post = (_picks(out) / "post.txt").read_text(encoding="utf-8")
     assert "The tide is out at Narin." in post
     assert (
         "Voice note 10:30"
@@ -884,3 +884,9 @@ def test_a_gpx_clash_on_another_day_does_not_block_this_one(tmp_path):
     )
     paths, _warnings = gpx_drive.fetch(drive, [datetime(2026, 12, 5).date()], tmp_path / "dl")
     assert [p.name for p in paths] == ["20261205.gpx"]
+
+
+def _picks(out):
+    """The one picks folder a build wrote (named by the day's date)."""
+    (folder,) = out.glob("* post picks")
+    return folder

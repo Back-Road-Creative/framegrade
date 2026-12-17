@@ -18,10 +18,10 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from ... import paths as _paths
+from ...instagram_hashtags import cap_instagram_hashtags
 from .. import fs_safety
 from .._atomic_write import atomic_write_json
 from ..orchestrator_lock import _acquire_run_lock, _release_run_lock
-from ..text_format import cap_hashtags
 from ..uploader import PipelineUploader
 from .caption_generator import CaptionBatch, CaptionGenerator
 from .cleanup import PhotoCleanup, PhotoCleanupPlan
@@ -507,12 +507,12 @@ class PhotoOrchestrator:
         # Build PhotoPost objects from valid captions only
         photo_posts = []
         for i, caption in enumerate(valid_captions):
-            hashtag_str = " ".join(f"#{tag}" for tag in caption.hashtags)
-            # Build first comment: journey page link + hashtags (Instagram's cap)
+            hashtag_str = " ".join(cap_instagram_hashtags([f"#{tag}" for tag in caption.hashtags]))
+            # First comment: the journey page link only. Instagram counts the
+            # caption's and the first comment's hashtags together (at most
+            # INSTAGRAM_MAX_HASHTAGS), and the caption (CSV Text) carries them.
             journey_url = f"https://gomoveshift.com/journeys/{caption.journey_slug}/"
-            first_comment = cap_hashtags(
-                f"More photos from this journey: {journey_url}\n\n{hashtag_str}"
-            )
+            first_comment = f"More photos from this journey: {journey_url}"
             photo_posts.append(
                 PhotoPost(
                     photo_index=i,

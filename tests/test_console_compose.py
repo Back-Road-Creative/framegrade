@@ -64,6 +64,9 @@ SITE_ENV = ("GMS_SITE_PATH", "GMS_NIGHT_SOURCE_ROOTS")
 #: path inside the container, because queue rows carry absolute sidecar paths.
 EXTRA_OUTPUT_VAR = "GMS_VID_OUTPUT_DIR"
 
+#: The image user's home, created by ``useradd --create-home console``.
+IMAGE_HOME = "/home/console/"
+
 _VOLUME = re.compile(r"^(?P<host>\$\{[^}]*\}|[^:]+):(?P<rest>.+)$")
 
 
@@ -136,6 +139,9 @@ def test_compose_files_carry_no_machine_specific_absolute_path_default():
         # Defaults inside the container's own /data volume are fine; a default
         # naming any other absolute path would be a host location.
         assert not re.search(r"\$\{\w+:-/(?!data/)", text), f"{name} has a host-path default"
+        # The image user's own home (console.Dockerfile's useradd) is a
+        # container path, not a host one: the hardening tmpfs mounts sit there.
+        text = text.replace(IMAGE_HOME, "")
         for prefix in ("/home/", "/mnt/", "/opt/"):
             assert prefix not in text, f"{name} names a {prefix} location"
 
@@ -553,3 +559,63 @@ def test_build_context_keeps_what_the_image_needs():
         assert not _ignored(src), f"{src} is COPYed by console.Dockerfile but excluded"
     for needed in ("framegrade/pyproject.toml", "framegrade/gomoveshift/__init__.py"):
         assert not _ignored(needed), needed
+
+
+#: SA-017: the console runs as an unprivileged user and writes only to its
+#: mounts, so it drops every capability, refuses privilege gain through setuid
+#: binaries, and runs on a read-only root filesystem. The tmpfs paths are the
+#: only places it may write outside its mounts: the temp dir (``tempfile`` in
+#: the console and seo_manager) and the XDG cache and data roots
+#: GMS_CACHE_HOME / GMS_DATA_HOME fall back to when unset.
+HARDENING_TMPFS = ("/tmp", "/home/console/.cache", "/home/console/.local")  # noqa: S108
+HARDENING_KEYS = {"cap_drop", "cap_add", "security_opt", "read_only", "tmpfs", "privileged"}
+
+
+def _tmpfs_targets(entries) -> set[str]:
+    if isinstance(entries, str):
+        entries = [entries]
+    return {e.split(":", 1)[0] for e in entries}
+
+
+def _assert_hardened(service: dict, where: str) -> None:
+    assert service.get("cap_drop") == ["ALL"], f"{where}: cap_drop must be [ALL]"
+    assert "no-new-privileges:true" in service.get("security_opt", []), (
+        f"{where}: security_opt must set no-new-privileges:true"
+    )
+    assert service.get("read_only") is True, f"{where}: root filesystem must be read-only"
+    missing = set(HARDENING_TMPFS) - _tmpfs_targets(service.get("tmpfs", []))
+    assert not missing, f"{where}: tmpfs missing {sorted(missing)}"
+
+
+def test_console_base_is_hardened():
+    _assert_hardened(_compose()["services"]["console-base"], "console-base")
+
+
+@pytest.mark.parametrize(
+    "overlay",
+    ["console-compose.yaml", "console-site.yaml", "console-extra-output.yaml"],
+)
+def test_no_console_service_or_overlay_overrides_the_hardening(overlay):
+    """``extends`` and ``-f`` overlays can replace any of these keys; none may."""
+    services = yaml.safe_load((DOCKER_DIR / overlay).read_text())["services"]
+    for name, own in services.items():
+        if name == "console-base":
+            continue
+        overridden = HARDENING_KEYS & set(own)
+        assert not overridden, f"{overlay}:{name} overrides hardening keys {sorted(overridden)}"
+
+
+def test_rendered_console_is_hardened(tmp_path):
+    rendered = _rendered_config(
+        tmp_path, "console-compose.yaml", "console-site.yaml", "console-extra-output.yaml"
+    )
+    _assert_hardened(rendered["services"]["gomoveshift-console"], "gomoveshift-console")
+
+
+def test_dockerfile_base_image_is_pinned_by_digest():
+    froms = [
+        line for line in _dockerfile_text().splitlines() if line.strip().upper().startswith("FROM ")
+    ]
+    assert froms, "no FROM line"
+    for line in froms:
+        assert "@sha256:" in line, f"base image not pinned by digest: {line!r}"

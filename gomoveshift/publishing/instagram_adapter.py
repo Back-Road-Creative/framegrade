@@ -17,6 +17,10 @@ from urllib.parse import urlsplit
 
 import requests
 
+from gomoveshift.instagram_hashtags import (
+    InstagramHashtagCapError,
+    assert_instagram_hashtags_within_cap,
+)
 from gomoveshift.publishing.first_comment import (
     delete_graph_comment,
     post_graph_comment,
@@ -25,7 +29,13 @@ from gomoveshift.publishing.first_comment import (
 )
 from gomoveshift.publishing.instagram_reels_spec import ReelsSpecError, make_in_spec_bytes
 from gomoveshift.publishing.meta_auth import graph_error_tag
-from gomoveshift.publishing.meta_graph import GRAPH_TIMEOUT, graph_base_url, graph_post
+from gomoveshift.publishing.meta_graph import (
+    GRAPH_TIMEOUT,
+    META_THROTTLE_CODES,
+    graph_base_url,
+    graph_post,
+    raise_graph_error,
+)
 from gomoveshift.publishing.models import InstagramPayload, ShortPublishRecord
 from gomoveshift.publishing.queue import PUBLISHED_AT_PLATFORM_CONFIRMED as PLATFORM_CONFIRMED
 from gomoveshift.publishing.queue import (
@@ -43,7 +53,7 @@ ALLOWED_UPLOAD_HOSTS = frozenset({"rupload.facebook.com", "graph.facebook.com"})
 CONTAINER_EXPIRY = timedelta(hours=24)
 _AUTH_ERROR_CODES = frozenset({190})
 _AUTH_ERROR_SUBCODES = frozenset({458, 459, 460, 463, 467})
-_RATE_LIMIT_CODES = frozenset({4, 17, 32, 613})
+_RATE_LIMIT_CODES = META_THROTTLE_CODES
 #: "The media is not ready for publishing, please wait" (HTTP 400, code 9007,
 #: subcode 2207027): the container is still processing, so it is retryable.
 _MEDIA_NOT_READY = (9007, 2207027)
@@ -104,10 +114,15 @@ class InstagramPublishingLimitError(InstagramRetryableError):
     quota and when the quota reading itself is malformed/missing (fail
     closed rather than assume quota is fine)."""
 
+    throttle = True
+
 
 class InstagramRateLimitedError(InstagramRetryableError):
-    """Meta's rate limit (codes 4, 17, 32, 613): the app or account must wait; the
-    post is fine. The handler turns it into a throttle that charges no attempt."""
+    """Meta's rate limit (``meta_graph.META_THROTTLE_CODES``): the app or account
+    must wait; the post is fine. The handler turns it into a throttle that charges
+    no attempt. ``retry_after_s``, when set, is Meta's own wait (``meta_graph.throttle_wait``)."""
+
+    throttle = True
 
 
 class InstagramContainerPendingError(InstagramRetryableError):
@@ -136,6 +151,19 @@ class InstagramUploadTimeoutError(InstagramRetryableError):
 
 class UnsafeUploadHostError(InstagramPermanentError):  # upload URL failed the host allowlist
     pass
+
+
+class InstagramHashtagCapRefusedError(InstagramPermanentError):
+    """The caption (or comment) carries more hashtags than Instagram takes
+    (``INSTAGRAM_MAX_HASHTAGS``). Nothing was sent: rebuild the text."""
+
+
+def _refuse_over_hashtag_cap(text: str, where: str) -> None:
+    """The last gate before Instagram text leaves: refuse, never trim."""
+    try:
+        assert_instagram_hashtags_within_cap(text, where=where)
+    except InstagramHashtagCapError as exc:
+        raise InstagramHashtagCapRefusedError(str(exc)) from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,9 +283,10 @@ class InstagramReelsAdapter:
             raw = getattr(response, "text", None)
             if not isinstance(raw, str) and body:
                 raw = json.dumps(body, default=str)
-            _raise_for_graph_error(
-                response.status_code, body, op=op, raw_text=raw, secrets=(self._access_token,)
-            )
+            raise_graph_error(
+                response, body, _raise_for_graph_error,
+                op=op, raw_text=raw, secrets=(self._access_token,),
+            )  # fmt: skip
         return body
 
     def _post(self, url: str, op: str | None = None, **kwargs) -> dict:
@@ -270,7 +299,9 @@ class InstagramReelsAdapter:
         """Post a top-level comment on ``object_id`` (first-comment drain).
         A permission-class error raises ``CommentPermissionError`` naming
         ``instagram_manage_comments``. ``also_accept`` is the texts a relink replaced: one already
-        live raises ``first_comment.PriorCommentLiveError`` and nothing is posted."""
+        live raises ``first_comment.PriorCommentLiveError`` and nothing is posted.
+        A comment over Instagram's hashtag cap is refused before anything is sent."""
+        _refuse_over_hashtag_cap(text, f"instagram comment on {object_id}")
         return post_graph_comment(
             self._session,
             self._base,
@@ -292,6 +323,7 @@ class InstagramReelsAdapter:
         the id of the comment that now says ``text``."""
         if not object_id:
             raise InstagramPermanentError(f"cannot replace comment {comment_id}: media id unknown")
+        _refuse_over_hashtag_cap(text, f"instagram comment on {object_id}")
         return replace_graph_comment(
             self._session, self._base, object_id, comment_id, text, self._access_token,
             text_field="text", permission="instagram_manage_comments",
@@ -352,6 +384,7 @@ class InstagramReelsAdapter:
             )
 
     def create_container(self, payload: InstagramPayload) -> ContainerHandle:
+        _refuse_over_hashtag_cap(payload.caption, "instagram reel caption")
         body = self._post(
             f"{self._base}/{self._ig_user_id}/media",
             op="create_container",
@@ -721,6 +754,8 @@ class InstagramShortsAdapter:
         container and the pass ends retryable (``InstagramUploadTimeoutError``).
         The in-spec file is made, and gated, before the first container; every
         try uploads those same bytes."""
+        # Refused before the lease or any state change: nothing goes to Meta.
+        _refuse_over_hashtag_cap(payload.caption, f"instagram delivery {delivery_id}")
         video_bytes = self._in_spec_bytes(delivery_id, video_bytes)
         earlier: list[str] = []
         for attempt in range(1, UPLOAD_ATTEMPTS + 1):

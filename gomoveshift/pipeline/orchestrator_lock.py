@@ -555,7 +555,7 @@ def acquire_gpu_lock(
         return None, None
     if wait_s is None:
         wait_s = _gpu_lock_wait_s()
-    # A render always wins (note 199): claim the box and stop any heavy side job first,
+    # A render always wins (note 200): claim the box and stop any heavy side job first,
     # waiting at most its grace. Never raises; dropped again if the lock is not taken.
     from gomoveshift import heavy_jobs
 

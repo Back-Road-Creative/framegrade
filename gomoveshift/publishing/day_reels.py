@@ -27,18 +27,38 @@ import tempfile
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from .. import drive_names, reel_safe_zone
+from ..instagram_hashtags import trim_instagram_caption
+from ..journal_day.day_date import day_date_label
 from ..pipeline.ffmpeg_filters import FONT_PATH, WEBSITE_TEXT, escape_ffmpeg_text
 from ..pipeline.orchestrator_lock import GpuLockBusyError, acquire_gpu_lock, release_gpu_lock
-from ..pipeline.text_format import cap_hashtags
 from ..site_http import SITE_USER_AGENT, open_site  # noqa: F401 -- SITE_USER_AGENT re-exported
-from . import day_reel_gate, day_reel_schedule, queue_time
+from . import (
+    day_reel_gate,
+    day_reel_schedule,
+    platform_limits,
+    queue_time,
+    reel_quote,
+    reel_sights,
+    refusals,
+)
 from .asset_plan import build_asset_sidecar, write_asset_bundle
 from .enqueue_from_plan import (
     DeliveryPlanConflictError,
@@ -48,23 +68,20 @@ from .enqueue_from_plan import (
 from .media_fingerprint import fingerprint_media, verify_media
 from .plan_io import load_publish_plan
 from .queue import open_queue_db, pause_for_auth
+from .story_variant import story_length_problems
 
 logger = logging.getLogger(__name__)
 
 REQUEST_SCHEMA = "gms.day_reel_request/v1"
-#: Every day reel goes to all three (owner, R10/R16); a request names no platforms.
+#: A day reel goes to all three (owner, R10/R16) unless its request names a subset
+#: (owner, 2026-12-07: the Day 21 reel went to YouTube Shorts only, "1 short only").
 PLATFORMS = ("facebook", "instagram", "youtube")
-#: Every day reel also goes to YouTube as a Short, whether or not the request
-#: lists it (owner, 2026-11-25). A reel YouTube would not treat as a Short
-#: (landscape, or longer than ``MAX_SHORT_SECONDS``) is refused, not queued
-#: without YouTube (owner, 2026-11-30).
+#: A reel YouTube would not treat as a Short (landscape, or longer than
+#: ``MAX_SHORT_SECONDS``) is refused, never queued without YouTube unasked
+#: (owner, 2026-11-30).
 YOUTUBE = "youtube"
-#: Every day reel goes to Facebook AND Instagram, whatever the request lists
-#: (owner, 2026-11-30: "every reel goes out to Facebook, Instagram, and
-#: YouTube"); a request that names fewer cannot narrow it.
-FEED_PLATFORMS = ("facebook", "instagram")
-#: YouTube Shorts: vertical or square, up to three minutes.
-MAX_SHORT_SECONDS = 180.0
+#: YouTube Shorts: vertical or square, up to three minutes (``platform_limits``' table).
+MAX_SHORT_SECONDS = float(platform_limits.LIMITS[("youtube", "short")].max_seconds)
 #: ``videos.insert`` limits: title 100 characters, tags 500 in total.
 MAX_YOUTUBE_TITLE_CHARS = 100
 MAX_YOUTUBE_TAG_CHARS = 450
@@ -84,7 +101,8 @@ _FIELDS = {
     "video_file_id",
     "caption",
     "recording_date",
-    # Accepted and ignored: every reel goes to Facebook, Instagram and YouTube (R10).
+    # The platforms the reel goes to, a non-empty list of distinct names from
+    # ``PLATFORMS``; absent means all three (R10).
     "platforms",
     "at",
     "journal_url",
@@ -92,9 +110,17 @@ _FIELDS = {
     "place",
     "country",
     "quote",
+    # Where the quote comes from (``reel_quote``): required with a quote, refused without.
+    "quote_source",
+    "sights",
+    "shots",
+    "quote_shot",
     "photo_post_at",
     # A photo reel: the sha256 of its reel-plan.json (journal-day, before the Approve).
     "reel_plan_sha256",
+    # A local reel video: the digest of the render inputs the owner saw in the journal-day
+    # preview (:func:`reel_render_inputs_sha256`); the render refuses when they differ.
+    "preview_inputs_sha256",
     "approved_in_chat",
 }
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -140,7 +166,7 @@ class DayReelRequest:
     #: The earliest the reel may post; it still waits for its slot (``day_reel_schedule``).
     at: Optional[str]
     journal_url: Optional[str] = None
-    #: The opening title card's words; None for the default ("Day N"). The card
+    #: The opening title card's words; None for the default (the day's date). The card
     #: is never off, and its words always name the day (R26).
     title_card: Optional[str] = None
     #: The place the request names. What is burned is checked against the
@@ -151,6 +177,16 @@ class DayReelRequest:
     country: Optional[str] = None
     #: A short line of words faded in after the title card; "" for none.
     quote: str = ""
+    #: The day's sights ("Assaranca Waterfall and Granny's Pass"): the opening card's
+    #: words over the flag in place of ``Day N``, and the head of the reel's title and
+    #: descriptions (owner, 2026-12-06); "" for none.
+    sights: str = ""
+    #: The reel's shots in order (a mixed reel of clips and photos), each with what it
+    #: shows: the card must name the shot under it and the quote goes over one of them.
+    shots: Tuple["reel_sights.Shot", ...] = ()
+    #: The label of the shot the quote is shown over (approved with the quote): it is
+    #: centred there, never across a cut. Required when a reel with shots has a quote.
+    quote_shot: str = ""
     #: When the owner says the day's photo post went live (UTC ISO), for a photo post
     #: published outside the media bridge (from a browser). Used only while the spool
     #: has no published row for the day (:func:`_reel_slot`). A value that is not a
@@ -159,10 +195,24 @@ class DayReelRequest:
     #: A photo reel: the sha256 of the reel-plan.json it must be rendered from
     #: (:func:`drop_local_photo_reel`); "" for a reel video.
     reel_plan_sha256: str = ""
+    #: A local reel video: the digest of the render inputs previewed and approved
+    #: (:func:`reel_render_inputs_sha256`); "" for a request with no preview.
+    preview_inputs_sha256: str = ""
+    #: The quote's source record (``reel_quote.problems`` passed): its kind, tier, rights,
+    #: attribution, cited page and verification. None with no quote.
+    quote_source: Optional[dict] = field(default=None, hash=False)
     #: The owner's approval of this reel given in a chat
     #: (``day_reel_gate.CHAT_EVIDENCE``), recorded verbatim with the queued rows and
     #: bound to the render queued; None when the approval is still to come.
     approved_in_chat: Optional[str] = None
+    #: Where the reel goes, in ``PLATFORMS`` order: all three unless the request names
+    #: a subset (owner, 2026-12-07).
+    platforms: Tuple[str, ...] = PLATFORMS
+
+    @property
+    def quote_shown(self) -> str:
+        """What the reel burns: the quote's words, then its attribution."""
+        return reel_quote.shown_text(self.quote, self.quote_source)
 
 
 @dataclass(frozen=True)
@@ -264,6 +314,58 @@ def parse_request(name: str, text: str) -> DayReelRequest:
             quote_lines(quote)
         except ValueError as exc:
             raise ValueError(f"{name}: {exc}") from None
+    quote_source = doc.get("quote_source")
+    if quote is None and quote_source is not None:
+        raise ValueError(f"{name}: quote_source without a quote")
+    if quote is not None:
+        # The Irish quote's gate: source kind, tier, rights, attribution, the cap on a
+        # copyrighted line, verified word for word, fits the clip (reel_quote).
+        found = reel_quote.problems(quote, quote_source)
+        if found:
+            raise ValueError(f"{name}: quote_source: " + "; ".join(found))
+        try:
+            quote_lines(reel_quote.shown_text(quote, quote_source))
+        except ValueError as exc:
+            raise ValueError(f"{name}: with its attribution, {exc}") from None
+    sights = doc.get("sights")
+    if sights is not None and (
+        not isinstance(sights, str)
+        or not sights.strip()
+        or len(sights) > MAX_SIGHTS_CHARS
+        or "\n" in sights
+    ):
+        raise ValueError(
+            f"{name}: sights must be one line of at most {MAX_SIGHTS_CHARS} characters"
+        )
+    if isinstance(sights, str):
+        problems = reel_sights.time_word_problems(sights)
+        if problems:
+            raise ValueError(f"{name}: " + "; ".join(problems))
+        try:
+            sights_card_lines(sights)
+        except ValueError as exc:
+            raise ValueError(f"{name}: sights {exc}") from None
+    shots = doc.get("shots")
+    if shots is not None:
+        shots = reel_sights.parse_shots(shots, name=f"{name}: shots")
+    quote_shot = doc.get("quote_shot")
+    if quote_shot is not None and (not isinstance(quote_shot, str) or not quote_shot.strip()):
+        raise ValueError(f"{name}: quote_shot must name one of the reel's shots")
+    if quote_shot is not None and (not shots or not quote):
+        raise ValueError(f"{name}: quote_shot needs both a quote and the reel's shots")
+    if shots and quote and quote_shot is None:
+        raise ValueError(
+            f"{name}: a reel with shots names the shot its quote goes over (quote_shot), "
+            "so the quote never lands on footage it was not chosen for"
+        )
+    if quote_shot is not None:
+        try:
+            reel_sights.quote_start_for(
+                quote_shot, shots, card_seconds=TITLE_CARD_SECONDS,
+                gap=QUOTE_GAP_SECONDS, seconds=QUOTE_SECONDS,
+            )  # fmt: skip
+        except ValueError as exc:
+            raise ValueError(f"{name}: {exc}") from None
     title_card = doc.get("title_card")
     if title_card is not None and (
         not isinstance(title_card, str)
@@ -295,12 +397,30 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         not isinstance(reel_plan_sha256, str) or not _SHA256.fullmatch(reel_plan_sha256)
     ):
         raise ValueError(f"{name}: reel_plan_sha256 must be 64 lower-case hex digits")
+    preview_inputs_sha256 = doc.get("preview_inputs_sha256")
+    if preview_inputs_sha256 is not None and (
+        not isinstance(preview_inputs_sha256, str) or not _SHA256.fullmatch(preview_inputs_sha256)
+    ):
+        raise ValueError(f"{name}: preview_inputs_sha256 must be 64 lower-case hex digits")
+    platforms = _requested_platforms(name, doc["platforms"]) if "platforms" in doc else PLATFORMS
     approved_in_chat = doc.get("approved_in_chat")
     if approved_in_chat is not None:
         try:
             day_reel_gate.chat_evidence(approved_in_chat)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"{name}: approved_in_chat {exc}") from None
+    # The caption's first line opens the reel on Facebook and Instagram: never only a
+    # place (owner, 2026-12-06). Judged as it is sent, led by the day's sights when the
+    # request names them (``lead_with_sights``); refused at the hand-over, before the
+    # Approve and the render.
+    from ..reel_title import caption_lead_problem
+
+    sent = lead_with_sights(caption, sights if isinstance(sights, str) else "")
+    lead = caption_lead_problem(
+        sent, [p for p in (place, country) if isinstance(p, str)], where="caption's first line"
+    )
+    if lead:
+        raise ValueError(f"{name}: {lead}")
 
     return DayReelRequest(
         name=name,
@@ -313,10 +433,33 @@ def parse_request(name: str, text: str) -> DayReelRequest:
         place=place.strip() if place else "",
         country=country.strip() if country else None,
         quote=" ".join(quote.split()) if quote else "",
+        sights=" ".join(sights.split()) if sights else "",
+        shots=shots or (),
+        quote_shot=" ".join(quote_shot.split()) if quote_shot else "",
         photo_post_at=photo_post_at,
+        quote_source=quote_source if quote else None,
         reel_plan_sha256=reel_plan_sha256 or "",
+        preview_inputs_sha256=preview_inputs_sha256 or "",
         approved_in_chat=approved_in_chat,
+        platforms=platforms,
     )
+
+
+def _requested_platforms(name: str, value) -> Tuple[str, ...]:
+    """A request's ``platforms``: a non-empty list of distinct names from
+    :data:`PLATFORMS`, returned in that order. Raises ``ValueError`` naming the
+    bad value, so nothing is queued on a typo."""
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"{name}: platforms must be a non-empty list of {list(PLATFORMS)}")
+    for item in value:
+        if not isinstance(item, str) or item not in PLATFORMS:
+            raise ValueError(
+                f"{name}: platforms has {item!r}; each must be one of {list(PLATFORMS)}"
+            )
+    if len(set(value)) != len(value):
+        dup = next(p for p in value if value.count(p) > 1)
+        raise ValueError(f"{name}: platforms names {dup!r} more than once")
+    return tuple(p for p in PLATFORMS if p in value)
 
 
 def without_bio(caption: str) -> str:
@@ -349,8 +492,11 @@ def reel_caption(caption: str) -> str:
     when missing) within :data:`MAX_CAPTION_CHARS`. Over the limit, only the prose
     is cut (at a word, with an ellipsis); the hashtags it ends with, the bio line
     and anything after it are kept whole. Raises ``ValueError`` when even those
-    do not fit. Facebook and YouTube get :func:`without_bio`."""
-    text = cap_hashtags(caption.strip())
+    do not fit. Facebook and YouTube get :func:`without_bio`.
+
+    Its hashtags are first cut to Instagram's cap (``INSTAGRAM_MAX_HASHTAGS``),
+    the first written kept; Facebook's text keeps them all."""
+    text = trim_instagram_caption(caption.strip())
     at = text.find(BIO_LINE)
     if at < 0:
         body, tail = text, BIO_LINE
@@ -383,6 +529,69 @@ def youtube_title(caption: str, recording_date: str) -> str:
         return text
     cut = text[: MAX_YOUTUBE_TITLE_CHARS - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
     return cut + "\u2026"
+
+
+_SENTENCE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _bare_place(text: str, place: str) -> bool:
+    """``text`` is only a place name: the reel's place line, a county or a region."""
+    from ..journal_day.regions import IRISH_COUNTIES
+
+    norm = " ".join(text.casefold().replace("county ", "").split()).strip(" ,.;:")
+    bare = {" ".join(place.casefold().replace("county ", "").split()).strip(" ,.;:")}
+    bare |= {c.casefold() for c in IRISH_COUNTIES}
+    return not norm or norm in bare
+
+
+def lead_with_sights(caption: str, sights: str) -> str:
+    """``caption`` led by the day's sights on a line of their own (owner, 2026-12-06:
+    the sights are "the title or description of all reels"); as it is without any, or
+    when it already opens with them."""
+    sights = " ".join((sights or "").split())
+    if not sights or (caption or "").lstrip().casefold().startswith(sights.casefold()):
+        return caption
+    return f"{sights}\n\n{caption}" if caption else sights
+
+
+def day_reel_title(
+    day: str, place: str, caption: str, recording_date: str, sights: str = ""
+) -> str:
+    """The day reel's YouTube title (owner, 2026-12-06: a reel titled only "County
+    Donegal" is "a horrible title"). It opens with ``day``, the day's date (``Sat 5 Dec
+    2026``; owner, 2026-12-08: never "Day N"), then:
+
+    - the day's ``sights``, then the place line when it fits and is not already said
+      (``Sat 5 Dec 2026: Assaranca Waterfall and Granny's Pass, County Donegal``);
+    - otherwise the caption's first line when it says more than a place, else its first
+      sentence after its place line (``Fri 4 Dec 2026: The cows came down to see me off.``).
+
+    A title that would be only a place name (the place line, a county) never goes out:
+    it falls back to ``<date>, <place>, GoMoveShift``. Same limits as
+    :func:`youtube_title` (100 characters, no angle brackets, no hashtags)."""
+    headline = " ".join((sights or "").split())
+    lines = [
+        " ".join(_HASHTAG.sub("", ln).split())
+        for ln in (caption or "").strip().splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    lines = [ln for ln in lines if ln]
+    if headline and not _bare_place(headline, place):
+        text = f"{day}: {headline}" if day else headline
+        if place and place.casefold() not in text.casefold():
+            joined = f"{text}, {place}"
+            text = joined if len(joined) <= MAX_YOUTUBE_TITLE_CHARS else text
+    elif lines and not _bare_place(lines[0], place) and len(lines) > 1:
+        text = f"{day}: {lines[0]}" if day else lines[0]
+    elif lines:
+        prose = " ".join(lines[1:] if len(lines) > 1 else lines)
+        first = _SENTENCE.split(prose)[0]
+        text = f"{day}: {first}" if day else first
+    else:
+        text = ""
+    if not text or _bare_place(text.split(":", 1)[-1], place):
+        text = ", ".join(x for x in (day, place, "GoMoveShift") if x)
+    return youtube_title(text, recording_date)
 
 
 def youtube_tags(caption: str) -> Tuple[str, ...]:
@@ -636,30 +845,42 @@ def lookup_trip_country(journal_url: str, recording_date: str) -> Optional[str]:
     return country
 
 
-#: Where a day reel's journal link is its first comment: Instagram links in
-#: comments are not clickable, so it gets none.
-JOURNAL_COMMENT_PLATFORMS = ("youtube", "facebook")
+#: Where a day reel's journal link is its first comment. Instagram links in comments are
+#: not clickable, so its comment points at the bio link instead (no link, no hashtags).
+JOURNAL_COMMENT_PLATFORMS = ("youtube", "facebook", "instagram")
+BIO_POINTER = "link in our bio."
 
 
-def journal_first_comment(platforms, journal_url: str) -> dict:
+def journal_first_comment(platforms, journal_url: str, recording_date: str = "") -> dict:
     """The day reel's first comments: the journal day link, on each routed
-    platform in :data:`JOURNAL_COMMENT_PLATFORMS`. The queue's comment step
-    posts them, so no comment is ever posted by hand."""
+    platform in :data:`JOURNAL_COMMENT_PLATFORMS`, led by the day's date
+    (``Wed 25 Nov 2026 in full: <link>``; owner, 2026-12-08: dates, never "Day N").
+    Instagram's is ``<date> in full: link in our bio.`` (:data:`BIO_POINTER`), never a link
+    (not clickable there) and never a hashtag (its cap counts caption + comment).
+    The queue's comment step posts them, so no comment is ever posted by hand."""
     link = journal_url.strip()
-    match = _DAY_ANCHOR.search(link)
-    text = f"Day {match[1]} in full: {link}" if match else link
-    return {p: text for p in platforms if p in JOURNAL_COMMENT_PLATFORMS}
+    label = reel_date_label(recording_date)
+    text = f"{label} in full: {link}" if label and _DAY_ANCHOR.search(link) else link
+    bio = f"{label} in full: {BIO_POINTER}" if label else f"Read the full day: {BIO_POINTER}"
+    return {
+        p: (bio if p == "instagram" else text) for p in platforms if p in JOURNAL_COMMENT_PLATFORMS
+    }
 
 
 def _short_platforms(request: DayReelRequest, media) -> Tuple[Tuple[str, ...], str]:
-    """Facebook, Instagram and YouTube for every reel, whatever the request
-    lists. Returns ``(platforms, refusal)``: a render YouTube would not take
-    as a Short (landscape, or over ``MAX_SHORT_SECONDS``) is refused whole,
-    never queued to fewer than the three (owner, 2026-11-30)."""
-    problem = short_problem(media)
-    if problem:
-        return (), f"not queued: {problem}"
-    return FEED_PLATFORMS + (YOUTUBE,), ""
+    """The platforms the request names, all three when it names none. Returns
+    ``(platforms, refusal)``: a render YouTube would not take as a Short
+    (landscape, or over ``MAX_SHORT_SECONDS``) is refused whole, never queued
+    to fewer platforms than the request names (owner, 2026-11-30)."""
+    problems = [short_problem(media)] if short_problem(media) else []
+    # Every other chosen platform's own limits (Facebook 90 s, Instagram 300 MB, ...): the
+    # reel is refused whole, never queued to fewer platforms than the request names.
+    problems += platform_limits.media_violations(
+        [p for p in request.platforms if p != YOUTUBE], media
+    )
+    if problems:
+        return (), "not queued: " + "; ".join(problems)
+    return request.platforms, ""
 
 
 def short_problem(media) -> str:
@@ -799,7 +1020,8 @@ class RcloneDrive:
         )
 
     def list_tree(self, suffixes, max_depth: int = 3) -> list:
-        """``[{"name", "path", "id", "mod_time", "size"}]`` of the files under the
+        """``[{"name", "path", "id", "mod_time", "size"}]`` (plus ``"md5Checksum"`` when
+        Drive gives one) of the files under the
         folder, ``max_depth`` levels down, whose names end in one of ``suffixes``
         (any case), by path. Read-only, like everything here."""
         ends = tuple(s.lower() for s in suffixes)
@@ -812,6 +1034,7 @@ class RcloneDrive:
                     "--files-only",
                     "--max-depth",
                     str(int(max_depth)),
+                    "--hash",
                     *READ_FLAGS,
                 )  # fmt: skip
             )
@@ -829,6 +1052,11 @@ class RcloneDrive:
                     "id": str(entry.get("ID") or ""),
                     "mod_time": str(entry.get("ModTime") or ""),
                     "size": int(entry.get("Size") or 0),
+                    **(
+                        {"md5Checksum": str(md5)}
+                        if (md5 := (entry.get("Hashes") or {}).get("md5"))
+                        else {}
+                    ),
                 }
             )
         return sorted(found, key=lambda e: e["path"])
@@ -908,7 +1136,14 @@ class LocalInbox:
         target = Path(dest_dir) / source.name
         if target.exists():
             shutil.rmtree(target)
-        shutil.copytree(source, target)
+        # Contents only, never permission bits: the hourly drain runs with
+        # RestrictSUIDSGID=yes, so copying the inbox folder's setgid bit (copytree's
+        # copystat) is refused with EPERM and the reel is never rendered (2026-12-09).
+        for folder, _dirs, files in os.walk(source):
+            here = target / Path(folder).relative_to(source)
+            here.mkdir(parents=True, exist_ok=True)
+            for name in files:
+                shutil.copyfile(Path(folder) / name, here / name)
         return target
 
 
@@ -921,10 +1156,16 @@ def _local_request_doc(
     title_card: Optional[str] = None,
     country: str = "",
     quote: str = "",
+    quote_source: Optional[dict] = None,
     place: str = "",
     at: Optional[str] = None,
     photo_post_at: Optional[str] = None,
     approved_in_chat: Optional[str] = None,
+    sights: str = "",
+    shots: Optional[list] = None,
+    quote_shot: str = "",
+    platforms: Optional[list] = None,
+    preview_inputs_sha256: str = "",
 ) -> dict:
     doc = {
         "schema": REQUEST_SCHEMA,
@@ -939,6 +1180,14 @@ def _local_request_doc(
         doc["country"] = country.strip()
     if quote.strip():
         doc["quote"] = quote.strip()
+        if quote_source is not None:
+            doc["quote_source"] = quote_source
+    if sights.strip():
+        doc["sights"] = " ".join(sights.split())
+    if shots:
+        doc["shots"] = list(shots)
+    if quote_shot.strip():
+        doc["quote_shot"] = " ".join(quote_shot.split())
     if place.strip():
         doc["place"] = place.strip()
     if at is not None:
@@ -951,13 +1200,17 @@ def _local_request_doc(
         doc["photo_post_at"] = photo_post_at
     if approved_in_chat is not None:
         doc["approved_in_chat"] = approved_in_chat
+    if platforms is not None:
+        doc["platforms"] = list(platforms)
+    if preview_inputs_sha256:
+        doc["preview_inputs_sha256"] = preview_inputs_sha256
     return doc
 
 
 def drop_local_request(inbox: Path, video: Path, *, reel_id: str, **fields) -> Path:
     """Put a reel and its request in the local inbox for the next ``day-reels``
-    run. It goes to every platform (Facebook, Instagram, YouTube) and opens
-    with its Day N card; ``title_card`` only changes the words. ``place``,
+    run. It goes to every platform (Facebook, Instagram, YouTube) unless
+    ``platforms`` names fewer, and opens with its Day N card; ``title_card`` only changes the words. ``place``,
     ``at`` and ``photo_post_at`` (the owner's word on when the day's photo post
     went live, for one posted from a browser) go into the request as given. The
     video is copied first and the request written last, atomically, so a run
@@ -982,15 +1235,44 @@ def drop_local_request(inbox: Path, video: Path, *, reel_id: str, **fields) -> P
     return request
 
 
+def _same_hand_over(request: Path, folder: Path, doc: dict, plan: Path, stills_dir: Path) -> bool:
+    """True when ``request`` and ``folder`` already hold exactly this hand-over: the
+    same request, the same plan bytes and every still byte for byte."""
+    from ..pipeline.photos.reel_plan import PLAN_NAME, load_plan, sha256_file
+
+    try:
+        if json.loads(request.read_text(encoding="utf-8")) != doc:
+            return False
+        if sha256_file(folder / PLAN_NAME) != sha256_file(plan):
+            return False
+        return all(
+            sha256_file(folder / entry["file"]) == sha256_file(Path(stills_dir) / entry["file"])
+            for entry in load_plan(plan)["stills"]
+        )
+    except (OSError, ValueError, KeyError):
+        return False
+
+
 def drop_local_photo_reel(
-    inbox: Path, plan: Path, stills_dir: Path, *, reel_id: str, **fields
+    inbox: Path,
+    plan: Path,
+    stills_dir: Path,
+    *,
+    reel_id: str,
+    state_dir: Optional[Path] = None,
+    **fields,
 ) -> Path:
     """Put a photo reel's plan and the developed stills it names in the local inbox
     (``<reel id>.photo-reel/``), then its request, which pins the plan by sha256
     (``reel_plan_sha256``). The plan is checked first (its stills present and
     matching), so a bad plan is refused here, before the Approve, not an hour after
     it. The plan's quote is the request's quote. Same fields and refusals as
-    :func:`drop_local_request`. Returns the request's path."""
+    :func:`drop_local_request`. Returns the request's path.
+
+    A day run again hands the same reel over again. An identical hand-over is kept as
+    it is (nothing rewritten). A changed one replaces the old when day-reels has not
+    taken the reel yet (``state_dir``: its ledger holds no line for it); once it has
+    (queued, refused) or when ``state_dir`` is not given to ask, it is refused."""
     from ..pipeline.photos.reel_plan import (
         PLAN_NAME,
         ReelPlanError,
@@ -1004,10 +1286,9 @@ def drop_local_photo_reel(
         verify_stills(doc_plan, stills_dir)
     except ReelPlanError as exc:
         raise ValueError(str(exc)) from None
-    if " ".join((fields.get("quote") or "").split()) != doc_plan["quote"]:
-        raise ValueError(
-            f"the reel's quote {fields.get('quote')!r} is not the plan's {doc_plan['quote']!r}"
-        )
+    shown = reel_quote.shown_text(fields.get("quote") or "", fields.get("quote_source"))
+    if shown != doc_plan["quote"]:
+        raise ValueError(f"the reel's quote {shown!r} is not the plan's {doc_plan['quote']!r}")
     doc = _local_request_doc(reel_id=reel_id, **fields)
     doc["reel_plan_sha256"] = sha256_file(plan)
     name = f"{reel_id}.json"
@@ -1015,9 +1296,16 @@ def drop_local_photo_reel(
     inbox = Path(inbox)
     inbox.mkdir(parents=True, exist_ok=True)
     request = inbox / name
-    if request.exists():
-        raise ValueError(f"{request} already exists: that reel was already handed over")
     folder = inbox / f"{reel_id}{PHOTO_REEL_SUFFIX}"
+    if request.exists():
+        if _same_hand_over(request, folder, doc, plan, stills_dir):
+            return request
+        taken = (
+            state_dir is None
+            or (Path(state_dir) / "requests" / f"{_key(LOCAL_PREFIX + name)}.json").exists()
+        )
+        if taken:
+            raise ValueError(f"{request} already exists: that reel was already handed over")
     staging = Path(tempfile.mkdtemp(prefix=f".{folder.name}.", dir=inbox))
     try:
         shutil.copyfile(plan, staging / PLAN_NAME)
@@ -1110,6 +1398,9 @@ _FLAG_W = 0.24  # the flag's width, as a fraction of the frame width
 _FLAG_TOP = 0.26  # flag's top edge, as a fraction of the frame height
 _SAFE_FILTER_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 _TITLE_FONT_SIZE = 0.085
+#: The sights card's words (a request's ``"sights"``): one line as given, wrapped on
+#: the card like any title, never shrunk under the card's size.
+MAX_SIGHTS_CHARS = 60
 #: The place line (a request's ``"place"``): one line above the site, sharing its
 #: right edge, so it grows leftward and never runs into it.
 _PLACE_FONT_SIZE = 0.045
@@ -1172,19 +1463,36 @@ _SUBJECT_MARGIN = 0.01
 _DAY_ANCHOR = re.compile(r"#day-([1-9][0-9]{0,2})$")
 
 
-def title_card_text(request: "DayReelRequest", link: str) -> str:
-    """The title card's words: ``Day N`` from the journal day link's ``#day-N``,
-    or the request's own words when they name that same day ("Day 15 Recap").
-    Raises ``ValueError`` for a link with no day, or words that don't name it:
-    every day reel opens with its Day N card (owner, R26)."""
+def reel_date_label(recording_date: str) -> str:
+    """The day named by its date for the card, title and comment (``Wed 25 Nov 2026``)."""
+    return day_date_label(recording_date)
+
+
+def day_of(link: str) -> str:
+    """``Day N`` from the journal day link's ``#day-N``; ``ValueError`` for none."""
     match = _DAY_ANCHOR.search(link or "")
     if not match:
         raise ValueError(f"the journal link {link!r} names no day (#day-N)")
-    day = f"Day {match[1]}"
+    return f"Day {match[1]}"
+
+
+def title_card_text(request: "DayReelRequest", link: str) -> str:
+    """The title card's words: the day's sights when the request names them (owner,
+    2026-12-06: "Assaranca Waterfall and Granny's Pass with the Irish flag instead of
+    day 21"; the day then leads the title and descriptions), else the day's date
+    (``Wed 25 Nov 2026``, owner 2026-12-08: no more "Day N" on anything shown), or the
+    request's own words when they name that same day by its date or ``Day N`` as the
+    owner typed it. Raises ``ValueError`` for a link with no ``#day-N`` (the internal key),
+    or words that don't name the day (owner, R26)."""
+    day = day_of(link)
+    label = reel_date_label(request.recording_date)
+    if request.sights:
+        return request.sights
     if request.title_card is None:
-        return day
-    if not re.search(rf"\b{day}(?![0-9])", request.title_card, re.IGNORECASE):
-        raise ValueError(f"title_card {request.title_card!r} does not name {day}")
+        return label or day
+    names = [rf"\b{day}(?![0-9])"] + ([re.escape(label)] if label else [])
+    if not any(re.search(n, request.title_card, re.IGNORECASE) for n in names):
+        raise ValueError(f"title_card {request.title_card!r} does not name {label or day}")
     return request.title_card
 
 
@@ -1379,6 +1687,15 @@ class TextLayout:
     quote_top: Optional[int] = None
     quote_width: float = _QUOTE_MAX_WIDTH
     quote_align: str = "centre"
+    #: When one stack position cannot clear the whole reel's subject, the stack moves
+    #: between time segments: ``(start, end, layout)`` per segment (``end`` ``None``:
+    #: to the reel's end), each ``layout`` carrying that segment's ``stack_lift``,
+    #: ``stack_align`` and ``place_lines``; the fields above are the first segment's.
+    #: Empty: one position the whole reel.
+    stack_segments: Tuple[Tuple[float, Optional[float], "TextLayout"], ...] = ()
+    #: ``(start, end)`` seconds a plan is checking the stack's rows against (the title
+    #: card's, the quote's): only the segments on screen then count. ``None``: all.
+    stack_window: Optional[Tuple[float, float]] = None
 
 
 def _lay(layout: Optional["TextLayout"], lift: int = 0, **more) -> "TextLayout":
@@ -1443,6 +1760,20 @@ def title_split(title: str) -> Tuple[str, ...]:
         key=lambda c: max(len(" ".join(words[:c])), len(" ".join(words[c:]))),
     )
     return (" ".join(words[:cut]), " ".join(words[cut:]))
+
+
+def sights_card_lines(sights: str, frame: Tuple[int, int] = (1080, 1920)) -> Tuple[str, ...]:
+    """The sights card's lines: one, or two split at the balancing word
+    (:func:`title_split`), the first shape readable at the card's size. ``ValueError``
+    when neither is (the card is never shrunk under the readable floor)."""
+    sights = " ".join(sights.split())
+    for lines in ((sights,), title_split(sights)):
+        try:
+            title_lines_size(lines, frame)
+            return lines
+        except ValueError:
+            continue
+    raise ValueError(f"title card {sights!r} is too long to read on the reel; shorten it")
 
 
 def _title_x(title: str, frame: Tuple[int, int]) -> int:
@@ -1792,8 +2123,10 @@ def place_filter(
     frame: Tuple[int, int] = (1080, 1920),
     lift: int = 0,
     layout: Optional["TextLayout"] = None,
+    enable: str = "",
 ) -> str:
-    """The drawtext filter(s) that burn the request's ``place`` for the whole reel:
+    """The drawtext filter(s) that burn the request's ``place`` for the whole reel
+    (``enable``: a ``:enable='...'`` suffix that limits it to those seconds):
     one line (two for a long name, :func:`place_lines`) stacked above the site, on
     the quote's black backing box, aligned with the site's."""
     layout = _lay(layout, lift)
@@ -1802,17 +2135,30 @@ def place_filter(
         f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(line)}'"
         f":fontsize='min(w,h)*{size}':fontcolor=white"
         + _backing(size, frame, _PLACE_OUTLINE)
-        + f":x='{x}':y='{bottom}-text_h'"
+        + f":x='{x}':y='{bottom}-text_h'{enable}"
         for line, _, x, bottom, _ in _place_rows(place, frame, layout)
     )
 
 
 def _stack_rows(place: str, frame: Tuple[int, int], layout: "TextLayout") -> Tuple[int, int]:
     """``(top, bottom)`` pixels of the place-over-site stack (no place: a one-line one,
-    so the quote keeps its usual room)."""
-    site = site_box(frame, layout=layout)
-    top = place_box(place or "x", frame, layout=layout)[1]
-    return min(top, site[1]), site[1] + site[3]
+    so the quote keeps its usual room). A stack that moves between segments
+    (``layout.stack_segments``) gives the rows its segments on screen during
+    ``layout.stack_window`` span together (all of them with no window)."""
+    segments = [(0.0, None, layout)]
+    if layout.stack_segments:
+        segments = list(layout.stack_segments)
+        if layout.stack_window is not None:
+            w0, w1 = layout.stack_window
+            shown = [g for g in segments if g[0] < w1 and (g[1] is None or g[1] > w0)]
+            segments = shown or segments
+    tops, bottoms = [], []
+    for _, _, seg in segments:
+        site = site_box(frame, layout=seg)
+        top = place_box(place or "x", frame, layout=seg)[1]
+        tops.append(min(top, site[1]))
+        bottoms.append(site[1] + site[3])
+    return min(tops), max(bottoms)
 
 
 def text_boxes(
@@ -2185,9 +2531,13 @@ def _frame_size(source: Path) -> Tuple[int, int]:
     return (h, w) if rotation % 180 == 90 else (w, h)
 
 
-def quote_window(after: float = TITLE_CARD_SECONDS) -> Tuple[float, float]:
-    """``(start, end)`` seconds the quote is shown, ``after`` the title card."""
-    start = after + QUOTE_GAP_SECONDS
+def quote_window(
+    after: float = TITLE_CARD_SECONDS, at: Optional[float] = None
+) -> Tuple[float, float]:
+    """``(start, end)`` seconds the quote is shown: from ``at`` when given (the start
+    :func:`reel_sights.quote_start_for` chose over the quote's shot), else
+    :data:`QUOTE_GAP_SECONDS` ``after`` the title card."""
+    start = float(at) if at is not None else after + QUOTE_GAP_SECONDS
     return start, start + QUOTE_SECONDS
 
 
@@ -2199,8 +2549,9 @@ def quote_filter(
     opacity: float = _QUOTE_SCRIM_FLOOR,
     top: Optional[int] = None,
     layout: Optional["TextLayout"] = None,
+    at: Optional[float] = None,
 ) -> str:
-    """Drawtext filters that fade ``quote`` in :data:`QUOTE_GAP_SECONDS` after
+    """Drawtext filters that fade ``quote`` in (from ``at`` when given, else) :data:`QUOTE_GAP_SECONDS` after
     ``after`` (the title card's end; 0 with no card), hold it, and fade it out
     :data:`QUOTE_SECONDS` later. Centred (or where ``layout`` aligns it), its box
     starting ``top`` pixels down (:func:`choose_quote_top`; default where the title
@@ -2208,7 +2559,7 @@ def quote_filter(
     it; outline, shadow and box padding are in pixels for a ``width`` x ``height``
     frame."""
     layout = layout or TextLayout(quote_top=top)
-    start, end = quote_window(after)
+    start, end = quote_window(after, at)
     fade = _QUOTE_FADE_SECONDS
     alpha = (
         f"if(lt(t,{start + fade:g}),(t-{start:g})/{fade:g},"
@@ -2230,6 +2581,25 @@ def quote_filter(
     return ",".join(parts)
 
 
+def _stack_enable(start: float, end: Optional[float]) -> str:
+    """The ``:enable`` suffix that shows a stack segment from ``start`` to ``end`` (the
+    reel's end when ``None``): :func:`_window` reads it back for the subject gate."""
+    if end is None:
+        return f":enable='gte(t,{start:g})'"
+    return f":enable='between(t,{start:g},{end:g})'"
+
+
+def _site_filter(frame: Tuple[int, int], layout: "TextLayout", enable: str = "") -> str:
+    """The drawtext filter that burns :data:`SITE_TEXT` where ``layout`` puts the stack."""
+    _, x, bottom = _site_xy(frame, layout)
+    return (
+        f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(SITE_TEXT)}'"
+        f":fontsize='min(w,h)*{_SITE_FONT_SIZE}':fontcolor=white"
+        + _backing(_SITE_FONT_SIZE, frame, _SITE_OUTLINE)
+        + f":x='{x}':y='{bottom}-text_h'{enable}"
+    )
+
+
 def site_text_filter(
     title: str = "",
     place: str = "",
@@ -2241,6 +2611,7 @@ def site_text_filter(
     lift: int = 0,
     title_top: Optional[int] = None,
     layout: Optional["TextLayout"] = None,
+    quote_at: Optional[float] = None,
 ) -> str:
     """The drawtext filter that burns :data:`SITE_TEXT` for the whole reel:
     semi-transparent white with a dark edge, so it reads on sky and on grass.
@@ -2250,13 +2621,6 @@ def site_text_filter(
     ``place``, its line (:func:`place_filter`) before the site. Each where
     ``layout`` (:func:`plan_text_layout`) puts it; with none, in its usual place."""
     layout = _lay(layout, lift, title_top=title_top, quote_top=quote_top)
-    _, x, bottom = _site_xy(frame, layout)
-    site = (
-        f"drawtext=fontfile='{FONT_PATH}':text='{escape_ffmpeg_text(SITE_TEXT)}'"
-        f":fontsize='min(w,h)*{_SITE_FONT_SIZE}':fontcolor=white"
-        + _backing(_SITE_FONT_SIZE, frame, _SITE_OUTLINE)
-        + f":x='{x}':y='{bottom}-text_h'"
-    )
     flag_size = None
     if flag is not None:
         from PIL import Image
@@ -2265,13 +2629,23 @@ def site_text_filter(
             flag_w = max(2, round(frame[0] * _FLAG_W / 2) * 2)
             flag_size = (flag_w, max(2, round(flag_w * image.height / image.width)))
     check_text_boxes(text_boxes(frame, title, place, quote, None, flag_size, layout=layout), frame)
+    for _, _, seg in layout.stack_segments:  # each position the stack moves to
+        check_text_boxes(text_boxes(frame, "", place, layout=seg), frame)
     parts = [title_card_filter(title, flag, frame, layout=layout)] if title else []
     if quote:
         after = TITLE_CARD_SECONDS if title else 0
-        parts.append(quote_filter(quote, after, frame[0], frame[1], quote_opacity, layout=layout))
-    if place:
-        parts.append(place_filter(place, frame, layout=layout))
-    return ",".join([*parts, site])
+        parts.append(
+            quote_filter(
+                quote, after, frame[0], frame[1], quote_opacity, layout=layout, at=quote_at
+            )
+        )
+    stacks = []
+    for start, end, seg in layout.stack_segments or ((0.0, None, layout),):
+        on = _stack_enable(start, end) if layout.stack_segments else ""
+        if place:
+            stacks.append(place_filter(place, frame, layout=seg, enable=on))
+        stacks.append(_site_filter(frame, seg, on))
+    return ",".join([*parts, *stacks])
 
 
 # --- keeping text off the subject --------------------------------------------------------
@@ -2452,9 +2826,9 @@ def _near(moved: int, frame: Tuple[int, int]) -> int:
     return abs(moved) // max(1, round(frame[1] * _BAND_NEAR))
 
 
-def _plan_stack(place: str, frame: Tuple[int, int], subject) -> Tuple["TextLayout", int]:
-    """The place-over-site stack's lift, alignment and place lines with the least of
-    the whole reel's ``subject`` under it (in its usual place when nothing is)."""
+def _stack_candidates(place: str, frame: Tuple[int, int]) -> list:
+    """Every ``(rank, layout, rects)`` the place-over-site stack may take: each
+    alignment, wrap and lift inside the safe zone, at its usual readable size."""
     variants = [()]
     if place:
         usual = place_lines(place, frame)[1]
@@ -2478,7 +2852,62 @@ def _plan_stack(place: str, frame: Tuple[int, int], subject) -> Tuple["TextLayou
                 if _inside(moved, frame):
                     layout = TextLayout(stack_lift=lift, stack_align=align, place_lines=lines)
                     candidates.append(((_near(lift, frame), wrap, a, lift), layout, moved))
-    return _choose(candidates, subject)
+    return candidates
+
+
+def _plan_stack(place: str, frame: Tuple[int, int], subject) -> Tuple["TextLayout", int]:
+    """The place-over-site stack's lift, alignment and place lines with the least of
+    the whole reel's ``subject`` under it (in its usual place when nothing is)."""
+    return _choose(_stack_candidates(place, frame), subject)
+
+
+def _stack_cuts(samples, cuts) -> list:
+    """Seconds a moving stack may change position at, ascending: the caller's ``cuts``
+    (the reel's shot boundaries) when given, else the moments the subject's samples
+    start and stop being on screen (each sample's second, one step after it, two
+    steps before it), so a cut lands in the gaps between subjects."""
+    step = 1 / _SUBJECT_FPS
+    if cuts:
+        found = {float(c) for c in cuts}
+    else:
+        found = {
+            t + k * step for t in {s.t for s in samples if s.box is not None} for k in (-2, 0, 1)
+        }
+    return sorted(round(c, 3) for c in found if c > 0)
+
+
+def _plan_stack_segments(place: str, frame: Tuple[int, int], samples, cuts=()) -> list:
+    """``[(start, end, layout, cost)]`` covering the reel from 0 to its end (``end``
+    ``None``), the stack's position per segment. A single segment when one position
+    clears the whole reel's subject (:func:`_plan_stack`, exactly as before). Otherwise
+    each segment runs as far as one position clears its own subject (the hull of its
+    samples with a sampling step either side), then the next begins: at the
+    caller's ``cuts`` when given, else wherever the samples change. A segment no
+    position clears keeps the least-subject one (its ``cost`` over 0), which the gate refuses."""
+    candidates = _stack_candidates(place, frame)
+    layout, cost = _choose(candidates, _subject_hull(samples, 0, None))
+    if cost == 0:
+        return [(0.0, None, layout, 0)]
+    options = _stack_cuts(samples, cuts)
+    segments = []
+    start = 0.0
+    while True:
+        later = [c for c in options if c > start]
+        rest, cost = _choose(candidates, _subject_hull(samples, start, None))
+        if cost == 0 or not later:  # one position clears everything left (or no cut is left)
+            segments.append((start, None, rest, cost))
+            return segments
+        best = None  # (end, layout) of the furthest cut one position clears
+        for c in later:
+            chosen, cost = _choose(candidates, _subject_hull(samples, start, c))
+            if cost:
+                break
+            best = (c, chosen, 0)
+        if best is None:  # not even the nearest cut clears: the least subject, then the gate
+            chosen, cost = _choose(candidates, _subject_hull(samples, start, later[0]))
+            best = (later[0], chosen, cost)
+        segments.append((start, best[0], best[1], best[2]))
+        start = best[0]
 
 
 def _plan_title(title, frame, flag, stack: "TextLayout", place: str, subject):
@@ -2579,6 +3008,8 @@ def plan_text_layout(
     quote: str = "",
     flag: Optional[Tuple[int, int]] = None,
     detail: Optional[Callable[["TextLayout"], Mapping[int, float]]] = None,
+    quote_at: Optional[float] = None,
+    cuts: Sequence[float] = (),
 ) -> Tuple["TextLayout", dict]:
     """``(layout, record)``: where each line goes so it misses the clip's subject.
 
@@ -2603,22 +3034,56 @@ def plan_text_layout(
         "subject": {"whole_reel": list(whole) if whole else None},
         "bands": {},
     }
-    layout, cost = _plan_stack(place, frame, whole)
+    segments = _plan_stack_segments(place, frame, samples, cuts)
+    layout, cost = segments[0][2], sum(seg[3] for seg in segments)
+    if len(segments) > 1:  # no one position clears the reel: the stack moves between shots
+        layout = replace(
+            layout,
+            stack_segments=tuple((start, end, seg) for start, end, seg, _ in segments),
+        )
     record["bands"]["site"] = {
-        "box": list(site_box(frame, layout=layout)),
+        "box": list(site_box(frame, layout=segments[0][2])),
         "align": layout.stack_align,
     }
     if place:
         record["bands"]["place"] = {
-            "box": list(place_box(place, frame, layout=layout)),
+            "box": list(place_box(place, frame, layout=segments[0][2])),
             "lines": len(layout.place_lines or place_lines(place, frame)[1]),
             "align": layout.stack_align,
         }
     record["bands"]["stack_subject_px"] = cost
+    if len(segments) > 1:
+        record["bands"]["stack_segments"] = [
+            {
+                "start": start,
+                "end": end,
+                "subject": list(_subject_hull(samples, start, end) or ()) or None,
+                "site": {"box": list(site_box(frame, layout=seg)), "align": seg.stack_align},
+                **(
+                    {
+                        "place": {
+                            "box": list(place_box(place, frame, layout=seg)),
+                            "lines": len(seg.place_lines or place_lines(place, frame)[1]),
+                        }
+                    }
+                    if place
+                    else {}
+                ),
+                "subject_px": px,
+            }
+            for start, end, seg, px in segments
+        ]
     if title:
         seconds = _subject_hull(samples, 0, TITLE_CARD_SECONDS)
         record["subject"]["title"] = list(seconds) if seconds else None
-        layout, cost = _plan_title(title, frame, flag, layout, place, seconds)
+        layout, cost = _plan_title(
+            title,
+            frame,
+            flag,
+            replace(layout, stack_window=(0.0, TITLE_CARD_SECONDS)),
+            place,
+            seconds,
+        )
         boxes = _title_boxes(title, frame, flag, layout)
         record["bands"]["title"] = {
             "box": list(boxes["title"]),
@@ -2630,12 +3095,13 @@ def plan_text_layout(
         if "flag" in boxes:
             record["bands"]["flag"] = {"box": list(boxes["flag"])}
     if quote:
-        start, end = quote_window(TITLE_CARD_SECONDS if title else 0)
+        start, end = quote_window(TITLE_CARD_SECONDS if title else 0, quote_at)
         seconds = _subject_hull(samples, start, end)
         record["subject"]["quote"] = list(seconds) if seconds else None
         layout, cost, score = _plan_quote(
-            quote, frame, layout, place, seconds, detail or _even_detail(quote, frame, place)
-        )
+            quote, frame, replace(layout, stack_window=(start, end)), place, seconds,
+            detail or _even_detail(quote, frame, place),
+        )  # fmt: skip
         record["bands"]["quote"] = {
             "box": list(text_boxes(frame, quote=quote, layout=layout)["quote"]),
             "lines": len(quote_lines(quote, layout.quote_width)),
@@ -2644,7 +3110,7 @@ def plan_text_layout(
             "detail": round(score),
             "subject_px": cost,
         }
-    return layout, record
+    return replace(layout, stack_window=None), record
 
 
 def _window(filter_args: str, end: Optional[float]) -> Tuple[float, Optional[float]]:
@@ -2655,6 +3121,9 @@ def _window(filter_args: str, end: Optional[float]) -> Tuple[float, Optional[flo
         lt = re.fullmatch(r"lt\(t,([0-9.]+)\)", expr)
         if lt:
             return 0.0, float(lt.group(1))
+        gte = re.fullmatch(r"gte\(t,([0-9.]+)\)", expr)
+        if gte:
+            return float(gte.group(1)), end
         between = re.fullmatch(r"between\(t,([0-9.]+),([0-9.]+)\)", expr)
         if between:
             return float(between.group(1)), float(between.group(2))
@@ -2715,6 +3184,7 @@ def burn_site_text(
     quote: str = "",
     report: Optional[dict] = None,
     require_complete: bool = False,
+    quote_at: Optional[float] = None,
 ) -> Path:
     """Re-encode ``source`` with the site (and the title card, given a
     ``title``) burned in and all metadata stripped again. The sound is copied,
@@ -2732,8 +3202,9 @@ def burn_site_text(
     with tempfile.TemporaryDirectory(prefix="day-reel-flag-") as flags:
         flag = draw_flag(country, Path(flags)) if title else None
         return _burn_site_text(
-            source, output, title, audio_filter, place, flag, quote, report, require_complete
-        )
+            source, output, title, audio_filter, place, flag, quote, report, require_complete,
+            quote_at=quote_at,
+        )  # fmt: skip
 
 
 def _flag_size(flag: Optional[Path], frame: Tuple[int, int]) -> Optional[Tuple[int, int]]:
@@ -2769,6 +3240,7 @@ def plan_burn(
     flag: Optional[Path] = None,
     quote: str = "",
     report: Optional[dict] = None,
+    quote_at: Optional[float] = None,
 ) -> BurnPlan:
     """Read ``source`` and lay out its text (:func:`plan_text_layout`) without encoding:
     what :func:`burn_site_text` burns, and what ``day_reel_text_check`` prints for a
@@ -2790,7 +3262,7 @@ def plan_burn(
     # 2026-12-05: "find the focus of the reel deterministically and avoid those spots").
     # Every person or animal the COCO detector finds, sampled _SUBJECT_FPS a second.
     samples = [reel_subject.Sample(t, box) for t, box in find_subjects(source, frame)]
-    start, end = quote_window(TITLE_CARD_SECONDS if title else 0)
+    start, end = quote_window(TITLE_CARD_SECONDS if title else 0, quote_at)
 
     def detail(layout: TextLayout) -> dict:
         lines = len(quote_lines(quote, layout.quote_width))
@@ -2802,7 +3274,7 @@ def plan_burn(
         # the least detail, then the scrim is the weakest that makes it readable there.
         layout, record = plan_text_layout(
             frame, samples, title=title, place=place, quote=quote,
-            flag=_flag_size(flag, frame), detail=detail,
+            flag=_flag_size(flag, frame), detail=detail, quote_at=quote_at,
         )  # fmt: skip
         report["text_layout"] = record
         if quote:
@@ -2812,8 +3284,9 @@ def plan_burn(
             )
             opacity = scrim_opacity(luma)
         vf = site_text_filter(
-            title, place, flag, quote, quote_opacity=opacity, frame=frame, layout=layout
-        )
+            title, place, flag, quote, quote_opacity=opacity, frame=frame, layout=layout,
+            quote_at=quote_at,
+        )  # fmt: skip
         # The guard: every drawtext and overlay in the graph, whoever added it, sits
         # inside the safe zone on a dark backing box at a readable size.
         boxes = reel_safe_zone.check_filter_graph(vf, *frame)
@@ -2832,8 +3305,9 @@ def _burn_site_text(
     quote: str,
     report: Optional[dict] = None,
     require_complete: bool = False,
+    quote_at: Optional[float] = None,
 ) -> Path:
-    plan = plan_burn(source, title, place, flag, quote, report)
+    plan = plan_burn(source, title, place, flag, quote, report, quote_at=quote_at)
     if require_complete:
         bands = plan.record.get("bands", {})
         problems = required_text_problems(
@@ -2868,6 +3342,7 @@ def _default_renderer(
     place: str = "",
     country: Optional[str] = None,
     quote: str = "",
+    quote_at: Optional[float] = None,
 ) -> dict:
     """The privacy render, then the site (and the title card) burned over it, so
     every route that renders a day reel -- the Drive requests and any direct
@@ -2886,7 +3361,7 @@ def _default_renderer(
         audio = plan_reel_audio(blurred)
         burn_site_text(
             blurred, output, title, audio.audio_filter, place=place, country=country,
-            quote=quote, report=report, require_complete=True,
+            quote=quote, report=report, require_complete=True, quote_at=quote_at,
         )  # fmt: skip
     finally:
         blurred.unlink(missing_ok=True)
@@ -2896,6 +3371,8 @@ def _default_renderer(
         shown = {"place": place} if place else {}
     if quote:
         shown["quote"] = quote
+    if quote_at is not None:
+        shown["quote_window"] = list(quote_window(at=quote_at))
     if report.get("text_layout"):  # where each line went, and the subject it keeps clear of
         shown["text_layout"] = report["text_layout"]
     return {
@@ -3338,8 +3815,10 @@ def _hold_for_link(
     state_dir: Path, request: DayReelRequest, now_utc: str, why: str, kind: str = LINK_HOLD_KIND
 ) -> Outcome:
     """Hold a reel whose journal day is not live yet. No ledger is written, so
-    the next run looks again; past ``LINK_HOLD_INCIDENT_AFTER`` one health
-    incident says so, so a trip missing from the site's list does not wait silently."""
+    the next run looks again. A journal-link hold raises one health incident past
+    ``LINK_HOLD_INCIDENT_AFTER``, so a trip missing from the site's list does not wait
+    silently; a photo-post hold (an unusable ``photo_post_at`` or cadence, a fault only a
+    person fixes) raises it on the first run."""
     path = _held_path(state_dir, request.name, kind)
     now = datetime.fromisoformat(now_utc)
     try:
@@ -3359,7 +3838,7 @@ def _hold_for_link(
             f"no journal day link for {request.recording_date} yet ({why}): the journal day "
             f"goes up first; held since {first_held_at}"
         )
-    if now - since >= LINK_HOLD_INCIDENT_AFTER:
+    if kind == PHOTO_HOLD_KIND or now - since >= LINK_HOLD_INCIDENT_AFTER:
         _raise_link_hold_incident(request, first_held_at, why, kind)
         reason += "; health incident raised"
     return Outcome(request.name, "held", reason)
@@ -3439,10 +3918,10 @@ def _raise_link_hold_incident(
     key = f"{kind}:{request.name}"
     if kind == PHOTO_HOLD_KIND:
         detail = (
-            f"Day reel {request.name} (filmed {request.recording_date}) has waited over 24 h "
-            f"for its post time: {why}. The reel posts about "
-            f"{_gap_hours()} h after that post; approve the day's photo post, or fix "
-            f"{day_reel_schedule.PHOTO_POST_QUEUE_ENV}."
+            f"Day reel {request.name} (filmed {request.recording_date}) is held, "
+            f"with no post time: {why}. The reel posts about "
+            f"{_gap_hours()} h after the day's photo post goes live; fix the request's "
+            "photo_post_at or the brand schedule, or check the day's photo post."
         )
     else:
         detail = (
@@ -3590,7 +4069,9 @@ def process_requests(
             continue
         if not apply:
             outcomes.append(
-                Outcome(name, "would-process", f"{request.video_file_id} -> {list(PLATFORMS)}")
+                Outcome(
+                    name, "would-process", f"{request.video_file_id} -> {list(request.platforms)}"
+                )
             )
             continue
 
@@ -3793,6 +4274,9 @@ def _file_sha256(path: Path) -> str:
 #: The burn's version: bump it when the same inputs would burn differently (layout,
 #: font, how a label is fitted), so an approval never carries across that change.
 RENDER_VERSION = "day-reel-burn/2"
+#: Beside a finished render: what it was made from, so a pass run again over the same
+#: photo reel plan takes the file as it is (:func:`_reusable_render`).
+RENDER_INPUTS_NAME = "render-inputs.json"
 #: The render's own record (its evidence) of the text it actually burned.
 BURNED_KEYS = ("title_card", "place", "quote", "site_text")
 
@@ -3831,6 +4315,87 @@ def render_inputs_sha256(
         "platforms": sorted(platforms),
     }
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def reel_quote_at(request: "DayReelRequest") -> Optional[float]:
+    """When the quote starts on a reel with shots (centred in ``quote_shot``), else None."""
+    if not request.quote_shot:
+        return None
+    return reel_sights.quote_start_for(
+        request.quote_shot, request.shots, card_seconds=TITLE_CARD_SECONDS,
+        gap=QUOTE_GAP_SECONDS, seconds=QUOTE_SECONDS,
+    )  # fmt: skip
+
+
+def reel_render_inputs(
+    request: "DayReelRequest", link: str, source_sha: str, country: Optional[str]
+) -> dict:
+    """What a local reel video's finished render is made from: the source's bytes and
+    the words and look burned over it. The journal-day preview renders from exactly
+    this and records it; the queue step computes it again from the request and
+    refuses a reel whose inputs differ (:func:`reel_render_inputs_sha256`)."""
+    return {
+        "source_sha256": source_sha,
+        "title": title_card_text(request, link),
+        "place": request.place,
+        "country": country or "",
+        "quote": request.quote_shown if request.quote else "",
+        "quote_at": reel_quote_at(request),
+        "render_version": RENDER_VERSION,
+    }
+
+
+def reel_render_inputs_sha256(inputs: Mapping) -> str:
+    return hashlib.sha256(json.dumps(dict(inputs), sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _shown_text(request: "DayReelRequest", link: str, place: str, country: Optional[str]) -> dict:
+    """What the privacy render is asked to burn: the title card, the place, the quote."""
+    shown = {"title": title_card_text(request, link)}
+    if place:
+        shown["place"] = place
+    if request.quote:
+        shown["quote"] = request.quote_shown
+    if request.quote_shot:
+        shown["quote_at"] = reel_quote_at(request)
+    if country is not None:
+        shown["country"] = country
+    return shown
+
+
+def _photo_render_key(request: "DayReelRequest", shown: Mapping, country: Optional[str]) -> str:
+    """What a photo reel's finished render is made from: its plan (pinned by sha256, so
+    the stills too), the words burned over it and the burn's :data:`RENDER_VERSION`."""
+    inputs = {
+        "reel_plan_sha256": request.reel_plan_sha256,
+        "shown": dict(sorted(shown.items())),
+        "country": country or "",
+        "quote_shot": request.quote_shot,
+        "render_version": RENDER_VERSION,
+    }
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _prior_render(work: Path) -> Optional[dict]:
+    """The record beside an earlier pass's finished render when it is whole and still
+    describes the file there (its sha256), else None: a missing, unreadable or
+    mismatched record means the reel is rendered again, never trusted."""
+    output, record = work / RENDER_NAME, work / RENDER_INPUTS_NAME
+    try:
+        doc = json.loads(record.read_text(encoding="utf-8"))
+        if not (
+            isinstance(doc, dict)
+            and isinstance(doc.get("key"), str)
+            and isinstance(doc.get("evidence"), dict)
+            and isinstance(doc.get("source_sha256"), str)
+            and output.is_file()
+            and output.stat().st_size > 0
+            and doc.get("output_sha256") == _file_sha256(output)
+        ):
+            return None
+    except (OSError, ValueError):
+        return None
+    return doc
 
 
 def _note_rerender(conn, project: str, media_sha: str, inputs_sha: str, now_utc: str) -> str:
@@ -3874,17 +4439,32 @@ def _trip_country_or_none(lookup: Callable, request: DayReelRequest, link: str) 
         return None
 
 
+def _edited_words_problem(storage_path: Path, project: str) -> str:
+    """Why this reel must not be re-rendered over the owner's edited words, or ""."""
+    from .day_reel_words import edited_problem
+
+    conn = open_queue_db(storage_path)
+    try:
+        return edited_problem(conn, project) or ""
+    finally:
+        conn.close()
+
+
 def _refuse(ledger: Path, request: DayReelRequest, reason: str, **extra) -> Outcome:
     record = {"name": request.name, "state": "refused", "reason": reason}
     _write_json(ledger, {**record, "video_file_id": request.video_file_id, **extra})
     return Outcome(request.name, "refused", reason)
 
 
-def _render_photo_reel(drive, request: DayReelRequest, incoming: Path, renderer=None):
+def _render_photo_reel(
+    drive, request: DayReelRequest, incoming: Path, renderer=None, reuse_check=None
+):
     """``(video, plan)``: the photo reel rendered from the plan the request pins, and
     nothing else. Raises ``ReelPlanError`` when the source keeps no plan, the plan is
     missing or changed since journal-day wrote it (its sha256), its quote is not the
-    request's, or a still does not match; never re-plans to get past any of them."""
+    request's, or a still does not match; never re-plans to get past any of them.
+    ``reuse_check(plan)`` true: the plan is checked as always but not rendered, and the
+    video is None (an earlier pass's finished render stands)."""
     from ..pipeline.photos.reel_plan import (
         PLAN_NAME,
         ReelPlanError,
@@ -3911,11 +4491,13 @@ def _render_photo_reel(drive, request: DayReelRequest, incoming: Path, renderer=
             f"{request.reel_plan_sha256[:12]}... journal-day wrote: the plan changed after it"
         )
     plan = load_plan(plan_path)
-    if plan["quote"] != request.quote:
+    if plan["quote"] != request.quote_shown:
         raise ReelPlanError(
-            f"{request.name}: the request's quote {request.quote!r} is not the plan's "
+            f"{request.name}: the request's quote {request.quote_shown!r} is not the plan's "
             f"{plan['quote']!r}"
         )
+    if reuse_check is not None and reuse_check(plan):
+        return None, plan
     video = (renderer or render_from_plan)(plan_path, Path(folder), incoming / "photo-reel.mp4")
     return Path(video), plan
 
@@ -4003,8 +4585,21 @@ def _process_one(
     ffmpeg without lut3d) is rendered as it is, and the outcome line says why."""
     notes = [n for n in (route, slot_note) if n]
     picture = None
-    if work.exists():
-        shutil.rmtree(work)
+    # The work folder holds the plan sidecar the queued rows read, and the plan carries
+    # the owner's own words, which a re-render would replace. An edited reel's folder is
+    # left whole until the render is known to be reused (kept) or to be needed (refused).
+    edited = _edited_words_problem(storage_path, f"day-reel-{request.video_file_id}")
+    # A reel run again (held, or its day handed over again) with the plan and words it
+    # was rendered from keeps its render: only a changed input renders it again.
+    prior = _prior_render(work) if request.reel_plan_sha256 else None
+    if work.exists() and not edited:
+        if prior is None:
+            shutil.rmtree(work)
+        else:
+            for child in work.iterdir():
+                if child.name not in (RENDER_NAME, RENDER_INPUTS_NAME):
+                    shutil.rmtree(child) if child.is_dir() else child.unlink()
+    reused = None
     incoming = work / "incoming"
     output = work / RENDER_NAME
     mask = work / "privacy-mask.mkv"
@@ -4017,16 +4612,38 @@ def _process_one(
             from ..pipeline.photos.reel import ReelError
             from ..pipeline.photos.reel_plan import ReelPlanError
 
+            placed: dict = {}
+
+            def shown_for(plan):
+                place_, note_ = (stills_place_check or checked_place_from_stills)(
+                    [entry.get("gps") for entry in plan["stills"]], request.place
+                )
+                placed["place"], placed["note"] = place_, note_
+                return _shown_text(request, link, place_, country)
+
+            def reusable(plan):
+                nonlocal reused
+                if prior is not None and prior["key"] == _photo_render_key(
+                    request, shown_for(plan), country
+                ):
+                    reused = prior
+                return reused is not None
+
             try:
-                source, plan = _render_photo_reel(drive, request, incoming, photo_reel_renderer)
+                source, plan = _render_photo_reel(
+                    drive, request, incoming, photo_reel_renderer, reuse_check=reusable
+                )
             except ReelPlanError as exc:
                 return _refuse_plan(ledger, request, str(exc), now_utc)
             except ReelError as exc:  # the render itself failed: same plan, next hour
                 return Outcome(request.name, "held", f"photo reel render failed: {exc}")
-            stills_gps = [entry.get("gps") for entry in plan["stills"]]
-            place, place_note = (stills_place_check or checked_place_from_stills)(
-                stills_gps, request.place
-            )
+            if "place" in placed:  # already asked for the reuse check
+                place, place_note = placed["place"], placed["note"]
+            else:
+                stills_gps = [entry.get("gps") for entry in plan["stills"]]
+                place, place_note = (stills_place_check or checked_place_from_stills)(
+                    stills_gps, request.place
+                )
         else:
             try:
                 source = drive.download(request.video_file_id, incoming)
@@ -4041,9 +4658,27 @@ def _process_one(
         missing = required_text_problems(
             title=title_card_text(request, link), place=place, flag=country is not None
         )  # the pre-render gate: before the stabilise, the privacy pass and the encode
+        missing += reel_sights.sights_place_problems(request.sights, place=place)
+        missing += reel_sights.time_word_problems(title_card_text(request, link), what="card")
+        if request.shots:
+            missing += reel_sights.card_shot_problems(
+                title_card_text(request, link), request.shots, TITLE_CARD_SECONDS
+            )
+            missing += story_length_problems(request.shots[-1].end)
         if missing:
             return _refuse(ledger, request, "not rendered: " + "; ".join(missing))
-        source_sha = _file_sha256(source)
+        source_sha = reused["source_sha256"] if reused else _file_sha256(source)
+        if request.preview_inputs_sha256 and not request.reel_plan_sha256:
+            queued = reel_render_inputs_sha256(
+                reel_render_inputs(request, link, source_sha, country)
+            )
+            if queued != request.preview_inputs_sha256:
+                return _refuse(
+                    ledger, request,
+                    "not rendered: the reel differs from the one the owner previewed "
+                    "(its video, title, place, flag or quote changed after the preview); "
+                    "run journal-day again and approve the new preview",
+                )  # fmt: skip
         if place_note:
             notes.append(place_note)
         if not request.reel_plan_sha256:
@@ -4053,14 +4688,26 @@ def _process_one(
                 logger.warning("day reel %s: phone clip used as shot: %s", request.name, exc)
                 picture = {"failed": str(exc)}
         try:
-            shown = {"title": title_card_text(request, link)}
-            if place:
-                shown["place"] = place
-            if request.quote:
-                shown["quote"] = request.quote
-            if country is not None:
-                shown["country"] = country
-            evidence = renderer(source, output, mask, **shown)
+            shown = _shown_text(request, link, place, country)
+            if reused:
+                evidence = dict(reused["evidence"])
+            else:
+                if edited:  # a render would replace the owner's words: never started
+                    return _refuse(ledger, request, edited)
+                (work / RENDER_INPUTS_NAME).unlink(missing_ok=True)
+                evidence = renderer(source, output, mask, **shown)
+                if request.quote_shot:
+                    evidence = {**evidence, "quote_shot": request.quote_shot}
+                if request.reel_plan_sha256 and output.is_file():
+                    _write_json(
+                        work / RENDER_INPUTS_NAME,
+                        {
+                            "key": _photo_render_key(request, shown, country),
+                            "source_sha256": source_sha,
+                            "output_sha256": _file_sha256(output),
+                            "evidence": evidence,
+                        },
+                    )
         except CpuRouteError as exc:  # the CPU route itself did not run: retried next hour
             return Outcome(request.name, "held", str(exc))
         except SubjectCoveredError as exc:  # never posted; the ledger says where it all went
@@ -4071,6 +4718,10 @@ def _process_one(
         shutil.rmtree(incoming, ignore_errors=True)
         shutil.rmtree(work / "picture", ignore_errors=True)
         mask.unlink(missing_ok=True)
+    if edited and reused:  # same inputs, same render: the sidecar and its words stand
+        note = "kept: the owner's edited words stand and the render is unchanged"
+        _write_json(ledger, {"name": request.name, "state": "kept", "note": note})
+        return Outcome(request.name, "kept", note)
     if picture is not None:
         evidence = {**evidence, "picture": picture}
 
@@ -4092,19 +4743,27 @@ def _process_one(
     if note:
         logger.warning("day reel %s: %s", request.name, note)
     # R15: the bio line is Instagram's alone; Facebook and YouTube get the words without it.
-    plain = without_bio(request.caption)
+    plain = lead_with_sights(without_bio(request.caption), request.sights)
     doc = build_asset_sidecar(
         output,
-        title=youtube_title(plain, request.recording_date),
+        title=day_reel_title(
+            reel_date_label(request.recording_date) or day_of(link),
+            place,
+            plain,
+            request.recording_date,
+            request.sights,
+        ),
         description=youtube_description(plain, link),
         tags=youtube_tags(plain),
         recording_date=request.recording_date,
         platforms=platforms,
+        required_platforms=platforms,
         scheduled_at_utc=scheduled_at_utc,
         project_name=f"day-reel-{request.video_file_id}",
-        caption=reel_caption(request.caption),
+        caption=reel_caption(lead_with_sights(request.caption, request.sights)),
         facebook_caption=plain,
-        first_comment=journal_first_comment(platforms, link),
+        first_comment=journal_first_comment(platforms, link, request.recording_date),
+        place_gate=False,  # its own place line and site text: required_text_problems
     )
     sidecar_path, _ = write_asset_bundle(work, doc, {"classes": privacy})
     receipt = {"request": request.name, "video_file_id": request.video_file_id}
@@ -4224,7 +4883,7 @@ def _check_standalone_text(title: str, country: Optional[str], quote: str) -> No
         if title:
             if len(title) > MAX_TITLE_CARD_CHARS:
                 raise ValueError(f"title card is over {MAX_TITLE_CARD_CHARS} characters")
-            title_font_size(title)
+            sights_card_lines(title)  # the layout the queue-time burn uses: one line or two
             check_flag(country)
         if quote:
             if len(quote) > MAX_QUOTE_CHARS:
@@ -4232,6 +4891,199 @@ def _check_standalone_text(title: str, country: Optional[str], quote: str) -> No
             quote_lines(quote)
     except (ValueError, FlagUnavailableError) as exc:
         raise StandaloneRenderError(str(exc)) from exc
+
+
+_SPEAKER_TAIL = re.compile(r"\s+[-\u2013\u2014]\s+[^-\u2013\u2014]+$")
+
+
+def _check_standalone_quote(
+    quote: str,
+    quote_source: Union[str, dict],
+    quote_fetch: Optional[Callable[[str], bytes]],
+    quote_shot: str,
+    shots: Optional[Sequence["reel_sights.Shot"]],
+    recorded: Optional[dict] = None,
+) -> Tuple[Optional[float], Optional[dict]]:
+    """``(quote_at, verification)`` for a standalone quote, refused before any render:
+    the words (without the ``- Name`` speaker) must stand word for word on
+    ``quote_source`` (:func:`reel_quote.verify`), and ``quote_shot`` must be one of
+    ``shots`` (:func:`reel_sights.quote_start_for`, as the queue-time step times it).
+    ``recorded`` is a verification already made of this reel's quote at this source
+    (:func:`_recorded_verification`): it is reused, the page never fetched again."""
+    if quote_shot and not quote:
+        raise StandaloneRenderError("--quote-shot needs --quote: there is no quote to time")
+    if quote_shot and not shots:
+        raise StandaloneRenderError("--quote-shot needs --shots: a shots.json to time it by")
+    if not quote:
+        return None, None
+    if not quote_source:
+        raise StandaloneRenderError(
+            "a quote needs --quote-source: a page carrying the exact words (a lyric host "
+            "such as letras.com, genius.com or azlyrics.com counts)"
+        )
+    if isinstance(quote_source, dict):  # a request's source record, checked again here
+        found = reel_quote.problems(_SPEAKER_TAIL.sub("", quote), quote_source)
+        if found:
+            raise StandaloneRenderError("quote not verified: " + "; ".join(found))
+        verification = quote_source.get("verified")
+        return _quote_shot_start(quote_shot, shots), verification
+    if recorded and recorded.get("url") == quote_source:  # verified for this reel already
+        return _quote_shot_start(quote_shot, shots), recorded
+    try:
+        verification = reel_quote.verify(
+            _SPEAKER_TAIL.sub("", quote), quote_source, get=quote_fetch
+        )
+    except ValueError as exc:
+        raise StandaloneRenderError(
+            f"quote not verified: {exc}; --quote-source must be a page carrying the exact "
+            "words (lyric hosts such as letras.com, genius.com, azlyrics.com count)"
+        ) from exc
+    return _quote_shot_start(quote_shot, shots), verification
+
+
+def _quote_shot_start(
+    quote_shot: str, shots: Optional[Sequence["reel_sights.Shot"]]
+) -> Optional[float]:
+    """When the quote starts centred in ``quote_shot``, or ``None`` with no shot named."""
+    if not quote_shot:
+        return None
+    try:
+        at = reel_sights.quote_start_for(
+            quote_shot, shots, card_seconds=TITLE_CARD_SECONDS, gap=QUOTE_GAP_SECONDS,
+            seconds=QUOTE_SECONDS,
+        )  # fmt: skip
+    except ValueError as exc:
+        raise StandaloneRenderError(str(exc)) from exc
+    return at
+
+
+def _recorded_verification(out_dir: Path, quote: str, quote_source: str) -> Optional[dict]:
+    """The verification this reel's own receipt (``<out_dir>/short_01.receipt.json``, left by
+    an earlier render) holds for this quote at this source, ``None`` when it holds none:
+    a source verified once for a reel is reused, never fetched again."""
+    try:
+        receipt = json.loads(
+            (out_dir / f"{Path(RENDER_NAME).stem}.receipt.json").read_text("utf-8")
+        )
+        found = receipt["quote_verification"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if (
+        isinstance(receipt, dict)
+        and isinstance(found, dict)
+        and receipt.get("quote") == quote
+        and found.get("url") == quote_source
+    ):
+        return found
+    return None
+
+
+def _clip_seconds(source: Path) -> float:
+    from .media_fingerprint import _probe_video
+
+    return float(_probe_video(Path(source), timeout=60)[0])
+
+
+@dataclass
+class StandalonePreflight:
+    """Every refusal :func:`render_standalone_clip` would make, found without rendering,
+    writing or (for a source already verified) fetching; and what the checks learned."""
+
+    faults: "list[refusals.Fault]" = field(default_factory=list)
+    quote_at: Optional[float] = None
+    quote_verification: Optional[dict] = None
+    shown_place: str = ""
+    place_note: str = ""
+
+    @property
+    def ready(self) -> bool:
+        return not self.faults
+
+
+def standalone_preflight(
+    source: Path,
+    out_dir: Optional[Path] = None,
+    *,
+    place: str = "",
+    title: str = "",
+    country: Optional[str] = None,
+    quote: str = "",
+    quote_source: Union[str, dict] = "",
+    quote_fetch: Optional[Callable[[str], bytes]] = None,
+    quote_shot: str = "",
+    shots: Optional[Sequence["reel_sights.Shot"]] = None,
+    platforms: Sequence[str] = (),
+    place_check: Optional[Callable[[Path, str], Tuple[str, str]]] = None,
+    duration_of: Optional[Callable[[Path], float]] = None,
+) -> StandalonePreflight:
+    """The one list of refusals for a standalone reel, every check run (none stops the
+    rest): the clip, the title card and flag, the quote and its source, the place, and
+    each of ``platforms``' length limit (:mod:`platform_limits`, on the clip's own length:
+    the title card and quote are overlays). :func:`render_standalone_clip` runs it first
+    and refuses once with all of it; ``day-reels render-clip --check`` prints it and stops.
+    No render, no file written. A quote source is fetched only when this reel's receipt
+    (``out_dir``) or the request's own record (a dict) does not already verify it."""
+    source = Path(source)
+    result = StandalonePreflight()
+    add = result.faults.append
+    clip_ok = source.is_file()
+    if not clip_ok:
+        add(refusals.Fault(f"no clip at {source}", "pass --source <the phone clip>"))
+    title, quote = " ".join((title or "").split()), " ".join((quote or "").split())
+    try:
+        _check_standalone_text(title, country, quote)
+    except StandaloneRenderError as exc:
+        add(
+            refusals.Fault(
+                str(exc), "change --title, --country or --quote until a day reel would take them"
+            )
+        )
+    recorded = (
+        _recorded_verification(Path(out_dir), quote, quote_source)
+        if out_dir and quote and isinstance(quote_source, str) and quote_source
+        else None
+    )
+    try:
+        result.quote_at, result.quote_verification = _check_standalone_quote(
+            quote, quote_source, quote_fetch, quote_shot, shots, recorded
+        )
+    except StandaloneRenderError as exc:
+        add(refusals.Fault(
+            str(exc),
+            "give --quote-source a page the pipeline can read that carries the exact words "
+            "(or reuse a request's verified source record); --quote-shot needs --quote and --shots",
+        ))  # fmt: skip
+    if not clip_ok:
+        return result
+    try:
+        shown, note = (place_check or checked_place)(source, place)
+    except Exception as exc:  # noqa: BLE001 -- any failure to place the clip is a fault, not a crash
+        add(refusals.Fault(
+            f"no place: {exc}",
+            "shoot with GPS on, or set photos.gpx_dir to the day's GPX folder so the clip can be placed",
+        ))  # fmt: skip
+    else:
+        result.shown_place, result.place_note = shown, note
+        if not shown:
+            add(refusals.Fault(
+                "no place line (no county was found to show)",
+                "use a clip with a GPS fix inside a county the geocoder knows",
+            ))  # fmt: skip
+    if platforms:
+        try:
+            seconds = (duration_of or _clip_seconds)(source)
+        except Exception as exc:  # noqa: BLE001 -- an unreadable clip is a fault
+            add(refusals.Fault(f"the clip could not be measured: {exc}", "pass a readable video"))
+        else:
+            for platform in platforms:
+                kind = platform_limits.DELIVERY_KIND.get(platform, "")
+                over = platform_limits.violations(platform, kind, duration_s=seconds, size_bytes=0)
+                for line in over:
+                    add(refusals.Fault(
+                        line, "trim the clip to fit, or leave that platform out",
+                        kind=refusals.LIMIT,
+                    ))  # fmt: skip
+    return result
 
 
 def render_standalone_clip(
@@ -4243,6 +5095,11 @@ def render_standalone_clip(
     country: Optional[str] = None,
     quote: str = "",
     as_shot: bool = False,
+    quote_source: Union[str, dict] = "",
+    quote_fetch: Optional[Callable[[str], bytes]] = None,
+    quote_shot: str = "",
+    shots: Optional[Sequence["reel_sights.Shot"]] = None,
+    quote_at: Optional[float] = None,
     privacy_reporter: Callable = _default_privacy_reporter,
     renderer: Callable = _default_renderer,
     cpu_renderer: Optional[Callable] = None,
@@ -4250,6 +5107,8 @@ def render_standalone_clip(
     location_check: Callable[[Path], bool] = _default_location_check,
     place_check: Optional[Callable[[Path, str], Tuple[str, str]]] = None,
     picture_steps: Optional[Callable[[Path, Path], Tuple[Path, dict]]] = None,
+    platforms: Sequence[str] = (),
+    duration_of: Optional[Callable[[Path], float]] = None,
 ) -> dict:
     """One phone clip made into a standalone reel (no journal day, no Day N card),
     the same way a day reel's clip is: place checked on the clip's own GPS
@@ -4264,19 +5123,37 @@ def render_standalone_clip(
     (a day reel's card and flag, any words); ``quote`` fades in after it, its
     speaker written into it (``"... - Name"``). Both are checked as a day reel
     request's are (one line; a title the safe zone can read; a quote that wraps
-    to at most five lines) before anything is rendered. ``as_shot`` skips the
+    to at most five lines) before anything is rendered. ``quote_at`` is when the quote
+    starts (a mixed reel's quote over its shot). ``as_shot`` skips the
     stabilise and grade for a clip the owner has already stabilised and enhanced.
+
+    A quote must stand word for word on ``quote_source`` (a page; ``quote_fetch``
+    fetches it, for tests), recorded as the receipt's ``quote_verification``; a day
+    reel request's source record (a dict) is checked with :func:`reel_quote.problems`
+    instead, without fetching the page again. With
+    ``quote_shot`` (a label in ``shots``) the quote starts centred in that shot, as
+    the queue-time step times it; the receipt's ``quote_window`` is when it shows.
 
     Writes ``<out_dir>/short_01.mp4`` and ``<out_dir>/short_01.receipt.json``, whose
     ``privacy`` block is what ``gomoveshift enqueue-asset --receipt`` reads, so the
     reel is queued through that reviewed door after the owner has watched it.
-    Nothing is queued here. Raises :class:`StandaloneRenderError` saying why, with
-    no render left behind."""
+    Nothing is queued here. Every refusal that can be known up front
+    (:func:`standalone_preflight`: the clip, text, quote and its source, the place, each of
+    ``platforms``' length limit) is checked before any work; a failing run raises one
+    :class:`StandaloneRenderError` listing all of them with the fix for each, with no
+    render left behind."""
     source, out_dir = Path(source), Path(out_dir)
-    if not source.is_file():
-        raise StandaloneRenderError(f"no clip at {source}")
     title, quote = " ".join((title or "").split()), " ".join((quote or "").split())
-    _check_standalone_text(title, country, quote)
+    found = standalone_preflight(
+        source, out_dir, place=place, title=title, country=country, quote=quote,
+        quote_source=quote_source, quote_fetch=quote_fetch, quote_shot=quote_shot,
+        shots=shots, platforms=platforms, place_check=place_check, duration_of=duration_of,
+    )  # fmt: skip
+    if found.faults:
+        raise StandaloneRenderError(refusals.summary(found.faults))
+    quote_verification = found.quote_verification
+    if quote_at is None:  # an explicit start (the journal preview's) wins over the shot's
+        quote_at = found.quote_at
     privacy = privacy_reporter()  # recorded only: blur is disabled by owner 2026-12-05
     out_dir.mkdir(parents=True, exist_ok=True)
     output = out_dir / RENDER_NAME
@@ -4286,7 +5163,7 @@ def render_standalone_clip(
     work = Path(tempfile.mkdtemp(prefix=".standalone-", dir=out_dir))
     mask = work / "privacy-mask.mkv"
     try:
-        shown_place, place_note = (place_check or checked_place)(source, place)
+        shown_place, place_note = found.shown_place, found.place_note
         source_sha = _file_sha256(source)
         if as_shot:  # the owner stabilised and enhanced it already: never twice
             prepared, picture = source, {"skipped": "as shot: already stabilised and enhanced"}
@@ -4297,6 +5174,8 @@ def render_standalone_clip(
             shown.update(title=title, country=country)
         if quote:
             shown["quote"] = quote
+            if quote_at is not None:
+                shown["quote_at"] = quote_at
         route = "gpu"
         try:
             try:
@@ -4344,6 +5223,11 @@ def render_standalone_clip(
             "evidence": evidence,
             "privacy": {"classes": privacy},
         }
+        if quote_verification:
+            receipt["quote_verification"] = quote_verification
+        if quote_at is not None:
+            receipt["quote_shot"] = quote_shot
+            receipt["quote_window"] = list(quote_window(at=quote_at))
         _write_json(receipt_path, receipt)
         return receipt
     except BaseException:

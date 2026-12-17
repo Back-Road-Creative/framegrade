@@ -1,6 +1,7 @@
 """Aspect-aware HUD anchor geometry (portrait 9:16 HUD layout)."""
 
-from PIL import Image
+import pytest
+from PIL import Image, ImageChops
 
 from gomoveshift.pipeline.route_story import hud as hud_module
 from gomoveshift.pipeline.route_story.layout import SHORT_BOTTOM_SAFE_PX, hud_layout
@@ -137,3 +138,31 @@ def test_portrait_dashboard_panel_top_is_the_panel_height_above_the_safe_zone():
 def test_landscape_dashboard_panel_top_runs_to_the_frame_bottom():
     layout = hud_layout(1920, 1080)
     assert layout.dashboard_panel_top == 1080 - layout.dashboard_panel_height
+
+
+def _drawn_box(width, height, draw):
+    """The pixel box ``draw`` changes on a blank frame (None when it draws nothing)."""
+    blank = Image.new("RGB", (width, height), "#123456")
+    image = blank.copy()
+    draw(image)
+    return ImageChops.difference(blank, image).getbbox()
+
+
+def _overlap(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+@pytest.mark.parametrize("size", [(1080, 1920), (720, 1280), (2160, 3840)])
+def test_portrait_photo_label_clears_the_watermark(size):
+    # Day 20 trail film (2026-12-06): on every photo card the maker's mark sat on
+    # top of the place label -- both were laid out on the same portrait row.
+    width, height = size
+    label = "Near Ballinreavy Strand, County Donegal"
+    label_box = _drawn_box(width, height, lambda im: hud_module._draw_photo_label(im, label))
+    mark_box = _drawn_box(
+        width,
+        height,
+        lambda im: hud_module.draw_watermark(im, hud_module.DEFAULT_WATERMARK_TEXT, width, height),
+    )
+    assert label_box and mark_box
+    assert not _overlap(label_box, mark_box), (label_box, mark_box)

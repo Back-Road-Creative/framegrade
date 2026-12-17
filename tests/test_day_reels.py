@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
+from _quote_helpers import quote_source
 
 from gomoveshift.pipeline import reel_audio
 from gomoveshift import reel_safe_zone
@@ -410,7 +412,7 @@ def test_every_reel_also_goes_to_youtube_as_a_short(tmp_path):
     assert [o.state for o in outcomes] == ["enqueued"]
     assert "youtube" in outcomes[0].reason
     youtube = _record(tmp_path)["payloads"]["youtube"]
-    assert youtube["title"] == "Up on Peakeen Ridge, Sheep's Head."
+    assert youtube["title"] == "Wed 25 Nov 2026: Up on Peakeen Ridge, Sheep's Head."
     assert youtube["description"] == (CAPTION + f"\n\nRead the full day: {DAY_10}\n\n#Shorts")
     assert youtube["tags"] == ["Ireland", "CountyCork", "WestCork", "SheepsHead"]
     # The YouTube upload guard admits only canonical short names.
@@ -419,15 +421,6 @@ def test_every_reel_also_goes_to_youtube_as_a_short(tmp_path):
     record = _record(tmp_path)
     assert record["payloads"]["instagram"] == {"caption": POSTED}
     assert record["payloads"]["facebook"] == {"description": CAPTION}
-
-
-@pytest.mark.parametrize(
-    "listed", [["facebook"], ["instagram"], ["youtube"], ["instagram", "youtube"], [], "x"]
-)
-def test_an_old_request_naming_platforms_still_reaches_all_three(tmp_path, listed):
-    drive = FakeDrive({"day10.json": _request(platforms=listed)})
-    _run(tmp_path, drive)
-    assert [r[0] for r in _rows(tmp_path)] == ["facebook", "instagram", "youtube"]
 
 
 @pytest.mark.parametrize(
@@ -483,7 +476,8 @@ def test_the_queued_short_passes_the_youtube_upload_gates(tmp_path):
 
     assert re.match(DriveConfig().youtube_upload_filename_pattern, Path(record.media.path).name)
     assert short_review_refusal(record) is None
-    assert record.payloads.youtube.title == "Up on Peakeen Ridge, Sheep's Head."
+    # the day leads the YouTube title (``day_reel_title``: never a bare place)
+    assert record.payloads.youtube.title == "Wed 25 Nov 2026: Up on Peakeen Ridge, Sheep's Head."
 
 
 # --- Journal day link --------------------------------------------------------
@@ -845,20 +839,29 @@ def test_every_day_reel_gets_its_journal_day_as_the_first_comment(tmp_path):
         got = dict(conn.execute("SELECT platform, first_comment_text FROM deliveries"))
     finally:
         conn.close()
-    # Instagram links are not clickable, so it gets no comment.
-    said = "Day 10 in full: " + DAY_10
-    assert got == {"facebook": said, "instagram": None, "youtube": said}
+    # Instagram links are not clickable, so its comment points at the bio link instead.
+    said = "Wed 25 Nov 2026 in full: " + DAY_10
+    bio = "Wed 25 Nov 2026 in full: link in our bio."
+    assert got == {"facebook": said, "instagram": bio, "youtube": said}
 
 
 def test_the_first_comment_names_the_day_and_a_link_without_one_stays_bare():
-    # Owner's wording (2026-12-02): "Day 17 in full: <journal day link>".
+    # Owner's wording (2026-12-02), the date in place of the day number (2026-12-08):
+    # "<date> in full: <journal day link>".
     day_17 = "https://gomoveshift.com/journeys/ireland-2026-11/#day-17"
-    assert day_reels.journal_first_comment(("facebook", "instagram", "youtube"), day_17) == {
-        "facebook": "Day 17 in full: " + day_17,
-        "youtube": "Day 17 in full: " + day_17,
+    assert day_reels.journal_first_comment(
+        ("facebook", "instagram", "youtube"), day_17, "2026-11-30"
+    ) == {
+        "facebook": "Mon 30 Nov 2026 in full: " + day_17,
+        "instagram": "Mon 30 Nov 2026 in full: link in our bio.",
+        "youtube": "Mon 30 Nov 2026 in full: " + day_17,
     }
     page = "https://gomoveshift.com/journeys/ireland-2026-11/"
     assert day_reels.journal_first_comment(("facebook",), page) == {"facebook": page}
+    # No dated day link to name: Instagram's comment is the bare bio pointer, no hashtags.
+    assert day_reels.journal_first_comment(("instagram",), page) == {
+        "instagram": "Read the full day: link in our bio."
+    }
 
 
 _AUDIO_PLAN = reel_audio.AudioPlan(
@@ -1011,7 +1014,7 @@ def _titled(tmp_path, **over):
 
 
 def test_every_day_reel_opens_with_its_day_title_card_by_default(tmp_path):
-    assert _titled(tmp_path) == ["Day 10"]
+    assert _titled(tmp_path) == ["Wed 25 Nov 2026"]
 
 
 def test_a_request_can_name_its_title_card_words_but_never_turn_it_off(tmp_path):
@@ -1023,7 +1026,7 @@ def test_a_request_can_name_its_title_card_words_but_never_turn_it_off(tmp_path)
 @pytest.mark.parametrize("words", ["Day 15 Recap", "Day 1", "Day 100", "Recap"])
 def test_title_card_words_that_do_not_name_the_day_are_refused(tmp_path, words):
     outcomes, calls = _run(tmp_path, FakeDrive({"r.json": _request(title_card=words)}))
-    assert [o.state for o in outcomes] == ["refused"] and "Day 10" in outcomes[0].reason
+    assert [o.state for o in outcomes] == ["refused"] and "Wed 25 Nov 2026" in outcomes[0].reason
     assert calls == [] and _rows(tmp_path) == []
 
 
@@ -1179,7 +1182,10 @@ def _quoted(tmp_path, **over):
 
 
 def test_a_request_can_name_a_quote_for_its_reel(tmp_path):
-    assert _quoted(tmp_path / "a", quote=QUOTE) == [QUOTE]
+    # Intentionally changed (Irish quote gate, Dec 6 2026): a quote needs its source
+    # record, and the reel burns the words then the attribution.
+    shown = _quoted(tmp_path / "a", quote=QUOTE, quote_source=quote_source())
+    assert shown == [f"{QUOTE} \u2014 Test Songwriter, Placeholder Air"]
     assert _quoted(tmp_path / "b") == [""], "no quote unless the request names one"
 
 
@@ -1287,7 +1293,7 @@ def test_a_quote_that_cannot_fit_at_the_minimum_size_is_refused_not_shrunk():
         day_reels.quote_lines("Supercalifragilisticexpialidocious")
     with pytest.raises(ValueError, match="quote"):
         day_reels.parse_request("r.json", _request(quote="x" * 40))
-    day_reels.parse_request("r.json", _request(quote=QUOTE))
+    day_reels.parse_request("r.json", _request(quote=QUOTE, quote_source=quote_source()))
 
 
 def test_outline_shadow_and_box_scale_with_the_frame():
@@ -1518,8 +1524,22 @@ def test_drop_local_request_carries_the_quote(tmp_path):
         recording_date="2026-12-03",
         journal_url="https://gomoveshift.com/journeys/ireland-2026-11/#day-18",
         quote=QUOTE,
+        quote_source=quote_source(),  # Intentionally changed: a quote carries its source
     )
-    assert json.loads(request.read_text())["quote"] == QUOTE
+    doc = json.loads(request.read_text())
+    assert doc["quote"] == QUOTE and doc["quote_source"] == quote_source()
+
+
+def test_drop_local_request_refuses_a_quote_without_its_source(tmp_path):
+    reel = tmp_path / "reel.mp4"
+    reel.write_bytes(b"reel")
+    with pytest.raises(ValueError, match="no source record"):
+        day_reels.drop_local_request(
+            tmp_path / "inbox", reel, reel_id="day18-reel", caption=CAPTION,
+            recording_date="2026-12-03",
+            journal_url="https://gomoveshift.com/journeys/ireland-2026-11/#day-18", quote=QUOTE,
+        )  # fmt: skip
+    assert not (tmp_path / "inbox" / "day18-reel.json").exists()
 
 
 # --- reels left on this machine -----------------------------------------------
@@ -1554,8 +1574,12 @@ def test_a_local_reel_is_queued_to_all_three_with_the_day_link(tmp_path, _fake_f
     assert outcomes[0].name == "local:ireland-2026-11-day10.json"
     assert copied == [b"local reel bytes"]
     assert [r[0] for r in _rows(tmp_path)] == ["facebook", "instagram", "youtube"]
-    said = "Day 10 in full: " + DAY_10
-    assert _record(tmp_path)["first_comment_by_platform"] == {"facebook": said, "youtube": said}
+    said = "Wed 25 Nov 2026 in full: " + DAY_10
+    assert _record(tmp_path)["first_comment_by_platform"] == {
+        "facebook": said,
+        "instagram": "Wed 25 Nov 2026 in full: link in our bio.",
+        "youtube": said,
+    }
     again, _ = _run(tmp_path, day_reels.LocalInbox(inbox))
     assert [o.state for o in again] == ["done"]
 
@@ -1571,7 +1595,7 @@ def test_a_local_request_is_written_after_its_reel_and_never_twice(tmp_path):
     )
     day_reels.drop_local_request(inbox, _reel_file(tmp_path), **kwargs)
     doc = json.loads((inbox / "ireland-2026-11-day10.json").read_text())
-    assert "platforms" not in doc, "every reel goes to all three; a request names none"
+    assert "platforms" not in doc, "a request that names none goes to all three"
     assert doc["title_card"] == "Day 10 Recap"
     assert (inbox / "ireland-2026-11-day10.mp4").read_bytes() == b"local reel bytes"
     with pytest.raises(ValueError, match="already"):
@@ -1933,3 +1957,39 @@ def test_the_clash_incident_is_raised_once_and_closed_when_the_copy_is_gone(tmp_
     assert drive.read == ["day10.json"] and [o.state for o in outcomes] == ["enqueued"]
     assert len(calls) == 1
     assert all(r["resolved_at"] for r in _ambiguous_incidents())
+
+
+# --- a reel previewed by journal-day is the reel that renders -----------------
+
+
+def _previewed_request(inputs_sha):
+    return _request(
+        journal_url=DAY_10, place="County Donegal", country="Ireland",
+        preview_inputs_sha256=inputs_sha,
+    )  # fmt: skip
+
+
+def _inputs_sha(source_bytes):
+    request = day_reels.parse_request(
+        "r.json", _request(journal_url=DAY_10, place="County Donegal")
+    )
+    inputs = day_reels.reel_render_inputs(
+        request, DAY_10, hashlib.sha256(source_bytes).hexdigest(), "Ireland"
+    )
+    return day_reels.reel_render_inputs_sha256(inputs)
+
+
+def test_a_reel_whose_inputs_match_its_preview_renders(tmp_path):
+    sha = _inputs_sha(b"phone reel with gps tags")
+    drive = FakeDrive({"day10.json": _previewed_request(sha)})
+    outcomes, calls = _run(tmp_path, drive)
+    assert [o.state for o in outcomes] == ["enqueued"] and calls
+
+
+def test_a_reel_that_differs_from_its_preview_is_refused_before_any_render(tmp_path):
+    sha = _inputs_sha(b"a different mix than the one previewed")
+    drive = FakeDrive({"day10.json": _previewed_request(sha)})
+    outcomes, calls = _run(tmp_path, drive)
+    assert [o.state for o in outcomes] == ["refused"]
+    assert "differs from the one the owner previewed" in outcomes[0].reason
+    assert not calls

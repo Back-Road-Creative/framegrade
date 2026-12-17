@@ -9,6 +9,9 @@ generator's own output is reviewable and nothing else is:
 * the stamp only when it is exactly the stamp ``recording_date`` produces;
 * a weekday only when it is ``recording_date``'s weekday;
 * "seconds" only in the generator's two second-bearing bodies;
+* the words of the generator's own lead ("Driving through", or a classified
+  terrain's "Coastal roads,") only where they open the place line, so a Short's
+  title says what it shows and never the place alone (owner, 2026-12-06);
 * a hashtag only when it is one of the generator's own tag lists, or a name of
   the clip's own region votes (the same rule the Short's tags follow).
 
@@ -26,7 +29,10 @@ from typing import Iterable
 
 from ..pipeline.final_text_record import GMS_TEXT_POLICY
 from ..pipeline.social_generator import (
+    _CAPTION_TERRAINS,
+    DRIVE_TITLE_LEAD,
     GENERIC_HASHTAGS,
+    TERRAIN_DESCRIPTORS,
     TERRAIN_HASHTAGS,
     title_stamp,
     weekday_name,
@@ -122,6 +128,23 @@ def backed_title_detail(title: str, recording_date: str) -> str:
     return " ".join(p for p in parts if p)
 
 
+def _lead_openers() -> tuple:
+    """The generator's place-line openers: ``DRIVE_TITLE_LEAD`` up to its place, and
+    each caption terrain's ``"<Descriptor>, "`` (``reel_title.feature_lead``)."""
+    drive = DRIVE_TITLE_LEAD.split("{location}")[0]
+    terrains = (f"{TERRAIN_DESCRIPTORS[t].capitalize()}, " for t in _CAPTION_TERRAINS)
+    return (drive, *terrains)
+
+
+def _backed_lead(body: str) -> set:
+    """The words of the generator's lead where it opens ``body``'s place line (at its
+    start, or after a stamped body's ``"N seconds, "``), else nothing."""
+    for opener in _lead_openers():
+        if re.search(r"(?:^|, )" + re.escape(opener) + r"(?=\w)", body):
+            return _words(opener)
+    return set()
+
+
 def short_title_filler(title: str, recording_date: str, regions: Iterable[str]) -> tuple:
     """Words of ``title`` that the record backs and so are not names to cite."""
     body, hashtags = split_trailing_hashtags(title or "")
@@ -132,6 +155,7 @@ def short_title_filler(title: str, recording_date: str, regions: Iterable[str]) 
         if name in allowed_tags:
             backed.add(name)
     match = _backed_stamp_match(body, recording_date)
+    backed |= _backed_lead(match["body"] if match is not None else body)
     if match is None:
         return tuple(sorted(backed))
     backed |= _words(match["stamp"])

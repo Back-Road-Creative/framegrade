@@ -69,26 +69,65 @@ QUEUE_CHECK_FAILED = "queue_check_failed"
 DAY_NOT_PUBLIC = "day_not_public"
 #: The day's photo post time could not be read (spool or Meta): the reel's slot waits.
 PHOTO_POST_UNKNOWN = "photo_post_unknown"
+#: A day reel has no free brand slot to book (the cadence names none, or every slot in
+#: the search window is taken): not a photo post problem, so its own kind.
+NO_REEL_SLOT = "no_reel_slot"
 #: A queued reel's photo post still is not live a day after it was queued.
 PHOTO_POST_WAITING = "photo_post_waiting"
 #: An approved item released after its slot plus the grace, moved to its next valid slot.
 RESLOTTED_LATE = "reslotted_late"
 #: A reel re-rendered after its approval: carried over (a re-encode) or to approve again.
 RERENDERED = "rerendered_after_approval"
+#: Queued or planned posts whose Instagram hashtags were cut to Instagram's cap before
+#: posting (``instagram_hashtag_repair``): one summary alert per repair pass.
+INSTAGRAM_TAGS_TRIMMED = "instagram_hashtags_trimmed"
+#: Queued reels whose place-only lead was re-titled with the drive lead before posting, or
+#: that stay held because it could not be (``lead_repair``): one summary alert per pass.
+LEADS_RETITLED = "reel_leads_retitled"
+#: A queued reel is over a chosen platform's length or size limit
+#: (``platform_limits``): refused at enqueue, or held at ``needs_operator`` by a pass.
+PLATFORM_LIMIT = "platform_limit"
 ALERT_KINDS = (
     QUEUED_UNAPPROVED,
     SLOT_MISSED,
     QUEUE_CHECK_FAILED,
     DAY_NOT_PUBLIC,
     PHOTO_POST_UNKNOWN,
+    NO_REEL_SLOT,
     PHOTO_POST_WAITING,
     RESLOTTED_LATE,
     RERENDERED,
+    INSTAGRAM_TAGS_TRIMMED,
+    LEADS_RETITLED,
+    PLATFORM_LIMIT,
 )
-#: Kinds pushed to the phone the pass they are recorded. A reel waiting only for its
-#: approval is the day page's to show (:data:`QUEUED_UNAPPROVED`), and a re-slot already
-#: goes out as the reel's hold push (``day_reel_gate.note_hold``).
-PUSH_KINDS = (SLOT_MISSED, PHOTO_POST_UNKNOWN, PHOTO_POST_WAITING, RERENDERED)
+#: Kinds that summarise a pass rather than stand for one queued item: kept until
+#: :data:`ALERT_TTL`, never dropped as their (absent) item "finished".
+SUMMARY_KINDS = (INSTAGRAM_TAGS_TRIMMED, LEADS_RETITLED)
+#: Kinds pushed to the phone the pass they are recorded. :data:`QUEUE_CHECK_FAILED` is one:
+#: a queue-time problem that is not an approval (a bad slot, a place label, a privacy
+#: attestation, a discarded reel) would otherwise be the slot's first anyone heard of it.
+PUSH_KINDS = (
+    QUEUE_CHECK_FAILED,
+    SLOT_MISSED,
+    PHOTO_POST_UNKNOWN,
+    NO_REEL_SLOT,
+    PHOTO_POST_WAITING,
+    RERENDERED,
+    INSTAGRAM_TAGS_TRIMMED,
+    LEADS_RETITLED,
+    PLATFORM_LIMIT,
+)
+
+#: Kinds not in :data:`PUSH_KINDS`, each with the push that reaches the phone instead: the
+#: registry ``tests/test_no_lost_alerts.py`` walks, so a new kind must be pushed or say how.
+PUSHED_ELSEWHERE = {
+    QUEUED_UNAPPROVED: "the day reel's Approve nudge (day_reel_gate.nudges_to_push), "
+    "first look and again two hours before the slot",
+    DAY_NOT_PUBLIC: "pushed once the reel is approved (_pushes); until then the Approve "
+    "nudge already says the reel waits",
+    RESLOTTED_LATE: "the reel's hold push (day_reel_gate.note_hold)",
+}
 
 HAND = "hand"
 PIPELINE = "pipeline"
@@ -161,6 +200,11 @@ class Problem:
     @property
     def pending(self) -> bool:
         return self.code in _PENDING_CODES
+
+
+def alert_kind(problem: "Problem") -> str:
+    """The alert a pipeline route records for a queue-time problem."""
+    return QUEUED_UNAPPROVED if problem.approval else QUEUE_CHECK_FAILED
 
 
 #: Problems that may still clear before the slot without the queue changing: never a
@@ -284,6 +328,14 @@ def item_problems(conn, project: str, short_index: int, record: Any = None) -> L
     privacy = _privacy_problem(live)
     if privacy:
         problems.append(Problem("privacy", f"privacy hold: {privacy}"))
+    try:
+        from .day_reel_schedule import spacing_conflict
+
+        crowded = spacing_conflict(conn, project, short_index)
+    except sqlite3.Error:  # no deliveries table to compare: nothing queued
+        crowded = None
+    if crowded:
+        problems.append(Problem("reel_spacing", crowded))
     if project.startswith(day_reel_gate.PROJECT_PREFIX):
         try:
             found = day_reel_gate.queue_time_problem(conn, project)
@@ -417,7 +469,7 @@ def check_item(
         )
         raise QueueCheckRefusedError(project, short_index, blocking, step)
     for problem in outcome.problems:
-        kind = QUEUED_UNAPPROVED if problem.approval else QUEUE_CHECK_FAILED
+        kind = alert_kind(problem)
         if _record_alert(
             conn, kind, project, short_index, rows, problem.reason, now=now,
             cause="approval" if problem.approval else "pending" if problem.pending else "content",
@@ -807,6 +859,13 @@ def book_day_reels(conn, now: str, find: day_reel_gate.BookingFinder) -> List[st
         try:
             booked = day_reel_gate.book_awaiting(conn, project, now=now, find=find)
         except Exception as exc:  # noqa: BLE001 -- unknown is loud, never a guess
+            from .day_reel_schedule import NoReelSlotError
+
+            if isinstance(exc, NoReelSlotError):  # a slot problem, not a photo post one
+                reason = no_reel_slot(conn, project, f"{exc}", now=now, short_index=index)
+                if reason:
+                    lines.append(reason)
+                continue
             refused, paused = refused_token(exc), None
             if refused is not None:  # Meta refused its token: pause Facebook, as every pass
                 paused = pause_for_auth(conn, "facebook", refused)
@@ -879,6 +938,44 @@ def photo_post_unknown(
     return None
 
 
+def no_reel_slot(conn, project: str, why: str, *, now: str, short_index: int) -> Optional[str]:
+    """Record that a day reel has no free brand slot to book (:data:`NO_REEL_SLOT`, pushed
+    at once; the reel keeps waiting). Returns the reason when newly recorded."""
+    reason = f"day reel {project}: no slot to post it at ({why}); it waits, nothing is guessed"
+    if record_alert(
+        conn, NO_REEL_SLOT, project, reason, cause="no_slot", now=now, short_index=short_index
+    ):
+        return reason
+    return None
+
+
+def clear_public_day_alerts(conn, day_public: Callable[[str], bool]) -> int:
+    """Drop each :data:`DAY_NOT_PUBLIC` alert whose journal day is public now
+    (``day_public(link)``, as :func:`site_day_public`): the day went public, so the
+    alert is stale and must not be pushed after the Approve. A day that can't be read
+    keeps its alert. Returns how many were cleared."""
+    ensure_schema(conn)
+    rows = conn.execute(
+        "SELECT id, day_link FROM queue_alerts WHERE kind=? AND day_link IS NOT NULL",
+        (DAY_NOT_PUBLIC,),
+    ).fetchall()
+    public: Dict[str, bool] = {}
+    gone = []
+    for row in rows:
+        link = row["day_link"]
+        if link not in public:
+            try:
+                public[link] = bool(day_public(link))
+            except Exception:  # noqa: BLE001 -- unreadable is not public: the alert stays
+                public[link] = False
+        if public[link]:
+            gone.append((row["id"],))
+    if gone:
+        with conn:
+            conn.executemany("DELETE FROM queue_alerts WHERE id=?", gone)
+    return len(gone)
+
+
 def _item_rows_of(conn, project: str) -> List[Dict[str, Any]]:
     return [
         dict(r)
@@ -943,8 +1040,9 @@ def alerts(
         return []
     keep, gone = [], []
     for row in rows:
-        if _when(row["at"]) + ALERT_TTL <= moment or _finished(
-            conn, row["project_name"], row["short_index"]
+        if _when(row["at"]) + ALERT_TTL <= moment or (
+            row["kind"] not in SUMMARY_KINDS
+            and _finished(conn, row["project_name"], row["short_index"])
         ):
             gone.append(row["id"])
             continue

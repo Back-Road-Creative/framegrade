@@ -32,6 +32,7 @@ from ...pipeline.drive_phases.youtube_uploader import YouTubeUploader
 from ...pipeline.site_sync.channel_manifest import enumerate_uploads, parse_iso8601_duration
 from ...pipeline.site_sync.known_ids import load_known_ids
 from ...pipeline.social_generator import TERRAIN_DESCRIPTORS, TITLE_FRAME_TEMPLATES
+from ...publishing import platform_limits
 from ...publishing.anti_spam_gate import LEGACY_TITLE_POOL_RAW, PRE_POOL_TITLE_SHAPES
 from ...tracking.volume import (
     DEFAULT_HYGIENE_BATCH_SIZE,
@@ -41,7 +42,7 @@ from ...tracking.volume import (
 from ..logging_setup import configure_logging
 
 #: YouTube's Shorts ceiling; anything longer is a long-form and never a hygiene target.
-MAX_SHORT_SECONDS = 180
+MAX_SHORT_SECONDS = platform_limits.LIMITS[("youtube", "short")].max_seconds
 
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
 

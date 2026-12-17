@@ -1,4 +1,4 @@
-## 199 - A heavy side job never runs while a render runs
+## 200 - A heavy side job never runs while a render runs
 
 On 2026-12-06 a render failed with ffmpeg "Cannot allocate memory" while a side job (a voice
 test) held about 11 GB. That job had checked free memory once, at its start. Note 191 keeps a
@@ -37,7 +37,7 @@ side job.
 
 **Which jobs are side jobs.** Every CLI command is classified in `heavy_jobs.py`:
 `GPU_LOCK_RENDERS`, `RENDER_COMMANDS`, `SIDE_JOB_COMMANDS` or `LIGHT_COMMANDS`. Side jobs today:
-`analyze`, `find-stops`, `reel-audio`, `route-story-prepare`, `route-story-proof`,
+`analyze`, `find-stops`, `narrate` (the owner-voice voice-over, note 199), `reel-audio`, `route-story-prepare`, `route-story-proof`,
 `review-set render`, and `photos sort | ingest | develop | fetch-models | astro | astro-combine |
 astro-inspect | night`. `cli.main` re-runs each under the gate. Daily posting paths (`photos
 generate`, `photos publish`, the queue) stay light so posting never stops while drives render.
