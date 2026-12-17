@@ -391,6 +391,7 @@ MAIN_MODULES = {
     "gomoveshift/tracking/volume.py": "lists low-view shorts",
     "gomoveshift/hostworker/__main__.py": "spools jobs; each runs `python -m gomoveshift`",
     "gomoveshift/hostworker/launch.py": "runs one spooled `python -m gomoveshift` job",
+    "gomoveshift/heavy_jobs.py": "the heavy-job gate's own CLI; runs a side job, never a render",
 }
 
 
