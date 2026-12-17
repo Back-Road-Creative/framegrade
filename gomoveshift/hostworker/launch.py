@@ -2,7 +2,7 @@
 
 The worker starts this in its own transient unit (``systemd-run --unit=gms-job-<id>``) or,
 where that is refused, in its own session. It outlives the worker: a worker restart,
-deploy or unit change never signals it. It reads ``jobs/<id>.launch.json`` (argv, env, log,
+deploy or unit change never signals it. It reads ``jobs/<id>.launch.json`` (args, env, log,
 whether to take the GPU lock), takes the shared GPU lock itself when asked, waiting as long
 as ``lock_wait_s`` allows (``queued``); a lock still held then (a render) is recorded as
 ``waiting`` and the worker puts the request back in pending, never failed. It runs the
@@ -10,6 +10,12 @@ child in its own process group and writes:
 
     jobs/<id>.proc.json   {pid, start, child_pid, child_start, waiting_gpu}  (identity)
     jobs/<id>.exit.json   {exit_code, error[, waiting]}                       (last write)
+
+The job runs under the service's current release, resolved right before it starts
+(``runtime.current_release``): the spec names no interpreter, so a job that waited for
+the GPU lock, or was claimed before a deploy, never starts on the release that was
+current when it was queued (the render gate would refuse it there). An older spec's
+``argv`` keeps its arguments and drops the interpreter it named.
 
 The worker that is running at the time (the one that launched it, or a new one that
 re-adopted it) turns those into the job's status file. Nothing here relaunches anything.
@@ -31,6 +37,8 @@ from gomoveshift.pipeline.orchestrator_lock import (
     acquire_gpu_lock,
     release_gpu_lock,
 )
+
+from .runtime import current_release, job_args
 
 
 def proc_start(pid: Optional[int]) -> Optional[str]:
@@ -60,7 +68,8 @@ def _forward(proc: subprocess.Popen) -> None:
         pass
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: Optional[list[str]] = None, *, release=current_release) -> int:
+    """Run one spooled job; ``release`` answers ``(python, cwd)`` when it starts."""
     spool, job_id = (argv if argv is not None else sys.argv[1:])[:2]
     jobs = Path(spool) / "jobs"
     spec = json.loads((jobs / f"{job_id}.launch.json").read_text())
@@ -93,10 +102,19 @@ def main(argv: Optional[list[str]] = None) -> int:
             except OSError as exc:
                 error = f"GPU lock unavailable: {exc}"
                 return 0
+        try:
+            args = job_args(spec)
+        except ValueError as exc:
+            error = f"could not start: {exc}"
+            return 0
+        python, cwd = release()  # the release installed now, after any wait for the lock
         with open(spec["log"], "ab") as logf:
+            logf.write(f"GMS host job: running on {python}\n".encode())
+            logf.flush()
             child.append(
                 subprocess.Popen(
-                    spec["argv"],
+                    [python, *args],
+                    cwd=cwd,
                     stdin=subprocess.DEVNULL,
                     stdout=logf,
                     stderr=subprocess.STDOUT,
