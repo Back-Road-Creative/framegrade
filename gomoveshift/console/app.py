@@ -472,7 +472,7 @@ def create_app() -> FastAPI:
         new_id = jobs.launch(
             store,
             row["name"],
-            row["argv"],
+            jobs.current_argv(row["argv"]),
             _log_dir(),
             env=env,
             brand=launch_brand,
