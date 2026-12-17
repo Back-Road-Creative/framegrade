@@ -3,7 +3,7 @@
 certifi==2026.11.20
 charset-normalizer==3.5.3
 detect-secrets==1.5.0
-idna==3.20
+idna==3.21
 pyyaml==6.0.4
 requests==2.34.2
 ruff==0.17.6
